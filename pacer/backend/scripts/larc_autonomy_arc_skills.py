@@ -16,7 +16,7 @@ from core.auto_trainer.main_menu_state_provider import _CALENDAR_REGION_READER
 from core.auto_trainer.safe_advance import SafeAdvancePlanner
 from core.skill_acquisition_parser import inspect_skill_acquisition_page, resolve_tesseract_runtime
 from scripts.larc_autonomy_support_skills import StartupNavigation
-from scripts.larc_d1_prerace_skill_worker import SCROLL_ACTIONS, skill_ocr_environment
+from scripts.larc_d1_prerace_skill_worker import SCROLL_ACTIONS, skill_ocr_environment, unconfirmed_capture_recovery_points
 from scripts.larc_skill_completion_frames import success_close_box
 from scripts.ug_parent_one_turn_pipeline import _atomic_write_json
 
@@ -105,6 +105,8 @@ def launch_arc_worker(ctx, output, request):
         argv += ["--max-purchase-count", str(request["max_purchase_count"])]
     if request.get("resume_confirmed_from"):
         argv += ["--resume-confirmed-from", request["resume_confirmed_from"]]
+    if request.get("resume_unconfirmed_from"):
+        argv += ["--resume-unconfirmed-from", request["resume_unconfirmed_from"]]
     probe = lambda: (out_path / "worker_report.json").is_file() or (out_path.is_dir() and any(out_path.iterdir()))
     child = run_controlled_process(
         argv,
@@ -397,6 +399,12 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
             result = read(path/"worker_report.json") if (path/"worker_report.json").is_file() else {}
             if not _worker_bound(ctx, result, year):
                 raise ValueError("arc_skill_worker_context_mismatch")
+            if unconfirmed_capture_recovery_points(result, path) is not None:
+                recovered = batch.with_name(batch.name + "_cart_reset")
+                stage["pending_worker"] = str(recovered)
+                _atomic_write_json(ledger_path, ledger)
+                result = worker(ctx, recovered, {**stage["request"], "resume_unconfirmed_from": str(path)})
+                path = recovered
             loading_zero = _zero_purchase_loading(ctx, path, result, year)
             if loading_zero is not None:
                 stage.pop("pending_worker", None)

@@ -526,6 +526,186 @@ class OvernightCycleSixFixesTests(unittest.TestCase):
             self.assertEqual(dec["tap"]["coordinate_name"], "safe_advance.pass_renewal_cancel")
             self.assertLess(dec["tap"]["x"], 360)
 
+    def test_login_reward_claimed_gems_banner_allows_only_verified_skip(self) -> None:
+        from core.auto_trainer.frame_safety import FrameSafetyAnalyzer, FormalActionSafetyGate
+
+        reward_img = np.full((1280, 720, 3), 110, dtype=np.uint8)
+        reward_img[640:768, 60:660] = (245, 245, 245)
+        reward_img[1126:1261, 590:713] = (245, 245, 245)
+        reward_img[1190:1220, 640:667] = (0, 155, 255)
+        planner = SafeAdvancePlanner()
+        skip = planner._bottom_right_skip_button(reward_img)
+        self.assertIsNotNone(skip)
+        perception = {"screen": "unknown", "buttons": []}
+        texts = ("已领取宝石", "已领取\n宝石", "获得了\n宝石", "获得了兑换券\n宝石", "已领取宝石\n兑换券")
+        with TemporaryDirectory() as td:
+            path = Path(td) / "receipt.png"
+            self.assertTrue(cv2.imwrite(str(path), reward_img))
+            for text in texts:
+                with self.subTest(text=text):
+                    packet = FrameSafetyAnalyzer().analyze(path, supplied_text=text)
+                    self.assertTrue(packet.dangerous)
+                    with patch("core.auto_trainer.advance.planner.Perception.analyze_image", return_value=perception):
+                        decision = planner.plan(path, scenario="larc", visible_text=packet.visible_text)
+                    self.assertEqual(decision["reason"], "skip_received_login_reward")
+                    self.assertEqual(decision["tap"]["coordinate_name"], "safe_advance.bottom_right_skip")
+                    self.assertEqual((decision["tap"]["x"], decision["tap"]["y"]), skip)
+                    self.assertTrue(FormalActionSafetyGate().evaluate(packet, decision).allowed)
+
+                    cfg = types.SimpleNamespace(max_tp_items=1, max_carrots=0, discard_found_for_validation=False)
+                    tokens = [{"text": line, "bbox": [240, 650, 480, 710]} for line in text.splitlines()]
+                    with (
+                        patch.object(cut_restart_route, "connecting_overlay_visible", return_value=False),
+                        patch.object(cut_restart_route, "career_comic_loading_visible", return_value=False),
+                        patch.object(cut_restart_route, "ocr_tokens", return_value=tokens),
+                        patch.object(cut_restart_route, "button_boxes", return_value=[]),
+                    ):
+                        observed = cut_restart_route.analyze_restart_frame(path, config=cfg, phase="setup", check_start_tp=False)
+                    self.assertEqual(observed["state"], "dismiss_home_popup")
+                    self.assertEqual(observed["popup_kind"], "login_reward_skip")
+                    self.assertEqual(observed["center"], list(skip))
+
+            for text in (
+                "宝石", "领取宝石", "已领取宝石\n购买宝石", "已领取宝石\n使用萝卜",
+                "已领取宝石\n消费宝石", "已领取宝石\n充值", "已领取宝石\n付费",
+                "已领取宝石\n所需宝石 150", "已领取宝石\n兑换", "已领取宝石\n花费宝石",
+            ):
+                with self.subTest(blocked_text=text):
+                    self.assertIsNone(planner._received_login_reward_skip_point(
+                        reward_img, perception, {"normalized_text": text, "resource_terms": ["宝石"]},
+                    ))
+                    with patch("core.auto_trainer.advance.planner.Perception.analyze_image", return_value=perception):
+                        blocked = planner.plan(path, scenario="larc", visible_text=text)
+                    self.assertEqual(blocked["action"], "stop")
+                    self.assertNotIn("tap", blocked)
+            self.assertIsNone(planner._received_login_reward_skip_point(
+                reward_img, {"buttons": [{"kind": "primary_green"}]},
+                {"normalized_text": "已领取宝石", "resource_terms": ["宝石"]},
+            ))
+            no_skip = reward_img.copy()
+            no_skip[1126:1261, 590:713] = 110
+            self.assertIsNone(planner._received_login_reward_skip_point(
+                no_skip, perception, {"normalized_text": "已领取宝石", "resource_terms": ["宝石"]},
+            ))
+
+    def test_rollover_reward_owner_and_repeat_identity(self) -> None:
+        from core.auto_trainer.frame_safety import FrameSafetyAnalyzer
+        from scripts.larc_live_takeover import observe_current
+
+        image = np.full((1280, 720, 3), 110, dtype=np.uint8)
+        image[640:768, 60:660] = (245, 245, 245)
+        image[1126:1261, 590:713] = (245, 245, 245)
+        image[1190:1220, 640:667] = (0, 155, 255)
+
+        class Replay:
+            def screenshot(self, path):
+                assert cv2.imwrite(path, image)
+                return image.copy()
+
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            progress = dict(run_session_id=root.name, device="127.0.0.1:16384", next_turn=20)
+            (root / "progress.json").write_text(json.dumps(progress), encoding="utf-8")
+            ctx = types.SimpleNamespace(root=root, run_id=root.name, port=16384, progress=progress,
+                goal=types.SimpleNamespace())
+            analyzer = FrameSafetyAnalyzer(text_reader=lambda _path: "获得了\n宝石\n×1500")
+            with (
+                patch("core.auto_trainer.frame_safety.FrameSafetyAnalyzer", return_value=analyzer),
+                patch("core.auto_trainer.advance.planner.Perception.analyze_image", return_value={"screen":"unknown", "buttons":[]}),
+            ):
+                scene = observe_current(ctx, root / "reward", adb=Replay(), persist_route=False)
+            self.assertTrue(scene["received_login_reward"])
+            self.assertEqual((scene["owner"], scene["state"], scene["entered"]), ("common", "dialogue", False))
+            path = Path(scene["source"])
+            planner = larc_same_account_reconnect.ReconnectPlanner(require_existing_career=True)
+            with patch("core.auto_trainer.advance.planner.Perception.analyze_image", return_value={"screen":"unknown", "buttons":[]}):
+                decision = planner.plan(path, scenario="larc", visible_text="获得了\n宝石\n×1500")
+                self.assertTrue(larc_same_account_reconnect.received_login_reward_skip(decision))
+                planner.record_reward_skip(decision, scene["source_sha256"])
+                same = planner.plan(path, scenario="larc", visible_text="获得了\n宝石\n×1500")
+                self.assertEqual(same["action"], "wait")
+                for text in ("获得了\n宝石\n购买宝石", "已领取宝石\n选择账号", "已领取宝石\n验证码", "已领取宝石\n已在其他设备登录"):
+                    with self.subTest(text=text):
+                        blocked = planner.plan(path, scenario="larc", visible_text=text)
+                        self.assertEqual(blocked["action"], "stop")
+
+    def test_rollover_two_distinct_rewards_resume_existing_career(self) -> None:
+        from core.auto_trainer.frame_safety import FrameSafetyAnalyzer, FormalActionSafetyGate
+
+        reward = np.full((1280, 720, 3), 110, dtype=np.uint8)
+        reward[640:768, 60:660] = (245, 245, 245)
+        reward[1126:1261, 590:713] = (245, 245, 245)
+        reward[1190:1220, 640:667] = (0, 155, 255)
+        second = reward.copy()
+        second[700:720, 310:350] = (80, 90, 130)
+        home = np.full_like(reward, 180)
+        texts = ["获得了\n宝石\nx300", "获得了\n宝石\nx300", "已领取宝石\nx1500",
+            "已领取宝石\nx1500", "主页\n经典级11月上", "继续养成", "已有育成主页"]
+        frames = [reward, reward, second, second, home, home, home]
+
+        class Replay:
+            index = -1
+
+            def connect(self):
+                return True
+
+            def screenshot(self, path):
+                self.index += 1
+                frame = frames[self.index]
+                assert cv2.imwrite(path, frame)
+                return frame.copy()
+
+        replay = Replay()
+        analyzer = FrameSafetyAnalyzer(text_reader=lambda _path: texts[replay.index])
+        original_plan = SafeAdvancePlanner.plan
+        actions = []
+
+        def plan(self, path, **kwargs):
+            text = kwargs.get("visible_text")
+            if text in texts[:4]:
+                return original_plan(self, path, **kwargs)
+            evidence = {"screen_text":{"normalized_text":text or ""}}
+            if text == texts[4]:
+                return self._tap_decision("enter_training_from_home", "safe_advance.home_training", (360, 1000), evidence)
+            if text == texts[5]:
+                return self._tap_decision("continue_training_modal", "safe_advance.continue_training", (520, 900), evidence)
+            if text == texts[6]:
+                return self._stop("ready_main_menu", evidence=evidence)
+            raise AssertionError(text)
+
+        class ReplayExecutor:
+            def __init__(self, *, planner, **_kwargs):
+                self.planner = planner
+
+            def run_once(self, *, screenshot_path, allow_enter_training_from_global_home, **_kwargs):
+                packet = analyzer.analyze(screenshot_path)
+                decision = self.planner.plan(screenshot_path, scenario="larc", visible_text=packet.visible_text,
+                    allow_enter_training_from_global_home=allow_enter_training_from_global_home)
+                if decision.get("action") == "tap":
+                    assert FormalActionSafetyGate().evaluate(packet, decision).allowed
+                    actions.append(decision["tap"]["coordinate_name"])
+                return {"performed":decision.get("action") in {"tap", "wait"},
+                    "tap_performed":decision.get("action") == "tap", "reason":decision["reason"],
+                    "decision":decision, "frame_safety":packet.to_dict()}
+
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            ctx = types.SimpleNamespace(root=root, run_id=root.name, port=16384,
+                progress={"device":"127.0.0.1:16384"}, screen_reader=analyzer)
+            with (
+                patch.object(SafeAdvancePlanner, "plan", plan),
+                patch("core.auto_trainer.advance.planner.Perception.analyze_image", return_value={"screen":"unknown", "buttons":[]}),
+            ):
+                report = larc_same_account_reconnect.reconnect_existing_career(ctx, root / "recovery",
+                    executor_factory=ReplayExecutor, title_start_submitted=True, require_existing_career=True,
+                    allow_bilibili_sdk_terms=False, adb=replay, sleep_fn=lambda _seconds:None)
+        self.assertTrue(report["ok"], report)
+        self.assertFalse(report["new_career_started"])
+        self.assertFalse(report["tp_start_submitted"])
+        self.assertEqual(actions, ["safe_advance.bottom_right_skip", "safe_advance.bottom_right_skip",
+            "safe_advance.home_training", "safe_advance.continue_training"])
+        self.assertEqual(sum(r["reason"] == "reconnect_navigation_transition" for r in report["records"]), 2)
+
     def test_bug6_multi_device_conflict_never_auto_kicks_across_planners_and_reconnect(self) -> None:
         planner = SafeAdvancePlanner()
         with TemporaryDirectory() as td:

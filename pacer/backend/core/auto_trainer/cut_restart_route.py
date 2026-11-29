@@ -274,13 +274,10 @@ def analyze_restart_frame(path, *, config, phase, references=None, reader=None, 
                 return {**result,'state':'dismiss_home_popup','reason':'dismiss_home_popup',
                     'center':[round(center[0]*scale),round(center[1]*scale)],
                     'next_phase':phase,'popup_kind':popup_kind}
-            if ('获得了' in text
-                    and not any(term in text for term in (
-                        '购买', '使用', '消费', '消耗', '支付', '补充', '恢复', '不足', '商店', '招募', '重试', '继续吗',
-                    ))):
+            if SafeAdvancePlanner._has_received_login_reward_text(text):
                 login_skip = SafeAdvancePlanner._received_login_reward_skip_point(
                     image,
-                    {'buttons': []},
+                    Perception().analyze_image(image),
                     {'normalized_text': '\n'.join(t['text'] for t in tokens), 'resource_terms': []},
                 )
                 if login_skip is not None:

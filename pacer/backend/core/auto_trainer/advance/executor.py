@@ -92,7 +92,7 @@ from core.grand_masters_overlay import detect_grand_masters_crystal_reward_overl
 from core.main_menu_state import HIGH_CONFIDENCE
 from core.training_menu_precheck import TrainingMenuPrecheckResult
 from types import SimpleNamespace
-from core.auto_trainer.transition_wait import TransitionBudget
+from core.auto_trainer.transition_wait import TransitionBudget, verified_home_connecting_wait
 from ._compat import (
     FrameSafetyAnalyzer,
     Perception,
@@ -1589,7 +1589,7 @@ class SafeAdvanceExecutor:
         global_route_interrupt = False
         larc_read_only_wait = (scenario == "larc" and decision.get("action") == "wait"
             and not any(decision.get(key) for key in ("tap", "gesture", "keyevent"))
-            and not packet.dangerous)
+            and (not packet.dangerous or verified_home_connecting_wait(decision, packet)))
         larc_current_page_handoff = (scenario == "larc" and not packet.dangerous
             and ((is_route_handoff(decision) and decision.get("reason") in {"ready_main_menu", "ready_training_menu",
                 "race_day_main_menu", "event_choice", "skill_acquisition_handoff", "career_end_confirmation",

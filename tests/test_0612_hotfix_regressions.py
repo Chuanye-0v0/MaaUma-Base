@@ -275,6 +275,43 @@ class Test0612HotfixRegressions(unittest.TestCase):
         self.assertEqual(ctx["runner_error"]["error_type"], "FileNotFoundError")
         self.assertIn("FileNotFoundError", ctx["message"])
 
+    def test_live_takeover_reward_must_resume_existing_career_before_entry(self) -> None:
+        from scripts import larc_autonomous_run as lar
+
+        run_root = _create_minimal_direct_career_run(self.tmp / "pacer/backend/runs")
+        progress = run_root / "progress.json"
+        state = json.loads(progress.read_text(encoding="utf-8"))
+        state.update(actions_completed=19, next_turn=20)
+        progress.write_text(json.dumps(state), encoding="utf-8")
+        args = lar.parse_args(["--run-root", str(run_root), "--adb-port", "16384", "--max-actions", "5",
+            "--execute", "--confirm-token", lar.CONFIRM_TOKEN])
+        reward = {"owner":"common", "state":"dialogue", "entered":False, "received_login_reward":True,
+            "safe_reason":"skip_received_login_reward", "race_reason":"resource_prompt", "source":"fixture.png"}
+        recovery = {"ok":False, "reason":"reconnect_existing_career_not_visible", "new_career_started":False,
+            "tp_start_submitted":False}
+        with (
+            patch("scripts.larc_live_takeover.enabled", return_value=True),
+            patch("scripts.larc_live_takeover.observe_current", return_value=reward),
+            patch("scripts.larc_same_account_reconnect.reconnect_existing_career", return_value=recovery) as reconnect,
+            patch("scripts.larc_ordinary_entry.prepare_ordinary_entry") as entry,
+            patch.object(lar, "_make_transition_probe", return_value=None),
+            patch.object(lar, "_route_to_menu") as route,
+            patch("core.auto_trainer.cut_stop_diagnostic.save_ordinary_stop_diagnostic", return_value={"status":"unavailable"}),
+            patch("core.auto_trainer.recognition_failure_archive.archive_abnormal_stop", return_value={}),
+            patch("core.auto_trainer.recognition_failure_archive.archive_segment_failure", return_value={}),
+        ):
+            summary, code = lar._run(args)
+        self.assertEqual(code, 2)
+        self.assertEqual(summary["stop_reason"], recovery["reason"])
+        reconnect.assert_called_once()
+        ctx = reconnect.call_args.args[0]
+        self.assertEqual(ctx.run_id, run_root.name)
+        self.assertTrue(reconnect.call_args.kwargs["require_existing_career"])
+        self.assertTrue(reconnect.call_args.kwargs["title_start_submitted"])
+        entry.assert_not_called()
+        route.assert_not_called()
+        self.assertEqual(json.loads(progress.read_text(encoding="utf-8")), state)
+
     def test_race_clock_retry_read_retry_confidence_guards(self) -> None:
         from core.auto_trainer import race_clock_retry as rcr
 

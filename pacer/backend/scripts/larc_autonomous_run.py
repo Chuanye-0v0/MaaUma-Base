@@ -2905,6 +2905,18 @@ def _run(args):
                     return summary, 2
             scene = observe_current(ctx, output/'live_takeover',
                 adb=ctx.transition_probe.adb if ctx.transition_probe is not None else None)
+            if scene.get('received_login_reward') is True:
+                from scripts.larc_same_account_reconnect import reconnect_existing_career
+                recovery = reconnect_existing_career(ctx, output/'live_takeover_reward_continue',
+                    title_start_submitted=True, require_existing_career=True,
+                    adb=ctx.transition_probe.adb if ctx.transition_probe is not None else None)
+                summary.setdefault('date_change_recoveries', []).append(recovery)
+                save_summary()
+                if not recovery.get('ok'):
+                    _stop(summary,recovery.get('reason','date_change_resume_failed'))
+                    return summary,2
+                scene = observe_current(ctx, output/'live_takeover_reward_resumed',
+                    adb=ctx.transition_probe.adb if ctx.transition_probe is not None else None)
             if (ctx.root/'session/ordinary_setup.json').is_file() and scene.get('source'):
                 from scripts.larc_ordinary_entry import prepare_ordinary_entry
                 entry=prepare_ordinary_entry(ctx,scene,output/'ordinary_entry')

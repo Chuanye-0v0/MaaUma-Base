@@ -1,5 +1,6 @@
 """Bounded same-account navigation back to the existing career, never a start."""
 from pathlib import Path
+import hashlib
 import json
 import math
 import time
@@ -10,6 +11,7 @@ from core.auto_trainer.safe_advance import SafeAdvancePlanner, SafeAdvanceExecut
 from core.native_capture_adb import adb_for_capture
 from core.auto_trainer.frame_safety import FrameSafetyAnalyzer
 from core.auto_trainer.global_home_layout import home_layout_anchors
+from core.frame_io import io_path, read_image_with_retry
 from scripts.ug_parent_one_turn_pipeline import _atomic_write_json
 
 
@@ -24,6 +26,17 @@ CAREER_READY = frozenset({"ready_main_menu", "ready_training_menu", "ready_larc_
     "enable_shorten_settings_skip_toggle", "select_shorten_all_events",
     "uncheck_do_not_shorten_unread", "confirm_shorten_all_events",
     "skip_bottom_dialogue", "advance_dialogue", "enable_bottom_skip_toggle"})
+
+
+def received_login_reward_skip(decision):
+    text = str(decision.get("evidence", {}).get("screen_text", {}).get("normalized_text", ""))
+    compact = "".join(text.split())
+    return bool(decision.get("action") == "tap"
+        and decision.get("reason") == "skip_received_login_reward"
+        and decision.get("tap", {}).get("coordinate_name") == "safe_advance.bottom_right_skip"
+        and SafeAdvancePlanner._has_received_login_reward_text(compact)
+        and not SafeAdvancePlanner._is_account_login_conflict_text(compact)
+        and not any(term in compact for term in ("选择账号", "更换账号", "输入密码", "手机号登录", "验证码")))
 
 
 def bilibili_sdk_terms_point(image, text):
@@ -49,17 +62,27 @@ class ReconnectPlanner(SafeAdvancePlanner):
         self.return_submitted = False
         self.title_start_submitted = False
         self.submitted_navigation = set()
+        self.submitted_reward_frames = set()
+        self.submitted_reward_texts = set()
+
+    @staticmethod
+    def reward_text(decision):
+        return "".join(str(decision.get("evidence", {}).get("screen_text", {}).get("normalized_text", "")).split())
+
+    def record_reward_skip(self, decision, source_sha256):
+        self.submitted_reward_frames.add(source_sha256)
+        self.submitted_reward_texts.add(self.reward_text(decision))
 
     def plan(self, image_path, **kwargs):
         decision = super().plan(image_path, **kwargs)
         text = str(decision.get("evidence", {}).get("screen_text", {}).get("normalized_text", ""))
         if self._is_account_login_conflict_text(text) or decision.get("reason") == "account_login_conflict":
             return self._stop("account_login_conflict", evidence=decision.get("evidence", {}))
-        if any(term in text for term in ("选择账号", "更换账号", "输入密码", "手机号登录")):
+        if any(term in text for term in ("选择账号", "更换账号", "输入密码", "手机号登录", "验证码")):
             return self._stop("reconnect_manual_account_login_required", evidence=decision.get("evidence", {}))
         if decision.get("reason") == "resource_prompt":
             terms=set(decision.get('evidence',{}).get('screen_text',{}).get('resource_terms',()))
-            anchors=home_layout_anchors(cv2.imread(str(image_path)))
+            anchors=home_layout_anchors(read_image_with_retry(image_path))
             fading_home=(all(anchors) or (anchors[1] and anchors[2]
                 and all(label in text for label in ('主页','强化编成','剧情'))))
             if ('continue_training_modal' in self.submitted_navigation
@@ -77,7 +100,7 @@ class ReconnectPlanner(SafeAdvancePlanner):
                     return {'action':'wait','reason':'reconnect_navigation_transition','route_state':'loading',
                         'evidence':decision.get('evidence',{})}
             return decision
-        image = cv2.imread(str(image_path))
+        image = read_image_with_retry(image_path)
         if self.allow_bilibili_sdk_terms:
             terms = bilibili_sdk_terms_point(image,text)
             if terms is not None:
@@ -99,6 +122,13 @@ class ReconnectPlanner(SafeAdvancePlanner):
                 'evidence':decision.get('evidence',{})}
         if decision.get("reason") in CAREER_READY:
             return self._stop("reconnect_existing_career_ready", evidence=decision.get("evidence", {}))
+        if received_login_reward_skip(decision):
+            source_sha256 = hashlib.sha256(io_path(image_path).read_bytes()).hexdigest()
+            if (source_sha256 not in self.submitted_reward_frames
+                    and self.reward_text(decision) not in self.submitted_reward_texts):
+                return decision
+            return {"action":"wait", "reason":"reconnect_navigation_transition", "route_state":"loading",
+                "evidence":decision.get("evidence", {})}
         if decision.get("reason") in self.submitted_navigation and decision.get("action") == "tap":
             return {"action":"wait","reason":"reconnect_navigation_transition","route_state":"loading",
                 "evidence":decision.get("evidence", {})}
@@ -254,7 +284,11 @@ def reconnect_existing_career(ctx, output, *, executor_factory=SafeAdvanceExecut
             report["reason"] = reason
             break
         if result.get("tap_performed") or result.get("decision", {}).get("action") == "tap":
-            if reason in submitted:
+            executed = result.get("decision", {})
+            if received_login_reward_skip(executed):
+                frame_sha256 = result.get("frame_safety", {}).get("source_image_sha256") or packet.source_image_sha256
+                planner.record_reward_skip(executed, frame_sha256)
+            elif reason in submitted:
                 report["reason"] = "reconnect_navigation_repeated"
                 break
             submitted.add(reason)

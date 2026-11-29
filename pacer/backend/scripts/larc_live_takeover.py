@@ -133,6 +133,9 @@ def reset_live_contexts(root, endpoint):
 
 def scene_from_decisions(safe, race):
     """Only current-frame facts choose the initial owner."""
+    from scripts.larc_same_account_reconnect import received_login_reward_skip
+    if received_login_reward_skip(safe):
+        return {'owner':'common', 'state':'dialogue', 'entered':False, 'received_login_reward':True}
     if safe.get('reason') in {'career_end_confirmation','continue_goal_failure_summary'}:
         # Known end/failed-goal controls outrank a generic race-result footer.
         return {'owner':'common','state':'modal','entered':False}
@@ -246,10 +249,11 @@ def observe_current(ctx, output, *, adb=None, persist_route=True):
     """Read one frame without game input; speculative callers may skip route adoption."""
     from contextlib import nullcontext
     from core.native_capture_adb import adb_for_capture
-    from core.auto_trainer.frame_safety import FrameSafetyAnalyzer
+    from core.auto_trainer.frame_safety import FrameSafetyAnalyzer, FormalActionSafetyGate
     from core.auto_trainer.safe_advance import SafeAdvancePlanner
     from core.auto_trainer.safe_advance_transition import SafeAdvanceRoutePolicy
     from core.auto_trainer.race_route import RaceRoutePlanner, RaceRoutePolicy, RaceRouteSession
+    from core.auto_trainer.transition_wait import verified_home_connecting_wait
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     source = output/'current.png'
@@ -317,7 +321,13 @@ def observe_current(ctx, output, *, adb=None, persist_route=True):
                     'provenance':'current_frame_not_checkpoint', **overlay}}
     verified_retry = (allow_retry and race.get('reason') in {'retry_lost_race','open_lost_race_retry'}
         or race.get('reason') in {'cancel_clock_retry','clock_retry_outcome_pending'})
-    if (packet.dangerous and not verified_retry) or safe.get('reason') == 'connection_conflict':
+    verified_reward = (scene.get('received_login_reward') is True
+        and FormalActionSafetyGate().evaluate(packet,safe).allowed)
+    verified_loading = (scene.get('owner') == 'common' and scene.get('state') == 'loading'
+        and verified_home_connecting_wait(safe, packet))
+    if ((packet.dangerous and not verified_retry and not verified_reward and not verified_loading)
+            or (scene.get('received_login_reward') and not verified_reward)
+            or safe.get('reason') == 'connection_conflict'):
         scene = {'owner':'unknown', 'state':None, 'entered':False}
     scene.update(source=str(source), source_sha256=packet.source_image_sha256,
                  safe_reason=safe.get('reason'), race_reason=race.get('reason'),

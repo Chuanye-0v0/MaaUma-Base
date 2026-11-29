@@ -327,6 +327,113 @@ class TestSkillScrollOverlapHardeningAndDegradation(unittest.TestCase):
                 self.assertFalse(bad.get("verified"), f"{tag}: shift=470 should fail: {bad}")
             self._run_with_root(root, check)
 
+    def test_clipped_gold_row_replaced_by_next_complete_row_both_copies(self) -> None:
+        import copy
+
+        for tag, root, catalog_root in (
+            ("main", self._REPO / "backend", self._REPO / "backend/data/skills/cn-20260916"),
+            ("pacer", self._PACER_SKILLS_BRIDGE / "backend", self._PACER_BACKEND / "data/skills/cn_larc_end"),
+        ):
+            def check():
+                from core import skill_acquisition_parser as parser
+                from core.skill_name_resolver import load_skill_catalog, resolve_skill_manifest
+                from core.skill_planner import (
+                    SkillCatalog, SkillPurchaseContext, build_skill_candidate_set,
+                    optimize_final_skill_build, parse_skill_preference_profile,
+                )
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    icon = Path(tmp) / "icon.png"
+                    self.assertTrue(cv2.imwrite(str(icon), np.full((40, 40, 3), (0, 180, 255), dtype=np.uint8)))
+
+                    def row(name, desc, cost, page, row_index, bbox, *, rarity, confidence):
+                        name_ocr = [{"text": name, "confidence": 0.9841}]
+                        cost_evidence = {"value": cost, "source": "rapidocr" if cost is not None else "tesseract_rejected",
+                                         "confidence": 0.9998 if cost is not None else 0.0}
+                        page_name = f"page_{page:02d}.png"
+                        reasons = ["row_partially_visible"] if bbox[3] - bbox[1] < 165 else []
+                        if cost is None:
+                            reasons.append("cost_unreadable")
+                        return {
+                            "name": name, "description": desc, "rarity": rarity, "frame": rarity,
+                            "acquired": False, "plus_available": True, "minus_state": "disabled",
+                            "hint_level": 3, "discount_percent": 30, "cost": cost,
+                            "cost_evidence": cost_evidence, "icon_crop": str(icon),
+                            "source_pages": [page_name],
+                            "source_evidence": [{
+                                "source_page": page_name, "page_index": page, "row_index": row_index,
+                                "row_bbox": bbox, "normalized_row_bbox": bbox, "icon_crop": str(icon),
+                                "name_ocr_candidates": name_ocr, "description_ocr_raw": desc,
+                                "cost_evidence": cost_evidence,
+                            }],
+                            "confidence": confidence,
+                            "field_confidence": {"structure": 0.95, "name": 0.9841, "description": 0.96,
+                                                 "cost": 0.95 if cost is not None else 0.0, "hint": 0.9},
+                            "unknown_reason": reasons,
+                            "ocr_raw": {"name_candidates": name_ocr, "description": desc},
+                        }
+
+                    clipped = row("热度升", "在赛事中期进行名次争夺时", None,
+                                  20, 3, [30, 945, 690, 1029], rarity="gold", confidence=0.9569)
+                    full = row("热度升", "在赛事中期进行名次争夺时 速度提升<泥地>", 252,
+                               21, 0, [30, 545, 690, 710], rarity="gold", confidence=0.9495)
+                    lower = row("人气股", "在赛事中期进行名次争夺时 速度略微提升<泥地>", 126,
+                                21, 1, [30, 730, 690, 895], rarity="normal", confidence=0.957)
+                    merged = parser.deduplicate_skill_entries([clipped, full, lower])
+                    self.assertEqual(len(merged), 2)
+                    self.assertEqual(merged[0]["cost"], 252)
+                    self.assertEqual(merged[0]["description"], full["description"])
+                    self.assertEqual(merged[0]["unknown_reason"], [])
+                    self.assertEqual(merged[0]["source_evidence"], clipped["source_evidence"] + full["source_evidence"])
+                    resolver = load_skill_catalog(catalog_root / "cn_skill_resolver_catalog.json")
+                    resolved = resolve_skill_manifest({"skills": merged, "current_skill_points": 252}, resolver)
+                    self.assertEqual(resolved["skills"][0]["skill_id"], "cn:热度飙升！")
+                    self.assertEqual(resolved["skills"][0]["name_resolution"]["status"], "auto_confirmed")
+                    names = {x["name"]: x["skill_id"] for x in resolved["skills"] if x.get("skill_id")}
+                    observation = parser.build_skill_planner_observation(resolved, name_to_skill_id=names)
+                    available = {x["skill_id"]: x for x in observation["available_skills"]}
+                    self.assertEqual(available["cn:热度飙升！"]["display_cost"], 252)
+                    self.assertEqual(available["cn:人气股"]["display_cost"], 126)
+
+                    profile = parse_skill_preference_profile({
+                        "schema_version": "uma.skill_preference_profile.v1", "profile_id": "test-gold",
+                        "base_profile": "race", "reserve_skill_pt": 0, "max_batch_size": 8,
+                        "filler_policy": "safe_useful_only", "rules": [
+                            {"selector": {"kind": "skill_id", "value": "cn:热度飙升！"}, "mode": "must_buy_if_safe", "priority": 100},
+                            {"selector": {"kind": "skill_id", "value": "cn:人气股"}, "mode": "prefer", "priority": 1, "weight": 100.0},
+                        ],
+                    })
+                    catalog = SkillCatalog.load(catalog_root / "cn_skill_planner_catalog.json")
+                    for points, expected in ((252, "cn:热度飙升！"), (126, "cn:人气股")):
+                        context = SkillPurchaseContext.from_dict({
+                            "schema_version": "uma.skill_purchase_context.v1", "run_session_id": "run-gold",
+                            "turn_id": "terminal", "target_mode": "race", "trigger": "terminal",
+                            "current_skill_pt": points, "owned_skills": [],
+                            "available_skills": observation["available_skills"],
+                            "policy": {"allow_gold_without_lower": True, "require_condition_match": False},
+                            "race_profile": {"distance_type": "middle", "style": "leader"},
+                        })
+                        plan = optimize_final_skill_build(
+                            context, catalog, profile, build_skill_candidate_set(context, profile_sha256=profile.profile_sha256),
+                        )
+                        self.assertEqual([x.skill_id for x in plan.purchases], [expected], plan.to_dict())
+
+                    for change in (
+                        {"cost": 251}, {"rarity": "normal"}, {"description": "不同技能效果"},
+                        {"plus_available": False}, {"hint_level": 2},
+                    ):
+                        conflicted = {**clipped, **change}
+                        result = parser.deduplicate_skill_entries([conflicted, full])
+                        self.assertIn("row_partially_visible", result[0]["unknown_reason"], change)
+                    nonadjacent = copy.deepcopy(full)
+                    nonadjacent["source_evidence"][0]["page_index"] = 22
+                    self.assertIn("row_partially_visible", parser.deduplicate_skill_entries([clipped, nonadjacent])[0]["unknown_reason"])
+                    different = {**full, "name": "别的技能"}
+                    self.assertEqual(len(parser.deduplicate_skill_entries([clipped, different])), 2)
+
+            with self.subTest(copy=tag):
+                self._run_with_root(root, check)
+
     def _make_obs(self, path: Path, *, page="skills", at_top=True, at_bottom=False, pts=55,
                   actions=None) -> dict:
         import hashlib

@@ -1018,13 +1018,20 @@ class SetupAndHomeHandlerMixin:
         return bool(progress_dark > 0.10 and (full_blue > 0.35 or full_dark > 0.70 or notice_white > 0.60))
 
     @staticmethod
+    def _has_received_login_reward_text(text: str) -> bool:
+        normalized = "".join(text.split())
+        return "获得了" in normalized or bool(re.search(
+            r"已(?:经)?领取(?:了|的)?(?:宝石|胡萝卜|萝卜|ジュエル)", normalized,
+        ))
+
+    @staticmethod
     def _received_login_reward_skip_point(
         img: np.ndarray,
         perception: dict[str, Any],
         screen_text: dict[str, Any],
     ) -> tuple[int, int] | None:
         normalized = "".join(str(screen_text.get("normalized_text", "")).split())
-        received_text_present = "获得了" in normalized
+        received_text_present = SafeAdvancePlanner._has_received_login_reward_text(normalized)
         if not screen_text.get("resource_terms") and not received_text_present:
             return None
         forbidden_terms = (
@@ -1043,6 +1050,12 @@ class SetupAndHomeHandlerMixin:
         )
         if any(term in normalized for term in forbidden_terms):
             return None
+        if received_text_present and "获得了" not in normalized:
+            lines = {"".join(line.split()) for line in str(screen_text.get("normalized_text", "")).splitlines()}
+            if (any(term in normalized for term in ("购入", "充值", "付费", "有偿", "花费", "售价", "付款"))
+                    or "兑换" in lines
+                    or re.search(r"(?:所需|兑换)(?:的)?(?:宝石|胡萝卜|萝卜|ジュエル)", normalized)):
+                return None
         if perception.get("buttons"):
             return None
         skip = SafeAdvancePlanner._bottom_right_skip_button(img)

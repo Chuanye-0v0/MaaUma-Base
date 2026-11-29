@@ -6,7 +6,6 @@ import json
 import re
 import subprocess
 import time
-import weakref
 from pathlib import Path
 
 import cv2
@@ -245,27 +244,12 @@ class SupportDevice:
                               check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
 
     def _read_screenshot_once(self):
-        if not hasattr(self, '_native_frame_source'):
-            from config.settings import ADB_PATH
-            from core.mumu_capture import NativeFrameSource
-            self._native_frame_source = NativeFrameSource(self.endpoint, (self.adb, ADB_PATH))
-            self._native_frame_endpoint = self.endpoint
-            self._native_frame_finalizer = weakref.finalize(self, self._native_frame_source.close)
-        if self._native_frame_endpoint != self.endpoint:
-            self.close()
-            raw = None
-        else:
-            raw = self._native_frame_source.read_png()
-        if raw is not None:
-            return raw
         return subprocess.run([self.adb, '-s', self.endpoint, 'exec-out', 'screencap', '-p'],
                               capture_output=True, timeout=15, check=True,
                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
 
     def close(self):
-        finalizer = getattr(self, '_native_frame_finalizer', None)
-        if finalizer is not None:
-            finalizer()
+        """Base capture uses one-shot ADB processes; nothing persistent to close."""
 
     def connect(self):
         self.command('connect', self.endpoint)

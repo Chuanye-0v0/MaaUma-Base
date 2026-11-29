@@ -94,6 +94,7 @@ from core.auto_trainer.transition_wait import (
     TransitionBudget,
     career_comic_loading_visible,
     connecting_overlay_visible,
+    home_connecting_loading_visible,
     evaluate_gentle_transition_wait,
 )
 from ._compat import (
@@ -469,6 +470,9 @@ class SafeAdvancePlanner(
         allow_finish_training_with_unused_skill_points: bool,
     ) -> dict[str, Any] | None:
         if scenario == "larc":
+            if home_connecting_loading_visible(img, screen_text, image_perception):
+                evidence["loading_source"] = "home_connecting_navigation"
+                return {"action": "wait", "reason": "loading", "route_state": "loading", "evidence": evidence}
             from core.auto_trainer.transition_wait import career_comic_loading_visible
             if career_comic_loading_visible(img):
                 evidence["loading_source"] = "career_comic_visual"

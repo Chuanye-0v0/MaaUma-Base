@@ -1,7 +1,7 @@
 {
   "project": "MaaUma Base",
-  "base_version": "0.6.25",
-  "exported_on": "2026-11-28",
+  "base_version": "0.6.26",
+  "exported_on": "2026-11-29",
   "upstream_gui": "Retained public GUI source; see docs/PROVENANCE.md",
   "upstream_gui_version": "v2.16.1",
   "ordinary_gui_source_sha256": "c112630e4dae34560143da03441a6c50e8bc71c94a0cbfca8e506e93447f401f",
@@ -3569,6 +3569,6 @@
       "private_strategy_packs_included": false
     }
   ],
-  "latest_ordinary_source_update": "0.6.25",
+  "latest_ordinary_source_update": "0.6.26",
   "latest_ordinary_source_revision": "preview"
 }

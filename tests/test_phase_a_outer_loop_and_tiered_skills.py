@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -339,6 +339,161 @@ class TestPhaseAOuterLoopAndTieredSkills(unittest.TestCase):
             os.environ["MAAUMA_STRATEGY_PACK_DIR"] = self._prev_pack_env
         for mod_name in self._injected_cfg:
             sys.modules.pop(mod_name, None)
+
+    def test_prerace_capture_failure_resets_tentative_cart_without_replaying_purchase(self) -> None:
+        from contextlib import nullcontext
+        from scripts import larc_d1_prerace_skill_worker as worker
+
+        endpoint = "127.0.0.1:16448"
+        initial = 2846
+        selection = {
+            "schema_version": "uma.autonomous_skill_purchase_preflight.v1",
+            "mode": "live", "execute": True,
+            "stop_reason": "fresh_page_capture_failed", "confirmation_opened": False,
+            "selection_ledger_path": None, "selection_ledger_state_path": None,
+            "selection_ledger_frame_path": None, "pre_tap_receipts_path": "tentative-receipts.json",
+            "device_action_count": 29, "tap_count": 3, "swipe_count": 26,
+        }
+        empty = {"endpoint": endpoint, "page": "skills", "current_skill_points": initial,
+                 "skill_cart_disabled": True, "actions": {}}
+        dirty = {**empty, "current_skill_points": 2583, "skill_cart_disabled": False,
+                 "actions": {"reset_skill_selection": {"point": [621, 1090]},
+                             "open_skill_confirmation": {"point": [360, 1090]}}}
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            d1 = base / "d1"
+            d1.mkdir()
+            for label, captures, failed_selection, resume, expected_ok, expected_taps in (
+                ("fresh", [empty, dirty, empty], selection, False, True, 1),
+                ("resume", [dirty, empty], selection, True, True, 1),
+                ("already_empty", [empty], selection, True, True, 0),
+                ("reset_not_verified", [empty, dirty, dirty], selection, False, False, 1),
+                ("different_device", [empty, {**dirty, "endpoint": "127.0.0.1:16416"}], selection, False, False, 0),
+                ("already_spent", [empty, {**empty, "current_skill_points": 2583}], selection, False, False, 0),
+                ("unknown_cart", [empty, {**empty, "skill_cart_disabled": None}], selection, False, False, 0),
+                ("confirmation_exists", [empty], {**selection, "confirmation_opened": True}, False, False, 0),
+                ("purchase_uncertain", [empty], {**selection, "purchase_may_have_occurred": True}, False, False, 0),
+            ):
+                with self.subTest(label=label):
+                    root = base / label
+                    root.mkdir()
+                    (root / "progress.json").write_text(json.dumps({"device": endpoint,
+                        "run_session_id": root.name, "next_turn": 60}), encoding="utf-8")
+                    fixtures = {}
+                    for name, payload in {
+                        "resolver": {}, "planner": {}, "database": {},
+                        "inventory": {"packet_sha256": "a" * 64},
+                        "plan": {"initial_skill_points": initial, "expected_remaining_skill_points": 2500,
+                                 "selected_action_ids": ["s1", "s2"], "items": [], "plan_sha256": "b" * 64},
+                        "capture_manifest": {}, "planner_report": {},
+                    }.items():
+                        path = root / f"{name}.json"
+                        path.write_text(json.dumps(payload), encoding="utf-8")
+                        fixtures[name] = str(path)
+
+                    class FakeDevice:
+                        def __init__(self, *_args, **_kwargs):
+                            self.position = 0
+                        def connect(self):
+                            return None
+                        def capture(self):
+                            result = captures[min(self.position, len(captures)-1)]
+                            self.position += 1
+                            return result
+                        def command(self, *args):
+                            commands.append(args)
+
+                    commands = []
+                    api = SimpleNamespace(Device=FakeDevice, ocr_session=lambda: nullcontext(),
+                        prepare=Mock(return_value={"status": "ready", "inventory_path": fixtures["inventory"],
+                            "batch_plan_path": fixtures["plan"], "planner_report_path": fixtures["planner_report"],
+                            "capture_manifest_path": fixtures["capture_manifest"]}),
+                        select=Mock(return_value=failed_selection), complete=Mock(), close=Mock(),
+                        validate=lambda *_args: (True, "ok"), token="fixture")
+                    prior_path = None
+                    if resume:
+                        prior_path = root / "prior"
+                        prior_path.mkdir()
+                        old = {"ok": False, "stage": "selection_pending", "purpose": "prerace", "returned": False,
+                               "run_session_id": root.name, "endpoint": endpoint, "turn_index": 60, "year": 3,
+                               "context": {"race_profile": {"distance_type": "middle", "style": "leader"}},
+                               "before": empty, "selection": failed_selection, "selected_action_ids": ["s1", "s2"]}
+                        (prior_path / "worker_report.json").write_text(json.dumps(old), encoding="utf-8")
+                    policy = SimpleNamespace(policy_from_run=lambda *_: {"enabled": False},
+                                             read_current_stats=lambda *_args, **_kwargs: {})
+                    with (patch.object(worker, "_target_policy", return_value=policy),
+                          patch.object(worker, "_load_d1", return_value=api),
+                          patch.object(worker, "bind_startup_transport"), patch.object(worker.time, "sleep")):
+                        result = worker.run_skill_batch(d1_root=d1, run_root=root, output_dir=root / "out",
+                            run_style="leader", year=3, resolver_catalog=fixtures["resolver"],
+                            planner_catalog=fixtures["planner"], external_skill_db_path=fixtures["database"],
+                            endpoint=endpoint, execute=True, resume_unconfirmed_from=prior_path)
+                    self.assertEqual(result["ok"], expected_ok, result)
+                    self.assertEqual(len(commands), expected_taps)
+                    self.assertTrue(all(command == ("-s", endpoint, "shell", "input", "tap", "621", "1090")
+                                        for command in commands))
+                    self.assertEqual(api.select.call_count, 0 if resume else 1)
+                    api.complete.assert_not_called()
+                    api.close.assert_not_called()
+                    if expected_ok:
+                        self.assertEqual(result["stage"], "complete")
+                        self.assertEqual(result["selected_action_ids"], [])
+                        self.assertEqual(result["remaining_skill_points"], initial)
+                        self.assertFalse(result["purchase_may_have_occurred"])
+                        self.assertTrue(result["requires_menu_return"])
+
+    def test_pending_prerace_capture_recovery_completes_stage_once(self) -> None:
+        from scripts import larc_autonomy_arc_skills as arc
+
+        endpoint = "127.0.0.1:16448"
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "session").mkdir()
+            pending = root / "pending"
+            pending.mkdir()
+            context = {"status": "verified", "target_id": "larc_final_arc_top5",
+                       "period": {"value": {"year_index": 3, "month": 10, "half": "first"}}}
+            report = {"run_session_id": root.name, "endpoint": endpoint, "turn_index": 60, "year": 3,
+                      "purpose": "prerace", "ok": False, "stage": "selection_pending", "returned": False,
+                      "before": {"current_skill_points": 2846}, "selected_action_ids": ["s1"],
+                      "selection": {"schema_version": "uma.autonomous_skill_purchase_preflight.v1",
+                                    "stop_reason": "fresh_page_capture_failed", "confirmation_opened": False}}
+            (pending / "worker_report.json").write_text(json.dumps(report), encoding="utf-8")
+            ledger_path = root / "session" / "larc_arc_skills.json"
+            ledger_path.write_text(json.dumps({"run_session_id": root.name, "device": endpoint,
+                "stages": {"3": {"status": "pending", "turn_index": 60, "year": 3,
+                                 "pending_worker": str(pending), "request": {"year": 3, "style": "leader"},
+                                 "race_context": context, "batches": []}}}), encoding="utf-8")
+            ctx = SimpleNamespace(root=root, run_id=root.name, progress={"device": endpoint, "next_turn": 60},
+                                  d1_skill_root=root, external_skill_db_path=root / "db.json")
+            nav = SimpleNamespace(open=Mock(), return_race_day=Mock(return_value="race-day.png"))
+            def recover(_ctx, batch, request):
+                self.assertEqual(request["resume_unconfirmed_from"], str(pending))
+                self.assertNotIn("resume_confirmed_from", request)
+                result = {**report, "ok": True, "stage": "complete", "selected_action_ids": [],
+                          "remaining_skill_points": 2846, "purchase_may_have_occurred": False}
+                batch.mkdir(parents=True)
+                (batch / "worker_report.json").write_text(json.dumps(result), encoding="utf-8")
+                return result
+            mock_worker = Mock(side_effect=recover)
+            goal = SimpleNamespace(skill_timing=SimpleNamespace(arc_policy={"enabled": True, "mode": "auto_cm"}))
+            with (patch.object(arc, "load_goal_config", return_value=goal),
+                  patch("core.auto_trainer.larc_target_skills.summarize_run_skill_pt", return_value={})):
+                result = arc.prepare_arc_skills(ctx, context, None, root / "out",
+                    navigation_factory=lambda _: nav, worker=mock_worker)
+                repeated = arc.prepare_arc_skills(ctx, context, None, root / "next",
+                    navigation_factory=lambda _: nav, worker=mock_worker)
+            self.assertEqual(result["status"], "complete")
+            self.assertEqual(repeated["status"], "already_complete")
+            self.assertFalse(result["turn_consumed"])
+            nav.open.assert_not_called()
+            nav.return_race_day.assert_called_once()
+            mock_worker.assert_called_once()
+            saved = json.loads(ledger_path.read_text(encoding="utf-8"))["stages"]["3"]
+            self.assertEqual(saved["status"], "complete")
+            self.assertNotIn("pending_worker", saved)
+            self.assertEqual(saved["remaining_skill_points"], 2846)
 
     # --- Step 1: Kawasaki 2100m Dirt LoH preset & 12-runner ranks ---
     def test_step1_kawasaki_2100_dirt_loh_and_12_runner_ranks(self) -> None:

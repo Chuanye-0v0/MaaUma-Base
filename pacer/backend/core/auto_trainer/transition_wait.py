@@ -88,6 +88,35 @@ def connecting_overlay_visible(image):
     return False
 
 
+def home_connecting_loading_visible(image, screen_text, perception):
+    """Recognize the pale connection splash with the passive home footer."""
+    if (not isinstance(image, np.ndarray) or image.size == 0
+            or image.shape[1] >= image.shape[0] or not isinstance(screen_text, dict)
+            or set(screen_text.get('resource_terms', ())) != {'招募'}
+            or perception.get('buttons')):
+        return False
+    text = str(screen_text.get('normalized_text', ''))
+    lines = {''.join(line.split()) for line in text.splitlines()}
+    if not {'连接中', '招募'}.issubset(lines) or not lines.intersection({'主页', '强化编成', '剧情', '赛事'}):
+        return False
+    compact = ''.join(text.split())
+    if any(term in compact for term in (*_GENTLE_SPEND_OR_CONFLICT_TERMS,
+            '消费', '使用', '支付', '取消', '确定', '确认', '选择账号', '更换账号', '验证码')):
+        return False
+    # The pastel body occupies the frame above the colored navigation bar.
+    hsv = cv2.cvtColor(image[:int(image.shape[0] * .88)], cv2.COLOR_BGR2HSV)
+    return bool(np.mean((hsv[:, :, 1] < 65) & (hsv[:, :, 2] > 210)) > .98)
+
+
+def verified_home_connecting_wait(decision, packet):
+    """Keep the original resource evidence; admit only this read-only wait."""
+    return bool(decision.get('action') == 'wait' and decision.get('reason') == 'loading'
+        and decision.get('route_state') == 'loading'
+        and decision.get('evidence', {}).get('loading_source') == 'home_connecting_navigation'
+        and not any(decision.get(key) for key in ('tap', 'gesture', 'keyevent'))
+        and packet.text_status == 'ok' and set(packet.resource_terms) == {'招募'})
+
+
 def entry_page_handoff(image, source_path):
     """Only visual page changes before the capture entry input, not OCR failure."""
     from scripts.larc_transition_probe import actionable_surface

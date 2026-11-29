@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.6.25",
+  "based_on_version": "0.6.26",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2017,12 +2017,14 @@
     "tests/test_068_event_chain_break_and_cn_titles.py",
     "tests/test_069_continuation_coercion_fix.py",
     "tests/test_069_multinode_screening_and_training_failure.py",
+    "tests/test_base_capture_transport.py",
     "tests/test_build_paths.py",
     "tests/test_cn_official_naming_alignment.py",
     "tests/test_cut_restart_home_popup.py",
     "tests/test_feedback_submission_hardening.py",
     "tests/test_gold_skill_preference_and_snapshot_cache.py",
     "tests/test_growth_recovery_and_terminal_skill_fixes.py",
+    "tests/test_home_connecting_wait.py",
     "tests/test_image_io.py",
     "tests/test_inheritance_options.py",
     "tests/test_larc_adaptation_review_wait.py",
@@ -2068,7 +2070,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.6.25",
+  "latest_ordinary_source_update": "0.6.26",
   "ordinary_updates": [
     {
       "version": "0.4.10",

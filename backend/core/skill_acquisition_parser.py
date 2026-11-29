@@ -902,6 +902,38 @@ def _entry_field_value(entry: dict[str, Any], field: str) -> Any:
         return _semantic_text(value)
     return value
 
+def _bottom_clip_followed_by_full_row(partial: dict[str, Any], complete: dict[str, Any]) -> bool:
+    """Recognize a bottom-clipped row reobserved in full on the next page."""
+    name = _semantic_text(partial.get('name'))
+    if not name or name != _semantic_text(complete.get('name')):
+        return False
+    if _entry_has_complete_row(partial):
+        return False
+    rarity = partial.get('rarity')
+    full_rarity = complete.get('rarity')
+    if rarity not in (None, 'unknown') and full_rarity not in (None, 'unknown') and rarity != full_rarity:
+        return False
+    for left in partial.get('source_evidence', []):
+        box = left.get('normalized_row_bbox')
+        page = left.get('page_index')
+        if (left.get('fragment_only') or type(page) is not int
+                or not isinstance(box, list) or len(box) != 4
+                or not all(type(v) is int for v in box)
+                or box[3] != LIST_VIEWPORT[3]
+                or not 0 < box[3] - box[1] < ROW_HEIGHT):
+            continue
+        for right in complete.get('source_evidence', []):
+            full = right.get('normalized_row_bbox')
+            if (right.get('fragment_only') or right.get('page_index') != page + 1
+                    or not isinstance(full, list) or len(full) != 4
+                    or not all(type(v) is int for v in full)
+                    or full[3] - full[1] != ROW_HEIGHT):
+                continue
+            if (box[0] == full[0] and box[2] == full[2]
+                    and 0 < box[1] - full[1] <= MAX_SKILL_OVERLAP_SHIFT):
+                return True
+    return False
+
 def _partial_agrees_with_complete(partial: dict[str, Any], complete: dict[str, Any]) -> bool:
     for field in ('name', 'description', 'cost', 'hint_level', 'discount_percent'):
         partial_value = _entry_field_value(partial, field)
@@ -910,6 +942,9 @@ def _partial_agrees_with_complete(partial: dict[str, Any], complete: dict[str, A
             # Tolerate dropped ASCII/CJK angle brackets like '<泥地>' vs '泥地>' between scrolls.
             partial_value = re.sub('[^0-9A-Za-z\\u3400-\\u9fff]+', '', partial_value).lower()
             complete_value = re.sub('[^0-9A-Za-z\\u3400-\\u9fff]+', '', complete_value).lower()
+            if (partial_value and complete_value.startswith(partial_value)
+                    and _bottom_clip_followed_by_full_row(partial, complete)):
+                continue
         if partial_value is not None and partial_value != complete_value:
             return False
     return all((partial.get(field) == complete.get(field) for field in ('plus_available', 'minus_state', 'acquired')))
