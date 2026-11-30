@@ -354,8 +354,7 @@ class GrowthRecoveryAndTerminalSkillFixTests(unittest.TestCase):
                     hs.issue_final_confirmation_artifacts = orig_issue
                     hs.time.sleep = orig_sleep
 
-    def test_unconfirmed_safe_return_and_autonomy_exclude_retry(self) -> None:
-        from scripts import larc_autonomy_skills as las
+    def test_unconfirmed_safe_return(self) -> None:
         from scripts import larc_d1_skill_worker as ldw
 
         commands = []
@@ -407,6 +406,9 @@ class GrowthRecoveryAndTerminalSkillFixTests(unittest.TestCase):
         self.assertTrue(sink["reset_before_unconfirmed_return"])
         self.assertEqual(len(commands), 2)
 
+    def _run_terminal_skill_retry(self, *, failing_batches, unsafe_field=None):
+        from scripts import larc_autonomy_skills as las
+
         with TemporaryDirectory() as td:
             root = Path(td) / "run_t"
             d1 = Path(td) / "d1"
@@ -423,26 +425,37 @@ class GrowthRecoveryAndTerminalSkillFixTests(unittest.TestCase):
             (root / "goal.json").write_text(json.dumps({"scenario": "larc"}), encoding="utf-8")
 
             invoked_argvs = []
+            invoked_backends = []
             orig_run_proc = las.run_controlled_process
             orig_tess = las.resolve_tesseract_runtime
             orig_env = las.skill_ocr_environment
 
             def fake_run(argv, **_kw):
                 invoked_argvs.append(list(argv))
+                invoked_backends.append(_kw["env"].get("UMA_CUT_CAPTURE_BACKEND"))
                 batch_dir = Path(argv[argv.index("--output-dir") + 1])
                 batch_dir.mkdir(parents=True, exist_ok=True)
                 turn_id = argv[argv.index("--turn-id") + 1]
-                if len(invoked_argvs) == 1:
+                if len(invoked_argvs) <= failing_batches:
+                    # Shape of the e65c terminal worker: the intended gold
+                    # was in the plan but could not be found while selecting;
+                    # two temporary taps were undone before a clean return.
                     payload = {
                         "ok": False,
                         "stage": "learning_pending",
                         "purchase_executed": False,
                         "confirmation_opened": False,
                         "returned_after_unconfirmed_selection": True,
-                        "after_return_points": 2080,
+                        "reset_before_unconfirmed_return": True,
+                        "before": {"current_skill_points": 2706},
+                        "after_return_points": 2706,
                         "reason": "ValueError:race_skill_confirmation_not_opened:planned_row_identity_mismatch:cn:热度飙升！",
-                        "selection_result": {"stop_reason": "planned_row_identity_mismatch:cn:热度飙升！"},
+                        "selection_result": {"stop_reason": "planned_row_identity_mismatch:cn:热度飙升！",
+                                             "confirmation_opened": False, "tap_count": 2, "swipe_count": 14},
                     }
+                    if unsafe_field is not None:
+                        field, value = unsafe_field
+                        payload[field] = value
                     rc = 2
                 else:
                     ret_proof = batch_dir / "proof.json"
@@ -456,9 +469,9 @@ class GrowthRecoveryAndTerminalSkillFixTests(unittest.TestCase):
                         "turn_id": turn_id,
                         "output_dir": str(batch_dir),
                         "return_proof_path": str(ret_proof),
-                        "before": {"current_skill_points": 2080},
-                        "after": {"current_skill_points": 12},
-                        "finish_identity": {"name": "小林历奇", "run_styles": {"领跑": "A", "跟前": "B", "居中": "C", "后追": "G"}},
+                        "before": {"current_skill_points": 2706},
+                        "after": {"current_skill_points": 20},
+                        "finish_identity": {"name": "醒目飞鹰", "run_styles": {"领跑": "A", "跟前": "D", "居中": "G", "后追": "G"}},
                     }
                     rc = 0
                 (batch_dir / "worker_report.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
@@ -475,16 +488,69 @@ class GrowthRecoveryAndTerminalSkillFixTests(unittest.TestCase):
                     external_skill_db_path=db,
                     adb_port=16448,
                 )
-                self.assertEqual(code, 0)
-                self.assertTrue(report["ready_to_finish"])
-                self.assertEqual(len(invoked_argvs), 2)
-                self.assertIn("--exclude-skill-id", invoked_argvs[1])
-                idx = invoked_argvs[1].index("--exclude-skill-id")
-                self.assertEqual(invoked_argvs[1][idx + 1], "cn:热度飙升！")
+                persisted = json.loads((root / "term_out/report.json").read_text(encoding="utf-8"))
+                self.assertEqual(persisted, report)
+                return report, code, invoked_argvs, invoked_backends
             finally:
                 las.run_controlled_process = orig_run_proc
                 las.resolve_tesseract_runtime = orig_tess
                 las.skill_ocr_environment = orig_env
+
+    def test_terminal_identity_first_miss_rescans_with_gold_still_eligible(self) -> None:
+        # Worker success is mocked; no real game or screenshot is replayed here.
+        report, code, argv, backends = self._run_terminal_skill_retry(failing_batches=1)
+        self.assertEqual(code, 0)
+        self.assertTrue(report["ready_to_finish"])
+        self.assertEqual(len(argv), 2)
+        self.assertNotIn("--exclude-skill-id", argv[1])
+        self.assertNotIn("--resume-confirmed-return", argv[1])
+        self.assertEqual(backends[1], "adb")
+        self.assertEqual(report["remaining_skill_points"], 20)
+        retry = report["selection_retry_batches"][0]
+        self.assertEqual(retry["mismatched_skill_id"], "cn:热度飙升！")
+        self.assertEqual(retry["retry_action"], "rescan_same_skill")
+        self.assertIsNone(retry["excluded_skill_id"])
+
+    def test_terminal_identity_repeat_then_exclude_with_existing_budget(self) -> None:
+        for failing_batches in (2, 3):
+            with self.subTest(failing_batches=failing_batches):
+                report, code, argv, backends = self._run_terminal_skill_retry(failing_batches=failing_batches)
+                self.assertEqual(code, 0)
+                self.assertTrue(report["ready_to_finish"])
+                self.assertEqual(len(argv), 3)
+                self.assertNotIn("--exclude-skill-id", argv[1])
+                idx = argv[2].index("--exclude-skill-id")
+                self.assertEqual(argv[2][idx + 1], "cn:热度飙升！")
+                self.assertEqual(backends[1:], ["adb", "adb"])
+                retries = report["selection_retry_batches"]
+                self.assertEqual(len(retries), 2)
+                self.assertEqual([r["retry_action"] for r in retries], ["rescan_same_skill", "exclude_after_repeat"])
+                self.assertEqual(retries[1]["excluded_skill_id"], "cn:热度飙升！")
+                if failing_batches == 3:
+                    self.assertEqual(report["ready_reason"], "degraded_terminal_skill_selection_skipped")
+                    self.assertEqual(report["excluded_skill_ids"], ["cn:热度飙升！"])
+                    self.assertEqual(report["remaining_skill_points"], 2706)
+
+    def test_terminal_retry_rejects_uncertain_or_confirmed_purchase(self) -> None:
+        for unsafe_field in (("purchase_executed", True), ("purchase_executed", None),
+                             ("confirmation_opened", True), ("returned_after_unconfirmed_selection", False)):
+            with self.subTest(unsafe_field=unsafe_field):
+                report, code, argv, _ = self._run_terminal_skill_retry(failing_batches=1, unsafe_field=unsafe_field)
+                self.assertEqual(code, 2)
+                self.assertFalse(report["ready_to_finish"])
+                self.assertEqual(len(argv), 1)
+                self.assertNotIn("selection_retry_batches", report)
+
+    def test_terminal_retry_restores_recorded_exclusions_only(self) -> None:
+        from scripts import larc_autonomy_skills as las
+        # Old reports contain only excluded_skill_id; newly persisted first
+        # retry records carry the mismatch without excluding it. Reopening a
+        # report must preserve actual old exclusions, not turn every miss into one.
+        saved = {"selection_retry_batches": [
+            {"excluded_skill_id": "cn:legacy"},
+            {"mismatched_skill_id": "cn:热度飙升！", "excluded_skill_id": None},
+        ]}
+        self.assertEqual(las._selection_retry_exclusions(saved), ["cn:legacy"])
 
 
 if __name__ == "__main__":

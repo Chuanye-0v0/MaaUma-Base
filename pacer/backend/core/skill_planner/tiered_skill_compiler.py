@@ -17,7 +17,7 @@ import sys
 _WITHIN_ORDERS = frozenset({"discount_cost_first", "strict_order"})
 _UNLISTED_POLICIES = frozenset({"skip", "safe_cm_fallback"})
 _CLASSIC_MODES = frozenset({"stat_rescue", "skip", "allowlist"})
-_SENIOR_MODES = frozenset({"t0_only", "skip", "full"})
+_SENIOR_MODES = frozenset({"speed_only", "t0_only", "skip", "full"})
 _TERMINAL_MODES = frozenset({"full_ladder"})
 _EVO_BRANCHES = frozenset({"original", "scenario", "skip"})
 
@@ -38,7 +38,10 @@ _CLASSIC_KEYS = frozenset({
     "mode", "speed_threshold", "stamina_threshold", "max_skills",
     "allowed_tiers", "min_discount_percent", "reserve_pt", "prefer_white", "allow_recovery",
 })
-_SENIOR_KEYS = frozenset({"mode", "allowed_tiers", "max_skills", "reserve_pt", "allow_recovery"})
+_SENIOR_KEYS = frozenset({
+    "mode", "allowed_tiers", "max_skills", "reserve_pt", "allow_recovery",
+    "skill_allowlist", "max_spend_pt",
+})
 _TERMINAL_KEYS = frozenset({"mode"})
 _EVO_KEYS = frozenset({"enabled", "default_branch", "overrides"})
 
@@ -284,7 +287,7 @@ def normalize_stage_policy(value=None, *, mode: str = "auto_cm") -> dict:
         raise ValueError("arc_policy_stage_policy_invalid")
 
     default_classic = "stat_rescue" if mode == "tiered_ladder" else "allowlist"
-    default_senior = "t0_only" if mode == "tiered_ladder" else "full"
+    default_senior = "speed_only" if mode == "tiered_ladder" else "full"
 
     c_raw = value.get("classic_arc") or {}
     if not isinstance(c_raw, dict) or set(c_raw) - _CLASSIC_KEYS:
@@ -326,21 +329,50 @@ def normalize_stage_policy(value=None, *, mode: str = "auto_cm") -> dict:
     s_mode = s_raw.get("mode", default_senior)
     if s_mode not in _SENIOR_MODES:
         raise ValueError("arc_policy_senior_stage_mode_invalid")
+    speed_only = s_mode == "speed_only"
+    if speed_only and mode != "tiered_ladder":
+        raise ValueError("arc_policy_senior_speed_requires_tiered_ladder")
+    senior_max_skills = s_raw.get("max_skills", 8 if speed_only else 5)
+    senior_reserve = s_raw.get("reserve_pt", 400 if speed_only else 500)
+    senior_max_spend = s_raw.get("max_spend_pt", 1200)
+    # This mode has one common pre-race envelope. Explicitly more
+    # conservative values are allowed; less conservative numeric settings
+    # are clamped without creating a new configuration error.
+    if speed_only:
+        if type(senior_max_skills) is int:
+            senior_max_skills = min(senior_max_skills, 8)
+        if type(senior_max_spend) is int:
+            senior_max_spend = min(senior_max_spend, 1200)
+        if type(senior_reserve) is int:
+            senior_reserve = max(senior_reserve, 400)
     senior_arc = {
         "mode": s_mode,
         "allowed_tiers": _dedupe_str_list(
-            s_raw.get("allowed_tiers", ["T0"]), "arc_policy_senior_allowed_tiers", max_items=8
+            s_raw.get("allowed_tiers", ["T0", "T1", "T2", "T3"] if speed_only else ["T0"]),
+            "arc_policy_senior_allowed_tiers", max_items=8
         ),
         "max_skills": _require_int_range(
-            s_raw.get("max_skills", 5), 1, 10, "arc_policy_senior_max_skills_invalid"
+            senior_max_skills, 1, 10, "arc_policy_senior_max_skills_invalid"
         ),
         "reserve_pt": _require_int_range(
-            s_raw.get("reserve_pt", 500), 0, 2000, "arc_policy_senior_reserve_pt_invalid"
+            senior_reserve, 0, 2000, "arc_policy_senior_reserve_pt_invalid"
         ),
         "allow_recovery": _require_bool(
-            s_raw.get("allow_recovery", True), "arc_policy_senior_allow_recovery_invalid"
-        ),
+            s_raw.get("allow_recovery", not speed_only), "arc_policy_senior_allow_recovery_invalid"
+        ) and not speed_only,
     }
+    if {"skill_allowlist", "max_spend_pt"} & s_raw.keys() and (
+        s_mode not in {"t0_only", "speed_only"} or mode != "tiered_ladder"
+    ):
+        raise ValueError("arc_policy_senior_scoped_buy_requires_tier_mode")
+    if "skill_allowlist" in s_raw:
+        senior_arc["skill_allowlist"] = _dedupe_str_list(
+            s_raw["skill_allowlist"], "arc_policy_senior_skill_allowlist", max_items=48
+        )
+    if "max_spend_pt" in s_raw or speed_only:
+        senior_arc["max_spend_pt"] = _require_int_range(
+            senior_max_spend, 1, 2000, "arc_policy_senior_max_spend_pt_invalid"
+        )
 
     t_raw = value.get("terminal") or {}
     if not isinstance(t_raw, dict) or set(t_raw) - _TERMINAL_KEYS:
@@ -422,6 +454,39 @@ def _effective_discount_percent(item: dict, base: int | None) -> float | None:
     return None
 
 
+def _is_direct_speed_skill(master: dict | None, cm) -> bool:
+    """Use the skill's actual longitudinal self effects, not display category.
+
+    A rough `type == speed` includes lateral movement and lane changes.
+    Multi-effect, passive, unknown and non-self effects are not pure speed.
+    Existing mastered activation branches carry the precise game effect kinds.
+    """
+    if not isinstance(master, dict):
+        return False
+    branches = master.get("activation_branches") or [master]
+    if not isinstance(branches, list) or not branches:
+        return False
+    for branch in branches:
+        if not isinstance(branch, dict):
+            return False
+        effects = branch.get("effects", master.get("effects"))
+        if not isinstance(effects, list) or not effects:
+            return False
+        for effect in effects:
+            if not isinstance(effect, dict):
+                return False
+            value = effect.get("value")
+            if (
+                effect.get("kind", effect.get("type")) not in cm._SPEED
+                or effect.get("target_type", 1) != 1
+                or type(value) not in {int, float}
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                return False
+    return True
+
+
 def compile_tiered_skill_profile(
     profile: dict,
     inventory: dict,
@@ -471,7 +536,7 @@ def compile_tiered_skill_profile(
         result["filler_policy"] = "spend_all_safe" if ladder["unlisted_policy"] == "safe_cm_fallback" else "safe_useful_only"
     elif senior_pre:
         s_cfg = stage_policy["senior_arc"]
-        if s_cfg["mode"] == "t0_only":
+        if s_cfg["mode"] in {"t0_only", "speed_only"}:
             result["reserve_skill_pt"] = max(result["reserve_skill_pt"], s_cfg["reserve_pt"])
             result["max_batch_size"] = min(result["max_batch_size"], s_cfg["max_skills"])
             batch_cap = min(batch_cap, s_cfg["max_skills"])
@@ -484,10 +549,14 @@ def compile_tiered_skill_profile(
             batch_cap = min(batch_cap, c_cfg["max_skills"])
         result["filler_policy"] = "safe_useful_only"
 
-    reserve_floor = max(result["reserve_skill_pt"], planner_policy.get("reserve_skill_pt", 0))
     points = inventory.get("current_skill_points", 0)
     if type(points) is not int or points < 0:
         points = 0
+    if senior_pre and "max_spend_pt" in stage_policy["senior_arc"]:
+        result["reserve_skill_pt"] = max(
+            result["reserve_skill_pt"], points - stage_policy["senior_arc"]["max_spend_pt"]
+        )
+    reserve_floor = max(result["reserve_skill_pt"], planner_policy.get("reserve_skill_pt", 0))
     budget = max(0, points - reserve_floor)
     if type(planner_policy.get("trigger_budget")) is int:
         budget = min(budget, planner_policy["trigger_budget"])
@@ -531,8 +600,10 @@ def compile_tiered_skill_profile(
     if gate["initial_hp"] is not None and owned_heal:
         gate = cm.stamina_recovery_gate(target, current_stats, owned_recovery_hp=owned_heal * gate["initial_hp"])
 
+    senior_speed_only = senior_pre and stage_policy["senior_arc"]["mode"] == "speed_only"
     current_target, current_geometry = (
-        cm.resolve_cm_target(current_race_profile) if classic and current_race_profile else (None, None)
+        cm.resolve_cm_target(current_race_profile)
+        if (classic or senior_speed_only) and current_race_profile else (None, None)
     )
     if current_target:
         current_inputs = cm._enrich_race_inputs(race_inputs(current_target), current_target, current_stats=current_stats)
@@ -554,6 +625,36 @@ def compile_tiered_skill_profile(
                 continue
             explicit_assignment[sid] = (idx, rank, tier["id"])
 
+    # The optional senior scope can only narrow the saved terminal ladder.
+    # Resolve identities first, then keep all fallback/combination paths inside
+    # the same scope rather than filtering only the final displayed names.
+    senior_skill_ids = None
+    senior_master_ids = set()
+    allow_pure_speed_chain = False
+    if senior_pre and (
+        stage_policy["senior_arc"]["mode"] == "speed_only" or "skill_allowlist" in stage_policy["senior_arc"]
+    ):
+        senior_cfg = stage_policy["senior_arc"]
+        senior_skill_ids = set(explicit_assignment)
+        if "skill_allowlist" in senior_cfg:
+            scoped_ids, _ = _resolve_ordered(
+                senior_cfg["skill_allowlist"], rows, masters, knowledge, cm
+            )
+            senior_skill_ids.intersection_update(scoped_ids)
+        if senior_cfg["mode"] == "speed_only":
+            senior_skill_ids = {
+                sid for sid in senior_skill_ids
+                if explicit_assignment[sid][2] in senior_cfg["allowed_tiers"]
+                and _is_direct_speed_skill(masters[sid], cm)
+            }
+            # A normal gold purchase may include its pure-speed lower
+            # skill even when the terminal ladder only lists the gold.
+            # An explicit allowlist, however, is a deliberate tighter scope.
+            allow_pure_speed_chain = "skill_allowlist" not in senior_cfg
+        senior_master_ids = {
+            masters[sid]["skill_id"] for sid in senior_skill_ids
+        }
+
     items = {item["skill_id"]: item for item in inventory.get("candidates", [])}
     action_ids = set(inventory.get("allowed_action_ids", items))
     decisions = {}
@@ -574,6 +675,9 @@ def compile_tiered_skill_profile(
         if sid in avoid_set:
             detail["reason"] = "ladder_avoid"
             continue
+        if senior_skill_ids is not None and sid not in senior_skill_ids:
+            detail["reason"] = "not_in_senior_skill_allowlist"
+            continue
         if (type(item.get("display_cost")) is not int or item["display_cost"] <= 0
                 or item.get("cost_basis") not in {"base", "observed_final"}):
             detail["reason"] = "unverified_skill_price"
@@ -583,6 +687,28 @@ def compile_tiered_skill_profile(
         if base_pt == 0:
             detail["reason"] = quote["cost_basis"]
             continue
+        # A combined upgrade can learn an unowned lower skill without its own
+        # click. The exact cost quote exposes these remaining chain steps;
+        # don't let that buy an otherwise excluded skill. Already-owned steps
+        # are absent from the quote and continue to permit the normal upgrade.
+        if senior_skill_ids is not None:
+            outside_scope = False
+            for step in quote.get("steps", []):
+                step_id = step.get("skill_id")
+                if step_id in senior_master_ids:
+                    continue
+                if allow_pure_speed_chain:
+                    try:
+                        step_master = knowledge.get(step_id)
+                    except ValueError:
+                        step_master = None
+                    if _is_direct_speed_skill(step_master, cm):
+                        continue
+                outside_scope = True
+                break
+            if outside_scope:
+                detail["reason"] = "senior_skill_chain_outside_allowlist"
+                continue
         cost = item["display_cost"]
         discount = 100 * (base_pt - cost) / base_pt if type(base_pt) is int and base_pt > 0 else None
         detail.update(
@@ -1032,7 +1158,7 @@ def compile_tiered_skill_profile(
                     decisions[sid]["reason"] = "not_classic_race_compatible"
                     continue
             eligible.add(sid)
-    elif senior_pre and stage_policy["senior_arc"]["mode"] == "t0_only":
+    elif senior_pre and stage_policy["senior_arc"]["mode"] in {"t0_only", "speed_only"}:
         s_cfg = stage_policy["senior_arc"]
         allowed_tids = set(s_cfg["allowed_tiers"])
         for sid in sorted(learnable_clickable):
@@ -1047,6 +1173,23 @@ def compile_tiered_skill_profile(
             if tid not in allowed_tids and not is_t0_promo:
                 decisions[sid]["reason"] = "not_in_senior_allowed_tiers"
                 continue
+            if senior_speed_only and current_target:
+                if masters[sid].get("activation_branches"):
+                    act_r, act_exc = cm._rating(
+                        masters[sid], current_target, current_course, current_gate, current_inputs, evaluate
+                    )
+                    decisions[sid]["current_race_reason"] = act_exc or act_r.reason
+                else:
+                    # Without activation metadata there is nothing to
+                    # statically contradict the actual race profile.
+                    act_exc = "unknown_target_requirement"
+                    decisions[sid]["current_race_reason"] = act_exc
+                # Buy for the actual Arc race, not the eventual LoH target.
+                # Missing static course/style data remains unknown, and
+                # dynamic trigger likelihood isn't a new purchase gate.
+                if act_exc == "final_target_incompatible":
+                    decisions[sid]["reason"] = "not_senior_race_compatible"
+                    continue
             eligible.add(sid)
     else:
         for sid in sorted(learnable_clickable):
@@ -1097,6 +1240,8 @@ def compile_tiered_skill_profile(
             min_gw_tier = min((eff_tier[g] for g in gw_ids), default=0)
             for sid in learnable_clickable:
                 if sid in avoid_set or decisions[sid].get("reason") == "blocked_by_exclusive_recovery_combo":
+                    continue
+                if senior_skill_ids is not None and sid not in eligible:
                     continue
                 if not cand_ratings[sid].start_source:
                     continue

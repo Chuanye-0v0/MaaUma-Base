@@ -578,11 +578,13 @@ def _promote_planner_final_skill_plan(
         if len(planned) != len(selected):
             raise ValueError("local_auto_planner_purchase_missing")
 
+    batch_plan = local_auto_batch if local_auto_batch is not None else report.get("batch_plan")
+
     def execution_order_key(purchase: Mapping[str, Any]) -> tuple[int, int, str]:
         item_id = _required_nonempty_string(purchase, "skill_id")
         candidate = _select_unique_planner_candidate(candidates, item_id)
         source, _row = _select_complete_source_row(
-            candidate, parser_rows, item_id
+            candidate, parser_rows, item_id, planned_source=_batch_plan_source(batch_plan, item_id)
         )
         return (source["page_index"], source["row_index"], item_id)
 
@@ -642,7 +644,7 @@ def _promote_planner_final_skill_plan(
         ):
             raise ValueError(f"planner_candidate_confidence_low:{item_id}")
         source_binding, row = _select_complete_source_row(
-            candidate, parser_rows, item_id
+            candidate, parser_rows, item_id, planned_source=_batch_plan_source(batch_plan, item_id)
         )
         source_key = _canonical_sha(source_binding)
         if source_key in seen_sources:
@@ -1520,10 +1522,19 @@ def _select_unique_planner_candidate(
     return merged
 
 
+def _batch_plan_source(batch_plan: Any, item_id: str) -> Mapping[str, Any] | None:
+    if not isinstance(batch_plan, Mapping) or not isinstance(batch_plan.get("items"), list):
+        return None
+    matches = [row for row in batch_plan["items"] if isinstance(row, Mapping) and row.get("action_id") == item_id]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _select_complete_source_row(
     item: Mapping[str, Any],
     parser_rows: list[Any],
     item_id: str,
+    *,
+    planned_source: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], Mapping[str, Any]]:
     """Choose one deterministic complete row from an overlapping capture.
 
@@ -1557,6 +1568,13 @@ def _select_complete_source_row(
         if "row_partially_visible" in set(row.get("unknown_reason") or []):
             continue
         candidates.append((normalized, row))
+    # The batch planner already chose the executable full-row evidence.  A
+    # merged parser row can also retain a clipped source with its own bbox;
+    # promotion must bind the same observation rather than the earlier clip.
+    if planned_source is not None:
+        planned_candidates = [pair for pair in candidates if _same_source(pair[0], planned_source)]
+        if planned_candidates:
+            candidates = planned_candidates
     if not candidates:
         raise ValueError(f"parser_complete_row_missing:{item_id}")
     return min(

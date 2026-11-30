@@ -830,7 +830,16 @@ class TestPhaseAOuterLoopAndTieredSkills(unittest.TestCase):
         self.assertEqual(norm1["mode"], "tiered_ladder")
         self.assertEqual(norm1["final_target"]["field_size"], 12)
         self.assertEqual(norm1["stage_policy"]["classic_arc"]["mode"], "stat_rescue")
-        self.assertEqual(norm1["stage_policy"]["senior_arc"]["mode"], "t0_only")
+        self.assertEqual(norm1["stage_policy"]["senior_arc"], {
+            "mode": "speed_only", "allowed_tiers": ["T0", "T1", "T2", "T3"],
+            "max_skills": 8, "max_spend_pt": 1200, "reserve_pt": 400, "allow_recovery": False,
+        })
+        # Existing explicitly configured modes retain their saved behavior.
+        explicit_old = lts.normalize_arc_policy({
+            **tiered_raw, "stage_policy": {"senior_arc": {"mode": "t0_only"}}
+        })["stage_policy"]["senior_arc"]
+        self.assertEqual(explicit_old["mode"], "t0_only")
+        self.assertNotIn("max_spend_pt", explicit_old)
         with self.assertRaises(ValueError):
             lts.normalize_arc_policy({"final_target": {"field_size": 10}})
         with self.assertRaises(ValueError):

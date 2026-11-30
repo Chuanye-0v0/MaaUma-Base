@@ -21,7 +21,7 @@ from core.skill_batch_purchase_executor import SKILL_BATCH_PURCHASE_SAFETY_TOKEN
 from core.skill_purchase_live_adapter import SkillPurchaseLiveCaptureSession
 from core.skill_ocr_performance import harvest_skill_ocr
 from core.skill_purchase_plan_promotion import promote_planner_final_skill_plan
-from core.skill_scroll import SKILL_OVERLAP_SWIPE, skill_nudge_shell, skill_overlap_shell
+from core.skill_scroll import SKILL_OVERLAP_TRAVEL_PX, is_skill_overlap_swipe, skill_nudge_shell, skill_overlap_shell
 _ALLOWED_DEVICE_ENDPOINT = _public_endpoint()
 _RESOURCE_CHECKS = {'uses_skill_points_only': True, 'uses_carrots': False, 'uses_clocks': False, 'uses_paid_currency': False}
 
@@ -214,11 +214,11 @@ def _capture_bindings_match(report_binding: Any, inventory_binding: Any) -> bool
 def _validate_capture_manifest(manifest: Mapping[str, Any], capture_binding: Mapping[str, Any]) -> str:
     evidence = manifest.get('page_evidence')
     expected = capture_binding.get('page_hashes')
-    swipe_profiles = {SKILL_OVERLAP_SWIPE['name']: SKILL_OVERLAP_SWIPE, 'full-page': {'name': 'full-page', 'start': [360, 900], 'end': [360, 610], 'duration_ms': 450}, 'reveal-bottom': {'name': 'reveal-bottom', 'start': [360, 900], 'end': [360, 760], 'duration_ms': 350}}
+    swipe_profiles = {'full-page': {'name': 'full-page', 'start': [360, 900], 'end': [360, 610], 'duration_ms': 450}, 'reveal-bottom': {'name': 'reveal-bottom', 'start': [360, 900], 'end': [360, 760], 'duration_ms': 350}}
     swipe_profile = manifest.get('swipe_profile')
-    if not isinstance(swipe_profile, Mapping) or swipe_profile not in swipe_profiles.values():
+    if not isinstance(swipe_profile, Mapping) or (not is_skill_overlap_swipe(swipe_profile) and swipe_profile not in swipe_profiles.values()):
         raise ValueError('capture_manifest_swipe_profile_invalid')
-    if swipe_profile == SKILL_OVERLAP_SWIPE:
+    if is_skill_overlap_swipe(swipe_profile):
         overlaps = manifest.get('overlap_evidence')
         if not isinstance(overlaps, list) or not isinstance(evidence, list) or len(overlaps) != max(0, len(evidence) - 1) or any((not isinstance(item, Mapping) or item.get('verified') is not True for item in overlaps)):
             raise ValueError('capture_manifest_overlap_unverified')
@@ -271,7 +271,7 @@ class ExplicitDeviceTransportFacade:
     def close(self) -> None:
         """The caller owns the shared device connection."""
 
-    def swipe_skill_overlap(self, *, reverse=False, travel_px=490) -> bool:
+    def swipe_skill_overlap(self, *, reverse=False, travel_px=SKILL_OVERLAP_TRAVEL_PX) -> bool:
         self._device.command('-s', self._endpoint, 'shell', skill_overlap_shell(reverse=reverse, travel_px=travel_px))
         return True
 

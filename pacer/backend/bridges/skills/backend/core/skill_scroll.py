@@ -1,8 +1,22 @@
 """One bounded, overlapping skill-list gesture shared by capture and selection."""
 import cv2
 import numpy as np
-SKILL_OVERLAP_SWIPE = {'name': 'row-overlap-hold', 'start': [360, 980], 'end': [360, 490], 'duration_ms': 120, 'hold_ms': 240, 'start_nudge_px': 12, 'release_settle_ms': 60}
+SKILL_OVERLAP_TRAVEL_PX = 460
+MAX_SKILL_OVERLAP_TRAVEL_PX = 490
+LEGACY_SKILL_OVERLAP_SWIPE = {'name': 'row-overlap-hold', 'start': [360, 980], 'end': [360, 980 - MAX_SKILL_OVERLAP_TRAVEL_PX], 'duration_ms': 120, 'hold_ms': 240, 'start_nudge_px': 12, 'release_settle_ms': 60}
+SKILL_OVERLAP_SWIPE = {**LEGACY_SKILL_OVERLAP_SWIPE, 'start': [360, 980], 'end': [360, 980 - SKILL_OVERLAP_TRAVEL_PX]}
 _SCROLL_STEP_FRACTIONS = (0.22, 0.44, 0.64, 0.80, 0.92, 1.00)
+
+
+def is_skill_overlap_swipe(profile):
+    """New captures use shorter travel; retained manifests may still use 490."""
+    return profile == SKILL_OVERLAP_SWIPE or profile == LEGACY_SKILL_OVERLAP_SWIPE
+
+
+def skill_overlap_profile_for_points(start, end):
+    """Bind observer-advertised points to a known held-gesture profile."""
+    return next((p for p in (SKILL_OVERLAP_SWIPE, LEGACY_SKILL_OVERLAP_SWIPE)
+                 if start == p['start'] and end == p['end']), None)
 
 def skill_list_frames_match(source, current):
     """Keep rows stable; animated footer buttons are not list identity.
@@ -15,15 +29,15 @@ def skill_list_frames_match(source, current):
         return False
     return bool(cv2.absdiff(source[470:1026, 30:690], current[470:1026, 30:690]).max() <= 10)
 
-def skill_overlap_shell(*, reverse=False, travel_px=490):
+def skill_overlap_shell(*, reverse=False, travel_px=SKILL_OVERLAP_TRAVEL_PX):
     """Keep the touch down at the endpoint before releasing, in one ADB call."""
     x, y = SKILL_OVERLAP_SWIPE['start']
-    end_x, end_y = SKILL_OVERLAP_SWIPE['end']
-    if type(reverse) is not bool or type(travel_px) is not int or (not 12 <= travel_px <= 490) or (not reverse and travel_px != 490 and (not 12 <= travel_px <= 45)):
+    end_x, end_y = LEGACY_SKILL_OVERLAP_SWIPE['end']
+    if type(reverse) is not bool or type(travel_px) is not int or (not 12 <= travel_px <= MAX_SKILL_OVERLAP_TRAVEL_PX) or (not reverse and travel_px not in (SKILL_OVERLAP_TRAVEL_PX, MAX_SKILL_OVERLAP_TRAVEL_PX) and (not 12 <= travel_px <= 45)):
         raise ValueError('skill_overlap_gesture_invalid')
     if reverse:
         x, y, end_x, end_y = (end_x, end_y, x, end_y + travel_px)
-    elif travel_px != 490:
+    else:
         end_y = y - travel_px
     return _held_scroll_shell(x, y, end_x, end_y)
 

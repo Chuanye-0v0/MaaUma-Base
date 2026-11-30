@@ -97,7 +97,9 @@ public sealed class UmaArcSkillPolicyEditor : StackPanel
         new("t0_only", "只买 T0 并保留余点（t0_only）"),
         new("skip", "资深年凯旋门前不买（skip）"),
         new("full", "全梯队开放购买（full）"),
+        new("speed_only", "只买直接/即时速度技（默认）"),
     };
+    private const int DefaultSeniorModeIndex = 3;
 
     private static readonly ChoiceItem[] EvolutionBranches =
     {
@@ -292,17 +294,18 @@ public sealed class UmaArcSkillPolicyEditor : StackPanel
         Name = "ArcLadderSeniorMode",
         HorizontalAlignment = HorizontalAlignment.Stretch,
         ItemsSource = SeniorStageModes.Select(o => o.Label).ToArray(),
-        SelectedIndex = 0,
+        SelectedIndex = DefaultSeniorModeIndex,
         MinWidth = 220,
     };
-    private readonly NumericUpDown seniorMaxSkills = IntBox("ArcLadderSeniorMaxSkills", 1, 10, 1, 5);
+    private readonly NumericUpDown seniorMaxSkills = IntBox("ArcLadderSeniorMaxSkills", 1, 10, 1, 8);
     private readonly NumericUpDown seniorReservePt = IntBox("ArcLadderSeniorReserve", 0, 2000, 20, 400);
     private readonly CheckBox seniorAllowRecovery = new()
     {
         Name = "ArcLadderSeniorAllowRecovery",
         Content = "资深年凯旋门前允许买回复技能",
-        IsChecked = true,
+        IsChecked = false,
     };
+    private readonly TextBlock seniorScopeNote = Note("");
 
     private readonly CheckBox evoEnabled = new() { Name = "ArcLadderEvoEnabled", Content = "启用结算自动技能进化", IsChecked = true };
     private readonly ComboBox evoBranchPicker = new()
@@ -352,7 +355,12 @@ public sealed class UmaArcSkillPolicyEditor : StackPanel
     private int preservedClassicSpeedThreshold = 900;
     private int preservedClassicStaminaThreshold = 600;
     private JArray preservedClassicAllowedTiers = new("T0", "T1");
-    private JArray preservedSeniorAllowedTiers = new("T0");
+    private JArray preservedSeniorAllowedTiers = new("T0", "T1", "T2", "T3");
+    private bool preservedSeniorAllowedTiersExplicit;
+    // Optional settings belong to the selected ladder only. Keep fields that
+    // have no dedicated form control, without adding them to older presets.
+    private JToken? preservedSeniorSkillAllowlist;
+    private JToken? preservedSeniorMaxSpendPt;
 
     private int activeBucketId;
     private bool loading;
@@ -381,6 +389,30 @@ public sealed class UmaArcSkillPolicyEditor : StackPanel
     }
 
     private bool IsTieredLadderMode => modePicker.SelectedIndex == 1;
+
+    private string SeniorModeKey => SeniorStageModes[Math.Clamp(seniorModePicker.SelectedIndex, 0, SeniorStageModes.Length - 1)].Key!;
+
+    private JArray SeniorAllowedTiers => preservedSeniorAllowedTiersExplicit
+        ? (JArray)preservedSeniorAllowedTiers.DeepClone()
+        : SeniorModeKey == "speed_only" ? new JArray("T0", "T1", "T2", "T3") : new JArray("T0");
+
+    private JToken SeniorSpeedSpendCap => preservedSeniorMaxSpendPt == null
+        ? new JValue(1200)
+        : preservedSeniorMaxSpendPt.Type == JTokenType.Integer && (long)preservedSeniorMaxSpendPt > 1200
+            ? new JValue(1200)
+            : preservedSeniorMaxSpendPt.DeepClone();
+
+    private void ApplySeniorModeBounds()
+    {
+        var speedOnly = SeniorModeKey == "speed_only";
+        seniorMaxSkills.Maximum = speedOnly ? 8 : 10;
+        seniorReservePt.Minimum = speedOnly ? 400 : 0;
+        if (speedOnly)
+        {
+            if (seniorMaxSkills.Value > 8) seniorMaxSkills.Value = 8;
+            if (seniorReservePt.Value < 400) seniorReservePt.Value = 400;
+        }
+    }
 
     private PresetItem SelectedPreset =>
         presetPicker.SelectedIndex >= 0 && presetPicker.SelectedIndex < TrackPresets.Length
@@ -546,6 +578,7 @@ public sealed class UmaArcSkillPolicyEditor : StackPanel
                     classicAllowRecovery,
                     seniorWrap,
                     seniorAllowRecovery,
+                    seniorScopeNote,
                     evoEnabled,
                     evoWrap,
                 },
@@ -1046,6 +1079,14 @@ public sealed class UmaArcSkillPolicyEditor : StackPanel
         staBoostHpGate.IsEnabled = staBoostEnabled.IsChecked == true;
         greenQuotaMinCount.IsEnabled = greenQuotaEnabled.IsChecked == true;
         evoBranchPicker.IsEnabled = evoEnabled.IsChecked == true;
+        var speedOnly = SeniorModeKey == "speed_only";
+        ApplySeniorModeBounds();
+        seniorAllowRecovery.IsEnabled = !speedOnly;
+        seniorScopeNote.Text = speedOnly
+            ? $"只提前学习本方案 {string.Join("/", SeniorAllowedTiers.Values<string>())} 中的直接/即时速度技，不买回复、横向走位或其他技能；整阶段上限 {SeniorSpeedSpendCap} Pt。"
+            : "";
+        if ((speedOnly || SeniorModeKey == "t0_only") && preservedSeniorSkillAllowlist is JArray seniorScope)
+            seniorScopeNote.Text += $" 已保留本配置显式白名单（{seniorScope.Count} 项，可在高级 JSON 修改）。";
 
         RefreshPreservedSummary();
         status.Text = Summary;
@@ -1192,11 +1233,16 @@ public sealed class UmaArcSkillPolicyEditor : StackPanel
         preservedClassicAllowedTiers = classic?["allowed_tiers"] is JArray cat ? (JArray)cat.DeepClone() : new JArray("T0", "T1");
 
         var senior = stage?["senior_arc"] as JObject;
-        seniorModePicker.SelectedIndex = FindChoiceIndex(SeniorStageModes, (string?)senior?["mode"], 0);
-        seniorMaxSkills.Value = Math.Clamp((int?)senior?["max_skills"] ?? 5, 1, 10);
-        seniorReservePt.Value = Math.Clamp((int?)senior?["reserve_pt"] ?? 400, 0, 2000);
-        seniorAllowRecovery.IsChecked = (bool?)senior?["allow_recovery"] != false;
-        preservedSeniorAllowedTiers = senior?["allowed_tiers"] is JArray sat ? (JArray)sat.DeepClone() : new JArray("T0");
+        seniorModePicker.SelectedIndex = FindChoiceIndex(SeniorStageModes, (string?)senior?["mode"], DefaultSeniorModeIndex);
+        var speedOnly = SeniorModeKey == "speed_only";
+        ApplySeniorModeBounds();
+        seniorMaxSkills.Value = Math.Clamp((int?)senior?["max_skills"] ?? (speedOnly ? 8 : 5), 1, speedOnly ? 8 : 10);
+        seniorReservePt.Value = Math.Clamp((int?)senior?["reserve_pt"] ?? 400, speedOnly ? 400 : 0, 2000);
+        seniorAllowRecovery.IsChecked = !speedOnly && (bool?)senior?["allow_recovery"] != false;
+        preservedSeniorAllowedTiersExplicit = senior?["allowed_tiers"] is JArray;
+        preservedSeniorAllowedTiers = senior?["allowed_tiers"] is JArray sat ? (JArray)sat.DeepClone() : new JArray();
+        preservedSeniorSkillAllowlist = senior?["skill_allowlist"]?.DeepClone();
+        preservedSeniorMaxSpendPt = senior?["max_spend_pt"]?.DeepClone();
 
         var evo = obj?["evolution_policy"] as JObject;
         evoEnabled.IsChecked = (bool?)evo?["enabled"] != false;
@@ -1275,8 +1321,13 @@ public sealed class UmaArcSkillPolicyEditor : StackPanel
         var greenMinInt = ReadInt(greenQuotaMinCount, 1, 12, 6, validate, "绿技凑满数量请填 1～12 的整数。");
         var classicResInt = ReadInt(classicReservePt, 0, 2000, 360, validate, "经典年阶段保留 Pt 请填 0～2000 的整数。");
         var classicDiscInt = ReadInt(classicMinDiscount, 0, 60, 20, validate, "经典年阶段最低折扣请填 0～60 的整数。");
-        var seniorMaxInt = ReadInt(seniorMaxSkills, 1, 10, 5, validate, "资深年最多买技能数请填 1～10 的整数。");
+        var seniorMaxInt = ReadInt(seniorMaxSkills, 1, 10, SeniorModeKey == "speed_only" ? 8 : 5, validate, "资深年最多买技能数请填 1～10 的整数。");
         var seniorResInt = ReadInt(seniorReservePt, 0, 2000, 400, validate, "资深年阶段保留 Pt 请填 0～2000 的整数。");
+        if (SeniorModeKey == "speed_only")
+        {
+            seniorMaxInt = Math.Min(seniorMaxInt, 8);
+            seniorResInt = Math.Max(seniorResInt, 400);
+        }
 
         var tiersArr = new JArray();
         for (int i = 0; i < 4; i++)
@@ -1332,7 +1383,25 @@ public sealed class UmaArcSkillPolicyEditor : StackPanel
         };
 
         var classicModeKey = ClassicStageModes[Math.Clamp(classicModePicker.SelectedIndex, 0, ClassicStageModes.Length - 1)].Key!;
-        var seniorModeKey = SeniorStageModes[Math.Clamp(seniorModePicker.SelectedIndex, 0, SeniorStageModes.Length - 1)].Key!;
+        var seniorModeKey = SeniorModeKey;
+        var speedOnly = seniorModeKey == "speed_only";
+        var seniorStage = new JObject
+        {
+            ["mode"] = seniorModeKey,
+            ["allowed_tiers"] = SeniorAllowedTiers,
+            ["max_skills"] = seniorMaxInt,
+            ["reserve_pt"] = seniorResInt,
+            ["allow_recovery"] = !speedOnly && seniorAllowRecovery.IsChecked == true,
+        };
+        if (speedOnly || seniorModeKey == "t0_only")
+        {
+            if (preservedSeniorSkillAllowlist != null)
+                seniorStage["skill_allowlist"] = preservedSeniorSkillAllowlist.DeepClone();
+            if (speedOnly)
+                seniorStage["max_spend_pt"] = SeniorSpeedSpendCap;
+            else if (preservedSeniorMaxSpendPt != null)
+                seniorStage["max_spend_pt"] = preservedSeniorMaxSpendPt.DeepClone();
+        }
         result["stage_policy"] = new JObject
         {
             ["classic_arc"] = new JObject
@@ -1347,14 +1416,7 @@ public sealed class UmaArcSkillPolicyEditor : StackPanel
                 ["prefer_white"] = preservedClassicPreferWhite,
                 ["allow_recovery"] = classicAllowRecovery.IsChecked == true,
             },
-            ["senior_arc"] = new JObject
-            {
-                ["mode"] = seniorModeKey,
-                ["allowed_tiers"] = (JArray)preservedSeniorAllowedTiers.DeepClone(),
-                ["max_skills"] = seniorMaxInt,
-                ["reserve_pt"] = seniorResInt,
-                ["allow_recovery"] = seniorAllowRecovery.IsChecked == true,
-            },
+            ["senior_arc"] = seniorStage,
             ["terminal"] = new JObject { ["mode"] = "full_ladder" },
         };
 

@@ -20,7 +20,7 @@ from core.skill_planner.planner import plan_skill_purchases
 from core.skill_planner.preferences import SkillPreferenceProfile, default_terminal_skill_preference_profile, load_skill_preference_profile, parse_skill_preference_profile
 from core.skill_planner.replay import build_replay_verdict, capture_fingerprint, validate_capture_binding
 from core.skill_batch_purchase import build_skill_batch_plan, build_skill_inventory_packet
-from core.skill_scroll import SKILL_OVERLAP_SWIPE
+from core.skill_scroll import is_skill_overlap_swipe
 from core.skill_ocr_performance import harvest_skill_ocr
 
 def _write_json(path: Path, value: dict[str, Any]) -> None:
@@ -186,7 +186,7 @@ def replan_fresh_report(*, source_report_path: Path, planner_catalog: Path, outp
     return report
 
 def _harvest_reverse_shifts(manifest: dict[str, Any], context: dict[str, Any] | None) -> list[float] | None:
-    if manifest.get('swipe_profile') != SKILL_OVERLAP_SWIPE:
+    if not is_skill_overlap_swipe(manifest.get('swipe_profile')):
         return None
     overlaps = manifest.get('overlap_evidence')
     count = manifest.get('captured_page_count')

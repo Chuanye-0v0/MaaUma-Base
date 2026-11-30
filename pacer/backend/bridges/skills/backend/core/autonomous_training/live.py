@@ -7,7 +7,7 @@ import threading
 import time
 import cv2
 import numpy as np
-from core.skill_scroll import SKILL_OVERLAP_SWIPE, skill_overlap_shell, skill_rewind_shell, skill_list_frames_match
+from core.skill_scroll import MAX_SKILL_OVERLAP_TRAVEL_PX, skill_overlap_profile_for_points, skill_overlap_shell, skill_rewind_shell, skill_list_frames_match
 from core.support_library.live import SupportDevice
 from core.observation_timing import observation_age, observation_is_stale
 from core.action_recovery import action_boundary, await_candidate
@@ -422,9 +422,10 @@ class AutonomousDevice(SupportDevice):
             self.context['start_confirmed'] = True
         receipt = dict(action_id=action_id, source_frame_sha256=before['frame_sha256'], endpoint=self.endpoint, performed=None, status='dispatch_intent')
         if action_id == 'scroll_skill_overlap':
-            if candidate.get('point') != SKILL_OVERLAP_SWIPE['start'] or candidate.get('end') != SKILL_OVERLAP_SWIPE['end']:
+            profile = skill_overlap_profile_for_points(candidate.get('point'), candidate.get('end'))
+            if profile is None:
                 raise RuntimeError('skill_scroll_profile_mismatch')
-            receipt['gesture_profile'] = dict(SKILL_OVERLAP_SWIPE)
+            receipt['gesture_profile'] = dict(profile)
         path = self.output_dir / (str(time.time_ns()) + '-receipt.json')
         receipt['receipt_path'] = str(path)
         mark_harvest_dispatch(action_id, before, self.context, path)
@@ -448,13 +449,13 @@ class AutonomousDevice(SupportDevice):
         x, y = candidate['point']
         self._last_scroll_observation = None
         if action_id == 'scroll_skill_overlap':
-            self.command('-s', self.endpoint, 'shell', skill_overlap_shell())
+            self.command('-s', self.endpoint, 'shell', skill_overlap_shell(travel_px=y - candidate['end'][1]))
         elif action_id == 'scroll_skill_up':
             if candidate.get('point') != [360, 610] or candidate.get('end') != [360, 900]:
                 raise RuntimeError('skill_rewind_profile_mismatch')
             self.command('-s', self.endpoint, 'shell', skill_rewind_shell())
         elif action_id in ('scroll_skill_confirmation', 'rewind_skill_confirmation'):
-            self.command('-s', self.endpoint, 'shell', skill_overlap_shell(reverse=action_id == 'rewind_skill_confirmation'))
+            self.command('-s', self.endpoint, 'shell', skill_overlap_shell(reverse=action_id == 'rewind_skill_confirmation', travel_px=MAX_SKILL_OVERLAP_TRAVEL_PX))
         elif candidate.get('gesture') == 'swipe':
             end_x, end_y = candidate['end']
             duration = '350' if action_id == 'scroll_skill_reveal_bottom' else '450' if action_id in ('scroll_skill_list', 'scroll_skill_up') else '700'

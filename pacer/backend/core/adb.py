@@ -829,8 +829,10 @@ class ADB:
         """Press HOME."""
         self.key_event(3)
 
-    def swipe_skill_overlap(self, *, reverse: bool = False, travel_px: int = 490) -> bool:
-        from core.skill_scroll import skill_overlap_shell
+    def swipe_skill_overlap(self, *, reverse: bool = False, travel_px: int | None = None) -> bool:
+        from core.skill_scroll import SKILL_OVERLAP_TRAVEL_PX, skill_overlap_shell
+        if travel_px is None:
+            travel_px = SKILL_OVERLAP_TRAVEL_PX
         try:
             from desktop.umaa_public_context import endpoint as _public_endpoint
             target_endpoint = _public_endpoint()

@@ -123,6 +123,7 @@ class SkillBatchPurchaseExecutor:
             recovered = False
             rows: dict[str, Mapping[str, Any]] | None = None
             nudged_this_page = False
+            reverse_alignment_known = False
             if base_error:
                 recovered_base_error = self._validate_page_base(state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_after)
                 recovered_selected_error = self._validate_selected_group(state, items, selected_after=selected_after, cumulative_cost=cumulative_after)
@@ -181,6 +182,12 @@ class SkillBatchPurchaseExecutor:
                 if row_error:
                     return self._result(row_error)
                 assert rows is not None
+                observe_alignment = getattr(self.adapter, 'observe_reverse_target_alignment', None)
+                if reverse and callable(observe_alignment):
+                    try:
+                        reverse_alignment_known = observe_alignment(items=items, live_rows=rows) is True
+                    except Exception:
+                        pass  # Advisory position tracking never authorizes a tap.
                 ordered_items = sorted(items, key=lambda item: int(rows[str(item['action_id'])]['row_index']), reverse=True)
                 for item in ordered_items:
                     action_id = str(item['action_id'])
@@ -224,7 +231,7 @@ class SkillBatchPurchaseExecutor:
                 next_index = next_group.get('page_index')
                 if type(next_index) is not int or direction * (next_index - page_index) <= 0:
                     return self._result('page_group_order_invalid')
-                if nudged_this_page and rows is not None and callable(getattr(self.adapter, 'nudge_scroll', None)):
+                if nudged_this_page and not reverse_alignment_known and rows is not None and callable(getattr(self.adapter, 'nudge_scroll', None)):
                     self._recalibrate_after_nudge(items=items, live_rows=rows)
         if post_state is None:
             if not last_items:
@@ -431,7 +438,7 @@ class SkillBatchPurchaseExecutor:
         return None
 
     def _persist_checkpoint(self, *, status: str, page_index: int, pending_group_ids: tuple[str, ...]) -> None:
-        checkpoint = {'schema_version': 'uma.skill_batch_selection_checkpoint.v1', 'inventory_packet_sha256': self.inventory['packet_sha256'], 'plan_sha256': self.plan['plan_sha256'], 'status': status, 'page_index': page_index, 'selected_action_ids': list(self._selected), 'pending_group_ids': list(pending_group_ids), 'remaining_action_ids': list(self._remaining_actions()), 'tap_count': self._tap_count, 'swipe_count': self._swipe_count}
+        checkpoint = {'schema_version': 'uma.skill_batch_selection_checkpoint.v1', 'inventory_packet_sha256': self.inventory['packet_sha256'], 'plan_sha256': self.plan['plan_sha256'], 'status': status, 'page_index': page_index, 'selected_action_ids': list(self._selected), 'pending_group_ids': list(pending_group_ids), 'remaining_action_ids': list(self._remaining_actions()), 'tap_count': self._tap_count, 'swipe_count': self._total_swipe_count()}
         try:
             self.adapter.persist_checkpoint(checkpoint)
         except Exception:
@@ -441,8 +448,12 @@ class SkillBatchPurchaseExecutor:
         selected = set(self._selected)
         return tuple((action for action in self.plan.get('selected_action_ids', []) if action not in selected))
 
+    def _total_swipe_count(self) -> int:
+        extra = getattr(self.adapter, 'reverse_feedback_swipe_count', 0)
+        return self._swipe_count + (extra if type(extra) is int and extra >= 0 else 0)
+
     def _result(self, reason: str, *, confirmation_opened: bool=False, exc: Exception | None=None) -> SkillBatchExecutionResult:
-        return SkillBatchExecutionResult(stop_reason=reason, selected_action_ids=tuple((action for action in self.plan.get('selected_action_ids', []) if action in self._selected)), remaining_action_ids=self._remaining_actions(), confirmation_opened=confirmation_opened, tap_count=self._tap_count, swipe_count=self._swipe_count, error_type=None if exc is None else type(exc).__name__, error_detail=None if exc is None else str(exc))
+        return SkillBatchExecutionResult(stop_reason=reason, selected_action_ids=tuple((action for action in self.plan.get('selected_action_ids', []) if action in self._selected)), remaining_action_ids=self._remaining_actions(), confirmation_opened=confirmation_opened, tap_count=self._tap_count, swipe_count=self._total_swipe_count(), error_type=None if exc is None else type(exc).__name__, error_detail=None if exc is None else str(exc))
 
     def _recover_missing_planned_rows(
         self,

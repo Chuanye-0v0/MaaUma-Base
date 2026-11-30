@@ -170,8 +170,10 @@ class ADB:
         """Long press at a coordinate."""
         self.swipe(x, y, x, y, duration_ms)
 
-    def swipe_skill_overlap(self, *, reverse=False, travel_px=490):
-        from core.skill_scroll import skill_overlap_shell
+    def swipe_skill_overlap(self, *, reverse=False, travel_px=None):
+        from core.skill_scroll import SKILL_OVERLAP_TRAVEL_PX, skill_overlap_shell
+        if travel_px is None:
+            travel_px = SKILL_OVERLAP_TRAVEL_PX
         if self._skill_scroll_endpoint not in (_public_endpoint(), _public_endpoint()) or self.address != self._skill_scroll_endpoint:
             return False
         _result, ok = self._run('shell', skill_overlap_shell(reverse=reverse, travel_px=travel_px))

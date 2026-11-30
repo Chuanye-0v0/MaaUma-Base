@@ -187,10 +187,12 @@ def promote_planner_final_skill_plan(*, report: Mapping[str, Any], build_context
     if not all((isinstance(item, Mapping) for item in planned)):
         raise ValueError('planner_purchase_invalid')
 
+    batch_plan = report.get('batch_plan')
+
     def execution_order_key(purchase: Mapping[str, Any]) -> tuple[int, int, str]:
         item_id = _required_nonempty_string(purchase, 'skill_id')
         candidate = _select_unique_planner_candidate(candidates, item_id)
-        source, _row = _select_complete_source_row(candidate, parser_rows, item_id)
+        source, _row = _select_complete_source_row(candidate, parser_rows, item_id, planned_source=_batch_plan_source(batch_plan, item_id))
         return (source['page_index'], source['row_index'], item_id)
     planned = sorted(planned, key=execution_order_key)
     reviewed_rows: dict[str, dict[str, Any]] = {}
@@ -227,7 +229,7 @@ def promote_planner_final_skill_plan(*, report: Mapping[str, Any], build_context
         high_margin_candidate_confidence = _confidence_at_least(candidate_confidence, GENERIC_HIGH_MARGIN_IDENTITY_CONFIDENCE) and _high_margin_identity_binding(binding)
         if not (standard_candidate_confidence or high_margin_candidate_confidence):
             raise ValueError(f'planner_candidate_confidence_low:{item_id}')
-        source_binding, row = _select_complete_source_row(candidate, parser_rows, item_id)
+        source_binding, row = _select_complete_source_row(candidate, parser_rows, item_id, planned_source=_batch_plan_source(batch_plan, item_id))
         source_key = _canonical_sha(source_binding)
         if source_key in seen_sources:
             raise ValueError('planner_purchase_source_duplicate')
@@ -521,7 +523,14 @@ def _select_unique_planner_candidate(candidates: list[Any], item_id: str) -> Map
         merged_evidence.extend(deepcopy(evidence))
     return merged
 
-def _select_complete_source_row(item: Mapping[str, Any], parser_rows: list[Any], item_id: str) -> tuple[dict[str, Any], Mapping[str, Any]]:
+def _batch_plan_source(batch_plan: Any, item_id: str) -> Mapping[str, Any] | None:
+    if not isinstance(batch_plan, Mapping) or not isinstance(batch_plan.get('items'), list):
+        return None
+    matches = [row for row in batch_plan['items'] if isinstance(row, Mapping) and row.get('action_id') == item_id]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _select_complete_source_row(item: Mapping[str, Any], parser_rows: list[Any], item_id: str, *, planned_source: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], Mapping[str, Any]]:
     """Choose one deterministic complete row from an overlapping capture.
 
     Overlap capture intentionally observes some skills on adjacent pages.  A
@@ -548,6 +557,13 @@ def _select_complete_source_row(item: Mapping[str, Any], parser_rows: list[Any],
         if 'row_partially_visible' in set(row.get('unknown_reason') or []):
             continue
         candidates.append((normalized, row))
+    # The batch planner already chose the executable full-row evidence.  A
+    # merged parser row can also retain a clipped source with its own bbox;
+    # promotion must bind the same observation rather than the earlier clip.
+    if planned_source is not None:
+        planned_candidates = [pair for pair in candidates if _same_source(pair[0], planned_source)]
+        if planned_candidates:
+            candidates = planned_candidates
     if not candidates:
         raise ValueError(f'parser_complete_row_missing:{item_id}')
     return min(candidates, key=lambda pair: (pair[0]['page_index'], pair[0]['row_index'], pair[0]['source_page']))

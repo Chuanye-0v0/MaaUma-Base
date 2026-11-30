@@ -378,7 +378,7 @@ def apply_race_preference(api, prepared, output, context, preference_path):
     return result
 
 
-def _confirmed_purchase(source, root, progress, context):
+def _confirmed_purchase(source, root, progress, context, *, allow_fallback_selection=False):
     source = Path(source).resolve()
     if source == root or not source.is_relative_to(root):
         raise ValueError("prerace_resume_outside_run")
@@ -391,7 +391,19 @@ def _confirmed_purchase(source, root, progress, context):
         raise ValueError("prerace_confirmation_missing")
     final = _read(final_path)
     child_path = Path(final.get("promotion_plan_path", "")).resolve()
-    if not child_path.is_relative_to(source / "selection") or not child_path.is_file():
+    selection_root = source / "selection"
+    if allow_fallback_selection:
+        # Selection can finish through an already-supported, zero-purchase
+        # cart-reset/fallback route. Recover its own confirmed child, not a
+        # new cart in the initial selection directory.
+        fallback_name = {
+            "forward_scroll": "selection_forward",
+            "cart_reset_forward_scroll": "selection_forward_after_reset_run",
+            "cart_reset_subset_forward": "selection_subset",
+        }.get(original.get("selection_fallback_mode"))
+        if fallback_name is not None and child_path.is_relative_to(source / fallback_name):
+            selection_root = source / fallback_name
+    if not child_path.is_relative_to(selection_root) or not child_path.is_file():
         raise ValueError("prerace_confirmed_child_missing")
     child = _read(child_path)
     if (original.get("run_session_id") != root.name or original.get("endpoint") != progress.get("device")
@@ -422,7 +434,7 @@ def _confirmed_purchase(source, root, progress, context):
             and ret.get("device_action_count") in (None, 0)
         ):
             raise ValueError("prerace_close_already_attempted_use_its_receipt")
-    return source, original, final_path, child_path
+    return source, original, final_path, child_path, selection_root
 
 
 def _startup_policy():
@@ -656,6 +668,36 @@ def _write_subset_plan_artifacts(inventory, plan, planner_report_path, subset_di
     return subset_plan_path, subset_report_path, subset_plan
 
 
+def _apply_senior_stage_budget(context):
+    """Bind the opted-in senior pre-race batch to its whole-stage budget."""
+    arc_policy = context.get("arc_policy", {})
+    senior = (arc_policy.get("stage_policy") or {}).get("senior_arc") or {}
+    if (not arc_policy.get("enabled") or arc_policy.get("mode") != "tiered_ladder"
+            or context.get("larc_year") != 3 or context.get("terminal_build")
+            or senior.get("mode", "t0_only") not in {"t0_only", "speed_only"} or "max_spend_pt" not in senior):
+        return None
+    policy = context["policy"]
+    cap = senior["max_spend_pt"]
+    prior_cap = policy.get("trigger_budget")
+    if type(prior_cap) is int:
+        cap = min(cap, prior_cap)
+    policy["trigger_budget"] = cap
+    policy["max_purchase_count"] = min(policy["max_purchase_count"], senior.get("max_skills", 5))
+    return {"max_spend_pt": cap, "max_skills": policy["max_purchase_count"],
+            "reserve_pt": senior.get("reserve_pt", 500)}
+
+
+def _within_senior_stage_budget(plan, budget, initial):
+    if budget is None:
+        return True
+    actions = plan.get("selected_action_ids")
+    remaining = plan.get("expected_remaining_skill_points")
+    return (isinstance(actions, list) and len(actions) <= budget["max_skills"]
+            and plan.get("initial_skill_points") == initial and type(remaining) is int
+            and 0 <= remaining <= initial and initial - remaining <= budget["max_spend_pt"]
+            and (remaining >= budget["reserve_pt"] if actions else remaining == initial))
+
+
 def run_skill_batch(*, d1_root, run_root, output_dir, run_style, year,
                     resolver_catalog, planner_catalog, external_skill_db_path,
                     endpoint=ENDPOINT, adb_path=None, max_purchase_count=5,
@@ -711,6 +753,11 @@ def run_skill_batch(*, d1_root, run_root, output_dir, run_style, year,
             context["current_race_profile"] = {
                 **context["race_profile"], "track_id": 10201, "distance_m": 2400,
                 "style": run_style or arc_policy["final_target"].get("style", "any")}
+            senior_cfg = (arc_policy.get("stage_policy") or {}).get("senior_arc") or {}
+            if purpose == "prerace" and year == 3 and senior_cfg.get("mode") == "speed_only":
+                # The late-Arc race takes place on Longchamp turf, using the
+                # actual configured running style (not the final race target).
+                context["current_race_profile"].update(surface="turf", style=run_style or "any")
         preference_path = None
         policy_dir = root / "skill_policy"
         if purpose=="prerace" and (policy_dir / "race_build_context.json").is_file():
@@ -760,6 +807,9 @@ def run_skill_batch(*, d1_root, run_root, output_dir, run_style, year,
                 report.update(ok=True,stage="skipped",reason="startup_allowlist_empty")
                 return report
             context["policy"]["require_condition_match"]=False #user explicitly authorized listed purposes
+        stage_budget = _apply_senior_stage_budget(context) if purpose == "prerace" else None
+        if stage_budget is not None:
+            max_purchase_count = stage_budget["max_skills"]
         if purpose == "prerace":
             context["current_stats"] = _target_policy().read_current_stats(root, progress,
                 context.get("current_stats"), {"speed": current_speed, "stamina": current_stamina})
@@ -768,7 +818,8 @@ def run_skill_batch(*, d1_root, run_root, output_dir, run_style, year,
                       stage="loading", reason="in_progress", purchase_may_have_occurred=False)
         save()
         confirmed = (_confirmed_purchase(resume_confirmed_from, root, progress,
-                     {"race_profile": context["race_profile"], "year": year})
+                     {"race_profile": context["race_profile"], "year": year},
+                     allow_fallback_selection=stage_budget is not None)
                      if resume_confirmed_from is not None else None)
         unconfirmed = None
         if resume_unconfirmed_from is not None:
@@ -811,14 +862,20 @@ def run_skill_batch(*, d1_root, run_root, output_dir, run_style, year,
             save()
             return report
         if confirmed is not None:
-            source, original, final_path, child_path = confirmed
+            source, original, final_path, child_path, selection_root = confirmed
             remaining = original["remaining_skill_points"]
+            if stage_budget is not None:
+                # Keep the confirmed transaction's original spend/count in the
+                # completed recovery receipt; a recovery never builds a new cart.
+                report.update(before=original.get("before"),
+                              selected_action_ids=original.get("selected_action_ids", []),
+                              selected_skills=original.get("selected_skills", []))
             report.update(stage="close_return_pending", recovery_of=str(source),
                           remaining_skill_points=remaining, purchase_may_have_occurred=True,
                           purchase_confirmed_before_resume=True)
             save()
             prev_close = source / "success_close" / "success_close_report.json"
-            learned = api.close(device, output, source / "selection", child_path,
+            learned = api.close(device, output, selection_root, child_path,
                                 final_path, _confirmation_base(1), remaining, None, endpoint,
                                 previous_close_report=(str(prev_close) if prev_close.is_file() else None))
             report["learning_result"] = learned
@@ -884,6 +941,7 @@ def run_skill_batch(*, d1_root, run_root, output_dir, run_style, year,
         if (not isinstance(actions, list) or len(actions) > max_purchase_count
                 or initial != before["current_skill_points"] or type(remaining) is not int
                 or not 0 <= remaining <= initial
+                or not _within_senior_stage_budget(plan, stage_budget, initial)
                 or (not actions and remaining != initial) or (actions and remaining >= initial)):
             raise ValueError("prerace_plan_points_or_count_invalid")
         if purpose=="support_startup" and (not set(actions)<=set(report["startup"].get("selected_skill_ids",[])) or len(actions)>report["startup"].get("safe_remaining",0)):
@@ -990,7 +1048,8 @@ def run_skill_batch(*, d1_root, run_root, output_dir, run_style, year,
                         subset_artifacts = _write_subset_plan_artifacts(
                             inventory, active_plan, active_report_path, output / "selection_subset_fallback",
                             exclude_action_ids=(failed_id,), build_plan=api.build_plan, validate=api.validate)
-                        if subset_artifacts is not None:
+                        if (subset_artifacts is not None
+                                and _within_senior_stage_budget(subset_artifacts[2], stage_budget, initial)):
                             sub_plan_path, sub_report_path, sub_plan = subset_artifacts
                             sub_selection_root = output / "selection_subset"
                             sub_nonce = f"{turn_id}-{time.time_ns()}"
@@ -1042,6 +1101,9 @@ def run_skill_batch(*, d1_root, run_root, output_dir, run_style, year,
                                       reason="prerace_selection_skipped_zero_input",
                                       remaining_skill_points=initial,
                                       requires_menu_return=True)
+                        if stage_budget is not None:
+                            report.update(skipped_planned_action_ids=list(actions),
+                                          selected_action_ids=[], selected_skills=[])
                         save()
                         return report
             elif purpose == "prerace" and cart_verified_empty:

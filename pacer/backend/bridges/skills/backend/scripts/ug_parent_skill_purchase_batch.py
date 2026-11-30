@@ -20,7 +20,7 @@ from core.skill_batch_purchase import build_skill_batch_plan, select_local_skill
 from core.skill_batch_purchase_executor import MAX_TOP_REWIND_SWIPES, SKILL_BATCH_PURCHASE_SAFETY_TOKEN, SkillBatchPurchaseExecutor
 from core.skill_planner.preferences import load_skill_preference_profile
 from core.skill_purchase_live_adapter import SkillPurchaseLiveCaptureSession
-from core.skill_scroll import MAX_SKILL_OVERLAP_SHIFT, SKILL_OVERLAP_SWIPE
+from core.skill_scroll import MAX_SKILL_OVERLAP_SHIFT, MAX_SKILL_OVERLAP_TRAVEL_PX, SKILL_OVERLAP_SWIPE
 from scripts.plan_fresh_skill_acquisition import _read_context, run_fresh_dry_run
 _ALLOWED_ADB_ENDPOINT = ADB_ENDPOINT
 
@@ -234,10 +234,20 @@ class _LiveBatchAdapter:
         self._reverse_shifts: list[float] | None = None
         self._reverse_page_index = 0
         self._reverse_first_step = False
+        # Physical list translation per gesture pixel. The initial estimate
+        # covers both the old 490px and current shorter capture profiles;
+        # observed reverse movement supersedes it immediately.
+        self._reverse_gain = 0.82
+        self._reverse_drift: float | None = 0.0
+        self._reverse_anchor_image = None
+        self._reverse_pending_frame = None
+        self.reverse_feedback_swipe_count = 0
         self._last_skill_points = None
         self._rewound_to_top = False
 
     def capture_page(self, active_item_ids: tuple[str, ...]) -> dict[str, Any]:
+        if active_item_ids:
+            self._correct_reverse_target()
         try:
             state = self._capture_page_once(active_item_ids)
         except ValueError as error:
@@ -261,6 +271,7 @@ class _LiveBatchAdapter:
     def _align_geometry_and_capture(self, active_item_ids: tuple[str, ...], evidence: tuple[str, int, int]) -> dict[str, Any]:
         item_id, points, delta_y = evidence
         start_y, end_y = (900, 860) if delta_y > 0 else (860, 900)
+        self._invalidate_reverse_frame(lost_alignment=True)
         self.adb.swipe(360, start_y, 360, end_y, duration_ms=250, scaled=False)
         self.alignment_swipe_count += 1
         time.sleep(0.8)
@@ -272,11 +283,13 @@ class _LiveBatchAdapter:
         return state
 
     def _nudge_and_capture(self, active_item_ids: tuple[str, ...], *, require_full_rows: bool=False, retry_partial_evidence: tuple[str, int, int, int | None, int | None] | None=None) -> dict[str, Any]:
+        self._invalidate_reverse_frame(lost_alignment=True)
         self.adb.swipe(360, 900, 360, 860, duration_ms=250, scaled=False)
         self.alignment_swipe_count += 1
         time.sleep(0.8)
         state = self._capture_page_once(active_item_ids)
         if retry_partial_evidence is not None and self.alignment_swipe_count == 1 and (_reveal_bottom_partial_evidence(state, active_item_ids) == retry_partial_evidence):
+            self._invalidate_reverse_frame(lost_alignment=True)
             self.adb.swipe(360, 900, 360, 860, duration_ms=250, scaled=False)
             self.alignment_swipe_count += 1
             time.sleep(0.8)
@@ -299,16 +312,36 @@ class _LiveBatchAdapter:
         return self._align_geometry_and_capture(active_item_ids, geometry_evidence)
 
     def recapture_page(self, active_item_ids: tuple[str, ...]) -> dict[str, Any]:
-        # Settling reads must not invoke geometry alignment or navigation.
+        # Settling reads must not invoke geometry alignment or navigation,
+        # nor reuse a prior raw screenshot.
+        self._invalidate_reverse_frame()
         return self._capture_page_once(active_item_ids)
 
-    def _capture_page_once(self, active_item_ids: tuple[str, ...]) -> dict[str, Any]:
+    def _capture_raw_frame(self):
         self.capture_index += 1
         path = self.screenshot_dir / f'batch_{self.capture_index:03d}.png'
         path.parent.mkdir(parents=True, exist_ok=True)
         image = self.adb.screenshot(str(path))
         if image is None:
             raise RuntimeError('adb_screenshot_failed')
+        return path, image
+
+    def _invalidate_reverse_frame(self, *, lost_alignment=False):
+        self._reverse_pending_frame = None
+        self._reverse_anchor_image = None
+        if lost_alignment and self._reverse_shifts is not None:
+            self._reverse_drift = None
+
+    def _capture_page_once(self, active_item_ids: tuple[str, ...]) -> dict[str, Any]:
+        if self._reverse_pending_frame is not None:
+            # This exact immutable PNG was captured after the latest gesture;
+            # no input has occurred since. Parse it only once for selection.
+            path, image = self._reverse_pending_frame
+            self._reverse_pending_frame = None
+        else:
+            path, image = self._capture_raw_frame()
+        if self._reverse_shifts is not None:
+            self._reverse_anchor_image = image
         if not active_item_ids:
             state = self.session.capture(path, active_item_ids=set(), navigation_only=True)
         else:
@@ -342,11 +375,13 @@ class _LiveBatchAdapter:
 
     def tap_plus(self, control: Mapping[str, int], action_id: str) -> None:
         del action_id
+        self._invalidate_reverse_frame()
         if self.adb.tap(control['x'], control['y'], scaled=False) is not True:
             raise RuntimeError('adb_tap_failed')
         time.sleep(0.25)
 
     def swipe_forward(self) -> None:
+        self._invalidate_reverse_frame(lost_alignment=True)
         if self.swipe_profile == SKILL_OVERLAP_SWIPE['name']:
             if self.adb.swipe_skill_overlap() is not True:
                 raise RuntimeError('adb_skill_overlap_swipe_failed')
@@ -362,6 +397,9 @@ class _LiveBatchAdapter:
         self._reverse_shifts = list(shifts)
         self._reverse_page_index = len(shifts)
         self._reverse_first_step = True
+        self._reverse_gain = 0.82
+        self._reverse_drift = 0.0
+        self._invalidate_reverse_frame()
         state = self.capture_page(())
         points = state.get('current_skill_points')
         for attempt in range(max_swipes + 1):
@@ -369,22 +407,140 @@ class _LiveBatchAdapter:
                 return False
             if state['list_at_bottom']:
                 return True
-            if attempt == max_swipes or self.adb.swipe_skill_overlap() is not True:
+            if attempt == max_swipes:
+                return False
+            self._invalidate_reverse_frame()
+            if self.adb.swipe_skill_overlap() is not True:
                 return False
             time.sleep(0.08)
             state = self.capture_page(())
         return False
 
+    def _reverse_probe(self):
+        """Capture a navigation image only: no skill OCR or row authorization."""
+        try:
+            path, image = self._capture_raw_frame()
+        except Exception:
+            # A missed advisory measurement is not an additional stop. The
+            # ordinary target-row capture/validation remains authoritative.
+            # capture_index already advanced; never pair it with the older
+            # pending PNG (the selection ledger binds that exact index).
+            self._invalidate_reverse_frame(lost_alignment=True)
+            return None
+        self._reverse_pending_frame = (path, image)
+        self._reverse_anchor_image = image
+        return image
+
+    @staticmethod
+    def _measured_reverse_shift(before, after):
+        if before is None or after is None:
+            return None
+        from core.skill_scroll import measure_skill_overlap
+        try:
+            result = measure_skill_overlap(after, before)
+        except Exception:
+            return None
+        shift = result.get('shift')
+        return float(shift) if result.get('verified') is True and type(shift) in (int, float) and 1 <= shift <= MAX_SKILL_OVERLAP_SHIFT else None
+
+    def _update_reverse_gain(self, travel, actual, *, initial=False):
+        if type(actual) not in (int, float) or travel < 100 or actual < 60:
+            return  # Top/bottom clipping and micro-gestures are not a gain sample.
+        gain = actual / travel
+        if 0.55 <= gain <= 1.20:
+            self._reverse_gain = gain if initial else 0.5 * self._reverse_gain + 0.5 * gain
+
+    def _reverse_target_travel(self, expected_shift):
+        # Positive drift means we have scrolled farther toward the top than
+        # the plan. Feed the accumulated error into the next gesture, not a
+        # blanket pause or a replay of every target row.
+        desired = expected_shift - (self._reverse_drift or 0.0)
+        return min(MAX_SKILL_OVERLAP_TRAVEL_PX, max(12, round(desired / self._reverse_gain)))
+
+    def _reverse_stationary_state(self, before, after, expected_shift):
+        if before is None or after is None or self._reverse_pending_frame is None:
+            return False
+        from core.skill_scroll import skill_list_frames_match
+        if not skill_list_frames_match(before, after):
+            return False
+        path, _ = self._reverse_pending_frame
+        try:
+            state = self.session.capture(path, active_item_ids=set(), navigation_only=True)
+        except Exception:
+            return False
+        if self._top_probe_sha(state) is None or type(self._last_skill_points) is not int or state.get('current_skill_points') != self._last_skill_points:
+            return False
+        # A stationary list is only a physical top anchor if the scrollbar
+        # itself verifies the top. Otherwise the movement was simply zero.
+        if state.get('list_at_top') is True:
+            self._reverse_drift = float(sum(self._reverse_shifts[:self._reverse_page_index - 1]))
+        elif self._reverse_drift is not None:
+            self._reverse_drift -= expected_shift
+        return True
+
+    def _correct_reverse_target(self):
+        """One measured correction before a planned target's ordinary OCR."""
+        if self._reverse_pending_frame is None or self._reverse_drift is None or abs(self._reverse_drift) <= 24:
+            return
+        drift = self._reverse_drift
+        before = self._reverse_anchor_image
+        reverse = drift < 0
+        travel = min(220, max(12, round(abs(drift) / self._reverse_gain)))
+        # nudge_scroll clears any previous frame before its device action.
+        try:
+            self.nudge_scroll(reverse=reverse, travel_px=travel)
+        except Exception:
+            # An optional correction must not introduce a new hard stop;
+            # discard the old frame and use the ordinary fresh row read.
+            self._invalidate_reverse_frame(lost_alignment=True)
+            return
+        self.reverse_feedback_swipe_count += 1
+        after = self._reverse_probe()
+        actual = self._measured_reverse_shift(before, after) if reverse else self._measured_reverse_shift(after, before)
+        if actual is not None:
+            self._reverse_drift = drift + (actual if reverse else -actual)
+        # If the nudge cannot be measured, leave alignment unknown rather
+        # than authorizing a stale row. The existing OCR/recovery path runs.
+
+    def observe_reverse_target_alignment(self, *, items, live_rows) -> bool:
+        """Re-anchor drift only from already validated, complete live rows."""
+        if self._reverse_shifts is None:
+            return False
+        deltas = []
+        for item in items:
+            observed = live_rows.get(str(item['action_id']))
+            expected_bbox = item.get('row_bbox')
+            observed_bbox = observed.get('row_bbox') if isinstance(observed, Mapping) else None
+            def complete_bbox(box):
+                return isinstance(box, (list, tuple)) and len(box) == 4 and all(type(v) is int for v in box) and box[0] < box[2] and box[1] < box[3]
+            if complete_bbox(expected_bbox) and complete_bbox(observed_bbox) and abs((expected_bbox[3] - expected_bbox[1]) - (observed_bbox[3] - observed_bbox[1])) <= 8:
+                deltas.append(observed_bbox[1] - expected_bbox[1])
+        if not deltas or max(deltas) - min(deltas) > 20:
+            return False
+        self._reverse_drift = float(sorted(deltas)[len(deltas) // 2])
+        return True
+
     def swipe_backward(self) -> None:
         if self._reverse_shifts is None or not (1 <= self._reverse_page_index <= len(self._reverse_shifts)):
             raise ValueError('reverse_route_not_bound')
         expected_shift = self._reverse_shifts[self._reverse_page_index - 1]
-        travel = 490
-        if self._reverse_first_step and len(self._reverse_shifts) > 1:
-            nominal_shift = max(self._reverse_shifts[:-1])
-            travel = min(490, max(12, round(490 * expected_shift / nominal_shift)))
+        travel = self._reverse_target_travel(expected_shift)
+        if self._reverse_first_step:
+            # Preserve the empirical bottom-step estimate used by legacy
+            # capture profiles, including slower devices. Do not substitute a
+            # universal gain before the first actual reverse measurement.
+            travel = MAX_SKILL_OVERLAP_TRAVEL_PX
+            if len(self._reverse_shifts) > 1:
+                nominal_shift = max(self._reverse_shifts[:-1])
+                travel = min(MAX_SKILL_OVERLAP_TRAVEL_PX, max(12, round(MAX_SKILL_OVERLAP_TRAVEL_PX * expected_shift / nominal_shift)))
         before_path = self.screenshot_dir / f'batch_{self.capture_index:03d}.png'
         before_points = self._last_skill_points
+        before = self._reverse_anchor_image
+        if not self._reverse_first_step and before is None:
+            # An external nudge or tap invalidates the old anchor. Capture
+            # the current list before measuring another displacement.
+            before = self._reverse_probe()
+        self._invalidate_reverse_frame()
         if self.adb.swipe_skill_overlap(reverse=True, travel_px=travel) is not True:
             raise RuntimeError('adb_skill_reverse_swipe_failed')
         time.sleep(0.08)
@@ -400,6 +556,8 @@ class _LiveBatchAdapter:
                 state = self.capture_page(())
                 after = cv2.imread(str(self.screenshot_dir / f'batch_{self.capture_index:03d}.png'))
                 overlap = measure_skill_overlap(after, before)
+            initial_overlap = overlap
+            alignment_measured = overlap.get('verified') is True
             for _ in range(2):
                 if self._top_probe_sha(state) is None or state.get('current_skill_points') != before_points or overlap.get('verified') is not True:
                     break
@@ -410,24 +568,46 @@ class _LiveBatchAdapter:
                 correction = min(45, max(18, round(abs(delta) * 0.75) + 12))
                 if self.adb.swipe_skill_overlap(reverse=delta < 0, travel_px=correction) is not True:
                     break
+                self.reverse_feedback_swipe_count += 1
+                self._invalidate_reverse_frame()
                 time.sleep(0.08)
                 state = self.capture_page(())
                 after = cv2.imread(str(self.screenshot_dir / f'batch_{self.capture_index:03d}.png'))
                 new_overlap = measure_skill_overlap(after, before)
-                if new_overlap.get('verified') is True:
+                alignment_measured = new_overlap.get('verified') is True
+                if alignment_measured:
                     overlap = new_overlap
                 new_err = abs(round(overlap['shift']) - round(expected_shift))
                 if new_err <= 16 or new_err >= err:
                     break
             if self._top_probe_sha(state) is None or type(before_points) is not int or state.get('current_skill_points') != before_points or (overlap.get('verified') is not True) or (abs(round(overlap['shift']) - round(expected_shift)) > 16):
                 raise ValueError(f"reverse_bottom_step_unverified:expected={round(expected_shift)},actual={overlap.get('shift')},verified={overlap.get('verified')}")
+            self._update_reverse_gain(travel, initial_overlap.get('shift'), initial=True)
+            self._reverse_drift = float(overlap['shift']) - expected_shift if alignment_measured else None
             self._reverse_first_step = False
+        else:
+            after = self._reverse_probe()
+            actual = self._measured_reverse_shift(before, after)
+            if actual is None and before is not None and after is not None:
+                # Only an uncertain observation incurs a short settling read.
+                time.sleep(0.20)
+                settled = self._reverse_probe()
+                if settled is not None:
+                    after = settled
+                    actual = self._measured_reverse_shift(before, after)
+            if actual is not None:
+                self._update_reverse_gain(travel, actual)
+                if self._reverse_drift is not None:
+                    self._reverse_drift += actual - expected_shift
+            elif not self._reverse_stationary_state(before, after, expected_shift):
+                self._reverse_drift = None
         self._reverse_page_index -= 1
 
     def nudge_scroll(self, *, reverse: bool, travel_px: int = 140) -> bool:
         """Micro-nudge the list smoothly without changing logical page index."""
         if type(reverse) is not bool or type(travel_px) is not int or not 12 <= travel_px <= 220:
             raise ValueError('skill_nudge_gesture_invalid')
+        self._invalidate_reverse_frame(lost_alignment=True)
         if callable(getattr(self.adb, 'swipe_skill_nudge', None)):
             ok = self.adb.swipe_skill_nudge(reverse=reverse, travel_px=travel_px)
         elif reverse:
@@ -490,6 +670,7 @@ class _LiveBatchAdapter:
         return frame_sha
 
     def open_confirmation(self, control: Mapping[str, int]) -> None:
+        self._invalidate_reverse_frame()
         if self.adb.tap(control['x'], control['y'], scaled=False) is not True:
             raise RuntimeError('adb_tap_failed')
         time.sleep(1.0)

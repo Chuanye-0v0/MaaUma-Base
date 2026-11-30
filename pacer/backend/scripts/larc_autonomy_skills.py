@@ -34,6 +34,16 @@ def _has_settlement_output(output_dir: Path) -> bool:
     return False
 
 
+def _selection_retry_exclusions(report: dict[str, Any]) -> list[str]:
+    """Restore only exclusions already recorded by this run's retry ledger."""
+    return list(dict.fromkeys(
+        entry["excluded_skill_id"]
+        for entry in report.get("selection_retry_batches", [])
+        if isinstance(entry, dict) and isinstance(entry.get("excluded_skill_id"), str)
+        and entry["excluded_skill_id"]
+    ))
+
+
 def _finish_degraded_terminal_skills(
     report: dict[str, Any],
     destination: Path,
@@ -150,7 +160,7 @@ def run_larc_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db
         destination = output / "report.json"
         report["report_path"] = str(destination)
         previous_points, identity = report.get("remaining_skill_points"), report.get("finish_identity")
-        excluded_skill_ids = []
+        excluded_skill_ids = _selection_retry_exclusions(report)
         while True:
             batch = pending_return or output / f"batch_{len(report['batches']) + 1:03d}"
             turn_id = f"{root.name}_turn{report['turn_index']}_terminal_{batch.name}"
@@ -236,14 +246,29 @@ def run_larc_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db
                     mismatched_id = mismatch.group(1) if mismatch else None
                     retries = report.setdefault("selection_retry_batches", [])
                     if len(retries) < 2:
-                        if mismatched_id and mismatched_id not in excluded_skill_ids:
-                            excluded_skill_ids.append(mismatched_id)
+                        # A missed live row does not mean the skill is absent.
+                        # The worker has returned with no purchase confirmed;
+                        # first allow one fresh inventory/plan using ADB. Only
+                        # a repeat miss for the same identity may exclude it.
+                        repeated_mismatch = mismatched_id is not None and any(
+                            isinstance(entry, dict) and (
+                                entry.get("mismatched_skill_id") == mismatched_id
+                                or entry.get("excluded_skill_id") == mismatched_id
+                            ) for entry in retries
+                        )
+                        excluded_id = mismatched_id if repeated_mismatch else None
+                        if excluded_id and excluded_id not in excluded_skill_ids:
+                            excluded_skill_ids.append(excluded_id)
                         retries.append({
                             "batch": str(worker_path),
                             "reason": worker.get("reason"),
                             "selection_result": worker.get("selection_result"),
-                            "excluded_skill_id": mismatched_id,
+                            "mismatched_skill_id": mismatched_id,
+                            "excluded_skill_id": excluded_id,
+                            "retry_action": ("exclude_after_repeat" if excluded_id else
+                                             "rescan_same_skill" if mismatched_id else "rescan"),
                         })
+                        _atomic_write_json(destination, report)
                         child_env["UMA_CUT_CAPTURE_BACKEND"] = "adb"
                         pending_return = None
                         readonly_recovery = None

@@ -350,7 +350,7 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
         if can_gate_before_nav and s_mode == "skip":
             return {"ok": True, "status": "skipped_by_stage_policy", "year": 3,
                     "turn_consumed": False, "skill_pt_ledger": summarize_run_skill_pt(ctx.root)}
-        if s_mode == "t0_only":
+        if s_mode in {"t0_only", "speed_only"}:
             initial_max_purchase = s_cfg.get("max_skills", 5)
 
     output = Path(output_dir)
@@ -368,9 +368,13 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
         ledger["stages"][key] = stage
         _atomic_write_json(ledger_path, ledger)
 
-    tiered_senior_t0 = tiered_mode and year == 3 and s_cfg.get("mode", "t0_only") == "t0_only"
+    tiered_senior_t0 = tiered_mode and year == 3 and s_cfg.get("mode", "t0_only") in {"t0_only", "speed_only"}
     senior_max_skills = s_cfg.get("max_skills", 5)
     senior_reserve_pt = s_cfg.get("reserve_pt", 500)
+    # An explicit spend ceiling belongs to the whole stage. One completed
+    # batch (including a verified no-purchase return) finishes this policy;
+    # retries before confirmation never authorize a second purchase batch.
+    capped_senior = tiered_senior_t0 and "max_spend_pt" in s_cfg
     bought_total = 0
     for bp in stage["batches"]:
         bp_path = Path(bp)
@@ -383,7 +387,7 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
                 pass
     # Classic retains its one-batch budget for later discounts. Senior may use
     # several existing D1 batches, each with the newly observed remaining Pt.
-    while year != 2 or not stage["batches"]:
+    while not stage["batches"] or (year != 2 and not capped_senior):
         if tiered_senior_t0:
             remaining_cap = senior_max_skills - bought_total
             if remaining_cap <= 0:
@@ -428,8 +432,9 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
                 stage.setdefault("preparation_restarts", []).append(retry)
                 stage["pending_worker"] = str(fresh)
                 _atomic_write_json(ledger_path, ledger)
-                result = worker(ctx, fresh, {"year": year,
-                    **({"style": stage["request"]["style"]} if stage["request"].get("style") else {})})
+                request = dict(stage["request"]) if capped_senior else {"year": year,
+                    **({"style": stage["request"]["style"]} if stage["request"].get("style") else {})}
+                result = worker(ctx, fresh, request)
                 path = fresh
             elif result.get("ok") is not True or result.get("stage") != "complete":
                 final_receipt = path / "confirmation" / "final_confirmation_report.json"
@@ -437,8 +442,41 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
                     # The worker verifies the existing final-confirmation receipt;
                     # recovery only closes/returns and never selects a new cart.
                     recovered = batch.with_name(batch.name+"_return")
-                    result = {**result, **worker(ctx, recovered,
-                        {**stage["request"], "resume_confirmed_from": str(path)})}
+                    if capped_senior:
+                        # A completed close-only recovery remains the single
+                        # paid batch even if the parent stops before recording
+                        # the race-day return. Keep its path before dispatch.
+                        previous_recovery = stage.get("confirmed_recovery_worker")
+                        if previous_recovery:
+                            recovered = Path(previous_recovery).resolve()
+                            if not recovered.is_relative_to(ctx.root.resolve()):
+                                raise ValueError("arc_worker_outside_run")
+                        else:
+                            stage["confirmed_recovery_worker"] = str(recovered)
+                            _atomic_write_json(ledger_path, ledger)
+                        recovered_report = recovered / "worker_report.json"
+                        if recovered_report.is_file():
+                            result = read(recovered_report)
+                        elif recovered.exists():
+                            # No completed proof: never start a new purchase
+                            # or repeat an unobserved return action.
+                            return {"ok": False, "status": "arc_skill_worker_pending",
+                                    "reason": "prerace_confirmed_return_pending", "year": year}
+                        else:
+                            result = worker(ctx, recovered,
+                                {**stage["request"], "resume_confirmed_from": str(path)})
+                        if (not _worker_bound(ctx, result, year)
+                                or result.get("recovery_of") != str(path)
+                                or result.get("purchase_confirmed_before_resume") is not True
+                                or result.get("reason") != "confirmed_purchase_returned"
+                                or result.get("ok") is not True or result.get("stage") != "complete"
+                                or result.get("returned") is not True):
+                            return {"ok": False, "status": "arc_skill_worker_pending",
+                                    "reason": result.get("reason"), "year": year}
+                        path = recovered
+                    else:
+                        result = {**result, **worker(ctx, recovered,
+                            {**stage["request"], "resume_confirmed_from": str(path)})}
                 elif (result.get("purchase_may_have_occurred") is False
                         and not any((path / name).exists() for name in
                                     ("selection", "confirmation", "success_close", "return_after_learning"))):
@@ -525,6 +563,9 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
         source = navigation.return_race_day(return_dir, worker_returned=result.get("returned") is True)
         stage["batches"].append(str(batch/"worker_report.json"))
         stage.pop("pending_worker", None)
+        if capped_senior:
+            stage.pop("confirmed_recovery_worker", None)
+            stage["source_after"] = source
         stage.update(status="ready", remaining_skill_points=result.get("remaining_skill_points"))
         _atomic_write_json(ledger_path, ledger)
         points = result.get("remaining_skill_points")
@@ -535,7 +576,7 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
             break
         if tiered_senior_t0 and (bought_total >= senior_max_skills or points <= senior_reserve_pt):
             break
-    stage.update(status="complete", source_after=source)
+    stage.update(status="complete", source_after=stage.get("source_after", source) if capped_senior else source)
     _atomic_write_json(ledger_path, ledger)
     return {"ok": True, "status": "complete", "year": year, "batches": stage["batches"],
             "remaining_skill_points": stage.get("remaining_skill_points"), "turn_consumed": False,

@@ -87,7 +87,7 @@ def _imminent_progress(candidate, parts):
     return value
 
 
-def apply_recovery_timing_preference(state, goal, scored):
+def _apply_original_recovery_timing(state, goal, scored):
     trainings = [row for row in scored if row.get("training_type") and not is_hard_rejected(row)]
     recoveries = [row for row in scored if row.get("action") in {"outing", "rest"} and not is_hard_rejected(row)]
     if not trainings or not recoveries:
@@ -293,3 +293,117 @@ def apply_recovery_timing_preference(state, goal, scored):
                if route_credit_deduplicated and general_route else {}),
             "basis": "bounded recovery timing preference; not extra forecast yield or an action quota",
         }
+
+
+def _apply_small_heal_wisdom_comparison(state, goal, scored):
+    """Price the timing of recovery when wisdom cannot fund the next useful courses."""
+    from core.auto_trainer.larc_policy import training_balance_v2_enabled
+    from core.auto_trainer.larc_recovery import period_value
+    from core.auto_trainer.larc_ss_energy import _bound_full_ss
+    from core.auto_trainer.larc_strategy_params import unified_larc_enabled
+
+    if not unified_larc_enabled(goal) or not training_balance_v2_enabled(goal):
+        return
+    period = period_value(state)
+    if (period.get("year_index") not in {2, 3}
+            or _bound_full_ss(state)):
+        return
+    trainings = [row for row in scored if row.get("training_type") and not is_hard_rejected(row)]
+    recoveries = [row for row in scored if row.get("action") in {"outing", "rest"}
+                  and not is_hard_rejected(row)]
+    if not trainings or not recoveries:
+        return
+    best = max(trainings, key=lambda row: row["score"])
+    if best["training_type"] != "wisdom":
+        return
+    plan = best["planning"]
+    horizon = plan["energy_horizon"]
+    steps = horizon.get("steps", 0)
+    if (not horizon.get("active") or not steps
+            or horizon.get("kind") not in {"rolling_recovery", "expedition_continuity",
+                                           "symmetric_short_energy_only"}):
+        return
+
+    # The symmetric route publishes its unchanged-state training reference
+    # inside future_value_reference. Older routes publish the same values
+    # at the top level. Use the actual reference on either path.
+    embedded = horizon.get("future_value_reference") or {}
+    reference = horizon.get("future_numeric_training_value", embedded.get("numeric_training"))
+    full_reference = horizon.get("future_training_value", embedded.get("training", reference))
+    cost = horizon.get("estimated_training_cost_percent")
+    heal = plan.get("training_vitality_percent")
+    after = horizon.get("after_vitality_percent")
+    train_delta = horizon.get("continuation_value_delta")
+    if any(type(v) not in (int, float) or not math.isfinite(v)
+           for v in (reference, full_reference, cost, heal, after, train_delta)):
+        return
+    if reference <= 0 or cost <= 0 or not 0 <= heal < cost / 2:
+        return
+
+    # One remaining course needs one ready bar; two remaining courses also
+    # need enough energy to pay the first course. A terminal turn never earns
+    # this preference. Known intervening recovery reduces the shortfall.
+    ready = PLANNING_START_ENERGY[goal.risk_tolerance] + (cost if steps >= 2 else 0.)
+    buffer = (plan.get("scheduled_recovery_percent", 0.)
+              + plan.get("reserve_discount", 0.) * plan.get("held_ss_recovery_percent", 0.))
+    need = _unit((ready - after - buffer) / cost)
+    parts = best["components"]
+    direct = sum(parts.get(key, 0.) for key in ("stats", "skill_pt", "high_stat_target_scarcity"))
+    weak_yield = _unit((reference - direct) / reference)
+    if need <= 0 or weak_yield <= 0:
+        return
+
+    candidate = next(item for item in state.training_options if item.training_type == "wisdom")
+    timing_reference = max(reference, full_reference)
+    imminent = _imminent_progress(candidate, parts)
+    progress_factor = timing_reference / (timing_reference + imminent)
+    friendship = _friendship_evidence(candidate)
+    friendship_factor = .5 if friendship in {"observed", "eligible_partner_observed"} else 1.
+    preference = min(MAX_RECOVERY_TIMING_CREDIT * timing_reference,
+                     RECOVERY_TIMING_CREDIT * timing_reference * need * weak_yield
+                     * progress_factor * friendship_factor)
+    if period.get('year_index') == 2 and period.get('month') == 9 and period.get('half') == 'second':
+        from core.auto_trainer.larc_strategy_extension import active_provider
+        from core.auto_trainer.larc_strategy_params import params_for_goal
+        timing_scale = float(active_provider().last_overseas_timing_scale(params_for_goal(goal)))
+        if timing_scale != 1.0:
+            preference *= max(0.0, timing_scale)
+    for row in recoveries:
+        recovery_horizon = row["planning"]["energy_horizon"]
+        recovery_delta = recovery_horizon.get("continuation_value_delta")
+        if type(recovery_delta) not in (int, float) or not math.isfinite(recovery_delta):
+            continue
+        # Require an actual improvement in the existing route comparison.
+        # The weak-wisdom and recovery routes use the same number of actions.
+        usable_advantage = max(0., recovery_delta - train_delta)
+        outcomes = recovery_horizon.get("rest_outcomes") or [{
+            "after_vitality_percent": recovery_horizon.get("after_vitality_percent", after),
+            "planning_weight": 1.}]
+        room = sum(outcome["planning_weight"] * _unit(
+            (outcome["after_vitality_percent"] - after) / cost) for outcome in outcomes)
+        quoted = round(min(preference * room, usable_advantage), 4)
+        previous = row["components"].get("recovery_timing_preference", 0.)
+        # This corrects the existing timing estimate rather than adding a
+        # second recovery credit to already-priced energy and continuation.
+        if quoted <= previous:
+            continue
+        row["components"]["recovery_timing_preference"] = quoted
+        row["score"] = round(sum(row["components"].values()), 4)
+        row["planning"]["small_heal_wisdom_comparison"] = {
+            "score": quoted, "previous_timing_score": previous,
+            "training_direct_value": round(direct, 4),
+            "reference_numeric_training_value": reference,
+            "timing_opportunity_reference": timing_reference,
+            "reference_basis": horizon.get("kind"),
+            "remaining_energy_steps": steps, "after_wisdom_percent": after,
+            "ready_percent": round(ready, 4),
+            "readiness_need_factor": round(need, 4),
+            "weak_yield_factor": round(weak_yield, 4),
+            "friendship_evidence": friendship,
+            "future_usable_advantage_cap": round(usable_advantage, 4),
+        }
+
+
+def apply_recovery_timing_preference(state, goal, scored):
+    _apply_original_recovery_timing(state, goal, scored)
+    _apply_small_heal_wisdom_comparison(state, goal, scored)

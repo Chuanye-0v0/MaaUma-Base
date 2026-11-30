@@ -15,7 +15,7 @@ from typing import Any, Mapping, MutableMapping
 import cv2
 from core.skill_acquisition_parser import SkillAcquisitionOcrRuntimeError, parse_single_skill_page, resolve_ocr_backend
 from core.skill_ocr_performance import active_harvest_ocr, harvest_lock, harvest_skill_ocr, use_harvest_ocr
-from core.skill_scroll import SKILL_OVERLAP_SWIPE, measure_skill_overlap, skill_list_frames_match
+from core.skill_scroll import SKILL_OVERLAP_SWIPE, skill_overlap_profile_for_points, measure_skill_overlap, skill_list_frames_match
 from scripts.plan_fresh_skill_acquisition import run_fresh_dry_run
 ROOT = Path(__file__).resolve().parents[2]
 MAX_SKILL_CAPTURE_PAGES = 64
@@ -202,7 +202,9 @@ def prepare_skills(device: Any, output_dir: Path, build_context: dict[str, Any] 
     actions = observation.get('actions')
     if active_harvest_ocr() is not None and isinstance(actions, Mapping) and ('scroll_skill_overlap' in actions):
         forward_action = 'scroll_skill_overlap'
-        swipe_profile = dict(SKILL_OVERLAP_SWIPE)
+        action = actions[forward_action]
+        profile = skill_overlap_profile_for_points(action.get('point'), action.get('end')) if isinstance(action, Mapping) else None
+        swipe_profile = dict(profile or SKILL_OVERLAP_SWIPE)
     elif isinstance(actions, Mapping) and 'scroll_skill_reveal_bottom' in actions:
         forward_action = 'scroll_skill_reveal_bottom'
         swipe_profile = {'name': 'reveal-bottom', 'start': [360, 900], 'end': [360, 760], 'duration_ms': 350}
