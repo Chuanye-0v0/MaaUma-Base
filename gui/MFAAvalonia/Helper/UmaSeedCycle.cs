@@ -201,7 +201,41 @@ public static class UmaSeedCycle
         foreach(var field in support.Properties())target["plant"]![field.Name]=field.Value.DeepClone();
         node.Param=parts.ToString(Formatting.None);
     }
-    public static Control CreateControls(Func<bool> running,Action? resumeCycle=null) {
+    internal static JObject BuildAbandonConnection(string? adbPath,string? address) {
+        if(string.IsNullOrWhiteSpace(adbPath) || !File.Exists(adbPath))
+            throw new InvalidOperationException("请先在设备连接设置中选择当前实际使用的本机模拟器。");
+        return new JObject { ["endpoint"]=UmaPublicRuntime.NormalizeAddress(address),["adb_path"]=adbPath };
+    }
+    private static JObject BuildAbandonRequest(JObject connection) => new() {
+        ["action"]="abandon_setup",["connection"]=connection.DeepClone()
+    };
+    internal static string AbandonResultMessage(JToken? result) {
+        var code=(string?)result?["reason_code"];
+        if((bool?)result?["abandoned"]==true && code=="seed_previous_setup_abandoned")
+            return "已归档旧开种准备；没有执行游戏动作，也没有启动新任务。确认游戏状态后请另点开始。";
+        return code switch {
+            "seed_abandon_previous_not_preparation"=>"没有可放弃的未提交开种准备。如需恢复，请继续上次连续育成。",
+            "seed_abandon_previous_unverified"=>"旧记录仍存在未核实操作、资源或账号风险，未归档。请继续原批或先核实游戏现场。",
+            "seed_abandon_observation_unverified"=>"当前画面无法确认，未放弃。请先在游戏中确认育成状态并回到主页；已有育成请继续原任务或收菜。",
+            "seed_abandon_owner_changed"=>"旧任务记录已变化，未放弃；请重新核对后再操作。",
+            "device_busy"=>"当前设备正在运行任务，请先停止并等待停止完成。",
+            "seed_abandon_read_failed"=>"旧任务记录读取失败，未改原记录；请核对连接和现场，或继续上次连续育成。",
+            _=>"未放弃旧准备。请核对当前设备和游戏状态，或继续上次连续育成。"
+        };
+    }
+    private static async Task<bool> ConfirmAbandon(Window owner,JObject selected) {
+        var dialog=new Window { Title="放弃未消耗的开种准备",Width=510,SizeToContent=SizeToContent.Height,
+            CanResize=false,WindowStartupLocation=WindowStartupLocation.CenterOwner };
+        var layout=new StackPanel { Spacing=14,Margin=new Thickness(20) };
+        layout.Children.Add(new TextBlock { Text="当前设备："+(string?)selected["endpoint"],TextWrapping=TextWrapping.Wrap });
+        layout.Children.Add(new TextBlock { Text="仅放弃尚未提交、未消耗资源的旧开种准备。\n请先在游戏中确认当前账号没有需要接管的育成，并手动回到主页。程序只读核实原记录和当前页面，不会代替你点击游戏、退还资源或新开一局；旧回执和进度仍保留。\n如果已有育成或操作未核实，请取消并继续原任务。",TextWrapping=TextWrapping.Wrap });
+        var actions=new StackPanel { Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Spacing=10 };
+        var cancel=new Button { Content="取消" };var confirm=new Button { Content="核实并放弃旧准备" };
+        cancel.Click+=(_,_)=>dialog.Close(false);confirm.Click+=(_,_)=>dialog.Close(true);
+        actions.Children.Add(cancel);actions.Children.Add(confirm);layout.Children.Add(actions);dialog.Content=layout;
+        return await dialog.ShowDialog<bool>(owner);
+    }
+    public static Control CreateControls(Func<bool> running,Action? resumeCycle=null,Func<JObject>? abandonConnection=null) {
         var root=new StackPanel { Spacing=8,Margin=new Thickness(0,8,0,16) };
         var title=new TextBlock { Text="育成次数",FontSize=15 };
         var count=new NumericUpDown { Minimum=1,Maximum=100,Value=1,FormatString="0",Width=120 };
@@ -210,14 +244,35 @@ public static class UmaSeedCycle
         var save=new Button { Content="保存育成次数及等待设置" };
         var hint=new TextBlock { Text="开始按本次设置重新检查当前界面；只有继续按钮才恢复旧连续进度。未勾等待时1次只开种；勾选等待后，若首次发现已有自主育成，则等待、收菜并计为第一轮（1次也可）；没有已有育成时，1次仍只开种。2次及以上按收菜设置循环种收、达标提前停止，循环本身含收菜，无需另外勾选收菜；另勾选的日活（含单独收菜）仍先执行一次，已单独收取的育成不计入循环。缺TP先用药，确认无药才用萝卜，不买药。",TextWrapping=TextWrapping.Wrap };
         JObject? data=null;
+        bool abandonPending=false;
         root.Children.Add(title);root.Children.Add(count);root.Children.Add(adopt);root.Children.Add(save);root.Children.Add(hint);
         if(resumeCycle!=null) {
             var resume=new Button { Content="继续上次连续育成（仅此项 / 原设置）",HorizontalAlignment=HorizontalAlignment.Stretch };
             resume.Click+=(_,_)=> {
-                if(running()){hint.Text="当前任务尚未停止，停止完成后才能继续。";return;}
+                if(running() || abandonPending){hint.Text="当前任务或核实尚未结束，等待结束后才能继续。";return;}
                 try{resumeCycle();}catch(Exception error){hint.Text="继续未启动："+error.Message;}
             };
             root.Children.Add(resume);
+        }
+        if(abandonConnection!=null) {
+            var abandon=new Button { Content="放弃未消耗的开种准备…",HorizontalAlignment=HorizontalAlignment.Stretch };
+            ToolTip.SetTip(abandon,"仅归档已核实无消耗的开种准备，不会自动放弃已有育成或未知消费。先回到游戏主页。") ;
+            abandon.Click+=async(_,_)=> {
+                if(running() || abandonPending){hint.Text="请等当前任务完全停止后再核实旧准备。";return;}
+                if(TopLevel.GetTopLevel(abandon) is not Window owner)return;
+                abandonPending=true;abandon.IsEnabled=false;
+                try {
+                    var selected=abandonConnection();
+                    if(!await ConfirmAbandon(owner,selected))return;
+                    if(running() || !JToken.DeepEquals(selected,abandonConnection())) {
+                        hint.Text="任务或所选设备已变化，未放弃旧准备。";return;
+                    }
+                    var rows=await UmaPublicRuntime.Request(BuildAbandonRequest(selected),"desktop.umaa_seed_cycle");
+                    hint.Text=AbandonResultMessage(rows.FirstOrDefault());
+                }catch(Exception){hint.Text="核实未完成，未确认放弃结果。请先核对当前设备和原任务记录，或继续上次连续育成。";}
+                finally{abandonPending=false;abandon.IsEnabled=true;}
+            };
+            root.Children.Add(abandon);
         }
         save.Click+=async(_,_)=> {
             if(running()){hint.Text="请停止任务后修改次数；运行中的任务设置保持不变。";return;}
@@ -288,6 +343,17 @@ public static class UmaSeedCycle
         return root;
     }
     public static void SelfTest() {
+        var connection=new JObject { ["endpoint"]="127.0.0.1:5555",["adb_path"]="test" };
+        var abandonRequest=BuildAbandonRequest(connection);
+        if((string?)abandonRequest["action"]!="abandon_setup" || !JToken.DeepEquals(abandonRequest["connection"],connection))
+            throw new Exception("放弃旧准备请求没有绑定已选设备。");
+        connection["endpoint"]="127.0.0.1:5557";
+        if((string?)abandonRequest["connection"]?["endpoint"]!="127.0.0.1:5555")
+            throw new Exception("放弃旧准备请求的连接快照发生变化。");
+        if(!AbandonResultMessage(new JObject{["abandoned"]=true,["reason_code"]="seed_previous_setup_abandoned"}).Contains("另点开始")
+            || !AbandonResultMessage(new JObject{["abandoned"]=false,["reason_code"]="seed_abandon_observation_unverified"}).Contains("主页")
+            || AbandonResultMessage(new JObject{["abandoned"]=false,["reason_code"]="unknown",["message"]="synthetic-private-path"}).Contains("synthetic-private-path"))
+            throw new Exception("放弃旧准备结果提示错误。");
         var harvestOption=new MaaProcessor.NodeAndParam{Entry="UmaHarvest",Param="[{\"UmaHarvest\":{\"custom_action_param\":{\"learn_skills\":true}}},{\"UmaHarvest\":{\"custom_action_param\":{\"learn_skills\":false}}},{\"UmaHarvest\":{\"custom_action_param\":{\"update_team\":true}}}]"};
         if(HarvestLearnsSkills(new[]{harvestOption}) || !HarvestLearnsSkills(Array.Empty<MaaProcessor.NodeAndParam>()))
             throw new Exception("连续育成未保留收菜的技能学习选项。");

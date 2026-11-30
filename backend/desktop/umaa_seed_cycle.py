@@ -15,6 +15,19 @@ SETTINGS = ROOT / 'runs/seed-cycle-settings.json'
 DEFAULTS = dict(max_cycles=1, targets=[], total_tp_budget=0, total_jewel_budget=0, resume=False, adopt_existing=False, integrated=False)
 REASONS = dict(operator_stop='已手动停止，进度已保存', seed_total_tp_budget_exhausted='本次TP总预算已用尽，未再次开种', seed_factor_result_incomplete='因子结果尚未完整核实，保留现场与进度', seed_crop_missing_not_a_completed_cycle='没有找到原育成，不计入已完成轮数', seed_current_account_changed='当前账号已改变，停止操作', seed_training_wait_timeout='等待成熟超过6小时，停止并保留进度', seed_uncertain_input_or_account_pause='存在未确认操作或账号暂停，需要先核实')
 REASONS['seed_scenario_observation_unverified'] = '上次剧本导航尚未核实；保留原进度，请确认游戏页面后继续上次连续育成'
+REASONS['seed_new_start_previous_transaction_unverified'] = '上次操作尚未核实；请继续上次连续育成。若仅为未提交的开种准备，可回游戏主页后使用「放弃未完成准备」；未知消耗不得直接新开。'
+REASONS['seed_previous_navigation_home_required'] = '上次开种准备尚未完成。可继续原设置，或手动回主页后放弃旧准备再开始。'
+REASONS['operator_abandon_preparation'] = '已放弃未提交的开种准备，原记录和累计消耗保留'
+
+_ABANDON_MESSAGES = {
+    'seed_previous_setup_abandoned': '已归档上次未提交的开种准备，原回执和累计消耗保留；未执行游戏操作。确认游戏状态后可另点开始。',
+    'seed_abandon_previous_not_preparation': '没有可放弃的未提交开种准备；如有育成或收菜，请继续原批。',
+    'seed_abandon_previous_unverified': '上次可能存在未确认操作、资源消耗或账号异常，不能直接放弃。请继续原批或核实现场。',
+    'seed_abandon_observation_unverified': '请先手动回到游戏主页，确认当前账号及育成状态，再试放弃准备；若已有育成请继续原任务或收菜。',
+    'seed_abandon_owner_changed': '上次任务记录已变化，未放弃；请刷新后重试。',
+    'device_busy': '当前设备正在运行任务；请先停止并确认，再试放弃准备。',
+    'seed_abandon_read_failed': '未能核实上次准备或游戏页面，原记录未放弃；请继续原任务或重试。',
+}
 
 def _save(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -52,11 +65,38 @@ def validate(options, library=None):
     result['harvest']['preset'] = validate_snapshot(preset, library)
     return result
 
+
+def _can_count_unrecognized_factors(config, result, factors):
+    """For an explicitly no-learn, no-target, no-reroll cycle only.
+
+    Called after the normal verified harvest completion check. An unreadable
+    factor list is not a failed settlement, but must never count as a goal hit
+    or conceal a pending factor transaction.
+    """
+    harvest = config['harvest']
+    preset = harvest.get('preset') or {}
+    outcome = result.get('action_outcome') or {}
+    return (
+        harvest.get('learn_skills') is False
+        and config['cycle']['targets'] == []
+        and type(preset.get('rerolls')) is int and preset['rerolls'] == 0
+        and result.get('current_account_only') is True
+        and outcome.get('execution_status') in (None, 'executed', 'not_executed')
+        and not result.get('account_conflict') and not result.get('account_paused')
+        and outcome.get('decision') != 'pause_account'
+        and factors.get('done') is True
+        and factors.get('limit_reason') == 'factor_list_not_fully_recognized'
+        and not any(factors.get(k) for k in ('pending', 'await_selection', 'needs_comparison', 'confirmation_submitted'))
+        and all(type(factors.get(k)) is int and factors[k] == 0 for k in ('rolls', 'tp_spent', 'jewel_spent'))
+    )
+
 def editor_request(value):
-    if not isinstance(value, dict) or value.get('action') not in {'load', 'save', 'preflight_start'}:
+    if not isinstance(value, dict) or value.get('action') not in {'load', 'save', 'preflight_start', 'abandon_setup'}:
         raise ValueError('seed_editor_request_invalid')
     if value['action'] == 'preflight_start':
         return _public_preflight_start(value)
+    if value['action'] == 'abandon_setup':
+        return _public_abandon_setup(value)
     library = catalog()
     stored = json.loads(SETTINGS.read_text(encoding='utf8')) if SETTINGS.exists() else DEFAULTS
     draft = settings(value['settings'] if value['action'] == 'save' else stored, library, require_targets=value['action'] == 'save')
@@ -106,20 +146,68 @@ def _public_start_input_evidence(value):
             return True
     return False
 
+
+def _public_start_consuming_evidence(value):
+    """Resource/commit evidence, distinct from a confirmed navigation tap."""
+    if isinstance(value, list):
+        return any(_public_start_consuming_evidence(row) for row in value)
+    if not isinstance(value, dict):
+        return False
+    submitted = {'start_submitted', 'start_confirmed', 'finish_submitted', 'completion_submitted',
+                 'factors_requested', 'factor_choice_submitted', 'purchase_submitted', 'purchase_performed',
+                 'confirmation_submitted', 'harvest_skill_attempted', 'refill_purchased', 'start_cost',
+                 'finish_submission', 'request_id', 'prior_submission'}
+    counters = {'tp_spent', 'jewel_spent', 'carrots', 'tp_items', 'tp_items_used', 'rolls'}
+    for key, item in value.items():
+        if key in submitted and item:
+            return True
+        if key in counters and (type(item) is not int or item != 0):
+            return True
+        if _public_start_consuming_evidence(item):
+            return True
+    return False
+
+def _without_verified_navigation_counters(value, records, *, require_bound_records=False):
+    """Drop only aggregate counts (or a repeated, fully bound receipt list)."""
+    if not isinstance(value, dict):
+        return value
+    if 'endpoint' in value and (not records or value['endpoint'] != records[0].get('endpoint')):
+        return value
+    clean = deepcopy(value)
+    if require_bound_records:
+        if clean.get('records') != records:
+            return value  # unknown/unbound metadata is not a receipt summary
+        clean.pop('records')
+    count = len(records)
+    for field in ('device_actions', 'device_action_count', 'input_attempts', 'acknowledged_inputs'):
+        if type(clean.get(field)) is int and clean[field] == count:
+            clean.pop(field)
+    return clean
+
+
 def _public_start_navigation_proven(source, prior, context, documents, endpoint):
     from desktop.umaa_plant_setup_resume import proven
-    if _public_start_input_evidence(context):
-        return False
     records = prior.get('records')
     if not isinstance(records, list) or not records or any((not isinstance(row, dict) or not isinstance(row.get('receipt_path'), str) for row in records)):
         return False
     if not proven(source, endpoint):
         return False
+    if context.get('endpoint', endpoint) != endpoint:
+        return False
+    if _public_start_consuming_evidence(prior) or any(_public_start_consuming_evidence(value) for _, value in documents):
+        return False
+    if _public_start_input_evidence(_without_verified_navigation_counters(context, records)):
+        return False
     receipts = {Path(row['receipt_path']).resolve() for row in records}
     recognized = receipts | {source / name for name in ('adapter_result.json', 'backend_result.json', 'context.json', 'recovery/last-action.json')}
     for path, value in documents:
-        if path.resolve() not in recognized and (_public_start_input_evidence(value) or any((word in path.name.lower() for word in ('intent', 'ledger', 'submission')))):
-            return False
+        if path.resolve() not in recognized:
+            if path.name.endswith('-receipt.json') or any(word in path.name.lower() for word in ('intent', 'ledger', 'submission')):
+                return False
+            # A sidecar with the *same* verified receipt list and matching
+            # totals is redundant evidence, not a fresh game operation.
+            if _public_start_input_evidence(_without_verified_navigation_counters(value, records, require_bound_records=True)):
+                return False
     return True
 
 def _scenario_child_readonly(source, result):
@@ -211,29 +299,23 @@ def _public_fresh_start_guard(engine, state, directory):
         if prior.get('device_actions') == 0 and type(prior.get('device_actions')) is int and (prior.get('device_action_count_complete') is True) and (prior.get('records') == []) and (not evidence):
             return
         if task == 'plant' and _public_start_navigation_proven(source, prior, context, documents, engine.endpoint):
-            return
+            return 'verified_navigation'
         raise RuntimeError(reason)
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise RuntimeError(reason) from error
 
-def _public_preflight_start(value):
-    """Selected-connection, file-only admission before any queued game task."""
-    from desktop.umaa_public_context import bind, endpoint
-    from types import SimpleNamespace, MethodType
-    if set(value) != {'action', 'connection'}:
-        raise ValueError('seed_start_preflight_request_invalid')
-    bind(value['connection'])
-    selected = endpoint()
+def _public_latest_state(selected):
+    """Read only the selected device's existing seed owner."""
     root = Path(ROOT).resolve()
     scope = (root / 'runs/seed-cycles' / selected.rpartition(':')[2]).resolve()
     if not scope.is_relative_to(root):
         raise RuntimeError('seed_journal_scope_invalid')
     latest = scope / 'latest.json'
     if not latest.exists():
-        return dict(ok=True, results=[dict(ready=True)])
+        return None, None
     if not latest.is_file() or not latest.resolve().is_relative_to(scope):
         raise RuntimeError('seed_journal_scope_invalid')
-    saved = json.loads(latest.read_text(encoding='utf8'))
+    saved = json.loads(latest.read_text(encoding='utf-8-sig'))
     if not isinstance(saved, dict) or set(saved) != {'directory'} or (not isinstance(saved.get('directory'), str)):
         raise RuntimeError('seed_journal_scope_invalid')
     supplied = Path(saved['directory'])
@@ -243,11 +325,140 @@ def _public_preflight_start(value):
     state_path = directory / 'state.json'
     if not state_path.is_file() or not state_path.resolve().is_relative_to(directory):
         raise RuntimeError('seed_journal_scope_invalid')
-    state = json.loads(state_path.read_text(encoding='utf8'))
+    state = json.loads(state_path.read_text(encoding='utf-8-sig'))
+    return directory, state
+
+
+def _public_preflight_start(value):
+    """Selected-connection, file-only admission before any queued game task."""
+    from desktop.umaa_public_context import bind, endpoint
+    from types import SimpleNamespace, MethodType
+    if set(value) != {'action', 'connection'}:
+        raise ValueError('seed_start_preflight_request_invalid')
+    bind(value['connection'])
+    selected = endpoint()
+    directory, state = _public_latest_state(selected)
+    if directory is None:
+        return dict(ok=True, results=[dict(ready=True)])
     engine = SimpleNamespace(endpoint=selected)
     engine._verified = MethodType(SeedCycle._verified, engine)
     _public_fresh_start_guard(engine, state, directory)
     return dict(ok=True, results=[dict(ready=True)])
+
+
+def _abandon_reply(code):
+    return dict(ok=True, results=[dict(abandoned=code == 'seed_previous_setup_abandoned',
+                                     reason_code=code, message=_ABANDON_MESSAGES[code])])
+
+
+def _read_preparation_home(endpoint, adb_path, directory, stop=None):
+    """Re-observe the selected device, never tap or dismiss a popup.
+
+    A home page is not proof no autonomous career exists. The next ordinary
+    Start still probes training status and preserves any already existing run.
+    """
+    from core.autonomous_training.live import AutonomousDevice
+    from core.passive_popup_runtime import without_passive_popup
+    import re
+    output = Path(directory) / 'preparation-review' / str(time.time_ns())
+    device = AutonomousDevice(endpoint, adb_path, output)
+    try:
+        device.connect()
+        capture = without_passive_popup(device.capture)
+        previous = False
+        for attempt in range(4):
+            if stop is not None and stop.is_set():
+                return None
+            if attempt:
+                if stop is None:
+                    time.sleep(0.35)
+                elif stop.wait(0.35):
+                    return None
+            observed = capture()
+            if (observed.get('endpoint') != endpoint or observed.get('account_conflict')
+                    or observed.get('account_paused') or observed.get('autonomous_active') is True
+                    or observed.get('page') not in {'home', 'unknown', 'loading'}):
+                return None
+            is_home = (observed.get('page') == 'home' and 'open_training' in observed.get('actions', {})
+                       and isinstance(observed.get('frame_sha256'), str)
+                       and re.fullmatch(r'[0-9a-f]{64}', observed['frame_sha256']) is not None)
+            if previous and is_home:
+                return dict(page='home', frame_sha256=observed['frame_sha256'], observed_at=time.time())
+            previous = is_home
+        return None
+    finally:
+        device.close()
+
+
+def _public_abandon_setup(value):
+    """Explicitly archive only a proven unsubmitted preparation; do not start."""
+    from core.device_occupancy import hold, DeviceBusy
+    from desktop.umaa_public_context import bind, endpoint, lock_root
+    from types import SimpleNamespace, MethodType
+    if set(value) != {'action', 'connection'}:
+        raise ValueError('seed_abandon_request_invalid')
+    bind(value['connection'])
+    selected = endpoint()
+    try:
+        with hold(lock_root(), selected, 'umaa_seed_cycle'):
+            directory, state = _public_latest_state(selected)
+            if directory is None or not isinstance(state, dict):
+                return _abandon_reply('seed_abandon_previous_not_preparation')
+            current = state.get('current') or {}
+            if (state.get('endpoint') == selected and state.get('status') == 'ended'
+                    and state.get('reason') == 'operator_abandon_preparation'
+                    and current.get('attempt') is None and state.get('abandoned_preparations')):
+                return _abandon_reply('seed_previous_setup_abandoned')
+            if (state.get('status') not in {'paused', 'running'} or current.get('phase') != 'plant'
+                    or not isinstance(current.get('attempt'), dict)):
+                return _abandon_reply('seed_abandon_previous_not_preparation')
+            if any(current.get(key) for key in ('plant_cost_accounted', 'factor_tp_accounted', 'factor_jewel_accounted')):
+                return _abandon_reply('seed_abandon_previous_unverified')
+            engine = SimpleNamespace(endpoint=selected)
+            engine._verified = MethodType(SeedCycle._verified, engine)
+            try:
+                if _public_fresh_start_guard(engine, state, directory) != 'verified_navigation':
+                    return _abandon_reply('seed_abandon_previous_unverified')
+            except RuntimeError:
+                return _abandon_reply('seed_abandon_previous_unverified')
+            source = Path(current['attempt']['output']).resolve()
+            prior = json.loads((source / 'adapter_result.json').read_text(encoding='utf8'))
+            # Only non-submitting preparation actions qualify. In particular,
+            # a race-plan save/overwrite or other committed change does not
+            # become a zero-change preparation just because it did not cost TP.
+            allowed = {'open_training', 'close_notice', 'continue_scenario', 'scenario_next',
+                       'change_exam', 'close_exams', 'scroll_exams', 'confirm_exam', 'close_exam_detail',
+                       'confirm_mode', 'continue_trainee', 'scroll_trainees', 'scroll_trainees_up',
+                       'select_bakushin', 'select_scarlet', 'select_gold_ship', 'select_vodka', 'select_urara',
+                       'auto_inheritance', 'toggle_borrow', 'confirm_inheritance', 'continue_inheritance',
+                       'support_prev', 'support_next', 'support_open_friend', 'support_select_friend',
+                       'support_scroll', 'support_refresh', 'support_settings', 'support_filter_tab',
+                       'support_filter_reset', 'support_filter_apply', 'continue_support',
+                       'select_autonomous', 'continue_autonomous_tutorial'}
+            if any(row.get('action_id') not in allowed for row in prior['records']):
+                return _abandon_reply('seed_abandon_previous_unverified')
+            proof = _read_preparation_home(selected, value['connection']['adb_path'], directory)
+            if proof is None:
+                return _abandon_reply('seed_abandon_observation_unverified')
+            latest_directory, latest_state = _public_latest_state(selected)
+            if latest_directory != directory or latest_state != state:
+                return _abandon_reply('seed_abandon_owner_changed')
+            # Preserve the original attempt entry and journal paths. Only a
+            # proven preparation is archived; unknown receipts are untouched.
+            archives = state.setdefault('abandoned_preparations', [])
+            if not isinstance(archives, list):
+                return _abandon_reply('seed_abandon_previous_unverified')
+            archives.append(dict(number=current['number'], phase='plant', attempt_output=str(source),
+                                 previous_reason=state.get('reason'), abandoned_at=time.time(),
+                                 observed=proof, reason='operator_abandon_preparation'))
+            current.pop('attempt')
+            state.update(status='ended', reason='operator_abandon_preparation')
+            _save(directory / 'state.json', state)
+            return _abandon_reply('seed_previous_setup_abandoned')
+    except DeviceBusy:
+        return _abandon_reply('device_busy')
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return _abandon_reply('seed_abandon_read_failed')
 
 class SeedCycle:
 
@@ -275,14 +486,14 @@ class SeedCycle:
     def _run(self, options, emit, stop):
         scope = self.root / self.endpoint.rpartition(':')[2]
         latest = scope / 'latest.json'
-        saved = json.loads(latest.read_text(encoding='utf8')) if latest.exists() else None
+        saved = json.loads(latest.read_text(encoding='utf-8-sig')) if latest.exists() else None
         config = deepcopy(options)
         resume = config['cycle'].pop('resume')
         if saved:
             directory = Path(saved['directory']).resolve()
             if directory.parent != scope.resolve() or not directory.name.isdigit():
                 raise RuntimeError('seed_journal_scope_invalid')
-            state = json.loads((directory / 'state.json').read_text(encoding='utf8'))
+            state = json.loads((directory / 'state.json').read_text(encoding='utf-8-sig'))
             if state.get('endpoint') != self.endpoint:
                 raise RuntimeError('seed_endpoint_changed')
             if resume:
@@ -298,7 +509,21 @@ class SeedCycle:
                 if state['status'] in {'completed', 'ended'}:
                     return self._summary(state, directory)
             else:
-                _public_fresh_start_guard(self, state, directory)
+                if _public_fresh_start_guard(self, state, directory) == 'verified_navigation':
+                    # Incomplete preparation may have left the game inside its
+                    # old setup screens. A different plan must not start from
+                    # there; the existing same-batch continuation is available.
+                    # The engine already owns the per-device lease here.
+                    if _read_preparation_home(self.endpoint, self.adb_path, directory, stop) is None:
+                        return dict(ok=False, kind='seed_cycle', game_task_complete=False,
+                                    reason='seed_previous_navigation_home_required',
+                                    reason_text=REASONS['seed_previous_navigation_home_required'],
+                                    device_actions=0)
+                    # Keep the original owner if it was changed during the
+                    # readonly check (e.g. an external file edit).
+                    if (json.loads(latest.read_text(encoding='utf-8-sig')) != saved
+                            or json.loads((directory / 'state.json').read_text(encoding='utf-8-sig')) != state):
+                        raise RuntimeError('seed_new_start_previous_owner_unverified')
         if not saved or not resume:
             if not config['cycle']['integrated'] and config['cycle']['total_tp_budget'] == 0 and (not config['cycle']['adopt_existing']):
                 raise ValueError('本次TP总上限为0，尚未授权开种；请设置TP总上限并保存')
@@ -400,9 +625,13 @@ class SeedCycle:
                 factors = result.get('factor_selection') or {}
                 retained = factors.get('retained') or {}
                 if factors.get('done') is not True or factors.get('pending') or factors.get('await_selection') or factors.get('needs_comparison') or (not retained.get('rows')) or (not retained.get('frame_sha256')):
-                    raise RuntimeError('seed_factor_result_incomplete')
-                hit = bool(cycle['targets'] and targets_met(retained['rows'], cycle['targets']))
-                state['history'].append(dict(number=current['number'], harvest_source=str(source), target_met=hit, factors=deepcopy(retained)))
+                    if not _can_count_unrecognized_factors(state['config'], result, factors):
+                        raise RuntimeError('seed_factor_result_incomplete')
+                    hit = False
+                    state['history'].append(dict(number=current['number'], harvest_source=str(source), target_met=False, factors={}, factor_data_unavailable=True, factor_data_reason='factor_list_not_fully_recognized'))
+                else:
+                    hit = bool(cycle['targets'] and targets_met(retained['rows'], cycle['targets']))
+                    state['history'].append(dict(number=current['number'], harvest_source=str(source), target_met=hit, factors=deepcopy(retained)))
                 state['completed_cycles'] += 1
                 current.pop('attempt')
                 if hit or state['completed_cycles'] == cycle['max_cycles']:
@@ -687,6 +916,8 @@ def main():
         result = editor_request(json.loads(sys.stdin.read()))
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
         result = dict(ok=False, error=str(error))
+        if str(error) in {'seed_new_start_previous_transaction_unverified', 'seed_previous_navigation_home_required'}:
+            result['message'] = REASONS[str(error)]
     print(json.dumps(result, ensure_ascii=False))
 if __name__ == '__main__':
     main()

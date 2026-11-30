@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.6.29",
+  "based_on_version": "0.6.30",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2053,7 +2053,9 @@
     "tests/test_phase_a_outer_loop_and_tiered_skills.py",
     "tests/test_public_source_boundary.py",
     "tests/test_reverse_skill_scroll_feedback.py",
+    "tests/test_seed_abandon_preparation.py",
     "tests/test_seed_cycle_adopt_existing.py",
+    "tests/test_seed_cycle_factor_unavailable.py",
     "tests/test_seed_uncertain_scenario_resume.py",
     "tests/test_senior_arc_policy_persistence.py",
     "tests/test_senior_arc_skill_scope.py",
@@ -2063,6 +2065,7 @@
     "tests/test_stop_fixes_overlay_ocr_longpath.py",
     "tests/test_strategy_extension_spi.py",
     "tests/test_support_catalog_fallback.py",
+    "tests/test_support_deck_current.py",
     "tests/test_terminal_skill_scroll_and_stop_diag_fixes.py",
     "tests/test_workflow_resume_status.py",
     "tools/MaaUmaIdentity/MaaUmaIdentity.csproj",
@@ -2087,7 +2090,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.6.29",
+  "latest_ordinary_source_update": "0.6.30",
   "ordinary_updates": [
     {
       "version": "0.4.10",

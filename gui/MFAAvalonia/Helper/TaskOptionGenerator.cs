@@ -34,6 +34,19 @@ public class TaskOptionGenerator(TaskQueueViewModel viewModel, Action saveConfig
     private static readonly Thickness OptionRowMargin = new(10, 3, 10, 3);
     private static readonly Thickness NestedOptionMargin = new(14, 2, 4, 4);
     private static readonly Thickness NestedOptionPadding = new(8, 4, 6, 4);
+
+    private Control CreateSeedCycleControls() => UmaSeedCycle.CreateControls(
+        () => viewModel.IsRunning || viewModel.Processor.IsTaskRunActive || viewModel.Processor.IsPublicStopInProgress,
+        () => viewModel.StartTask(true),
+        () => {
+            // Bind the current UI selection of this instance, not the saved
+            // public-connection of a different/previous task.
+            if (viewModel.CurrentDevice is not MaaFramework.Binding.AdbDeviceInfo selected
+                    || !string.Equals(selected.AdbPath,viewModel.Processor.Config.AdbDevice.AdbPath,StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(selected.AdbSerial,viewModel.Processor.Config.AdbDevice.AdbSerial,StringComparison.Ordinal))
+                throw new InvalidOperationException("请先明确选择本机模拟器连接。");
+            return UmaSeedCycle.BuildAbandonConnection(selected.AdbPath,selected.AdbSerial);
+        });
     
     public void GeneratePanelContent(StackPanel panel, DragItemViewModel dragItem)
     {
@@ -46,7 +59,7 @@ public class TaskOptionGenerator(TaskQueueViewModel viewModel, Action saveConfig
         }
 
         if (entry == "UmaHarvest") panel.Children.Add(UmaHarvestPresets.CreateControls(() => viewModel.IsRunning));
-        if (entry == "UmaPlant") { panel.Children.Add(UmaSeedCycle.CreateControls(() => viewModel.IsRunning, () => viewModel.StartTask(true))); panel.Children.Add(UmaPublicPlant.CreateControls(() => viewModel.IsRunning)); }
+        if (entry == "UmaPlant") { panel.Children.Add(CreateSeedCycleControls()); panel.Children.Add(UmaPublicPlant.CreateControls(() => viewModel.IsRunning)); }
         if (entry != "UmaPlant" && entry != "UmaSeedCycle") AddRepeatOption(panel, dragItem);
 
         if (dragItem.InterfaceItem?.Option != null)
@@ -77,7 +90,7 @@ public class TaskOptionGenerator(TaskQueueViewModel viewModel, Action saveConfig
         }
 
         if (entry == "UmaHarvest") panel.Children.Add(UmaHarvestPresets.CreateControls(() => viewModel.IsRunning));
-        if (entry == "UmaPlant") { panel.Children.Add(UmaSeedCycle.CreateControls(() => viewModel.IsRunning, () => viewModel.StartTask(true))); panel.Children.Add(UmaPublicPlant.CreateControls(() => viewModel.IsRunning)); }
+        if (entry == "UmaPlant") { panel.Children.Add(CreateSeedCycleControls()); panel.Children.Add(UmaPublicPlant.CreateControls(() => viewModel.IsRunning)); }
         if (entry != "UmaPlant" && entry != "UmaSeedCycle") AddRepeatOption(panel, dragItem);
 
         if (dragItem.InterfaceItem?.Option != null)
