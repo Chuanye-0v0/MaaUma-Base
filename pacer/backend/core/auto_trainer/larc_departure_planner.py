@@ -2172,7 +2172,7 @@ def _menus(records, state, owned, expectation, dest, capacity):
 
 def _ss(state, preview, source, comparison=None):
     from core.auto_trainer.larc_recovery import ss_recovery
-    from core.auto_trainer.larc_ss_visible import ss_victory_evidence, visible_ss_participants
+    from core.auto_trainer.larc_ss_visible import ss_adaptation_income_quote, ss_victory_evidence, visible_ss_participants
 
     if not isinstance(preview, dict) or preview.get("status") != "accepted":
         raise ValueError("SS_preview_pending_keep_original_comparison")
@@ -2195,11 +2195,12 @@ def _ss(state, preview, source, comparison=None):
     ):
         raise ValueError("full_SS_complete_guaranteed_preview_unavailable_keep_original")
     recovery = ss_recovery(preview)
-    income = preview.get("adaptation_points_if_all_win")
-    income = income if number(income) and income >= 0 else None
+    income_quote = ss_adaptation_income_quote(preview)
+    income = income_quote["conditional_amount"] if income_quote is not None else None
     comparison = comparison or {}
     result.update(
         held_member_count=5,
+        ss_income_quote=income_quote,
         held_offer=_effect_packet(
             source,
             "ss.full",
@@ -2214,6 +2215,7 @@ def _ss(state, preview, source, comparison=None):
             assumptions=[
                 "accepted_current_full5_only",
                 "host_ss_recovery_rule_not_future_observed_reward",
+                "conditional_SS_AP:" + (income_quote["basis"] if income_quote else "unknown"),
                 "one_current_offer_token_no_generated_offer_without_past_receipt",
             ],
         ),

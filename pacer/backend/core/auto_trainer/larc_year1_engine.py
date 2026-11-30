@@ -17,7 +17,7 @@ from core.auto_trainer.larc_capacity import capacity_bounds, recover_points
 from core.auto_trainer.larc_friend_outing import outing_effects
 from core.auto_trainer.larc_gain_evidence import gain_evidence
 from core.auto_trainer.larc_mood import MOODS
-from core.auto_trainer.larc_participant_evidence import training_rows, visible_charge
+from core.auto_trainer.larc_participant_evidence import effective_domestic_charge, training_rows, visible_charge
 from core.auto_trainer.larc_phase import phase_for_period
 from core.auto_trainer.larc_ss_visible import ss_victory_evidence
 from core.auto_trainer.larc_strategy_params import DEFAULT_PARAMS, larc_enabled, params_for_goal
@@ -212,6 +212,13 @@ def _state_packet(state, goal, preview, profile):
     if arrangement.get("status") == "matched":
         weights.update(arrangement["effects"].get("attribute_weights") or {})
     entry = _mapping(ctx.get("larc_ss_entry"))
+    if not entry:
+        legacy = _mapping(ctx.get(NONFULL_ENTRY))
+        source = _mapping(legacy.get("source"))
+        if (source.get("run_session_id") == _current_run(state)
+                and source.get("turn_index") == state.turn
+                and source.get("path") and source.get("sha256")):
+            entry = legacy
     ready = next(
         (
             _bounded(offer.get("ready_count"), 0, 5)
@@ -472,19 +479,25 @@ def _training(state, candidate, action, profile, page, inventory):
             "before_cells": p["charge_filled"],
             "gain_cells": p["charge_gain"],
             "expected_net": p["charge_gain"] * success if success is not None else None,
-            "basis": "current_visible_net_cells",
+            "basis": p.get("sources", {}).get("charge_basis", "current_visible_net_cells"),
         }
         for p in people
         if p["charge_gain"] is not None
     ]
 
 
-def _page_people(rows):
+def _page_people(rows, *, state=None, candidate=None):
     people, seen = [], {}
     for raw in rows:
         if not isinstance(raw, dict):
             continue
         person = _person(raw)
+        if state is not None and candidate is not None:
+            resolved = effective_domestic_charge(raw, state=state, tab_participants=rows, candidate=candidate)
+            if resolved is not None:
+                filled, net, basis = resolved
+                person.update(charge_filled=filled, charge_capacity=3, charge_gain=net)
+                person["sources"]["charge_basis"] = "current_visible_net_cells" if basis == "observed" else basis
         key = ("mei",) if person["role"] == "mei_support" else ("member", person["member_id"]) if person["member_id"] is not None else None
         if key is not None and key in seen:
             previous = seen[key]
@@ -676,9 +689,13 @@ def _ss_action(state, action, preview, win_policy):
     if panel_ap is not None:
         panel["adaptation_pt"] = panel_ap
     fixed = _delta_packet(preview.get("fixed_direct", preview.get("base_rewards")))
-    if fixed["adaptation_pt"] is None and preview.get("kind") == "SS" and count in {4, 5}:
-        fixed["adaptation_pt"] = 10 * count
-        action["sources"]["ss_base_ap"] = "estimated_parent_ordinary_ss_reference"
+    from core.auto_trainer.larc_ss_visible import ss_adaptation_income_quote
+    ap_quote = ss_adaptation_income_quote(preview)
+    if fixed["adaptation_pt"] is None and ap_quote is not None:
+        fixed["adaptation_pt"] = ap_quote["base_ap_reference"]
+        action["sources"]["ss_base_ap"] = "reference_base_10_per_member_SS_or_SSS_not_wallet"
+    if ap_quote is not None:
+        action["sources"]["ss_ap_quote"] = ap_quote
     people, conditional, hp_members, charge, bonds = [], [], [], [], []
     seen = set()
     for index, raw in enumerate(rows):
@@ -776,7 +793,7 @@ def project(state, goal, rows, *, ss_preview=None, win_policy=None, support_prof
     pages, sightings = {}, defaultdict(set)
     for tab, candidate in candidates.items():
         observed, complete = training_rows(candidate) or ([], False)
-        people = _page_people(observed)
+        people = _page_people(observed, state=state, candidate=candidate)
         pages[tab] = (people, complete)
         for person in people:
             if person["member_id"] is not None and person["charge_filled"] is not None:

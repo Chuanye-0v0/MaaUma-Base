@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SETTINGS = ROOT / 'runs/seed-cycle-settings.json'
 DEFAULTS = dict(max_cycles=1, targets=[], total_tp_budget=0, total_jewel_budget=0, resume=False, adopt_existing=False, integrated=False)
 REASONS = dict(operator_stop='已手动停止，进度已保存', seed_total_tp_budget_exhausted='本次TP总预算已用尽，未再次开种', seed_factor_result_incomplete='因子结果尚未完整核实，保留现场与进度', seed_crop_missing_not_a_completed_cycle='没有找到原育成，不计入已完成轮数', seed_current_account_changed='当前账号已改变，停止操作', seed_training_wait_timeout='等待成熟超过6小时，停止并保留进度', seed_uncertain_input_or_account_pause='存在未确认操作或账号暂停，需要先核实')
+REASONS['seed_scenario_observation_unverified'] = '上次剧本导航尚未核实；保留原进度，请确认游戏页面后继续上次连续育成'
 
 def _save(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -121,6 +122,27 @@ def _public_start_navigation_proven(source, prior, context, documents, endpoint)
             return False
     return True
 
+def _scenario_child_readonly(source, result):
+    """A failed reconciliation read may keep its old owner, never hide inputs."""
+    source = Path(source)
+    if result and (result.get('ok') is True or result.get('records') not in (None, [])
+                   or any(result.get(key) for key in ('account_conflict', 'account_paused', 'passive_popup_receipts', 'tp_refill'))
+                   or _public_start_input_evidence(result) or _public_start_unresolved(result)):
+        return False
+    if (any(source.rglob('*-receipt.json')) or any(source.rglob('*-submitted.json'))
+            or any(source.rglob('*.intent.json')) or any(source.rglob('popup-actions/*.json'))
+            or (source / 'tp-refill').exists()):
+        return False
+    try:
+        for path in (source / 'context.json', source / 'recovery/last-action.json'):
+            if path.exists():
+                value = json.loads(path.read_text(encoding='utf8'))
+                if not isinstance(value, dict) or _public_start_input_evidence(value) or _public_start_unresolved(value):
+                    return False
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
+
 def _public_fresh_start_guard(engine, state, directory):
     """Read only the old current owner before admitting a different new plan."""
     reason = 'seed_new_start_previous_transaction_unverified'
@@ -136,6 +158,10 @@ def _public_fresh_start_guard(engine, state, directory):
         return
     if not isinstance(attempt, dict) or not isinstance(attempt.get('output'), str):
         raise RuntimeError('seed_new_start_previous_owner_unverified')
+    if attempt.get('seed_resume_setup_from') is not None:
+        # A fresh read child can still own an earlier uncertain navigation.
+        # Only same-batch resume may reconcile it.
+        raise RuntimeError(reason)
     task = 'plant' if current.get('phase') == 'plant' else 'harvest'
     source = Path(attempt['output']).resolve()
     if not source.is_relative_to(directory.resolve()) or source.name != task or source.parent.parent.name != 'tasks' or (not source.parent.name.isdigit()):
@@ -447,6 +473,22 @@ class SeedCycle:
 
     def _attempt(self, state, directory, task, options, source, prior, emit, stop, refill_depth=0):
         kwargs = {}
+        scenario_origin = None
+        attempt = state['current']['attempt']
+        if task == 'plant' and attempt.get('seed_resume_setup_from') and _scenario_child_readonly(source, prior):
+            # Recover a crash or interruption before the read-only child
+            # acquired any input. The original owner remains authoritative.
+            from desktop.umaa_plant_setup_resume import uncertain_scenario_proven
+            original = Path(attempt['seed_resume_setup_from']).resolve()
+            if (original.name != 'plant' or not original.parent.name.isdigit()
+                    or original.parent.parent != Path(directory).resolve() / 'tasks'
+                    or original == source.resolve() or not uncertain_scenario_proven(original, self.endpoint)):
+                raise RuntimeError('seed_attempt_scope_invalid')
+            prior = json.loads((original / 'adapter_result.json').read_text(encoding='utf8'))
+            source = original
+            attempt.update(output=str(original))
+            attempt.pop('seed_resume_setup_from')
+            _save(directory / 'state.json', state)
         if prior and prior.get('tp_refill', {}).get('pending'):
             raise RuntimeError('tp_refill_result_unverified')
         if source.exists():
@@ -454,8 +496,13 @@ class SeedCycle:
             if prior is None and receipts:
                 raise RuntimeError('seed_input_without_result_requires_review')
             if prior:
-                if prior.get('action_outcome', {}).get('execution_status') == 'uncertain' or prior.get('account_conflict') or prior.get('account_paused') or (prior.get('action_outcome', {}).get('decision') == 'pause_account') or (prior.get('reason') == 'account_connection_conflict'):
+                if prior.get('account_conflict') or prior.get('account_paused') or (prior.get('action_outcome', {}).get('decision') == 'pause_account') or (prior.get('reason') == 'account_connection_conflict'):
                     raise RuntimeError('seed_uncertain_input_or_account_pause')
+                if prior.get('action_outcome', {}).get('execution_status') == 'uncertain':
+                    from desktop.umaa_plant_setup_resume import uncertain_scenario_proven
+                    if task != 'plant' or not uncertain_scenario_proven(source, self.endpoint):
+                        raise RuntimeError('seed_uncertain_input_or_account_pause')
+                    scenario_origin = source
                 context_path = source / 'context.json'
                 if not context_path.exists():
                     raise RuntimeError('seed_task_context_missing')
@@ -474,11 +521,15 @@ class SeedCycle:
                     kwargs.update(resume_plant_from=submitted, recovery_harvest_options=harvest, verify_resume_owner=self._resume_operation_verifier(state, directory, task, source, prior, stop))
                 elif receipts:
                     from desktop.umaa_plant_setup_resume import proven
-                    if not proven(source, self.endpoint):
+                    if scenario_origin is None and not proven(source, self.endpoint):
                         raise RuntimeError('seed_plant_preparation_requires_review')
                     kwargs['resume_plant_setup_from'] = source
                 fresh = directory / 'tasks' / str(time.time_ns()) / task
                 state['current']['attempt'].update(output=str(fresh), options=options)
+                if scenario_origin is not None:
+                    state['current']['attempt']['seed_resume_setup_from'] = str(scenario_origin)
+                else:
+                    state['current']['attempt'].pop('seed_resume_setup_from', None)
                 _save(directory / 'state.json', state)
                 source = fresh
         source.mkdir(parents=True, exist_ok=True)
@@ -508,6 +559,12 @@ class SeedCycle:
                 screenshots.finish(result, complete=not stop.is_set() and self._verified(task, result))
             except Exception:
                 pass
+        if scenario_origin is not None and _scenario_child_readonly(source, result):
+            # Keep the unverified child output for diagnosis, but do not turn
+            # an unsuccessful observation into authority for a new setup.
+            state['current']['attempt'].update(output=str(scenario_origin), options=options)
+            state['current']['attempt'].pop('seed_resume_setup_from', None)
+            _save(directory / 'state.json', state)
         if task == 'plant' and cycle['integrated'] and (result.get('ok') is not True) and (not stop.is_set()):
             from desktop.umaa_plant_setup_resume import proven
             observed = result.get('last_observation', {})

@@ -192,7 +192,7 @@ class AutonomousRunner:
     def __init__(self, device, emit, stop_event):
         self.device, self.emit, self.stop = (device, emit, stop_event)
 
-    def run(self, mode):
+    def run(self, mode, *, initial_observation=None):
         if mode not in ('start', 'harvest'):
             raise ValueError('invalid_mode')
         report = dict(kind='autonomous_training', mode=mode, ok=False, start_submitted=False, start_confirmed=False, no_refill=True, records=[])
@@ -205,8 +205,28 @@ class AutonomousRunner:
             context['harvest_active'] = True
         counts, previous = ({}, None)
         active_verified = False
+
+        def guard_initial_recovery(observed):
+            # A zero-input replan before the first new receipt may be the
+            # old navigation arriving late. It must not create a new setup
+            # or acquire another scenario after the verified recovery page.
+            if initial_observation is None or report['records']:
+                return
+            page = observed.get('page')
+            if observed.get('endpoint') != self.device.endpoint:
+                raise RuntimeError('seed_scenario_observation_unverified')
+            if page in {'exam_mode', 'trainee'} and context.get('plant_options'):
+                from core.autonomous_training.plant_plan import effective_scenario
+                context['verified_scenario'] = effective_scenario(context)
+                return
+            if (page == initial_observation.get('page') == 'scenario'
+                    and observed.get('scenario_id') == initial_observation.get('scenario_id')):
+                return
+            raise RuntimeError('seed_scenario_observation_unverified')
         try:
-            observed = self.device.capture()
+            # Same-batch recovery can start from its just-verified fresh page.
+            # Every subsequent input still recaptures and authorizes itself.
+            observed = self.device.capture() if initial_observation is None else initial_observation
             if mode == 'start':
                 for _ in range(8):
                     if observed['page'] not in {'unknown', 'loading'}:
@@ -281,6 +301,7 @@ class AutonomousRunner:
                     receipt = self.device.step(action, self.stop)
                 except ReobserveRequired as error:
                     observed = replans.accept(error)
+                    guard_initial_recovery(observed)
                     counts[action] -= 1
                     continue
                 if receipt.get('execution_status') == 'executed':
@@ -288,6 +309,7 @@ class AutonomousRunner:
                 fresh = receipt_replan(receipt, replans)
                 if fresh is not None:
                     observed = fresh
+                    guard_initial_recovery(observed)
                     counts[action] -= 1
                     continue
                 report['records'].append({k: v for k, v in receipt.items() if k != 'observation'})

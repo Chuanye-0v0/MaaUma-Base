@@ -62,8 +62,10 @@ def conditional_income_quote(candidate, period, *, run_id, turn):
             or type(count) is not int or not 0 <= count <= 5
             or not isinstance(rows, list) or len(rows) != count):
         return None
-    # A bound aggregate True proves at least one rainbow, not an exact count.
-    minimum_rainbows = 1 if candidate.friendship is True and count else 0
+    # Observed or eligible-partner evidence supplies a conditional floor,
+    # never an exact count or an observed AP credit.
+    from core.auto_trainer.larc_friendship_evidence import effective_friendship, friendship_basis
+    minimum_rainbows = 1 if count and effective_friendship(candidate) is True else 0
     amount = (30 if candidate.training_type == 'wisdom' else 50) + 20 * count + 20 * minimum_rainbows
     return {'status': 'forecast', 'conditional_amount': amount, 'source': deepcopy(capture),
         'basis': 'historical_reference_rule_with_current_parser_heads_conservative_rainbow_floor',
@@ -71,7 +73,9 @@ def conditional_income_quote(candidate, period, *, run_id, turn):
         'rule_source': deepcopy(REFERENCE_SOURCE), 'observed': False, 'cn_verified': False,
         'forecast_only': True, 'not_current_cash': True, 'observed_participant_count': count,
         'rainbow_count_known': False, 'minimum_rainbow_scenario': minimum_rainbows,
-        'rainbow_basis': 'aggregate_true_at_least_one' if minimum_rainbows else 'conservative_floor_not_observed_zero',
+        'rainbow_basis': (('aggregate_true_at_least_one' if friendship_basis(candidate) == 'observed'
+                           else 'eligible_partner_estimate_at_least_one') if minimum_rainbows
+                          else 'conservative_floor_not_observed_zero'),
         'random_Mei_AP_bonus_included': False}
 
 

@@ -60,7 +60,11 @@ def training_income(candidate):
     if (people.get("status") == "accepted"
             and people.get("training_type") == candidate.training_type
             and type(count) is int and 0 <= count <= 5):
-        min_rainbows = 1 if candidate.friendship is True and count else 0
+        # The same eligible-partner evidence used by the training strategy
+        # informs this conditional estimate only; it does not assert a new
+        # observed rainbow or increase the current wallet.
+        from core.auto_trainer.larc_friendship_evidence import effective_friendship
+        min_rainbows = 1 if count and effective_friendship(candidate) is True else 0
         floor_ap = (30 if candidate.training_type == "wisdom" else 50) + 20 * count + 20 * min_rainbows
         return floor_ap, "participant_headcount_floor"
     return 100, "policy_estimate_100_per_overseas_training_not_guaranteed"

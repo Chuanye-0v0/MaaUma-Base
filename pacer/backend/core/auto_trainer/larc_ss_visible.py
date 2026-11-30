@@ -45,3 +45,47 @@ def ss_victory_evidence(preview):
     return {'guaranteed':certain,'guaranteed_participants':count if sss else known,
         'expected_count':count,'basis':'sss_scenario_rule' if sss else
         'all_visible_win_badges_guaranteed' if certain else 'ordinary_ss_win_not_guaranteed'}
+
+
+def ss_adaptation_income_quote(preview):
+    """Conditional all-win AP, not a payment receipt or a spendable wallet.
+
+    Prefer a supplied preview. Otherwise reuse the ten-per-member reference
+    (SS and SSS) plus known, not-yet-earned AP member rewards. Unknown rewards
+    are omitted rather than invented. This is a reference estimate.
+    """
+    import math
+    if not isinstance(preview, dict):
+        return None
+    count = preview.get("ready_count")
+    if (preview.get("status") != "accepted" or preview.get("stage") != "preview"
+            or preview.get("kind") not in {"SS", "SSS"}
+            or type(count) is not int or not 1 <= count <= 5):
+        return None
+    base = 10 * count
+    amount = preview.get("adaptation_points_if_all_win")
+    if type(amount) in (int, float) and math.isfinite(amount) and amount >= 0:
+        return {"conditional_amount": amount, "base_ap_reference": base,
+                "basis": "supplied_all_win_preview", "forecast_only": True,
+                "not_current_cash": True}
+    rows = visible_ss_participants(preview)
+    rewards, seen, known = 0, set(), 0
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        slot = row.get("slot", index)
+        if type(slot) is not int or not 0 <= slot < count or slot in seen:
+            continue
+        seen.add(slot)
+        reward = row.get("current_reward") or {}
+        if reward.get("status") != "accepted":
+            continue
+        known += 1
+        if reward.get("earned") is True or reward.get("kind") not in {"aptitude_pt", "adaptation_pt"}:
+            continue
+        value = reward.get("amount")
+        rewards += value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else 50
+    return {"conditional_amount": base + rewards, "base_ap_reference": base,
+            "visible_reward_ap_reference": rewards, "unknown_member_rewards": max(0, count - known),
+            "basis": "reference_base_and_visible_member_rewards_not_observed_AP",
+            "forecast_only": True, "not_current_cash": True}

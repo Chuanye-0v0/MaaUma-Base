@@ -520,6 +520,9 @@ def run_pipeline(
         from core.auto_trainer.larc_attribute_session import load_attribute_context
         from core.auto_trainer.larc_strategy_params import unified_larc_enabled
         attribute_session = Path(args.transition_session_json).parent
+        from core.auto_trainer.larc_trainee_growth import load_trainee_growth_context
+        state_context["scenario_state"].update(
+            load_trainee_growth_context(attribute_session, args.run_session_id))
         _unified_goal = unified_larc_enabled(load_goal_config(args.goal_config))
         state_context["scenario_state"].update(
             load_attribute_context(attribute_session, args.run_session_id, args.turn_index,
@@ -826,11 +829,13 @@ def run_pipeline(
         if ss_report.get('strategy18_plan') is not None:
             state_context['scenario_state']['larc_strategy18_plan'] = ss_report['strategy18_plan']
             changed = True
-        if ss_report.get('current_nonfull_entry') is not None:
-            # Retain the current count for the training-side completion quote.
-            # This is entry evidence only, not a held preview or permission to tap.
+        entry = _latest_ss_observation(ss_report, "entry", args)
+        if entry is not None and entry.get('ready_count', 5) < 5:
+            # Canonical input for ordinary training and B197. Keep the old
+            # first-year alias for compatibility, not as a separate observation.
             from core.auto_trainer.larc_year1_engine import NONFULL_ENTRY
-            state_context['scenario_state'][NONFULL_ENTRY] = ss_report['current_nonfull_entry']
+            state_context['scenario_state']['larc_ss_entry'] = entry
+            state_context['scenario_state'][NONFULL_ENTRY] = entry
             changed = True
         ss_steps = [row["result"] for row in ss_report.get("step_reports", [])]
         consumed = any(row.get("tap_performed") is True and
@@ -2309,6 +2314,27 @@ def _scanned_ss_unavailable(capture_report, supporter_goal, *, run_id=None,turn=
     return None
 
 
+def _bound_nonfull_ss_entry(unavailable, state, args):
+    """One already-read current count, without another screenshot or SS action."""
+    count = unavailable.get("count") or {}
+    value = count.get("count")
+    path = unavailable.get("source_path")
+    if (count.get("status") != "accepted" or type(value) is not int
+            or not 0 <= value < 5 or not path):
+        return None
+    for option in state.training_options:
+        capture = (option.raw_data or {}).get("capture") or {}
+        if (capture.get("absolute_path") == str(path)
+                and capture.get("run_session_id") == args.run_session_id
+                and capture.get("turn_index") == args.turn_index
+                and capture.get("sha256")):
+            return {"status": "accepted", "stage": "entry", "ready_count": value,
+                    "source": {"run_session_id": args.run_session_id,
+                               "turn_index": args.turn_index, "path": str(path),
+                               "sha256": capture["sha256"]}}
+    return None
+
+
 def _run_larc_ss_comparison(args, training_parser, capture_report, state, *, collect_only=False):
     from contextlib import ExitStack
     with ExitStack() as resources:
@@ -2510,15 +2536,18 @@ def _run_larc_ss_comparison_owned(args, training_parser, capture_report, state, 
         # not an unknown preview. It cannot authorize a small SS or invent five.
         count=unavailable.get('count')or{}
         scanned_count=count.get('count',0)
+        nonfull_entry = _bound_nonfull_ss_entry(unavailable, state, args)
+        if nonfull_entry is not None:
+            state.scenario_state['larc_ss_entry'] = nonfull_entry
         if strategy18 and not collect_only:
             # A fresh explicit nonfull/locked scan owns a real no-SS pool.
             # An absent or failed preview never creates such an observation.
             accepted_source = (unavailable.get('availability') or {}).get('source') or {}
             source_path = unavailable.get('source_path') or accepted_source.get('path', accepted_source.get('absolute_path'))
-            entry = {'status': 'accepted', 'stage': 'entry', 'ready_count': scanned_count,
+            entry = nonfull_entry or {'status': 'accepted', 'stage': 'entry', 'ready_count': scanned_count,
                 'source': {'run_session_id': args.run_session_id, 'turn_index': args.turn_index,
                            'path': source_path, 'sha256': accepted_source.get('sha256', accepted_source.get('source_sha256'))}}
-            if source_path and Path(source_path).is_file():
+            if nonfull_entry is None and source_path and Path(source_path).is_file():
                 entry['source']['sha256'] = _sha256_file(Path(source_path))
             state.scenario_state['larc_ss_entry'] = entry
             _apply_strategy18_ss_comparison(state, goal, entry, {'selected': False})
@@ -2531,13 +2560,8 @@ def _run_larc_ss_comparison_owned(args, training_parser, capture_report, state, 
         # expensive policy here just to discard it with an unavailable preview.
         report = {"is_valid": True, "stop_reason": "ready_training_menu", "step_reports": [],
                   "scan_reuse": unavailable, "baseline_deferred_to_decision": not collect_only}
-        period=state.scenario_state.get('larc_period')or{}
-        if (strategy18 and goal.larc_policy.get('revision') in ('1.9.8', '1.9.9', '1.9.10', '1.9.11', '1.9.12', '2.0', '2.1', '2.2') and not collect_only
-                and period.get('status') in ('accepted','verified')
-                and (period.get('value')or{}).get('year_index') == 1
-                and count.get('status') == 'accepted' and type(count.get('count')) is int
-                and 0 <= scanned_count < 5 and entry['source']['sha256']):
-            report['current_nonfull_entry'] = entry
+        if nonfull_entry is not None:
+            report['current_nonfull_entry'] = nonfull_entry
         if full_group_only:
             report["comparison"] = {"selected": False, "reason": "wait_for_full_ss_group"}
             if deadline_larc_supporter_goal(kwargs["larc_supporter_goal"]):
@@ -2699,6 +2723,16 @@ def _latest_ss_observation(report, stage, args):
             return {**observation, "source": {"run_session_id": args.run_session_id,
                     "turn_index": args.turn_index, "path": path, "sha256": sha}}
         break
+    if stage == "entry":
+        entry = report.get("current_nonfull_entry") or {}
+        source = entry.get("source") or {}
+        value = entry.get("ready_count")
+        if (entry.get("status") == "accepted" and entry.get("stage") == "entry"
+                and type(value) is int and 0 <= value < 5
+                and source.get("run_session_id") == args.run_session_id
+                and source.get("turn_index") == args.turn_index
+                and source.get("path") and source.get("sha256")):
+            return entry
     return None
 
 

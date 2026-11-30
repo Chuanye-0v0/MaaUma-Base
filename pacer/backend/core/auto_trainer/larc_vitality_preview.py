@@ -99,7 +99,7 @@ def read_training_vitality_preview(image, training_type):
                          "normal_pixels": normal, "cost_pixels": cost, "recovery_pixels": recovery}}
 
 
-def read_overseas_adaptation_gain(image) -> dict:
+def read_overseas_adaptation_gain(image, *, numeric_reader=None) -> dict:
     """Read the '+NNN' overseas training adaptation-pt bubble when present."""
     import re
     import cv2
@@ -128,11 +128,28 @@ def read_overseas_adaptation_gain(image) -> dict:
             config="--psm 7 -c tessedit_char_whitelist=+0123456789",
         ).strip()
     except Exception:
-        return dict(result, reason="ocr_unavailable")
-    m = re.search(r"\+?([0-9]{2,3})", raw_text.replace(" ", ""))
-    if not m:
-        return dict(result, reason="adaptation_bubble_unparsed", raw_text=raw_text)
-    val = int(m.group(1))
-    if not (30 <= val <= 450 and val % 10 == 0):
-        return dict(result, reason="adaptation_bubble_out_of_range", raw_text=raw_text, parsed=val)
-    return {**result, "status": "accepted", "reason": "visible_overseas_bubble", "adaptation_pt": val}
+        primary = {"reason": "ocr_unavailable"}
+    else:
+        # A partial regex match of +3100 must never declare +310 observed.
+        text = "".join(raw_text.split()).translate(str.maketrans("０１２３４５６７８９＋", "0123456789+"))
+        m = re.fullmatch(r"\+?([0-9]{2,3})", text)
+        if not m:
+            primary = {"reason": "adaptation_bubble_unparsed", "raw_text": raw_text}
+        else:
+            val = int(m.group(1))
+            if 30 <= val <= 450 and val % 10 == 0:
+                return {**result, "status": "accepted", "reason": "visible_overseas_bubble",
+                        "adaptation_pt": val, "read_basis": "tesseract_complete_numeric"}
+            primary = {"reason": "adaptation_bubble_out_of_range", "raw_text": raw_text, "parsed": val}
+
+    # One same-frame local numeric fallback. Pacer ships RapidOCR and reuses
+    # its existing model; do not depend solely on an external Tesseract exe.
+    from core.numeric_ocr_crosscheck import read_number
+    secondary = read_number(cv2.cvtColor(crop, cv2.COLOR_GRAY2BGR), reader=numeric_reader,
+                            minimum=30, maximum=450, prefixes=("+", ""))
+    value = secondary.get("value")
+    if secondary.get("status") == "accepted" and type(value) is int and value % 10 == 0:
+        return {**result, "status": "accepted", "reason": "visible_overseas_bubble",
+                "adaptation_pt": value, "read_basis": "same_frame_local_numeric_fallback",
+                "primary": primary, "local_fallback": secondary}
+    return {**result, **primary, "local_fallback": secondary}

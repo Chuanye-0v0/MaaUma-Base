@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.6.28",
+  "based_on_version": "0.6.29",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -1739,6 +1739,7 @@
     "pacer/backend/core/auto_trainer/larc_tail263/strategy182.py",
     "pacer/backend/core/auto_trainer/larc_target_skills.py",
     "pacer/backend/core/auto_trainer/larc_timeline_workflow.py",
+    "pacer/backend/core/auto_trainer/larc_trainee_growth.py",
     "pacer/backend/core/auto_trainer/larc_training_forecast.py",
     "pacer/backend/core/auto_trainer/larc_training_preferences.py",
     "pacer/backend/core/auto_trainer/larc_training_value.py",
@@ -2034,6 +2035,7 @@
     "tests/test_inheritance_options.py",
     "tests/test_larc_adaptation_review_wait.py",
     "tests/test_larc_attribute_plan_preserves_options.py",
+    "tests/test_larc_input_parity.py",
     "tests/test_larc_outing_connecting_wait.py",
     "tests/test_larc_overseas_rest_and_pt10_rootfix.py",
     "tests/test_larc_race_day_entry_loading.py",
@@ -2052,6 +2054,7 @@
     "tests/test_public_source_boundary.py",
     "tests/test_reverse_skill_scroll_feedback.py",
     "tests/test_seed_cycle_adopt_existing.py",
+    "tests/test_seed_uncertain_scenario_resume.py",
     "tests/test_senior_arc_policy_persistence.py",
     "tests/test_senior_arc_skill_scope.py",
     "tests/test_senior_arc_stage_budget.py",
@@ -2084,7 +2087,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.6.28",
+  "latest_ordinary_source_update": "0.6.29",
   "ordinary_updates": [
     {
       "version": "0.4.10",
