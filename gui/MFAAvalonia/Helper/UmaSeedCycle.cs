@@ -98,10 +98,9 @@ public static class UmaSeedCycle
         }
         var path=Path.Combine(UmaPublicRuntime.BackendRoot,"runs","seed-cycle-settings.json");
         var cycle=File.Exists(path) ? JObject.Parse(File.ReadAllText(path)) : new JObject { ["max_cycles"]=1,["targets"]=new JArray() };
-        cycle["integrated"]=true;cycle["adopt_existing"]=false;cycle["resume"]=false;
-        var count=(int?)cycle["max_cycles"] ?? 1;
+        var count=ConfigureIntegratedCycle(cycle);
         OrderIntegratedSelection(nodes,count);
-        var harvest=new JObject { ["learn_skills"]=true,["update_team"]=false,["return_home"]=false };
+        var harvest=new JObject { ["learn_skills"]=HarvestLearnsSkills(nodes),["update_team"]=false,["return_home"]=false };
         var storePath=Path.Combine(UmaPublicRuntime.BackendRoot,"runs","harvest-presets.json");
         if(File.Exists(storePath)) {
             var store=JObject.Parse(File.ReadAllText(storePath));var selection=store["selection"]!;
@@ -114,6 +113,28 @@ public static class UmaSeedCycle
             ConvertPlantNode(node);
             Inject(node,"UmaSeedCycle",new JObject { ["cycle"]=cycle,["harvest"]=harvest });
         }
+    }
+    // The selected standalone harvest's final option overrides also govern the
+    // integrated seed-cycle harvest. With no selected Harvest, keep the old default.
+    private static bool HarvestLearnsSkills(IEnumerable<MaaProcessor.NodeAndParam> nodes) {
+        bool learn=true;
+        foreach(var node in nodes.Where(n=>n.Entry=="UmaHarvest")) {
+            var value=JToken.Parse(node.Param ?? "[]");
+            IEnumerable<JToken> entries=value is JArray array ? array.Children() : new[]{value};
+            foreach(var entry in entries) {
+                var option=entry["UmaHarvest"]?["custom_action_param"]?["learn_skills"];
+                if(option?.Type==JTokenType.Boolean)learn=option.Value<bool>();
+            }
+        }
+        return learn;
+    }
+    // Only the user's saved opt-in can adopt an existing autonomous career.
+    // Continue uses its original snapshot instead of this fresh-start path.
+    private static int ConfigureIntegratedCycle(JObject cycle) {
+        cycle["integrated"]=true;
+        cycle["adopt_existing"]=cycle["adopt_existing"]?.Type==JTokenType.Boolean && (bool?)cycle["adopt_existing"]==true;
+        cycle["resume"]=false;
+        return (int?)cycle["max_cycles"] ?? 1;
     }
     private static JObject ReadResumeSnapshot() {
         var connection=JObject.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"config","public-connection.json")));
@@ -184,10 +205,12 @@ public static class UmaSeedCycle
         var root=new StackPanel { Spacing=8,Margin=new Thickness(0,8,0,16) };
         var title=new TextBlock { Text="育成次数",FontSize=15 };
         var count=new NumericUpDown { Minimum=1,Maximum=100,Value=1,FormatString="0",Width=120 };
-        var save=new Button { Content="保存育成次数" };
-        var hint=new TextBlock { Text="开始按本次设置重新检查当前界面；只有继续按钮才恢复旧连续进度。1次只开种，2次及以上按收菜设置循环种收、达标提前停止。另勾选的日活先执行一次。缺TP先用药，确认无药才用萝卜，不买药。",TextWrapping=TextWrapping.Wrap };
+        var adopt=new CheckBox { Content="等待已有自主育成完成后收菜并继续",IsChecked=false };
+        ToolTip.SetTip(adopt,"仅首次发现已有自主育成时等待，不接管普通育成，不重复开种。已有育成收菜后计为第一轮。");
+        var save=new Button { Content="保存育成次数及等待设置" };
+        var hint=new TextBlock { Text="开始按本次设置重新检查当前界面；只有继续按钮才恢复旧连续进度。未勾等待时1次只开种；勾选等待后，若首次发现已有自主育成，则等待、收菜并计为第一轮（1次也可）；没有已有育成时，1次仍只开种。2次及以上按收菜设置循环种收、达标提前停止，循环本身含收菜，无需另外勾选收菜；另勾选的日活（含单独收菜）仍先执行一次，已单独收取的育成不计入循环。缺TP先用药，确认无药才用萝卜，不买药。",TextWrapping=TextWrapping.Wrap };
         JObject? data=null;
-        root.Children.Add(title);root.Children.Add(count);root.Children.Add(save);root.Children.Add(hint);
+        root.Children.Add(title);root.Children.Add(count);root.Children.Add(adopt);root.Children.Add(save);root.Children.Add(hint);
         if(resumeCycle!=null) {
             var resume=new Button { Content="继续上次连续育成（仅此项 / 原设置）",HorizontalAlignment=HorizontalAlignment.Stretch };
             resume.Click+=(_,_)=> {
@@ -199,15 +222,15 @@ public static class UmaSeedCycle
         save.Click+=async(_,_)=> {
             if(running()){hint.Text="请停止任务后修改次数；运行中的任务设置保持不变。";return;}
             if(data==null)return;
-            var draft=(JObject)data.DeepClone();draft["max_cycles"]=(int)(count.Value ?? 1);draft["integrated"]=true;
+            var draft=(JObject)data.DeepClone();draft["max_cycles"]=(int)(count.Value ?? 1);draft["integrated"]=true;draft["adopt_existing"]=adopt.IsChecked==true;
             save.IsEnabled=false;
-            try {await UmaPublicRuntime.Request(new JObject { ["action"]="save",["settings"]=draft },"desktop.umaa_seed_cycle");data=draft;hint.Text="已保存；直接勾选开种，再点右上角开始。技能和因子沿用收菜设置。";}
+            try {await UmaPublicRuntime.Request(new JObject { ["action"]="save",["settings"]=draft },"desktop.umaa_seed_cycle");data=draft;hint.Text="已保存；直接勾选开种，再点右上角开始。技能和因子沿用收菜设置。"+(adopt.IsChecked==true ? " 已允许等待首次已有自主育成；无需另勾收菜。" : " 不主动接管已有自主育成。") ;}
             catch(Exception error){hint.Text="未保存："+error.Message;}
             finally{save.IsEnabled=true;}
         };
         root.AttachedToVisualTree+=async(_,_)=> {
-            try {data=(JObject)(await UmaPublicRuntime.Request(new JObject { ["action"]="load" },"desktop.umaa_seed_cycle"))[0]!["settings"]!;count.Value=(decimal)data["max_cycles"]!;}
-            catch(Exception error){hint.Text="次数读取失败："+error.Message;save.IsEnabled=false;}
+            try {data=(JObject)(await UmaPublicRuntime.Request(new JObject { ["action"]="load" },"desktop.umaa_seed_cycle"))[0]!["settings"]!;count.Value=(decimal)data["max_cycles"]!;adopt.IsChecked=data["adopt_existing"]?.Type==JTokenType.Boolean && (bool?)data["adopt_existing"]==true;}
+            catch(Exception error){hint.Text="次数及等待设置读取失败："+error.Message;save.IsEnabled=false;adopt.IsEnabled=false;}
         };
         return root;
     }
@@ -265,6 +288,19 @@ public static class UmaSeedCycle
         return root;
     }
     public static void SelfTest() {
+        var harvestOption=new MaaProcessor.NodeAndParam{Entry="UmaHarvest",Param="[{\"UmaHarvest\":{\"custom_action_param\":{\"learn_skills\":true}}},{\"UmaHarvest\":{\"custom_action_param\":{\"learn_skills\":false}}},{\"UmaHarvest\":{\"custom_action_param\":{\"update_team\":true}}}]"};
+        if(HarvestLearnsSkills(new[]{harvestOption}) || !HarvestLearnsSkills(Array.Empty<MaaProcessor.NodeAndParam>()))
+            throw new Exception("连续育成未保留收菜的技能学习选项。");
+        harvestOption.Param="{\"UmaHarvest\":{\"custom_action_param\":{\"learn_skills\":true}}}";
+        if(!HarvestLearnsSkills(new[]{harvestOption}))throw new Exception("连续育成默认学习选项失效。");
+        foreach(var count in new[]{1,2}) {
+            var old=new JObject { ["max_cycles"]=count };
+            if(ConfigureIntegratedCycle(old)!=count || (bool?)old["adopt_existing"]!=false || (bool?)old["resume"]!=false)
+                throw new Exception("旧开种默认不采用已有育成。");
+            var opted=new JObject { ["max_cycles"]=count,["adopt_existing"]=true,["resume"]=true };
+            if(ConfigureIntegratedCycle(opted)!=count || (bool?)opted["adopt_existing"]!=true || (bool?)opted["resume"]!=false)
+                throw new Exception("等待首次自主育成选项未传入连续任务。");
+        }
         var node=new MaaProcessor.NodeAndParam { Entry="UmaSeedCycle",Param="[{\"UmaSeedCycle\":{\"custom_action_param\":{\"plant\":{\"trainee\":\"vodka\"},\"cycle\":{\"targets\":[{\"key\":\"old\"}]}}}},{\"UmaSeedCycle\":{\"custom_action_param\":{\"plant\":{\"scenario\":\"arc\"},\"cycle\":{\"targets\":[{\"key\":\"old2\"}]}}}}]" };
         Inject(node,"UmaSeedCycle",new JObject { ["cycle"]=new JObject { ["targets"]=new JArray(new JObject { ["key"]="blue:耐力",["min_stars"]=3 }) } });
         InjectPlantSupport(node,new JObject { ["support_deck"]=3,["borrow_card_id"]=30028 });

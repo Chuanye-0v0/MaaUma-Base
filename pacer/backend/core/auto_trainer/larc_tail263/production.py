@@ -197,6 +197,9 @@ def evaluate(state,goal,baseline,*,observation=None,profile=None):
     if not in_scope(state,goal):return {'research':{'active':False,'reason':'outside263_scope'},'read_only':True}
     if baseline.action not in ('train','rest'):
         return {'research':{'active':False,'reason':'original_stop_handoff_or_unmodeled_action_preserved','new_stop_required':False},'read_only':True}
+    from core.auto_trainer.larc_score_tuning import explicit_action_scoring
+    if explicit_action_scoring(goal, baseline.scored_candidates):
+        return {'research':{'active':False,'reason':'explicit_action_scoring_preserved','new_stop_required':False},'read_only':True}
     if consumer.supported_failure_limit(goal) is None:
         return {'research':{'active':False,'reason':'unsupported_explicit_risk_baseline_kept','new_stop_required':False},'read_only':True}
     sc = state.scenario_state or {}

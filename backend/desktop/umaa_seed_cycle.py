@@ -343,12 +343,15 @@ class SeedCycle:
                 if result.get('account_conflict') or result.get('account_paused') or result.get('action_outcome', {}).get('decision') == 'pause_account':
                     raise RuntimeError('seed_account_requires_user')
                 if task == 'plant' and self._verified(task, result) and (not collected_during_plant):
-                    if cycle['integrated'] and cycle['max_cycles'] == 1:
+                    adopting = result.get('skipped') is True and cycle['adopt_existing'] and current['number'] == 1
+                    if cycle['integrated'] and cycle['max_cycles'] == 1 and not adopting:
                         state.update(status='completed', reason='single_plant_complete', target_met=False)
                         save()
                         return self._summary(state, directory)
-                    if result.get('skipped') and (not (cycle['adopt_existing'] and current['number'] == 1)):
-                        raise RuntimeError('已有育成已保留；请先收菜或明确勾选使用现有育成')
+                    if result.get('skipped') and not adopting:
+                        raise RuntimeError('已有育成已保留；请先收菜或在开种设置勾选等待已有自主育成完成后收菜并继续')
+                    if adopting:
+                        current['adopted_existing'] = True
                     current.update(phase='wait', due_at=self.clock(), wait_deadline=self.clock() + 6 * 3600)
                     current.pop('attempt')
                     save()
@@ -618,7 +621,9 @@ class SeedCycle:
     @staticmethod
     def _summary(state, directory):
         complete = state['status'] == 'completed'
-        return dict(kind='seed_cycle', ok=complete, game_task_complete=complete, stop_queue=state.get('reason') != 'single_plant_complete', reason=state.get('reason'), reason_text=REASONS.get(state.get('reason'), state.get('reason')), completed_cycles=state['completed_cycles'], target_met=state.get('target_met', False), tp_spent=state['tp_spent'], jewel_spent=state['jewel_spent'], output_dir=str(directory), history=state['history'])
+        cycle = state['config']['cycle']
+        single_adopted = complete and cycle['integrated'] and cycle['max_cycles'] == 1 and state['current'].get('adopted_existing') is True
+        return dict(kind='seed_cycle', ok=complete, game_task_complete=complete, stop_queue=state.get('reason') != 'single_plant_complete' and not single_adopted, reason=state.get('reason'), reason_text=REASONS.get(state.get('reason'), state.get('reason')), completed_cycles=state['completed_cycles'], target_met=state.get('target_met', False), tp_spent=state['tp_spent'], jewel_spent=state['jewel_spent'], output_dir=str(directory), history=state['history'])
 
 def main():
     try:

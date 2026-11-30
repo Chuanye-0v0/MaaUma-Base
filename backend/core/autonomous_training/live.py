@@ -201,6 +201,16 @@ def authorize_action(action, observed, context):
         if context.get('harvest_low_pt_return'):
             from core.autonomous_training.low_pt_resume import authorize_low_pt_return
             authorize_low_pt_return(observed, context)
+        elif context.get('harvest_learn_skills') is False and not context.get('harvest_no_purchase_return'):
+            from core.autonomous_training.harvest_skills import _observed_fresh_frame
+            if (context.get('harvest_disabled_skill_return') or context.get('harvest_skill_attempted')
+                    or context.get('finish_submitted') or context.get('completion_submitted')
+                    or observed.get('page') != 'skills' or observed.get('endpoint') != _public_endpoint()
+                    or observed.get('skill_list_navigation_verified') is not True
+                    or 'return_harvest_skills' not in observed.get('actions', {})
+                    or 'open_skill_confirmation' in observed.get('actions', {})
+                    or not _observed_fresh_frame(observed)):
+                raise RuntimeError('skip_skills_return_unverified')
         else:
             authorize_no_purchase_return(observed, context)
     _authorize_skill_scroll(action, observed, context)
@@ -465,7 +475,10 @@ class AutonomousDevice(SupportDevice):
         receipt['receipt_path'] = str(path)
         mark_harvest_dispatch(action_id, before, self.context, path)
         if action_id == 'return_harvest_skills':
-            request = self.context.get('harvest_low_pt_return') or self.context['harvest_no_purchase_return']
+            request = self.context.get('harvest_low_pt_return') or self.context.get('harvest_no_purchase_return')
+            if request is None and self.context.get('harvest_learn_skills') is False:
+                request = self.context['harvest_disabled_skill_return'] = {
+                    'kind': 'explicit_skip', 'source_current_skill_points': before.get('current_skill_points')}
             request['submitted'] = True
             receipt.update(source_screenshot_path=before.get('screenshot_path'), source_current_skill_points=before.get('current_skill_points'), source_captured_at_unix_ms=before.get('captured_at_unix_ms'), source_expires_at_unix_ms=before.get('expires_at_unix_ms'), no_purchase_evidence_sha256=request.get('evidence_sha256'), low_pt_purchase_sha256=request.get('child_sha256'))
         if action_id == 'start_autonomous':

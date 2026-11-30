@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.6.27",
+  "based_on_version": "0.6.28",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2023,9 +2023,12 @@
     "tests/test_build_paths.py",
     "tests/test_cn_official_naming_alignment.py",
     "tests/test_cut_restart_home_popup.py",
+    "tests/test_daily_runtime_permission_feedback.py",
     "tests/test_feedback_submission_hardening.py",
     "tests/test_gold_skill_preference_and_snapshot_cache.py",
     "tests/test_growth_recovery_and_terminal_skill_fixes.py",
+    "tests/test_harvest_planner_diagnostics.py",
+    "tests/test_harvest_skip_skills.py",
     "tests/test_home_connecting_wait.py",
     "tests/test_image_io.py",
     "tests/test_inheritance_options.py",
@@ -2039,6 +2042,7 @@
     "tests/test_larc_ss_info_overseas_defer.py",
     "tests/test_larc_ss_preview_header_fallback.py",
     "tests/test_larc_tactic_modal_closing.py",
+    "tests/test_larc_weight_propagation.py",
     "tests/test_larc_year1_adaptation_reconnect.py",
     "tests/test_nemu_ipc_display_id.py",
     "tests/test_overnight_cycle_six_fixes.py",
@@ -2047,6 +2051,7 @@
     "tests/test_phase_a_outer_loop_and_tiered_skills.py",
     "tests/test_public_source_boundary.py",
     "tests/test_reverse_skill_scroll_feedback.py",
+    "tests/test_seed_cycle_adopt_existing.py",
     "tests/test_senior_arc_policy_persistence.py",
     "tests/test_senior_arc_skill_scope.py",
     "tests/test_senior_arc_stage_budget.py",
@@ -2079,7 +2084,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.6.27",
+  "latest_ordinary_source_update": "0.6.28",
   "ordinary_updates": [
     {
       "version": "0.4.10",

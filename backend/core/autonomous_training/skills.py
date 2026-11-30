@@ -39,6 +39,30 @@ def _blocked(output_dir: Path, reason: str, *, capture_manifest: dict[str, Any] 
     result['report_path'] = str(_write_json(output_dir / 'skill_prepare.report.json', result))
     return result
 
+# Only documented planner codes, never arbitrary exception messages/paths.
+_PLANNER_ERROR_CODES = frozenset({
+    'planner_observation_available_skills_invalid',
+    'harvest_planner_allowed_skill_ids_invalid',
+    'harvest_style_candidates_invalid',
+    'harvest_style_comparison_incomplete',
+    'prior_owned_skill_ids_invalid',
+    'source_report_output_conflict',
+    'source_report_schema_invalid',
+    'source_report_observation_invalid',
+    'source_report_capture_binding_invalid',
+    'build_context_invalid',
+    'harvest_reverse_overlap_unverified',
+})
+
+def _planner_failure(output_dir, error, manifest, manifest_path):
+    result = _blocked(output_dir, 'skill_planner_failed', capture_manifest=manifest, detail=type(error).__name__)
+    if isinstance(error, ValueError):
+        arg = error.args[0] if len(error.args) == 1 else None
+        result['error_code'] = arg if isinstance(arg, str) and arg in _PLANNER_ERROR_CODES else 'planner_value_error_unclassified'
+    result['capture_manifest_path'] = str(manifest_path)
+    _write_json(Path(result['report_path']), result)
+    return result
+
 def _capture_page(observation: Any, *, output_dir: Path, page_index: int) -> tuple[Path, dict[str, Any], str | None]:
     if not isinstance(observation, Mapping):
         return (Path(), {}, 'skill_capture_observation_invalid')
@@ -427,10 +451,7 @@ def prepare_skills(device: Any, output_dir: Path, build_context: dict[str, Any] 
             _write_json(Path(result['report_path']), result)
             return result
         except Exception as error:
-            result = _blocked(destination, 'skill_planner_failed', capture_manifest=manifest, detail=type(error).__name__)
-            result['capture_manifest_path'] = str(manifest_path)
-            _write_json(Path(result['report_path']), result)
-            return result
+            return _planner_failure(destination, error, manifest, manifest_path)
         return publish_skill_plan(destination, planner_report, manifest)
     finally:
         if executor is not None:

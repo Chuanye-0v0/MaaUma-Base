@@ -294,6 +294,27 @@ def late_surplus_options(utility, period, goal):
     return value
 
 
+def effective_attribute_options(state, goal):
+    """Resolve the utility actually in use, including the current timeline rule."""
+    from core.auto_trainer.larc_policy import attribute_options
+    utility = attribute_options(goal)
+    from core.auto_trainer.larc_timeline_workflow import resolve
+    arrangement = resolve(state, goal)
+    if arrangement.get("status") == "matched":
+        effects = arrangement["effects"]
+        if effects.get("attribute_weights"):
+            # Attribute gains share one utility scale across training, SS and
+            # optional upgrade comparisons. Training-type multipliers remain
+            # a separate final-score preference and never reapply these here.
+            utility["attribute_weights"] = {
+                **utility.get("attribute_weights", {}), **effects["attribute_weights"]}
+        if "after_target_credit" in effects:
+            utility.setdefault("attribute_weights", {})
+            utility["after_target_credit"] = effects["after_target_credit"]
+    utility=late_surplus_options(utility,period_value(state),goal)
+    return utility
+
+
 def attribute_plan(state, goal):
     cache = _evaluation_plans.get()
     key = (id(state), id(goal))
@@ -330,22 +351,8 @@ def _attribute_plan(state, goal):
         if cache is not None and opp_key is not None:
             cache[opp_key] = (rates, counts, layouts, estimated_pt)
     weights = PHASE_WEIGHTS[phase(state)]
-    from core.auto_trainer.larc_policy import attribute_options, future_skill_factor
-    utility = attribute_options(goal)
-    from core.auto_trainer.larc_timeline_workflow import resolve
-    arrangement = resolve(state, goal)
-    if arrangement.get("status") == "matched":
-        effects = arrangement["effects"]
-        if effects.get("attribute_weights"):
-            # Attribute gains share one utility scale across training, SS and
-            # optional upgrade comparisons. Training-type multipliers remain
-            # a separate final-score preference and never reapply these here.
-            utility["attribute_weights"] = {
-                **utility.get("attribute_weights", {}), **effects["attribute_weights"]}
-        if "after_target_credit" in effects:
-            utility.setdefault("attribute_weights", {})
-            utility["after_target_credit"] = effects["after_target_credit"]
-    utility=late_surplus_options(utility,period_value(state),goal)
+    from core.auto_trainer.larc_policy import future_skill_factor
+    utility = effective_attribute_options(state, goal)
     skill_factor = future_skill_factor(state, goal)
     # Layouts have already been normalized by the shared calendar/effect model.
     # Retain this diagnostic field without applying another blanket discount.

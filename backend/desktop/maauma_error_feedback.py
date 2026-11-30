@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler,ProxyHandler,Request,build_opener
 import uuid
 
-from desktop.product_updates import contained,read_json,write_json
+from desktop.product_updates import UpdateError,contained,read_json,write_json
 
 SCHEMA='maauma.error_feedback.v1'
 DEFAULT_ENDPOINT='https://api.maauma.top/v1/bug-feedback'
@@ -18,6 +18,8 @@ LEGACY_ENDPOINT='https://maauma-private.2234198378.workers.dev/v1/bug-feedback'
 REPORT_FOLDER='logs/error-feedback'
 TASK_FAILURE_POINTER='logs/task-failures/latest.json'
 TASK_FAILURE_SCHEMA='maauma.task_failure_pointer.v1'
+TASK_LAUNCH_FAILURE_SCHEMA='maauma.task_launch_failure_pointer.v1'
+TASK_LAUNCH_FAILURE_POINTER='logs/task-failures/latest-launch.json'
 TASK_NAMES={'plant':'开种','harvest':'收菜','jjc':'JJC','activities':'日常赛事',
     'daily_legend':'日常传奇赛事','limited_legend':'限时传奇赛','story_event':'活动领奖／转盘',
     'daily_rewards':'每日任务领奖／礼物箱','champions_registration':'大赛报名',
@@ -222,13 +224,57 @@ def _recent_task_actions(result,events):
     return actions[-8:]
 
 
+def _failure_datetime(stamp):
+    try:
+        date=datetime.fromisoformat(stamp) if isinstance(stamp,str) and len(stamp)<=100 else None
+        return date if date is not None and date.tzinfo is not None else None
+    except ValueError:
+        return None
+
+
+def _latest_task_pointer(root):
+    # Read only these two known files. A pre-worker failure cannot overwrite or
+    # impersonate the latest real job. Select the newest complete failure; a
+    # potentially newer interrupted write asks the user to retry instead of
+    # silently sending an older task. No directory-wide log search.
+    choices=[]
+    for relative,schema in ((TASK_FAILURE_POINTER,TASK_FAILURE_SCHEMA),(TASK_LAUNCH_FAILURE_POINTER,TASK_LAUNCH_FAILURE_SCHEMA)):
+        path=contained(root,relative)
+        try:
+            modified=path.stat().st_mtime
+        except FileNotFoundError:
+            continue
+        try:
+            pointer=read_json(path)
+            if pointer.get('schema_version')!=schema:
+                raise ValueError('invalid_failure_schema')
+            date=_failure_datetime(pointer.get('failed_at'))
+            rank=date.timestamp() if date is not None else modified
+        except (OSError,ValueError,TypeError,OverflowError,UpdateError):
+            pointer=None;rank=modified
+        choices.append((rank,modified,pointer))
+    if not choices:raise FeedbackError('error_feedback_no_task_failure')
+    pointer=max(choices,key=lambda row:row[:2])[2]
+    if pointer is None:raise FeedbackError('error_feedback_unavailable')
+    return pointer
+
+
 def _task_failure(root,value):
     root=Path(root).resolve(strict=True)
     pointer={}
     if value.get('job_id') is None:
-        path=contained(root,TASK_FAILURE_POINTER)
-        if not path.is_file():raise FeedbackError('error_feedback_no_task_failure')
-        pointer=read_json(path)
+        pointer=_latest_task_pointer(root)
+        if pointer.get('schema_version')==TASK_LAUNCH_FAILURE_SCHEMA:
+            # A GUI preflight failed before the worker could create a job.
+            # Read only allowlisted diagnostic fields from this separate schema.
+            code=pointer.get('reason');scope=pointer.get('scope')
+            if (pointer.get('stage')!='preflight' or code not in ('daily_runtime_access_denied','daily_runtime_io_error')
+                    or scope not in ('runs','runs/queue-generation.txt')):
+                raise FeedbackError('error_feedback_no_task_failure')
+            date=_failure_datetime(pointer.get('failed_at'))
+            failed_at=date.isoformat() if date is not None else ''
+            details='日活任务尚未启动（无任务记录）。\n失败阶段：preflight\n失败时间：'+(failed_at or '未记录')+'\n目录或文件：'+scope+'\n原因：'+code
+            return {'task':'preflight','job_id':None,'failed_at':failed_at,'details':details,'recent_actions':[]}
         if pointer.get('schema_version')!=TASK_FAILURE_SCHEMA:
             raise FeedbackError('error_feedback_no_task_failure')
     job_id=_job_id(value.get('job_id') or pointer.get('job_id'))
@@ -284,7 +330,7 @@ def prepare_task_failure(root,value):
         task=failure['task']
         payload={'submission_id':report_id,
             'app_version':_text(value.get('app_version'),100) or 'unknown',
-            'area':'任务失败','title':_excerpt('任务失败：'+TASK_NAMES[task],160),
+            'area':'任务失败','title':_excerpt('任务启动失败：运行目录不可写' if task=='preflight' and failure['job_id'] is None else '任务失败：'+TASK_NAMES[task],160),
             'steps':'\n'.join(_text(action,300) for action in failure['recent_actions']),
             'expected':'当前任务正常执行并返回完成结果。',
             'actual':_excerpt(failure['details'],4000),'contact':''}

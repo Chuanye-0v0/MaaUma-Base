@@ -206,6 +206,11 @@ def _state_packet(state, goal, preview, profile):
         else:
             preset = PRESET_REGISTRY[rev]
         weights = {**preset.attribute_weights_dict(), **explicit_weights}
+    # The B197 engine must price the same conditional weights as the parent.
+    from core.auto_trainer.larc_timeline_workflow import resolve
+    arrangement = resolve(state, goal)
+    if arrangement.get("status") == "matched":
+        weights.update(arrangement["effects"].get("attribute_weights") or {})
     entry = _mapping(ctx.get("larc_ss_entry"))
     ready = next(
         (

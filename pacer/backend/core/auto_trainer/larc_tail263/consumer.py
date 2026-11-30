@@ -456,8 +456,8 @@ def evaluate_current(state,goal,*,baseline_rows,accepted_current_sample,phase_ar
         weights=phase_weights(state,goal)
         if weights['stats']!=1:raise ValueError('nondefault_numeric_scale_baseline_fallback')
         raw=tuple(K.inverse_display(state.current_stats[k])for k in TABS)
-        from core.auto_trainer.larc_policy import attribute_options
-        attr_opts=attribute_options(goal)
+        from core.auto_trainer.larc_attribute_plan import attribute_plan, effective_attribute_options
+        attr_opts=effective_attribute_options(state,goal)
         eff_weights=attr_opts.get('attribute_weights') or (goal.larc_policy.get('attribute_weights') or {})
         eff_credit=attr_opts.get('after_target_credit',goal.larc_policy.get('after_target_credit',.5))
         current=K.Current(K.State(raw,state.vitality*cap/100,cap,state.current_stats['skill_pt'],None),day,future,
@@ -469,10 +469,7 @@ def evaluate_current(state,goal,*,baseline_rows,accepted_current_sample,phase_ar
                 'stat_caps_unknown_unbounded_valuation_not_game_cap','condition_on_normal_settlement',
                 'explicit_reporter_band_scenario_not_observed_bond','hold_current_paid_levels_no_future_purchase',
                 'past_layouts_not_predicted_future_pages','CN_mechanism_and_future_risk_unverified'))
-        from core.auto_trainer.larc_attribute_plan import attribute_plan, late_surplus_options
-        terminal_options=late_surplus_options({'attribute_weights':dict(zip(TABS,current.importance)),
-            'after_target_credit':current.after_target_credit},
-            (context.get('larc_period')or{}).get('value')or{},goal)
+        terminal_options=attr_opts
         if 'far_surplus_credit' in terminal_options:
             current=replace(current,far_surplus_credit=terminal_options['far_surplus_credit'],
                 far_surplus_buffer=terminal_options['far_surplus_buffer'],
@@ -508,7 +505,10 @@ def evaluate_current(state,goal,*,baseline_rows,accepted_current_sample,phase_ar
                 'buffer_minimum':current.far_surplus_buffer,'buffer_target_fraction':.1,'pt_factor':current.pt_factor,
                 'exact_buffer':current.far_surplus_exact_buffer,'importance':list(current.importance),
                 'deficit_convexity':current.deficit_convexity,'pt_soft_cap':current.pt_soft_cap,
-                'pt_over_cap_factor':current.pt_over_cap_factor}
+                'pt_over_cap_factor':current.pt_over_cap_factor,
+                'loh_deficit_kappas':list(current.loh_deficit_kappas),
+                'loh_deficit_starts':list(current.loh_deficit_starts),
+                'loh_deficit_fulls':list(current.loh_deficit_fulls or (current.loh_deficit_full,)*5)}
         result['research']=research
         result['finance']=joint['financial_rows']
         result['procurement']=joint

@@ -466,11 +466,15 @@ def choose_harvest_action(observed, context):
             raise RuntimeError('history_rewards_not_verified')
     elif page == 'finish_ready':
         if context.get('harvest_learn_skills') is False:
+            returned = context.get('harvest_disabled_skill_return') or {}
+            before_points = returned.get('source_current_skill_points')
+            if type(before_points) is int and observed.get('current_skill_points') != before_points:
+                raise RuntimeError('skip_skills_return_points_changed')
             return 'finish_without_skills'
         action = 'open_skills'
     elif page == 'skills':
         if context.get('harvest_learn_skills') is False:
-            raise RuntimeError('skip_skills_requires_finish_ready')
+            return 'return_harvest_skills'
         return 'learn_harvest_skills'
     elif page == 'training_complete' and context.get('harvest_update_team') is False:
         action = 'close_completed_training'

@@ -123,6 +123,8 @@ class Current:
     loh_deficit_kappas: tuple[float, ...] = (0.0,) * 5
     loh_deficit_starts: tuple[float, ...] = (60.0,) * 5
     loh_deficit_full: float = 220.0
+    # Per-axis spans override the legacy scalar only when supplied by the caller.
+    loh_deficit_fulls: tuple[float, ...] | None = None
 
 
 def display(raw: float) -> float:
@@ -149,6 +151,7 @@ def utility(s: State, c: Current) -> float:
     d_kappas = getattr(c, "loh_deficit_kappas", (0.0,) * 5)
     d_starts = getattr(c, "loh_deficit_starts", (60.0,) * 5)
     d_full = float(getattr(c, "loh_deficit_full", 220.0))
+    d_fulls = getattr(c, "loh_deficit_fulls", None)
     for idx, (raw, target, w, sf) in enumerate(zip(s.raw, c.targets, c.importance, sfs)):
         x = display(raw)
         inside = min(x, target)
@@ -165,7 +168,8 @@ def utility(s: State, c: Current) -> float:
             ds = float(d_starts[idx]) if idx < len(d_starts) else 60.0
             over_gap = max(0.0, (target - x) - ds)
             if over_gap > 0.0:
-                span = max(1.0, d_full - ds)
+                axis_full = float(d_fulls[idx]) if d_fulls is not None and len(d_fulls) == 5 else d_full
+                span = max(1.0, axis_full - ds)
                 quad = (over_gap * over_gap / (2.0 * span)) if over_gap <= span else (over_gap - 0.5 * span)
                 total -= w * dk * quad
     return total

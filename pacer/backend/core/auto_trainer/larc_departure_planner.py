@@ -419,6 +419,9 @@ class Planner:
         fsb = self.goal.get("far_surplus_buffer", 100.0)
         if not num(fsb):
             raise ValueError("goal_far_surplus_buffer")
+        fs_exact = self.goal.get("far_surplus_exact_buffer", False)
+        if type(fs_exact) is not bool:
+            raise ValueError("goal_far_surplus_exact_buffer")
         self.valuation = K.Current(
             K.State(tuple(raw), hp, cap, pt, tuple(caps) if caps is not None else None),
             now,
@@ -433,6 +436,7 @@ class Planner:
             risk_aversion_per_percent=self.goal.get("risk_aversion_per_percent", 0.5),
             far_surplus_credit=float(fsc) if fsc is not None else None,
             far_surplus_buffer=float(fsb),
+            far_surplus_exact_buffer=fs_exact,
             scarcity_factors=scarcity_tuple,
         )
         from core.auto_trainer.larc_strategy_extension import active_provider
@@ -2380,7 +2384,8 @@ def _first_entry_policy(state, owned, source, *, compare_menus=False, goal=None)
 
 
 def build_request(state, goal, baseline, *, ss_preview, ss_comparison=None):
-    from core.auto_trainer.larc_attribute_plan import history_sample
+    from core.auto_trainer.larc_attribute_plan import effective_attribute_options, history_sample
+    from core.auto_trainer.larc_score_tuning import explicit_action_scoring
     from core.auto_trainer.larc_energy_observation import training_energy_observation
     from core.auto_trainer.larc_opening import LarcOpeningStrategy
     from core.auto_trainer.larc_phase import phase_weights
@@ -2400,12 +2405,8 @@ def build_request(state, goal, baseline, *, ss_preview, ss_comparison=None):
     if baseline.action not in ("train", "rest", "outing"):
         raise ValueError("original_stop_or_handoff_preserved")
     rows = baseline.scored_candidates
-    if any(
-        (r.get("score_workflow") or {}).get("status") == "matched"
-        or (r.get("score_workflow") or {}).get("priority_rank", 0) != 0
-        for r in rows
-    ):
-        raise ValueError("explicit_workflow_priority_preserved")
+    if explicit_action_scoring(goal, rows):
+        raise ValueError("explicit_action_scoring_preserved")
     bind = binding(state, goal)
     run, turn = bind["run_session_id"], state.turn
     source = {"run_session_id": run, "turn_index": turn}
@@ -2529,8 +2530,7 @@ def build_request(state, goal, baseline, *, ss_preview, ss_comparison=None):
     weights = phase_weights(state, goal)
     policy_dict = getattr(goal, "larc_policy", None) if isinstance(getattr(goal, "larc_policy", None), dict) else {}
     params = params_for_goal(goal)
-    from core.auto_trainer.larc_policy import attribute_options
-    attr_opts = attribute_options(goal)
+    attr_opts = effective_attribute_options(state, goal)
     eff_weights = attr_opts.get("attribute_weights") or policy_dict.get("attribute_weights") or {}
     eff_credit = attr_opts.get("after_target_credit", policy_dict.get("after_target_credit", params.default_after_target_credit))
     request = {
@@ -2872,6 +2872,9 @@ def summary(report):
 
 def apply_ranking(state, goal, baseline):
     if not in_scope(state, goal):
+        return baseline
+    from core.auto_trainer.larc_score_tuning import explicit_action_scoring
+    if explicit_action_scoring(goal, baseline.scored_candidates):
         return baseline
     report = cached_plan(state, goal) or {
         "active": False,

@@ -56,6 +56,7 @@ public static class AppPaths
         Directory.CreateDirectory(LogsDirectory);
         Directory.CreateDirectory(TempDirectory);
         Directory.CreateDirectory(BackupDirectory);
+        UmaPublicRuntime.TryProvisionDailyRuns();
 
         LogInitializationStatus();
 

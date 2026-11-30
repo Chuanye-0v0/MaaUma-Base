@@ -75,7 +75,7 @@ def learn_harvest_skills(device: Any, output_dir: Path, build_context: dict, sto
     prepared = prepare_skills(device, Path(output_dir) / 'prepare', planner_context, expected_endpoint=expected_endpoint)
     base = _include_prepare_actions(base, prepared)
     if not isinstance(prepared, Mapping) or prepared.get('status') != 'ready':
-        failure = {key: prepared[key] for key in ('reason', 'detail', 'report_path') if isinstance(prepared.get(key), str) and prepared[key]} if isinstance(prepared, Mapping) else {}
+        failure = {key: prepared[key] for key in ('reason', 'detail', 'error_code', 'report_path') if isinstance(prepared.get(key), str) and prepared[key]} if isinstance(prepared, Mapping) else {}
         return {**base, 'reason': 'skill_prepare_not_ready', **({'prepare_failure': failure} if failure else {})}
     plan = _read_mapping(prepared.get('batch_plan_path'))
     if plan is None:

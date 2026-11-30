@@ -1,8 +1,8 @@
 {
   "project": "MaaUma Base",
-  "base_version": "0.6.27",
+  "base_version": "0.6.28",
   "exported_on": "2026-11-30",
-  "upstream_gui": "Public GUI source with 0.6.27 senior Arc policy editor; see docs/PROVENANCE.md",
+  "upstream_gui": "Public GUI source with 0.6.28 daily runtime and existing-career controls; see docs/PROVENANCE.md",
   "upstream_gui_version": "v2.16.1",
   "ordinary_gui_source_sha256": "c112630e4dae34560143da03441a6c50e8bc71c94a0cbfca8e506e93447f401f",
   "scope": "Public Base and generic Pacer code; no private strategy packs or personal runtime records",
@@ -3569,6 +3569,6 @@
       "private_strategy_packs_included": false
     }
   ],
-  "latest_ordinary_source_update": "0.6.27",
+  "latest_ordinary_source_update": "0.6.28",
   "latest_ordinary_source_revision": "preview"
 }

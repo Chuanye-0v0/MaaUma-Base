@@ -38,6 +38,80 @@ public static class UmaPublicRuntime
         }
     }
     public static string BackendRoot => Path.Combine(AppContext.BaseDirectory, "backend");
+
+    internal sealed class DailyRuntimeDirectoryException : IOException
+    {
+        internal string FailureCode { get; }
+        internal string Scope { get; }
+        internal DailyRuntimeDirectoryException(string scope, Exception error)
+            : base($"任务运行目录不可写（{scope}）。请退出程序后从正常桌面打开 MaaUma.exe；如果仍失败，请使用当前用户可写的完整解压目录并检查目录权限。", error)
+        {
+            Scope=scope;
+            FailureCode=error is UnauthorizedAccessException ? "daily_runtime_access_denied" : "daily_runtime_io_error";
+        }
+    }
+
+    // Provision the ordinary portable run directory without modifying ACLs or
+    // changing the process identity. No marker/generation is changed by a probe.
+    internal static string RequireWritableDailyRuns(string? packageRoot=null)
+    {
+        var runs=Path.Combine(packageRoot ?? AppContext.BaseDirectory,"runs");
+        var scope="runs";
+        string? probe=null;
+        bool created=false;
+        try {
+            Directory.CreateDirectory(runs);
+            probe=Path.Combine(runs,".maauma-write-probe-"+Guid.NewGuid().ToString("N"));
+            using(var stream=new FileStream(probe,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
+                created=true;stream.WriteByte(0);stream.Flush();
+            }
+            scope="runs/queue-generation.txt";
+            var marker=Path.Combine(runs,"queue-generation.txt");
+            try {using var stream=new FileStream(marker,FileMode.Open,FileAccess.Write,FileShare.ReadWrite);}
+            catch(FileNotFoundException) { /* The real queue marker is created only when starting a task. */ }
+            return runs;
+        } catch(Exception error) when(error is IOException or UnauthorizedAccessException) {
+            throw new DailyRuntimeDirectoryException(scope,error);
+        } finally {
+            // A missing delete right must not become a new gate for an otherwise
+            // writable directory. Never remove user data or an unrelated file.
+            if(created && probe!=null)try {File.Delete(probe);}catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+    }
+
+    internal static void TryProvisionDailyRuns(string? packageRoot=null)
+    {
+        try {RequireWritableDailyRuns(packageRoot);}catch(DailyRuntimeDirectoryException) {
+            // Leave the panel usable so the task-start path can explain/report
+            // the failure. No relaunch/elevation or directory ACL changes.
+        }
+    }
+
+    // Use a distinct pre-worker schema, not a fabricated job. Contains only
+    // fixed diagnostic fields; no account, hardware ID, paths, or full log.
+    private static readonly object DailyRuntimeFailureLock=new();
+    internal static bool RecordDailyRuntimeFailure(DailyRuntimeDirectoryException failure,string? packageRoot=null)
+    {
+        lock(DailyRuntimeFailureLock) {
+            try {
+                var folder=Path.Combine(packageRoot ?? AppContext.BaseDirectory,"logs","task-failures");
+                Directory.CreateDirectory(folder);
+                var path=Path.Combine(folder,"latest-launch.json");
+                var pointer=new JObject { ["schema_version"]="maauma.task_launch_failure_pointer.v1",
+                    ["stage"]="preflight",["reason"]=failure.FailureCode,["scope"]=failure.Scope,
+                    ["failed_at"]=DateTimeOffset.UtcNow.ToString("O") };
+                // No rename/delete right is required. In particular, never
+                // replace the real worker's latest.json. The exclusive handle
+                // prevents a reader seeing the ordinary in-progress write.
+                var raw=new UTF8Encoding(false).GetBytes(pointer.ToString(Formatting.None));
+                using(var stream=new FileStream(path,FileMode.Create,FileAccess.Write,FileShare.None)) {
+                    stream.Write(raw);stream.Flush(true);
+                }
+                return File.ReadAllBytes(path).SequenceEqual(raw);
+            }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
+        }
+    }
+
     public static string NormalizeAddress(string? address)
     {
         var local=System.Text.RegularExpressions.Regex.Match(address ?? "", @"^127\.0\.0\.1:([0-9]{1,5})$");
@@ -55,6 +129,7 @@ public static class UmaPublicRuntime
         var endpoint=NormalizeAddress(address);
         if (!File.Exists(adbPath))
             throw new InvalidOperationException("请在设备连接设置中选择本机模拟器的 ADB 设备。");
+        var runs = RequireWritableDailyRuns();
         var resumeCycle = UmaSeedCycle.IsResumeRequested(instanceId);
         if (!resumeCycle) {
             // Prove the previous current owner is safe before ANY selected daily
@@ -78,9 +153,11 @@ public static class UmaPublicRuntime
             UmaPublicPlant.Apply(nodes);
         }
         UmaSeedCycle.Apply(nodes, instanceId);
-        var runs = Path.Combine(AppContext.BaseDirectory, "runs");
-        Directory.CreateDirectory(runs);
-        File.WriteAllText(Path.Combine(runs, "queue-generation.txt"), Guid.NewGuid().ToString("N"));
+        try {
+            File.WriteAllText(Path.Combine(runs, "queue-generation.txt"), Guid.NewGuid().ToString("N"));
+        }catch(Exception error) when(error is IOException or UnauthorizedAccessException) {
+            throw new DailyRuntimeDirectoryException("runs/queue-generation.txt",error);
+        }
     }
 
     public static async Task<JArray> Request(JObject request, string module)

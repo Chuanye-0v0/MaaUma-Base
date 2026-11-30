@@ -352,6 +352,35 @@ def apply(state,goal,rows,preview=None):
     return {'active':True,'changed':changed,'status':'applied'}
 
 
+
+def explicit_action_scoring(goal, rows):
+    """Preserve explicit action scoring when a joint planner cannot express it.
+
+    Attribute-only timeline effects belong to the joint utility and do not
+    disable it. Built-in score tuning is not an explicit user override.
+    """
+    policy = getattr(goal, 'larc_policy', None) or {}
+    prefs = policy.get('decision_preferences') or {}
+    for row in rows:
+        if is_hard_rejected(row):
+            continue
+        workflow = row.get('score_workflow') or {}
+        if workflow.get('status') in {'applied', 'matched'}:
+            effects = workflow.get('effects') or {}
+            if (effects.get('preferred_actions') or workflow.get('priority_active')
+                    or workflow.get('priority_rank', 0) != 0
+                    or any(factor != 1 for key in ('training_multipliers', 'component_factors')
+                           for factor in (effects.get(key) or {}).values())):
+                return True
+        tuning = row.get('score_tuning') or {}
+        if 'tuning' in prefs and tuning.get('status') == 'applied':
+            if tuning.get('mode') == 'formula' and tuning.get('formula', 'base_score').strip() != 'base_score':
+                return True
+            if tuning.get('mode') == 'detailed' and tuning.get('adjustment', 0) != 0:
+                return True
+    return False
+
+
 def original_rows(rows):
     result=[]
     for row in rows:

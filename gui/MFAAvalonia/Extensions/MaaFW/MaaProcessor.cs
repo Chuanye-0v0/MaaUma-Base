@@ -3495,6 +3495,11 @@ public class MaaProcessor
         {
             Status = MFATask.MFATaskStatus.FAILED;
             LoggerHelper.Error($"任务链执行异常：reason={ex.Message}", ex);
+            if(ex is UmaPublicRuntime.DailyRuntimeDirectoryException runtimeFailure) {
+                AddLog(runtimeFailure.Message,Brushes.OrangeRed,changeColor:false);
+                if(!UmaPublicRuntime.RecordDailyRuntimeFailure(runtimeFailure))
+                    AddLog("本地失败报告也无法写入；请提供上面的错误提示。",Brushes.OrangeRed,changeColor:false);
+            }
             Stop(Status, true, onlyStart);
         }
         finally
