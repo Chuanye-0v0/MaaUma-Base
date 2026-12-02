@@ -5,6 +5,11 @@ from pathlib import Path
 import sys
 
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("pacer_desktop")
+
+
 PACER_BACKEND = Path(__file__).resolve().parents[1] / "pacer" / "backend"
 sys.path.insert(0, str(PACER_BACKEND))
 os.environ.setdefault("UMA_PUBLIC_ENDPOINT", "127.0.0.1:16448")

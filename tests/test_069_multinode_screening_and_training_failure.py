@@ -10,6 +10,8 @@ import types
 from types import SimpleNamespace
 import unittest
 
+from _backend_isolation import backend_imports
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACER_BACKEND = Path(os.environ.get("MAAUMA_PACER_BACKEND_DIR") or (REPO_ROOT / "pacer" / "backend"))
@@ -38,12 +40,14 @@ def _ensure_pacer_backend_path() -> None:
 
 
 def _find_external_pack_dir() -> Path | None:
-    pack_root = REPO_ROOT.parent / "private-strategy-pack"
-    if not pack_root.is_dir():
-        return None
-    for child in sorted(pack_root.iterdir()):
-        if child.is_dir() and (child / "manifest.json").is_file() and (child / "screening_presets").is_dir():
-            return child
+    # Historical private-provider integration, never auto-discover a sibling
+    # pack in the public suite. Synthetic SPI coverage lives in its own tests.
+    value = os.environ.get("MAAUMA_TEST_EXTERNAL_STRATEGY_PACK_DIR")
+    if value:
+        path = Path(value)
+        if (path / "manifest.json").is_file() and (path / "screening_presets").is_dir():
+            return path
+        raise ValueError("Explicit integration test pack is missing its manifest or screening presets")
     return None
 
 
@@ -529,7 +533,7 @@ class Test069MultinodeScreeningAndFixes(unittest.TestCase):
     def test_external_pack_screening_presets_and_low_vit_non_rainbow_french_guard(self) -> None:
         pack_dir = _find_external_pack_dir()
         if pack_dir is None:
-            self.skipTest("External strategy pack directory not present")
+            self.skipTest("Optional private-provider integration: set MAAUMA_TEST_EXTERNAL_STRATEGY_PACK_DIR explicitly")
 
         from core.auto_trainer.larc_continuation import normalize
         from core.auto_trainer.larc_strategy_extension import active_provider, reload_extensions
@@ -659,12 +663,7 @@ class Test069MultinodeScreeningAndFixes(unittest.TestCase):
         slim_map = {str(r["id"]): r for r in slim_roster["records"]}
         self.assertIn("强击", slim_map["109101"].get("aliases", []))
 
-        backend_dir = str((REPO_ROOT / "backend").resolve())
-        added_backend = False
-        if backend_dir not in sys.path:
-            sys.path.append(backend_dir)
-            added_backend = True
-        try:
+        with backend_imports(REPO_ROOT / "backend", ("core",)):
             trainee = importlib.import_module("core.autonomous_training.trainee")
             img = np.zeros((1280, 720, 3), dtype=np.uint8)
             obs = trainee.variant_observation(
@@ -675,9 +674,120 @@ class Test069MultinodeScreeningAndFixes(unittest.TestCase):
             self.assertEqual(obs["selected_variant"], "104602")
             self.assertEqual(obs["selected_name"], "醒目飞鹰")
             self.assertEqual(obs["identity_basis"], "selected_name_and_outfit")
-        finally:
-            if added_backend and backend_dir in sys.path:
-                sys.path.remove(backend_dir)
+
+    def test_takeover_partial_history_and_insufficient_coverage_luck_skip(self) -> None:
+        from core.auto_trainer.larc_continuation import evaluate_junior, evaluate_pre_expedition, normalize
+
+        cfg = normalize(
+            {
+                "enabled": True,
+                "junior": {
+                    "mode": "filter",
+                    "combine": "all",
+                    "min_pass": 1,
+                    "conditions": [
+                        {"kind": "stat_sum_min", "minimum": 1780},
+                        {"kind": "realtime_luck_min", "minimum": -3},
+                    ],
+                    "on_fail": "restart",
+                },
+                "pre_expedition": {
+                    "mode": "filter",
+                    "combine": "all",
+                    "min_pass": 1,
+                    "conditions": [
+                        {"kind": "stat_sum_min", "minimum": 2760},
+                        {"kind": "realtime_luck_min", "minimum": -3},
+                    ],
+                    "on_fail": "restart",
+                },
+                "inheritance": {"mode": "observe"},
+                "classic_arc": {"mode": "observe"},
+                "inheritance2": {"mode": "observe"},
+            }
+        )
+
+        # Sample #9 shape: mid_career_takeover=True with 11 scored turns & luck=-5.7 must skip luck gate
+        junior_facts = {
+            "mid_career_takeover": True,
+            "stats": {"speed": 500, "stamina": 350, "power": 400, "guts": 300, "wisdom": 358},  # 1908 >= 1780
+            "realtime_luck": -5.7,
+            "realtime_luck_detail": {"score": -5.7, "scored_dates": 11},
+        }
+        res_junior = evaluate_junior(cfg, junior_facts)
+        self.assertEqual(res_junior["status"], "passed")
+        self.assertEqual(res_junior["takeover_skipped_conditions"], 1)
+        self.assertEqual(res_junior["conditions"][1]["skipped_reason"], "mid_career_takeover_partial_history")
+
+        # Sample #10 shape: pre_expedition mid_career_takeover=True with 10 scored turns & luck=-9.3 must skip luck gate
+        pre_exp_takeover_facts = {
+            "mid_career_takeover": True,
+            "stats": {"speed": 720, "stamina": 500, "power": 640, "guts": 480, "wisdom": 524},  # 2864 >= 2760
+            "realtime_luck": -9.3,
+            "realtime_luck_detail": {"score": -9.3, "scored_dates": 10},
+        }
+        res_pre_takeover = evaluate_pre_expedition(cfg, pre_exp_takeover_facts)
+        self.assertEqual(res_pre_takeover["status"], "passed")
+        self.assertEqual(res_pre_takeover["takeover_skipped_conditions"], 1)
+        self.assertEqual(res_pre_takeover["conditions"][1]["skipped_reason"], "mid_career_takeover_partial_history")
+
+        # Non-takeover insufficient coverage (12 < 28) at pre_expedition must skip luck gate
+        pre_exp_short_facts = {
+            "mid_career_takeover": False,
+            "stats": {"speed": 720, "stamina": 500, "power": 640, "guts": 480, "wisdom": 524},
+            "realtime_luck": -8.0,
+            "realtime_luck_detail": {"score": -8.0, "scored_dates": 12},
+        }
+        res_short = evaluate_pre_expedition(cfg, pre_exp_short_facts)
+        self.assertEqual(res_short["status"], "passed")
+        self.assertEqual(res_short["conditions"][1]["skipped_reason"], "mid_career_takeover_partial_history")
+
+        # Full coverage (33 >= 28) with mid_career_takeover=False must still evaluate luck gate
+        pre_exp_full_facts = {
+            "mid_career_takeover": False,
+            "stats": {"speed": 720, "stamina": 500, "power": 640, "guts": 480, "wisdom": 524},
+            "realtime_luck": -5.0,
+            "realtime_luck_detail": {"score": -5.0, "scored_dates": 33},
+        }
+        res_full = evaluate_pre_expedition(cfg, pre_exp_full_facts)
+        self.assertEqual(res_full["status"], "failed")
+        self.assertNotIn("skipped_reason", res_full["conditions"][1])
+
+        # Collection error status must NOT be masked as takeover skip
+        err_facts = {
+            "mid_career_takeover": True,
+            "stats": {"speed": 500, "stamina": 350, "power": 400, "guts": 300, "wisdom": 358},
+            "realtime_luck": None,
+            "realtime_luck_detail": {"status": "error", "error": "ValueError:boom"},
+        }
+        res_err = evaluate_junior(cfg, err_facts)
+        self.assertEqual(res_err["status"], "unknown")
+        self.assertNotIn("skipped_reason", res_err["conditions"][1])
+
+    def test_collect_realtime_luck_uses_cumulative_score_for_gates(self) -> None:
+        from unittest.mock import patch
+        from scripts.larc_continuation_collect import _collect_realtime_luck
+
+        with TemporaryDirectory() as tmp:
+            ctx = SimpleNamespace(root=Path(tmp), run_id="run_test_cum")
+            facts: dict = {}
+            fake_summary = {
+                "status": "recorded",
+                "score": 8.6,
+                "cumulative_score": 12.6,
+                "scored_dates": 33,
+                "mood": "lucky",
+                "basis": "deck_rng_expectation_v3_3",
+                "components": {"board_z": -0.03, "sss_z": 3.4},
+            }
+            with patch("core.pacer_luck_records.read_current_review", return_value={"observations": []}), \
+                 patch("core.pacer_realtime_luck.summarize_realtime_luck", return_value=fake_summary):
+                _collect_realtime_luck(ctx, facts)
+
+            self.assertEqual(facts["realtime_luck"], 12.6)
+            self.assertEqual(facts["realtime_luck_detail"]["cumulative_score"], 12.6)
+            self.assertEqual(facts["realtime_luck_detail"]["live_score"], 8.6)
+            self.assertEqual(facts["realtime_luck_detail"]["basis"], "deck_rng_expectation_v3_3")
 
 
 if __name__ == "__main__":

@@ -1,11 +1,13 @@
-"""Opt-in ordinary pre-debut training freeze recovery, never an action replay."""
+"""Opt-in ordinary training freeze recovery; proven friendship wipe never replays input."""
 from pathlib import Path
 from types import SimpleNamespace
 import hashlib
 import json
+import math
 import time
 import uuid
 
+import cv2
 import numpy as np
 
 from core.auto_trainer.cut_training_transition_recovery import (
@@ -35,9 +37,179 @@ def _resolved(record):
             and continuations[-1].get('status') == 'recovered' and continuations[-1].get('ok') is True))
 
 
+def _friendship_cut_in(text):
+    # The full-screen cut-in has only this banner, not the training HUD, a
+    # normal event text containing the same words, or a payment dialog.
+    return ''.join(str(text).split()).rstrip('！!') == '触发友情训练'
+
+
+def _pixels(path):
+    image = cv2.imdecode(np.frombuffer(Path(path).read_bytes(), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None or image.shape != (1280, 720, 3):
+        raise ValueError('friendship_freeze_frame_unverified')
+    return hashlib.sha256(image.tobytes()).hexdigest()
+
+
+def _idle_friendship_wait(report, index):
+    stops = report.get('technical_wait_stops') or []
+    row = stops[-1] if stops else {}
+    wait = row.get('wait') or {}
+    idle = wait.get('idle_elapsed_seconds')
+    limit = wait.get('idle_limit_seconds')
+    if (row.get('schema_version') != 'uma.technical_wait_stop.v1'
+            or row.get('owner') != 'career' or row.get('reason') != 'career_transition_no_progress_timeout'
+            or row.get('run_session_id') != report.get('run_session_id') or row.get('turn_index') != index+1
+            or row.get('recovery', {}).get('status') != 'not_attempted'
+            or wait.get('phase') != 'unknown' or 'idle' not in wait.get('expired_by', [])
+            or type(idle) not in (int, float) or type(limit) not in (int, float)
+            or not math.isfinite(idle) or not math.isfinite(limit) or not (idle >= limit >= 30)):
+        raise ValueError('friendship_freeze_idle_wait_unverified')
+    return row
+
+
+def _same_training_route(value, root, source_sha):
+    return (value.get('run_session_id') == root.name and value.get('last_action_id') == 'training.execute'
+            and value.get('action_source_sha256') == source_sha and bool(value.get('expected_next_states')))
+
+
+def friendship_freeze_candidate(root, report):
+    """Recognize the reported cut-in, even if its ownership proof is incomplete."""
+    root = Path(root).resolve()
+    stops = report.get('technical_wait_stops') or []
+    if not stops:
+        return False
+    try:
+        path = Path(stops[-1]['source_report_path']).resolve()
+        if not path.is_relative_to(root):
+            return False
+        packet = ((_read(path).get('step_reports') or [{}])[-1].get('result') or {}).get('frame_safety') or {}
+        return (packet.get('dangerous') is False and packet.get('text_status') == 'ok'
+                and _friendship_cut_in(packet.get('visible_text', '')))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def save_friendship_freeze_proof(root, report, *, header_reader=recovered_header):
+    """Seal the exact observed wipe before retention may remove working PNGs.
+
+    This only reads existing local receipts and frames. The small proof binds
+    their hashes, the idle wait, and the recorded pre-training identity. New
+    live frames must still match the exact historical pixels; no image is kept
+    longer just to enable recovery.
+    """
+    root = Path(root).resolve(strict=True)
+    if (report.get('status') != 'stopped' or report.get('stop_reason') != 'career_transition_no_progress_timeout'
+            or report.get('run_session_id') != root.name or not report.get('turns')):
+        return None
+    turn = report['turns'][-1]
+    index = turn.get('turn_index')
+    if (type(index) is not int or turn.get('kind') != 'train' or turn.get('turn_consumed') is not True
+            or turn.get('pipeline_code') != 0):
+        return None
+    progress = _read(root/'progress.json')
+    if (progress.get('run_session_id') != root.name or progress.get('device') != report.get('device')
+            or progress.get('actions_completed') != index or progress.get('next_turn') != index+1):
+        return None
+    wait = _idle_friendship_wait(report, index)
+    output, turn_output = Path(report['output']).resolve(), Path(turn['output']).resolve()
+    if output == root or not output.is_relative_to(root) or turn_output.parent != output:
+        return None
+    receipt_path = turn_output/'action_receipt.json'
+    receipt = _read(receipt_path)
+    source = receipt.get('route_action_receipt_source') or {}
+    source_path = Path(source.get('source_path', '')).resolve()
+    if (receipt != turn.get('execution') or receipt.get('performed') is not True
+            or receipt.get('target') not in {'speed','stamina','power','guts','wisdom'}
+            or source.get('action_id') != 'training.execute' or not source_path.is_relative_to(turn_output)
+            or not source_path.is_file() or hashlib.sha256(source_path.read_bytes()).hexdigest() != source.get('source_sha256')):
+        return None
+    route_path = turn_output/'route_receipt.json'
+    current_route = _read(root/'session/transition_session.json')
+    if (not _same_training_route(_read(route_path), root, source['source_sha256'])
+            or not _same_training_route(current_route, root, source['source_sha256'])):
+        return None
+    before = turn_identity(turn.get('before', {}))
+    if (type(before['remaining_turns']) is not int or before['remaining_turns'] < 2
+            or not valid_ordinary_before_period(before['period'])):
+        return None
+    if not before['target_text']:
+        header = header_reader(source_path)
+        if (not header or header.get('period') != before['period']
+                or header.get('remaining_turns') != before['remaining_turns'] or not header.get('target_text')):
+            return None
+        before['target_text'] = header['target_text']
+    last_report = Path(wait['source_report_path']).resolve()
+    if not last_report.is_relative_to(turn_output/'after'):
+        return None
+    repeated, frame_sha, pixel_sha = [], None, None
+    # Require independent final route observations of the same image, all
+    # non-executing, and bind the very last one to the expired idle episode.
+    for row in reversed(report.get('route_reports') or []):
+        path = Path(row.get('path','')).resolve()
+        if not path.is_relative_to(turn_output/'after'):
+            break
+        if not repeated and path != last_report:
+            return None
+        if path in repeated:
+            break
+        observed = _read(path)
+        steps = observed.get('step_reports') or []
+        if (not steps or observed.get('performed_steps') != 0
+                or not _same_training_route(observed.get('route_transition') or {}, root, source['source_sha256'])
+                or any(step.get('result', {}).get('performed') is not False for step in steps)):
+            break
+        step = steps[-1]
+        packet = step.get('result', {}).get('frame_safety') or {}
+        digest = packet.get('source_image_sha256')
+        if (packet.get('dangerous') is not False or packet.get('text_status') != 'ok'
+                or not _friendship_cut_in(packet.get('visible_text', '')) or not digest
+                or (frame_sha is not None and digest != frame_sha)):
+            break
+        if not repeated:
+            frame = Path(step.get('screenshot_path','')).resolve()
+            if not frame.is_relative_to(path.parent) or hashlib.sha256(frame.read_bytes()).hexdigest() != digest:
+                return None
+            pixel_sha, frame_sha = _pixels(frame), digest
+        repeated.append(path)
+    if len(repeated) < 2:
+        return None
+    proof = {'schema_version': 'uma.friendship_training_freeze_proof.v1',
+             'run_session_id': root.name, 'device': report['device'], 'turn_index': index,
+             'progress': progress, 'before_identity': before, 'wait_event_id': wait['event_id'],
+             'receipt_sha256': hashlib.sha256(receipt_path.read_bytes()).hexdigest(),
+             'route_receipt_sha256': hashlib.sha256(route_path.read_bytes()).hexdigest(),
+             'source_sha256': source['source_sha256'], 'frame_sha256': frame_sha,
+             'frame_pixels_sha256': pixel_sha, 'matching_idle_observations': len(repeated)}
+    _atomic_write_json(output/'friendship_freeze_proof.json', proof)
+    return proof
+
+
+def _friendship_proof(root, report, progress, receipt_path, route, source, index):
+    wait = _idle_friendship_wait(report, index)
+    output = Path(report.get('output','')).resolve()
+    proof = report.get('friendship_freeze_proof')
+    if not proof or _read(output/'friendship_freeze_proof.json') != proof:
+        raise ValueError('friendship_freeze_proof_missing')
+    if (proof.get('schema_version') != 'uma.friendship_training_freeze_proof.v1'
+            or proof.get('run_session_id') != root.name or proof.get('device') != report['device']
+            or proof.get('turn_index') != index or proof.get('progress') != progress
+            or proof.get('wait_event_id') != wait.get('event_id')
+            or proof.get('receipt_sha256') != hashlib.sha256(receipt_path.read_bytes()).hexdigest()
+            or proof.get('route_receipt_sha256') != hashlib.sha256((receipt_path.parent/'route_receipt.json').read_bytes()).hexdigest()
+            or proof.get('source_sha256') != source['source_sha256'] or route.action_source_sha256 != source['source_sha256']
+            or type(proof.get('matching_idle_observations')) is not int or proof['matching_idle_observations'] < 2):
+        raise ValueError('friendship_freeze_proof_not_owned')
+    before = turn_identity(report['turns'][-1].get('before', {}))
+    identity = proof.get('before_identity') or {}
+    if (before['period'] != identity.get('period') or before['remaining_turns'] != identity.get('remaining_turns')
+            or (before['target_text'] and before['target_text'] != identity.get('target_text'))):
+        raise ValueError('friendship_freeze_identity_changed')
+    return proof
+
+
 def recover_career_training_freeze(root, report, *, adb_port, authorized=False,
         ordinary_career_opening=False, control=None, stopped_control_state_path=None,
-        resume_restarted=False,
+        resume_restarted=False, friendship_cut_in_only=False,
         adb_factory=None, safety=None, menu_reader=provide_main_menu_state,
         transition_check=training_transition, reconnect=reconnect_existing_career,
         header_reader=recovered_header, sleep_fn=time.sleep, clock_fn=time.monotonic):
@@ -102,8 +274,9 @@ def recover_career_training_freeze(root, report, *, adb_port, authorized=False,
     if (receipt.get("performed") is not True
             or receipt.get("target") not in {"speed", "stamina", "power", "guts", "wisdom"}
             or source.get("action_id") != "training.execute"
-            or not source_path.is_relative_to(turn_output) or not source_path.is_file()
-            or hashlib.sha256(source_path.read_bytes()).hexdigest() != source.get("source_sha256")):
+            or not source_path.is_relative_to(turn_output) or not source.get('source_sha256')
+            or (not friendship_cut_in_only and not source_path.is_file())
+            or (source_path.is_file() and hashlib.sha256(source_path.read_bytes()).hexdigest() != source.get("source_sha256"))):
         return ignored("ordinary_training_receipt_source_unverified")
     progress = _read(root / "progress.json")
     index = turn.get("turn_index")
@@ -129,6 +302,24 @@ def recover_career_training_freeze(root, report, *, adb_port, authorized=False,
             or route.action_source_sha256 != source["source_sha256"]):
         return ignored("ordinary_training_transition_owner_missing")
     before = turn_identity(turn.get("before", {}))
+    friendship_proof = None
+    if friendship_cut_in_only:
+        # Only the proven committed-training cut-in may use this branch. No
+        # existing unverified restart tail or unrelated transaction is adopted.
+        if resume_restarted:
+            return ignored('friendship_freeze_restart_tail_not_authorized')
+        try:
+            arc_path = session/'larc_arc_skills.json'
+            if arc_path.is_file() and any(stage.get('pending_worker') or stage.get('status') == 'pending'
+                    for stage in _read(arc_path).get('stages', {}).values()):
+                return ignored('ordinary_training_skill_input_unresolved')
+            terminal_path = session/'larc_terminal_skills.json'
+            if terminal_path.is_file() and _read(terminal_path).get('status') == 'pending':
+                return ignored('ordinary_training_skill_input_unresolved')
+            friendship_proof = _friendship_proof(root, report, progress, receipt_path, route, source, index)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return ignored(str(error) if isinstance(error, ValueError) else 'friendship_freeze_proof_unavailable')
+        before = friendship_proof['before_identity']
     if (type(before["remaining_turns"]) is not int or before["remaining_turns"] < 2
             or not valid_ordinary_before_period(before["period"])
             or not before["target_text"]):
@@ -205,7 +396,13 @@ def recover_career_training_freeze(root, report, *, adb_port, authorized=False,
                 image = adb.screenshot(str(path))
                 if image is None:
                     return ignored("ordinary_training_capture_failed")
-                if not transition_check(path, image, safety.analyze(path), route):
+                packet = safety.analyze(path)
+                if friendship_proof:
+                    if (packet.dangerous or packet.text_status != 'ok' or not _friendship_cut_in(packet.visible_text)
+                            or packet.source_image_sha256 != hashlib.sha256(path.read_bytes()).hexdigest()
+                            or _pixels(path) != friendship_proof['frame_pixels_sha256']):
+                        return ignored('current_friendship_freeze_unverified')
+                elif not transition_check(path, image, packet, route):
                     return ignored("current_ordinary_training_transition_unverified")
                 images.append(image)
                 sources.append(str(path))
@@ -224,6 +421,9 @@ def recover_career_training_freeze(root, report, *, adb_port, authorized=False,
             "before_identity": before, "progress_before": progress, "commands": [],
             "restart_performed": False, "evidence": str(folder),
             "source_segment_elapsed_seconds": report.get("elapsed_seconds")}
+        if friendship_proof:
+            record.update(kind='ordinary_friendship_training_freeze', friendship_freeze_proof=friendship_proof,
+                          training_replay_allowed=False)
         if prior is None:
             records.append(record)
         else:
@@ -260,6 +460,11 @@ def recover_career_training_freeze(root, report, *, adb_port, authorized=False,
                                turn_index=progress["next_turn"], scenario="larc")
         menu = observed.get("valid_for_training") is True
         after = turn_identity(observed.get("state_context", {})) if menu else header_reader(source_path)
+        if friendship_proof and menu and not after.get('target_text'):
+            header = header_reader(source_path)
+            if (header and header.get('period') == after.get('period')
+                    and header.get('remaining_turns') == after.get('remaining_turns')):
+                after = header
         record.update(after_identity=after, recovered_source=str(source_path),
                       recovered_source_sha256=hashlib.sha256(source_path.read_bytes()).hexdigest())
         if (after is None or after.get("target_text") != before["target_text"]
@@ -268,8 +473,12 @@ def recover_career_training_freeze(root, report, *, adb_port, authorized=False,
         if _read(root / "progress.json") != progress or _read(receipt_path) != receipt:
             raise ValueError("ordinary_training_owner_changed_during_recovery")
         if after.get("remaining_turns") == before["remaining_turns"]-1:
+            if friendship_proof and after.get('period') == before['period']:
+                raise ValueError('friendship_freeze_restored_date_not_advanced')
             record["training_outcome"] = "applied"
         elif after.get("remaining_turns") == before["remaining_turns"]:
+            if friendship_proof:
+                raise ValueError('friendship_freeze_training_outcome_unverified_no_replay')
             if after.get("period") != before["period"]:
                 raise ValueError("ordinary_training_restored_career_or_date_changed")
             if not menu:

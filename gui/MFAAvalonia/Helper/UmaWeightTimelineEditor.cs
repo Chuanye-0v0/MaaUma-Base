@@ -5,8 +5,11 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
+using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
+using Avalonia.Styling;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -40,14 +43,31 @@ public sealed class UmaWeightTimelineEditor : Border
     public UmaWeightTimelineEditor(Func<JObject> read, Action<JObject> write, Action<string?> advanced)
     {
         Name = "UmaWeightTimelineEditor"; readGraph = read; writeGraph = write; openAdvanced = advanced;
-        Padding = new Thickness(10); BorderThickness = new Thickness(1); CornerRadius = new CornerRadius(8);
-        Background = UmaWeightTheme.Brush(this, "canvas"); BorderBrush = UmaWeightTheme.Brush(this, "border");
+        Padding = new Thickness(12); BorderThickness = new Thickness(1); CornerRadius = new CornerRadius(12);
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this, BackgroundProperty, PacerPolishTheme.Bg);
+        PacerPolishTheme.Bind(this, BorderBrushProperty, PacerPolishTheme.Line);
+        foreach (var style in new[] { new Style(x => x.OfType<ComboBox>()), new Style(x => x.OfType<TextBox>()), new Style(x => x.OfType<NumericUpDown>()) })
+        {
+            style.Setters.Add(new Setter(TemplatedControl.ForegroundProperty, new DynamicResourceExtension(PacerPolishTheme.Text)));
+            Styles.Add(style);
+        }
+        foreach (var style in new[] {
+            new Style(x => x.OfType<ComboBox>().Not(s => s.Class(":focus")).Not(s => s.Class(":focus-within")).Not(s => s.Class(":pointerover"))),
+            new Style(x => x.OfType<TextBox>().Not(s => s.Class(":focus")).Not(s => s.Class(":focus-within")).Not(s => s.Class(":pointerover"))),
+            new Style(x => x.OfType<NumericUpDown>().Not(s => s.Class(":focus")).Not(s => s.Class(":focus-within")).Not(s => s.Class(":pointerover"))) })
+        {
+            style.Setters.Add(new Setter(TemplatedControl.BackgroundProperty, new DynamicResourceExtension(PacerPolishTheme.Panel2)));
+            style.Setters.Add(new Setter(TemplatedControl.BorderBrushProperty, new DynamicResourceExtension(PacerPolishTheme.Line)));
+            Styles.Add(style);
+        }
+        Styles.Add(new Style(x => x.OfType<CheckBox>()) { Setters = { new Setter(TemplatedControl.ForegroundProperty, new DynamicResourceExtension(PacerPolishTheme.Text)) } });
         var body = new StackPanel { Spacing = 8 };
-        body.Children.Add(new TextBlock { Text = "阶段训练偏好", FontSize = 20, FontWeight = FontWeight.SemiBold });
+        body.Children.Add(Heading("阶段训练偏好", PacerPolishTheme.SectionSize));
         body.Children.Add(sheetState);
         body.Children.Add(Note("同一阶段按顺序采用首条满足条件的安排。本段倍率仅在对应时间和条件下采用；×1不额外放大原评分。"));
         var tools = new WrapPanel();
-        createCalendarButton=Button("WeightTimelineTemplate", "创建三年安排", CreateCalendar);tools.Children.Add(createCalendarButton);
+        createCalendarButton=Button("WeightTimelineTemplate", "创建三年安排", CreateCalendar, primary: true);tools.Children.Add(createCalendarButton);
         tools.Children.Add(enabled);
         enabled.IsCheckedChanged+=(_,_)=>{if(settingEnabled)return;graph["enabled"]=enabled.IsChecked==true;Save();};
         body.Children.Add(tools); body.Children.Add(stages); body.Children.Add(rows); body.Children.Add(inspector);
@@ -60,9 +80,10 @@ public sealed class UmaWeightTimelineEditor : Border
         if (Nodes.Any(n => (string?)n["type"] != "start")) { status.Text = "已有安排保持不变。需要另一套策略时，请先复制运行配置再导入模板。"; return; }
         writeGraph(UmaWeightGraphModel.GroupedCalendar()); selectedStage = selectedRule = null; Refresh();
     }
-    private static TextBlock Note(string value) => new() { Text = value, FontSize = 12, TextWrapping = TextWrapping.Wrap };
-    private static Button Button(string name, string label, Action action)
-    { var b = new Button { Name = name, Content = label, Height=32, MinHeight=0, FontSize=14, Padding=new Thickness(10,5), Margin = new Thickness(0, 0, 8, 3) }; b.Click += (_, _) => action(); return b; }
+    private static TextBlock Note(string value) => PacerPolishTheme.TextBlock(value, PacerPolishTheme.HintSize, PacerPolishTheme.Sub);
+    private static TextBlock Heading(string value, double size = 16) { var heading = PacerPolishTheme.TextBlock(value, size); heading.FontWeight = FontWeight.SemiBold; return heading; }
+    private static Button Button(string name, string label, Action action, bool primary = false)
+    { var b = new Button { Name = name, Content = label, Margin = new Thickness(0, 0, 8, 3) }; if (primary) PacerPolishTheme.Primary(b); else PacerPolishTheme.Secondary(b); b.Click += (_, _) => action(); return b; }
     private IEnumerable<JObject> Nodes => ((JArray?)graph["nodes"] ?? new()).OfType<JObject>();
     private IEnumerable<JObject> Edges => ((JArray?)graph["edges"] ?? new()).OfType<JObject>();
     private JObject? Node(string? id) => Nodes.FirstOrDefault(n => (string?)n["id"] == id);
@@ -93,7 +114,7 @@ public sealed class UmaWeightTimelineEditor : Border
             var split=Button("WeightTimelineSplit_"+first.StageId,"拆分日期",()=>{selectedStage=first.StageId;selectedRule=first.RuleId;detailsOpen=true;expandedSections["WeightTimelineSplitSection"]=true;Refresh();inspector.BringIntoView();});
             DockPanel.SetDock(split,Dock.Right);heading.Children.Add(split);
             var stageState=first.StageEnabled==false?" · 阶段停用":first.StageEnabled==null?" · 阶段启停未知":"";
-            heading.Children.Add(new StackPanel{Spacing=1,Children={new TextBlock{Text=first.StageLabel+stageState,FontSize=16,FontWeight=FontWeight.SemiBold},Note(first.Window)}});
+            heading.Children.Add(new StackPanel{Spacing=1,Children={Heading(first.StageLabel+stageState),Note(first.Window)}});
             stage.Children.Add(heading);stage.Children.Add(SheetHeader());
             foreach(var row in group)stage.Children.Add(SheetRow(row));
             table.Children.Add(stage);
@@ -119,7 +140,7 @@ public sealed class UmaWeightTimelineEditor : Border
     private Control SheetRow(UmaStrategySheetModel.Row row)
     {
         var body=new StackPanel{Spacing=4};var grid=SheetGrid();var title=new StackPanel{Spacing=2};
-        title.Children.Add(new TextBlock{Text=row.Label,FontWeight=FontWeight.SemiBold,TextWrapping=TextWrapping.Wrap});
+        title.Children.Add(Heading(row.Label,PacerPolishTheme.BodySize));
         var states=new List<string>();if(row.StageEnabled==false)states.Add("阶段停用");else if(row.StageEnabled==null)states.Add("阶段启停未知");
         if(row.RuleEnabled==false)states.Add("安排停用");else if(row.RuleEnabled==null)states.Add("安排启停未知");
         title.Children.Add(Note($"原优先级 {row.Priority}"+(states.Count==0?"":" · "+string.Join(" / ",states))));grid.Children.Add(title);
@@ -142,11 +163,11 @@ public sealed class UmaWeightTimelineEditor : Border
             var preset=new ComboBox{Name="StrategySheetPreset_"+row.RuleId,ItemsSource=new[]{"快捷填值…","五项均为 ×1","速 ×1.2，其余 ×1","智 ×1.2，其余 ×1"},SelectedIndex=0,Height=34,MinHeight=0,FontSize=14,Padding=new Thickness(8,4),MinWidth=190,Margin=new Thickness(0,0,8,3)};
             preset.SelectionChanged+=(_,_)=>{if(preset.SelectedIndex<=0)return;foreach(var pair in fields)pair.Value.Value=(preset.SelectedIndex==2&&pair.Key=="speed"||preset.SelectedIndex==3&&pair.Key=="wisdom")?1.2m:1m;};
             controls.Children.Add(preset);
-            controls.Children.Add(Button("StrategySheetApply_"+row.RuleId,"应用本行",()=>{try{var values=new JObject();foreach(var pair in fields){var value=pair.Value.Value??(decimal)row.Effective[pair.Key]!;if(value!=(decimal)row.Effective[pair.Key]!)values[pair.Key]=value;}writeGraph(UmaStrategySheetModel.PatchTraining(graph,row.RuleId,values));Refresh();}catch(Exception error){status.Text=error.Message;}}));
+            controls.Children.Add(Button("StrategySheetApply_"+row.RuleId,"应用本行",()=>{try{var values=new JObject();foreach(var pair in fields){var value=pair.Value.Value??(decimal)row.Effective[pair.Key]!;if(value!=(decimal)row.Effective[pair.Key]!)values[pair.Key]=value;}writeGraph(UmaStrategySheetModel.PatchTraining(graph,row.RuleId,values));Refresh();}catch(Exception error){status.Text=error.Message;}},primary:true));
             controls.Children.Add(Button("StrategySheetReset_"+row.RuleId,"恢复基础",()=>{try{writeGraph(UmaStrategySheetModel.PatchTraining(graph,row.RuleId,new JObject(),true));Refresh();}catch(Exception error){status.Text=error.Message;}}));
             body.Children.Add(controls);
         }
-        return new Border{Padding=new Thickness(8),CornerRadius=new CornerRadius(7),BorderThickness=new Thickness(1),BorderBrush=UmaWeightTheme.Brush(this,"border"),Background=UmaWeightTheme.Brush(this,"card"),Child=body};
+        return PacerPolishTheme.Card(body, 10);
     }
     private static string ActionName(string? key) { var index = Array.IndexOf(Actions, key); return index < 0 ? key ?? "策略" : ActionLabels[index]; }
     private static string ConditionText(JToken? when)
@@ -167,7 +188,7 @@ public sealed class UmaWeightTimelineEditor : Border
     private void BuildInspector()
     {
         if (selectedRule == null) return; var id = selectedRule;
-        inspector.Children.Add(new TextBlock { Text = (string?)Node(selectedRule)?["label"] + " · 更多调整", FontSize = 18, FontWeight = FontWeight.SemiBold });
+        inspector.Children.Add(Heading((string?)Node(selectedRule)?["label"] + " · 更多调整", PacerPolishTheme.SectionSize));
         var body = new StackPanel { Spacing = 9 };
         var condition = Input(id, "condition"); var when = condition?["data"]?["when"] as JObject;
         var clauses = when?.Properties().FirstOrDefault()?.Value as JArray; var mode = new ComboBox { Name = "WeightTimelineConditionCombine", ItemsSource = new[] { "全部满足", "任一满足" }, SelectedIndex = when?.Property("any") != null ? 1 : 0 };
@@ -203,6 +224,9 @@ public sealed class UmaWeightTimelineEditor : Border
     private Expander Section(string name,string title,Control content,bool expanded=false)
     {
         var section=new Expander{Name=name,Header=title,Content=content,IsExpanded=expandedSections.GetValueOrDefault(name,expanded),HorizontalContentAlignment=HorizontalAlignment.Stretch,HorizontalAlignment=HorizontalAlignment.Stretch};
+        PacerPolishTheme.Bind(section,Expander.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(section,Expander.BackgroundProperty,PacerPolishTheme.Panel);
+        PacerPolishTheme.Bind(section,Expander.BorderBrushProperty,PacerPolishTheme.Line);
         section.PropertyChanged+=(_,e)=>{if(e.Property==Expander.IsExpandedProperty)expandedSections[name]=section.IsExpanded;};return section;
     }
     private bool Shared(JObject? node) => node!=null&&Edges.Count(e=>(string?)e["from"]==(string?)node["id"])>1;
@@ -214,7 +238,7 @@ public sealed class UmaWeightTimelineEditor : Border
     private StackPanel FactorEditor(string name,string label,JToken? local,decimal inherited,decimal effective,Action<JToken?> apply,string? reference=null)
     {
         var panel=new StackPanel {Spacing=6,Margin=new Thickness(0,0,0,10)};
-        panel.Children.Add(new TextBlock {Text=label,TextWrapping=TextWrapping.Wrap});
+        panel.Children.Add(PacerPolishTheme.TextBlock(label));
         panel.Children.Add(Note($"基础 ×{inherited:0.###} → 本段倍率 ×{effective:0.###}"+(local==null?" · 无本段覆盖":" · 已覆盖")));
         var field=new NumericUpDown {Name=name,Value=(decimal?)local??effective,Minimum=0,Maximum=10,Increment=.1m,FormatString="0.###",MinWidth=110};
         var row=new WrapPanel();row.Children.Add(field);row.Children.Add(Button(name+"Apply","应用",()=>apply(new JValue(field.Value??effective))));

@@ -11,7 +11,8 @@ using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using MFAAvalonia.Views.UserControls;
 using Newtonsoft.Json.Linq;
-using SukiUI.Controls;
+
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -74,7 +75,7 @@ public sealed partial class UmaParentCompatibilityView : UserControl
     private readonly StackPanel bindingList=new(){Name="CompatBindingList",Spacing=4};
     private readonly Dictionary<string,CheckBox> bindingBoxes=new(StringComparer.Ordinal);
     private readonly TextBlock bindingStatus=Label("只绑定明确选中的成品，不根据历史运行推断归属。",12);
-    private readonly Expander ownershipPanel=new(){Name="CompatOwnershipPanel",Header="管理成品归属与可借账号",IsExpanded=false};
+    private readonly Expander ownershipPanel=new(){Name="CompatOwnershipPanel",Header="管理账号与未关联成品",IsExpanded=false};
     private readonly CharacterSelector target=new("育成目标角色","CompatTargetCharacter");
     private readonly CharacterSelector[] nodes=NodeKeys.Select((key,index)=>new CharacterSelector(NodeLabels[index],"CompatNode_"+key)).ToArray();
     private readonly ComboBox parentA=new(){Name="CompatParentA",PlaceholderText="从种马库选亲代 A",HorizontalAlignment=HorizontalAlignment.Stretch};
@@ -93,12 +94,14 @@ public sealed partial class UmaParentCompatibilityView : UserControl
     private readonly StackPanel candidateList=new(){Name="CompatCandidateList",Spacing=5};
     private readonly Dictionary<string,CheckBox> candidateBoxes=new(StringComparer.Ordinal);
     private readonly HashSet<string> candidateIds=new(StringComparer.Ordinal);
-    private readonly Button evaluate=new(){Name="CompatEvaluate",Content="计算基本相性"};
+    private readonly Button evaluate=new(){Name="CompatEvaluate",Content="计算相性"};
     private readonly Button suggest=new(){Name="CompatSuggest",Content="联合筛选：相性与目标因子"};
     private readonly TextBlock status=Label("正在读取本地角色与种马库…",12);
     private readonly TextBlock modeStatus=Label("从种马库选择两匹成品，四个祖辈会自动带入；未知的节点可点卡片补选。",12);
     private readonly StackPanel result=new(){Name="CompatEvaluation",Spacing=8};
     private readonly StackPanel suggestions=new(){Name="CompatSuggestions",Spacing=8};
+    private readonly WrapPanel summaryActions=new(){VerticalAlignment=VerticalAlignment.Center};
+    private Grid? summaryHeader;
     private EntryChoice[] entries=[],allEntries=[];private AccountChoice[] accounts=[];private JObject[] savedPlans=[];
     private bool loaded,applying,manual,busy,planningAvailable,planningEverAvailable,candidateExplicit;private int revision,stateRevision;private int? libraryRevision;
     private string? activePlanId,libraryId,planLibraryId;private string?[] unresolvedParentIds=[];private JObject? lastMutation;
@@ -107,14 +110,15 @@ public sealed partial class UmaParentCompatibilityView : UserControl
     public UmaParentCompatibilityView(Func<JObject,Task<JObject>> request,Func<JObject> planningGoals,Action<JObject>? restoreGoals=null)
     {
         this.request=request;this.planningGoals=planningGoals;this.restoreGoals=restoreGoals;
-        var frame=new Grid{RowDefinitions=new("Auto,*"),RowSpacing=10,Margin=new Thickness(0,10,0,0)};
-        var summary=new StackPanel{Spacing=4};progress.Name="CompatSelectionProgress";scoreSummary.Name="CompatScoreSummary";coverageSummary.Name="CompatCoverageSummary";
-        summary.Children.Add(progress);summary.Children.Add(scoreSummary);summary.Children.Add(coverageSummary);
-        var summaryRow=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=12};summaryRow.Children.Add(summary);
-        evaluate.VerticalAlignment=VerticalAlignment.Center;Grid.SetColumn(evaluate,1);summaryRow.Children.Add(evaluate);frame.Children.Add(Card(summaryRow));
-        var root=new StackPanel{Spacing=10};
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
+        PacerPolishTheme.Bind(this,Avalonia.Controls.Documents.TextElement.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Primary(evaluate);
+        foreach(var button in new[]{savePlan,suggest,loadPlan,deletePlan,newPlan,bindAllUnassigned,addAccount,bindEntries})PacerPolishTheme.Secondary(button);
+        var frame=new Grid{RowDefinitions=new("Auto,*"),RowSpacing=6,Margin=new Thickness(0,8,0,0)};
+        frame.Children.Add(BuildSummary());
+        var root=new StackPanel{Spacing=6};
         root.Children.Add(BuildPlanningToolbar());
-        root.Children.Add(Label("点击系谱节点选择目标、种马或待培养角色",16));
         var legacy=new StackPanel{Name="CompatLegacyAdapters",IsVisible=false};targetEditor.Content=null;
         foreach(var side in Enumerable.Range(0,2))
         {
@@ -123,10 +127,10 @@ public sealed partial class UmaParentCompatibilityView : UserControl
             for(var j=0;j<2;j++){var visual=nodeVisuals[side*3+j+1];Grid.SetColumn(visual,j);ancestorGrids[side].Children.Add(visual);}card.Children.Add(ancestorGrids[side]);parentGrid.Children.Add(Card(card));
             var editor=new StackPanel{Spacing=8};foreach(var node in nodes.Skip(side*3).Take(3))editor.Children.Add(node);manualGrid.Children.Add(editor);
         }
-        legacy.Children.Add(parentGrid);manualEditor.Content=manualGrid;legacy.Children.Add(manualEditor);legacy.Children.Add(targetVisual);root.Children.Add(legacy);root.Children.Add(BuildLocalRouteSection());root.Children.Add(ownershipPanel);
+        legacy.Children.Add(parentGrid);manualEditor.Content=manualGrid;legacy.Children.Add(manualEditor);legacy.Children.Add(targetVisual);root.Children.Add(legacy);root.Children.Add(BuildLocalRouteSection());
         root.Children.Add(status);root.Children.Add(result);
         var candidateBody=new StackPanel{Spacing=8};candidateBody.Children.Add(Label("父母从同一份库内候选范围中组合，不区分两套候选池。",12));var all=new WrapPanel{Orientation=Orientation.Horizontal};
-        foreach(var option in new[]{("全选",true),("清空",false)}){var button=new Button{Content=option.Item1,Margin=new Thickness(0,0,8,0)};button.Click+=(_,_)=>{applying=true;foreach(var row in candidateBoxes)row.Value.IsChecked=option.Item2;candidateExplicit=!option.Item2;candidateIds.Clear();if(option.Item2)foreach(var entry in entries)candidateIds.Add(entry.Id);applying=false;Invalidate();};all.Children.Add(button);}
+        foreach(var option in new[]{("全选",true),("清空",false)}){var button=new Button{Content=option.Item1,Margin=new Thickness(0,0,8,0)};PacerPolishTheme.Secondary(button);button.Click+=(_,_)=>{applying=true;foreach(var row in candidateBoxes)row.Value.IsChecked=option.Item2;candidateExplicit=!option.Item2;candidateIds.Clear();if(option.Item2)foreach(var entry in entries)candidateIds.Add(entry.Id);applying=false;Invalidate();};all.Children.Add(button);}
         candidateBody.Children.Add(all);candidateBody.Children.Add(new ScrollViewer{Content=candidateList,MaxHeight=210});
         root.Children.Add(new Expander{Name="CompatCandidateScope",Header="候选范围（父母共用）",Content=candidateBody,IsExpanded=false});root.Children.Add(suggest);root.Children.Add(suggestions);
         var scroll=new ScrollViewer{Name="CompatFamilyScroll",Content=root,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};Grid.SetRow(scroll,1);frame.Children.Add(scroll);Content=frame;
@@ -141,23 +145,66 @@ public sealed partial class UmaParentCompatibilityView : UserControl
         plans.SelectionChanged+=(_,_)=>UpdatePlanningButtons();
         Loaded+=async(_,_)=>{if(!loaded)await LoadCatalog();else if((evaluatedGoals!=null&&!JToken.DeepEquals(evaluatedGoals,planningGoals()))||(suggestedGoals!=null&&!JToken.DeepEquals(suggestedGoals,GoalFields())))Invalidate();Reflow();};RefreshFamily();
     }
-    private static TextBlock Label(string value,int size=13)=>new(){Text=value,FontSize=size,TextWrapping=TextWrapping.Wrap};
+    private static TextBlock Label(string value,int size=13)=>PacerPolishTheme.TextBlock(value,size,size<13?PacerPolishTheme.Sub:PacerPolishTheme.Text);
     private static string Text(JToken? value)=>value?.Type is JTokenType.String or JTokenType.Integer?value.ToString():"";
     private static int? Id(JToken? value)=>value?.Type==JTokenType.Integer?(int?)value:null;
     private static string EntryLabel(JObject row)=>string.Join(" · ",new[]{Text(row["character_name"]),Text(row["variant_name"])}.Where(x=>x.Length>0));
+    private Control BuildSummary()
+    {
+        var title=Label("配种与相性推演",18);
+        title.FontWeight=FontWeight.SemiBold;
+        account.MinWidth=150;
+        account.MaxWidth=220;
+        var refresh=new Button{Name="CompatRefreshPlanning",Content="刷新"};
+        PacerPolishTheme.Secondary(refresh);
+        refresh.Click+=async(_,_)=>{if(!busy)await LoadCatalog();};
+        summaryActions.Children.Clear();
+        foreach(Control control in new Control[]{account,refresh,evaluate})
+        {
+            control.Margin=new Thickness(0,0,6,4);
+            summaryActions.Children.Add(control);
+        }
+        summaryHeader=new Grid{ColumnDefinitions=new("*,Auto"),RowDefinitions=new("Auto"),ColumnSpacing=8,Children={title,summaryActions}};
+        Grid.SetColumn(summaryActions,1);
+
+        progress.Name="CompatSelectionProgress";
+        scoreSummary.Name="CompatScoreSummary";
+        scoreSummary.FontSize=14;
+        scoreSummary.FontWeight=FontWeight.Bold;
+        PacerPolishTheme.Bind(scoreSummary,TextBlock.ForegroundProperty,PacerPolishTheme.Accent);
+        coverageSummary.Name="CompatCoverageSummary";
+        var metrics=new WrapPanel();
+        foreach(var label in new[]{progress,scoreSummary,coverageSummary})
+        {
+            label.Margin=new Thickness(0,0,14,0);
+            metrics.Children.Add(label);
+        }
+        return PacerPolishTheme.Card(new StackPanel{Spacing=5,Children={summaryHeader,metrics}},10);
+    }
+
     private Control BuildPlanningToolbar()
     {
-        var body=new StackPanel{Spacing=7};var accountRow=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=8};accountRow.Children.Add(account);var refresh=new Button{Name="CompatRefreshPlanning",Content="刷新本地资料"};refresh.Click+=async(_,_)=>{if(!busy)await LoadCatalog();};Grid.SetColumn(refresh,1);accountRow.Children.Add(refresh);body.Children.Add(accountRow);body.Children.Add(accountStatus);
         var planBody=new StackPanel{Spacing=7};planBody.Children.Add(plans);planBody.Children.Add(planName);
         var planActions=new WrapPanel{Orientation=Orientation.Horizontal};foreach(var button in new[]{newPlan,savePlan,loadPlan,deletePlan}){button.Margin=new Thickness(0,0,8,5);planActions.Children.Add(button);}planBody.Children.Add(planActions);planBody.Children.Add(planStatus);
         var unassignedRow=new WrapPanel{Orientation=Orientation.Horizontal};includeUnassigned.Margin=new Thickness(0,0,10,4);bindAllUnassigned.Margin=new Thickness(0,0,0,4);unassignedRow.Children.Add(includeUnassigned);unassignedRow.Children.Add(bindAllUnassigned);
-        body.Children.Add(new Expander{Name="CompatPlanPanel",Header="保存 / 载入家系方案与草稿",Content=planBody,IsExpanded=false});body.Children.Add(unassignedRow);
-        var bindingBody=new StackPanel{Spacing=7};bindingBody.Children.Add(Label("勾选成品后指定所属账号；也能把它标记为当前规划账号可借。",12));
+        var planPanel=new Expander{Name="CompatPlanPanel",Header="保存 / 载入家系方案",Content=planBody,IsExpanded=false};
+        var bindingBody=new StackPanel{Spacing=7,Children={accountStatus,unassignedRow}};
+        bindingBody.Children.Add(Label("勾选成品后，可指定所属账号和借用权限。",12));
         bindingBody.Children.Add(new ScrollViewer{Content=bindingList,MaxHeight=190});bindingBody.Children.Add(Label("所选成品属于",12));bindingBody.Children.Add(entryOwner);
         borrowByCurrent.IsThreeState=true;borrowByCurrent.IsChecked=null;borrowByCurrent.Content="当前账号可借（横杠表示保留原设置）";bindingBody.Children.Add(borrowByCurrent);bindingBody.Children.Add(bindEntries);bindingBody.Children.Add(bindingStatus);
         bindingBody.Children.Add(new Separator());bindingBody.Children.Add(Label("添加其他电脑 / 非日活账号的备注",12));bindingBody.Children.Add(accountName);bindingBody.Children.Add(addAccount);
         ownershipPanel.Content=bindingBody;
-        account.ItemsSource=new[]{new AccountChoice(null,"所有资料（仅参考）")};account.SelectedIndex=0;UpdatePlanningButtons();return Card(body);
+        account.ItemsSource=new[]{new AccountChoice(null,"所有资料（仅参考）")};account.SelectedIndex=0;UpdatePlanningButtons();
+        foreach(var panel in new[]{ownershipPanel,planPanel})
+        {
+            panel.Padding=new Thickness(8,3);
+            panel.VerticalAlignment=VerticalAlignment.Top;
+            panel.HorizontalAlignment=HorizontalAlignment.Stretch;
+            panel.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+        }
+        var panels=new Grid{ColumnDefinitions=new("*,*"),ColumnSpacing=8,Children={ownershipPanel,planPanel}};
+        Grid.SetColumn(planPanel,1);
+        return panels;
     }
     private void UpdatePlanningButtons()
     {
@@ -323,8 +370,17 @@ public sealed partial class UmaParentCompatibilityView : UserControl
     }
     private void Reflow()
     {
-        var narrow=Bounds.Width<820;LayoutColumns(parentGrid,narrow);LayoutColumns(manualGrid,narrow);
-        foreach(var grid in ancestorGrids)LayoutColumns(grid,Bounds.Width<430);
+        if(summaryHeader!=null)
+        {
+            var stackHeader=Bounds.Width>0&&Bounds.Width<760;
+            summaryHeader.ColumnDefinitions=new(stackHeader?"*":"*,Auto");
+            summaryHeader.RowDefinitions=new(stackHeader?"Auto,Auto":"Auto");
+            summaryHeader.RowSpacing=stackHeader?5:0;
+            Grid.SetColumn(summaryActions,stackHeader?0:1);
+            Grid.SetRow(summaryActions,stackHeader?1:0);
+        }
+        var narrow=Bounds.Width>0&&Bounds.Width<820;LayoutColumns(parentGrid,narrow);LayoutColumns(manualGrid,narrow);
+        foreach(var grid in ancestorGrids)LayoutColumns(grid,Bounds.Width>0&&Bounds.Width<430);
     }
     private static void LayoutColumns(Grid grid,bool single)
     {
@@ -334,8 +390,8 @@ public sealed partial class UmaParentCompatibilityView : UserControl
     private void Invalidate()
     {
         if(applying)return;revision++;result.Children.Clear();suggestions.Children.Clear();evaluatedGoals=null;suggestedGoals=null;suggestedTarget=null;
-        scoreSummary.Text="选择已调整 · 尚未计算基本相性";coverageSummary.Text=manual?"手动家系仅计算基本相性；不沿用成品记录的已确认因子。":"计算后显示目标因子已满足、待补与未确认。";
-        status.Text="选择已调整，点击上方“计算基本相性”查看结果。";RefreshFamily();SyncLocalRouteContext();
+        scoreSummary.Text="基本相性待计算";coverageSummary.Text=manual?"手动家系 · 因子覆盖未确认":"因子覆盖待计算";
+        status.Text="选择已调整，点击上方“计算相性”查看结果。";RefreshFamily();SyncLocalRouteContext();
     }
     private void RefreshFamily()
     {
@@ -358,12 +414,12 @@ public sealed partial class UmaParentCompatibilityView : UserControl
         var content=new Grid{ColumnDefinitions=new("Auto,*,Auto"),ColumnSpacing=9,MinHeight=isTarget?66:62};
         var portrait=PortraitPath(choice,variant);var icon=new DisplayIcon{IconSource=portrait.Length>0?portrait:"?",IconSize=isTarget?56:46,VerticalAlignment=VerticalAlignment.Center};
         ToolTip.SetTip(icon,portrait.Length>0?"本地角色头像，衣装仅用于辨认角色。":"本地没有对应头像；不会根据相似名字猜图。");content.Children.Add(icon);
-        var labels=new StackPanel{Spacing=2,VerticalAlignment=VerticalAlignment.Center};var caption=Label(title,11);caption.Bind(TextBlock.ForegroundProperty,new DynamicResourceExtension("SukiLowText"));labels.Children.Add(caption);
+        var labels=new StackPanel{Spacing=2,VerticalAlignment=VerticalAlignment.Center};var caption=Label(title,11);PacerPolishTheme.Bind(caption,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);labels.Children.Add(caption);
         labels.Children.Add(new TextBlock{Text=choice?.Id!=null?choice.Name:"未指定角色",FontSize=isTarget?17:14,FontWeight=FontWeight.SemiBold,TextWrapping=TextWrapping.Wrap});
-        var provenance=Label(source,11);provenance.Bind(TextBlock.ForegroundProperty,new DynamicResourceExtension("SukiLowText"));labels.Children.Add(provenance);Grid.SetColumn(labels,1);content.Children.Add(labels);
-        var change=new Button{Content=choice?.Id==null?"选择":"修改",Padding=new Thickness(7,4),VerticalAlignment=VerticalAlignment.Center};change.Click+=(_,_)=>edit();Grid.SetColumn(change,2);content.Children.Add(change);
-        var card=new Border{Child=content,Padding=new Thickness(10),CornerRadius=new CornerRadius(10),BorderThickness=new Thickness(1),HorizontalAlignment=HorizontalAlignment.Stretch};
-        card.Bind(Border.BorderBrushProperty,new DynamicResourceExtension(isTarget?"SukiPrimaryColor":"SukiControlBorderBrush"));card.Bind(Border.BackgroundProperty,new DynamicResourceExtension("SukiStrongBackground"));return card;
+        var provenance=Label(source,11);PacerPolishTheme.Bind(provenance,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);labels.Children.Add(provenance);Grid.SetColumn(labels,1);content.Children.Add(labels);
+        var change=new Button{Content=choice?.Id==null?"选择":"修改",Padding=new Thickness(7,4),VerticalAlignment=VerticalAlignment.Center};PacerPolishTheme.Secondary(change);change.Click+=(_,_)=>edit();Grid.SetColumn(change,2);content.Children.Add(change);
+        var card=PacerPolishTheme.Card(content,10);
+        if(isTarget)PacerPolishTheme.Bind(card,Border.BorderBrushProperty,PacerPolishTheme.Accent);return card;
     }
     private static string PortraitPath(CharacterChoice? choice,string variant)
     {
@@ -491,7 +547,7 @@ public sealed partial class UmaParentCompatibilityView : UserControl
             var resourceMessage=Text(response["resource_filter_message"]);if(resourceMessage.Length>0)suggestions.Children.Add(Label(resourceMessage,12));
             if(Text(response["resource_status"])=="requires_owned_material")suggestions.Children.Add(Label("需先准备一匹自有亲代",14));foreach(var issue in (response["resource_issues"] as JArray??new()).Select(Text).Where(x=>x.Length>0))suggestions.Children.Add(Label(issue,12));
             var rows=(response["suggestions"] as JArray??new()).OfType<JObject>().ToArray();if(rows.Length==0)suggestions.Children.Add(Label("当前范围没有可比较的父母组合，可补充种马库记录或调整候选。"));
-            foreach(var row in rows){var ids=(row["parent_entry_ids"] as JArray??new()).Values<string>().OfType<string>().ToArray();if(ids.Length!=2)continue;var body=new StackPanel{Spacing=6};body.Children.Add(Label(string.Join(" ＋ ",ids.Select(id=>entries.FirstOrDefault(x=>x.Id==id)?.Label??"库内记录")),15));body.Children.Add(Label(Score(row)));if(Text(row["resource_status"])=="requires_owned_material")body.Children.Add(Label("需先准备一匹自有亲代",14));foreach(var issue in (row["resource_issues"] as JArray??new()).Select(Text).Where(x=>x.Length>0))body.Children.Add(Label(issue,12));body.Children.Add(Coverage(row["factor_coverage"] as JObject,true));var use=new Button{Name="CompatUseSuggestion",Content="选用这组父母"};use.Click+=(_,_)=>UseSuggestion(row,ids);body.Children.Add(use);suggestions.Children.Add(Card(body));}
+            foreach(var row in rows){var ids=(row["parent_entry_ids"] as JArray??new()).Values<string>().OfType<string>().ToArray();if(ids.Length!=2)continue;var body=new StackPanel{Spacing=6};body.Children.Add(Label(string.Join(" ＋ ",ids.Select(id=>entries.FirstOrDefault(x=>x.Id==id)?.Label??"库内记录")),15));body.Children.Add(Label(Score(row)));if(Text(row["resource_status"])=="requires_owned_material")body.Children.Add(Label("需先准备一匹自有亲代",14));foreach(var issue in (row["resource_issues"] as JArray??new()).Select(Text).Where(x=>x.Length>0))body.Children.Add(Label(issue,12));body.Children.Add(Coverage(row["factor_coverage"] as JObject,true));var use=new Button{Name="CompatUseSuggestion",Content="选用这组父母"};PacerPolishTheme.Primary(use);use.Click+=(_,_)=>UseSuggestion(row,ids);body.Children.Add(use);suggestions.Children.Add(Card(body));}
             foreach(var note in (response["limitations"] as JArray??new()).Select(Text).Where(x=>x.Length>0))suggestions.Children.Add(Label(note,11));status.Text=$"已比较 {Text(response["pair_count"])} 组，仅限所选库内成品候选。";
         }
         catch(InvalidOperationException e){status.Text=e.Message;}catch{status.Text="库内组合暂未读取成功，请检查资料后重试。";}finally{busy=false;suggest.IsEnabled=evaluate.IsEnabled=true;}
@@ -502,5 +558,5 @@ public sealed partial class UmaParentCompatibilityView : UserControl
         var a=entries.FirstOrDefault(x=>x.Id==ids[0]);var b=entries.FirstOrDefault(x=>x.Id==ids[1]);if(a==null||b==null){status.Text="库记录已变化，请刷新资料。";return;}
         applying=true;parentA.SelectedItem=a;parentB.SelectedItem=b;applying=false;FillFromLibrary();RenderEvaluation(response,true);evaluatedGoals=GoalFields();status.Text="已回填两匹库内亲代及祖辈；可继续核对基本分和因子覆盖。";
     }
-    private static GlassCard Card(Control content)=>new(){Content=content,Padding=new Thickness(14),CornerRadius=new CornerRadius(10),IsAnimated=false,IsOpaque=true};
+    private static Border Card(Control content)=>PacerPolishTheme.Card(content,14);
 }

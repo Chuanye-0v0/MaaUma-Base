@@ -30,7 +30,7 @@ internal sealed class ReviewExportView:UserControl
     private readonly ListBox records=new() {Name="ReviewRuns",MinHeight=80,MaxHeight=360,HorizontalAlignment=HorizontalAlignment.Stretch};
     private readonly ComboBox scope=new() {Name="ReviewScope",Width=132,ItemsSource=new[]{"最近10局","今天","全部记录"},SelectedIndex=0};
     private readonly TextBox query=new() {Name="ReviewSearch",Watermark="搜索角色、编号或日期"};
-    private readonly TextBlock count=new() {Name="ReviewCount",FontSize=13,Opacity=.75};
+    private readonly TextBlock count=new() {Name="ReviewCount",FontSize=PacerPolishTheme.HintSize,TextWrapping=TextWrapping.Wrap};
     private readonly Button refresh=new() {Name="RefreshReviews",Content="刷新"};
     private readonly Button export=new() {Name="ExportReview",Content="导出选中局",IsEnabled=false};
     private readonly Button open=new() {Name="OpenReviewFolder",Content="打开导出目录",IsEnabled=false};
@@ -49,40 +49,82 @@ internal sealed class ReviewExportView:UserControl
         this.continuationEnabled=continuationEnabled;assessment.IsVisible=continuationEnabled;
         this.decisionPreferences=decisionPreferences;compare.IsVisible=decisionPreferences!=null;
         trainees=(choices ?? []).GroupBy(item=>item.CardId).ToDictionary(group=>group.Key,group=>group.First());
-        var body=new Grid {RowDefinitions=new("Auto,Auto,*,Auto"),RowSpacing=12,Margin=new Thickness(20)};
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
+        PacerPolishTheme.Bind(count,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+        PacerPolishTheme.Bind(status,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
+        status.FontSize=PacerPolishTheme.BodySize;
+        output.MinHeight=34;
+        PacerPolishTheme.Bind(output,TextBox.BackgroundProperty,PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(output,TextBox.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(output,TextBox.BorderBrushProperty,PacerPolishTheme.Line);
+        PacerPolishTheme.Primary(export);
+        foreach(var button in new[]{refresh,open,assessment,compare,openComparison})PacerPolishTheme.Secondary(button);
+
+        var body=new Grid {RowDefinitions=new("Auto,*,Auto"),RowSpacing=12,Margin=new Thickness(20)};
         var header=new StackPanel {Spacing=5};
-        header.Children.Add(new TextBlock {Text="选择要导出的育成",FontSize=22});
-        header.Children.Add(new TextBlock {Text="默认最近10局。搜索可查历史记录；原记录全部保留。",TextWrapping=TextWrapping.Wrap,Opacity=.75});
+        var title=PacerPolishTheme.TextBlock("选择要导出的育成",PacerPolishTheme.TitleSize);
+        title.FontWeight=FontWeight.SemiBold;
+        header.Children.Add(title);
+        header.Children.Add(PacerPolishTheme.TextBlock("默认最近10局。搜索可查历史记录；原记录全部保留。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
         body.Children.Add(header);
-        var filters=new StackPanel {Spacing=6};
+        var filters=new StackPanel {Spacing=8};
+        var recordsHeading=PacerPolishTheme.TextBlock("育成记录",PacerPolishTheme.SectionSize);
+        recordsHeading.FontWeight=FontWeight.SemiBold;
+        filters.Children.Add(recordsHeading);
         var searchRow=new Grid {ColumnDefinitions=new("Auto,*,Auto"),ColumnSpacing=8};
         searchRow.Children.Add(scope);Grid.SetColumn(query,1);searchRow.Children.Add(query);
         Grid.SetColumn(refresh,2);searchRow.Children.Add(refresh);filters.Children.Add(searchRow);filters.Children.Add(count);
-        Grid.SetRow(filters,1);body.Children.Add(filters);
+        PacerPolishTheme.Bind(records,ListBox.BackgroundProperty,PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(records,ListBox.BorderBrushProperty,PacerPolishTheme.Line);
+        records.BorderThickness=new Thickness(1);
+        records.CornerRadius=new CornerRadius(8);
         records.ItemTemplate=new FuncDataTemplate<RunChoice>((item,_)=>{
             if(item==null)return new TextBlock();
             var row=new StackPanel {Spacing=3,Margin=new Thickness(8,5)};
-            row.Children.Add(new TextBlock {Text=item.Title,FontSize=16,TextTrimming=TextTrimming.CharacterEllipsis});
-            row.Children.Add(new TextBlock {Text=item.Detail,FontSize=13,Opacity=.75,TextTrimming=TextTrimming.CharacterEllipsis});
+            var name=PacerPolishTheme.TextBlock(item.Title);
+            name.FontWeight=FontWeight.SemiBold;
+            name.TextWrapping=TextWrapping.NoWrap;name.TextTrimming=TextTrimming.CharacterEllipsis;
+            var detail=PacerPolishTheme.TextBlock(item.Detail,PacerPolishTheme.HintSize,PacerPolishTheme.Sub);
+            detail.TextWrapping=TextWrapping.NoWrap;detail.TextTrimming=TextTrimming.CharacterEllipsis;
+            row.Children.Add(name);
+            row.Children.Add(detail);
             return row;
         });
-        Grid.SetRow(records,2);body.Children.Add(records);
-        var footer=new StackPanel {Spacing=8};
+        var recordBody=new Grid {RowDefinitions=new("Auto,*"),RowSpacing=10};
+        recordBody.Children.Add(filters);
+        Grid.SetRow(records,1);recordBody.Children.Add(records);
+        var recordCard=PacerPolishTheme.Card(recordBody);
+        Grid.SetRow(recordCard,1);body.Children.Add(recordCard);
+        var footer=new StackPanel {Spacing=12};
+        var exportBody=new StackPanel {Spacing=10};
+        var exportHeading=PacerPolishTheme.TextBlock("复盘导出",PacerPolishTheme.SectionSize);
+        exportHeading.FontWeight=FontWeight.SemiBold;
+        exportBody.Children.Add(exportHeading);
         var actions=new WrapPanel {Orientation=Orientation.Horizontal};
-        export.Margin=new Thickness(0,0,10,0);actions.Children.Add(export);actions.Children.Add(open);actions.Children.Add(assessment);footer.Children.Add(actions);
-        actions.Children.Add(compare);actions.Children.Add(openComparison);
-        footer.Children.Add(status);footer.Children.Add(output);
-        footer.Children.Add(new TextBlock {Text="导出训练、事件、SS、评分与耗时；如有异常停机截图，会一起放入复盘包。",FontSize=13,Opacity=.65,TextWrapping=TextWrapping.Wrap});
+        foreach(var button in new[]{export,open,assessment,compare,openComparison})
+        {
+            button.Margin=new Thickness(0,0,8,6);
+            actions.Children.Add(button);
+        }
+        exportBody.Children.Add(actions);
+        exportBody.Children.Add(status);exportBody.Children.Add(output);
+        exportBody.Children.Add(PacerPolishTheme.TextBlock("导出训练、事件、SS、评分与耗时；如有异常停机截图，会一起放入复盘包。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
+        footer.Children.Add(PacerPolishTheme.Card(exportBody));
         CutFeedbackView? feedback=null;
         if(service!=null) {
-            body.RowDefinitions=new("Auto,Auto,Auto,*");records.Height=180;
+            body.RowDefinitions=new("Auto,Auto,*");records.Height=180;
             feedback=new CutFeedbackView(service,packageRoot ?? AppContext.BaseDirectory);
-            footer.Children.Add(new Expander {Name="ReviewFeedback",Header="问题反馈 · 仅维护者可见",Content=feedback,
-                HorizontalContentAlignment=HorizontalAlignment.Stretch});
+            var feedbackSection=new Expander {Name="ReviewFeedback",Header="问题反馈 · 仅维护者可见",Content=feedback,
+                FontSize=PacerPolishTheme.BodySize,HorizontalContentAlignment=HorizontalAlignment.Stretch};
+            PacerPolishTheme.Bind(feedbackSection,Expander.ForegroundProperty,PacerPolishTheme.Text);
+            footer.Children.Add(feedbackSection);
             // Expanded feedback remains scrollable without hiding the record list.
-            var scroller=new ScrollViewer {Name="ReviewFeedbackScroll",Content=footer,MaxHeight=430};
-            Grid.SetRow(scroller,3);body.Children.Add(scroller);
-        } else {Grid.SetRow(footer,3);body.Children.Add(footer);}
+            var scroller=new ScrollViewer {Name="ReviewFeedbackScroll",Content=footer,MaxHeight=430,
+                HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Auto};
+            Grid.SetRow(scroller,2);body.Children.Add(scroller);
+        } else {Grid.SetRow(footer,2);body.Children.Add(footer);}
         Content=body;
         records.SelectionChanged+=(_,_)=>{
             assessment.IsEnabled=false;assessmentPath=null;

@@ -5,20 +5,18 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 using System.Text;
-using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
+using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Styling;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -43,16 +41,42 @@ public sealed class UmaScoreEditor : Window
         this.schema=schema;this.validate=validate;basis=(JObject)preferences.DeepClone();
         Title="自定义评分 · 测试版";Width=1000;Height=800;MinWidth=740;MinHeight=540;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
+        foreach(var style in new[]{new Style(x=>x.OfType<ComboBox>()),new Style(x=>x.OfType<TextBox>()),new Style(x=>x.OfType<NumericUpDown>())})
+        {
+            style.Setters.Add(new Setter(TemplatedControl.ForegroundProperty,new DynamicResourceExtension(PacerPolishTheme.Text)));
+            Styles.Add(style);
+        }
+        foreach(var style in new[]{
+            new Style(x=>x.OfType<ComboBox>().Not(s=>s.Class(":focus")).Not(s=>s.Class(":focus-within")).Not(s=>s.Class(":pointerover"))),
+            new Style(x=>x.OfType<TextBox>().Not(s=>s.Class(":focus")).Not(s=>s.Class(":focus-within")).Not(s=>s.Class(":pointerover"))),
+            new Style(x=>x.OfType<NumericUpDown>().Not(s=>s.Class(":focus")).Not(s=>s.Class(":focus-within")).Not(s=>s.Class(":pointerover")))})
+        {
+            style.Setters.Add(new Setter(TemplatedControl.BackgroundProperty,new DynamicResourceExtension(PacerPolishTheme.Panel2)));
+            style.Setters.Add(new Setter(TemplatedControl.BorderBrushProperty,new DynamicResourceExtension(PacerPolishTheme.Line)));
+            Styles.Add(style);
+        }
+        Styles.Add(new Style(x=>x.OfType<Expander>())
+        {
+            Setters={
+                new Setter(TemplatedControl.BackgroundProperty,new DynamicResourceExtension(PacerPolishTheme.Panel)),
+                new Setter(TemplatedControl.BorderBrushProperty,new DynamicResourceExtension(PacerPolishTheme.Line)),
+                new Setter(TemplatedControl.ForegroundProperty,new DynamicResourceExtension(PacerPolishTheme.Text))
+            }
+        });
         var root=new Grid {Margin=new Thickness(20),RowDefinitions=new("Auto,*,Auto"),RowSpacing=12};
         var header=new StackPanel {Spacing=8};
-        header.Children.Add(new TextBlock {Text="自定义评分",FontSize=24});
+        var heading=PacerPolishTheme.TextBlock("自定义评分",PacerPolishTheme.TitleSize);heading.FontWeight=FontWeight.SemiBold;header.Children.Add(heading);
         header.Children.Add(Note("两种入口任选其一。倍率调整或公式都作用于基础设置之后的最终评分；不会修改游戏实际收益和原模型内部预测。"));
         header.Children.Add(mode);
         var actions=new WrapPanel {Orientation=Orientation.Horizontal};
-        foreach(var button in new[]{import,export}){button.Margin=new Thickness(0,0,10,0);actions.Children.Add(button);}
-        var reset=new Button {Name="ScoreEditorReset",Content="恢复高级设置默认值"};actions.Children.Add(reset);header.Children.Add(actions);
-        root.Children.Add(header);
+        foreach(var button in new[]{import,export}){PacerPolishTheme.Secondary(button);button.Margin=new Thickness(0,0,10,0);actions.Children.Add(button);}
+        var reset=new Button {Name="ScoreEditorReset",Content="恢复高级设置默认值"};PacerPolishTheme.Secondary(reset);actions.Children.Add(reset);header.Children.Add(actions);
+        root.Children.Add(PacerPolishTheme.Card(header));
         var tabs=new TabControl {Name="ScoreEditorTabs"};
+        PacerPolishTheme.Bind(tabs,TabControl.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(tabs,TabControl.BackgroundProperty,PacerPolishTheme.Panel);
         var detail=new StackPanel {Spacing=12,Margin=new Thickness(5,12,16,12)};
         detail.Children.Add(Note("1.00＝保持这一项原得分，0＝不考虑，2.00＝加倍。负分项提高倍率会扣得更多。阶段和基础设置仍会决定原分数。"));
         detail.Children.Add(Note("先看一个例子：原总分 60，其中羁绊 20 分；羁绊倍率改成 1.2 后，总分是 60 + 20×0.2 = 64，不是总分乘 1.2。"));
@@ -75,8 +99,10 @@ public sealed class UmaScoreEditor : Window
                 };
                 factors[key]=number;
                 var grid=new Grid {ColumnDefinitions=new("*,Auto"),ColumnSpacing=16};
-                var text=new StackPanel {Spacing=3};text.Children.Add(new TextBlock {Text=(string?)row["label"],FontSize=16});
-                text.Children.Add(Note((string?)row["description"]??""));text.Children.Add(new SelectableTextBlock {Text=key,FontSize=11,Opacity=.55});
+                var text=new StackPanel {Spacing=3};text.Children.Add(PacerPolishTheme.TextBlock((string?)row["label"]??"",16));
+                text.Children.Add(Note((string?)row["description"]??""));
+                var identifier=new SelectableTextBlock {Text=key,FontSize=11};
+                PacerPolishTheme.Bind(identifier,SelectableTextBlock.ForegroundProperty,PacerPolishTheme.Sub);text.Children.Add(identifier);
                 grid.Children.Add(text);Grid.SetColumn(number,1);grid.Children.Add(number);stack.Children.Add(grid);
             }
             detail.Children.Add(new Expander {Header=groups.GetValueOrDefault(group.Key,group.Key),Content=stack,IsExpanded=group.Key is "numeric" or "bond",HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch});
@@ -93,14 +119,15 @@ public sealed class UmaScoreEditor : Window
         written.Children.Add(Note("未读到的原始增益和人数按0提供给公式，仅表示已确认部分；不代表真实值为0。使用 numeric_score 等原评分组可沿用默认估值。"));
         var variables=new StackPanel {Spacing=8};
         foreach(var row in schema["variables"]?.OfType<JObject>()??Enumerable.Empty<JObject>()) {
-            var item=new StackPanel {Spacing=2};item.Children.Add(new SelectableTextBlock {Text=(string?)row["name"],FontFamily=new FontFamily("Consolas"),FontSize=13});
+            var item=new StackPanel {Spacing=2};var variable=new SelectableTextBlock {Text=(string?)row["name"],FontFamily=new FontFamily("Consolas"),FontSize=13};
+            PacerPolishTheme.Bind(variable,SelectableTextBlock.ForegroundProperty,PacerPolishTheme.Text);item.Children.Add(variable);
             item.Children.Add(Note((string?)row["description"]??""));variables.Children.Add(item);
         }
         written.Children.Add(new Expander {Header="变量与评分项说明",Content=variables,HorizontalContentAlignment=HorizontalAlignment.Stretch});
         var guide=new StackPanel {Spacing=12,Margin=new Thickness(8,15)};
-        guide.Children.Add(new TextBlock {Text="先看例子，再调一项",FontSize=20});
+        guide.Children.Add(PacerPolishTheme.TextBlock("先看例子，再调一项",PacerPolishTheme.SectionSize));
         foreach(var text in schema["quick_guide"]?.Values<string>()??Enumerable.Empty<string>())guide.Children.Add(Note(text??""));
-        guide.Children.Add(new TextBlock {Text="保存与复盘对比",FontSize=18,Margin=new Thickness(0,10,0,0)});
+        var guideHeading=PacerPolishTheme.TextBlock("保存与复盘对比",PacerPolishTheme.SectionSize);guideHeading.Margin=new Thickness(0,10,0,0);guide.Children.Add(guideHeading);
         foreach(var text in new[]{"使用顺序：选择评分模式 → 调整倍率或公式 → 校验 → 应用 → 保存运行面板配置 → 开始新一轮。",
             "同一回合会比较可执行的训练、休息、外出和 SS。默认模式保留原来的 SS 节奏；自定义确实改变得分时，会按调整后的分数比较，五人和胜率等执行限制继续保留。",
             "公式只接受文档列出的变量与函数。输入错误会阻止保存；运行时发生除零等问题，本次比较会整体使用原评分并在复盘中记录原因。",
@@ -113,8 +140,9 @@ public sealed class UmaScoreEditor : Window
         Grid.SetRow(tabs,1);root.Children.Add(tabs);
         var footer=new StackPanel {Spacing=8};status.Name="ScoreEditorStatus";footer.Children.Add(status);
         var footerButtons=new StackPanel {Orientation=Orientation.Horizontal,Spacing=10,HorizontalAlignment=HorizontalAlignment.Right};
-        var cancel=new Button {Content="取消"};foreach(var button in new[]{check,apply,cancel})footerButtons.Children.Add(button);footer.Children.Add(footerButtons);
-        Grid.SetRow(footer,2);root.Children.Add(footer);Content=root;
+        var cancel=new Button {Content="取消"};PacerPolishTheme.Primary(apply);PacerPolishTheme.Secondary(check);PacerPolishTheme.Secondary(cancel);
+        foreach(var button in new[]{check,apply,cancel})footerButtons.Children.Add(button);footer.Children.Add(footerButtons);
+        var footerCard=PacerPolishTheme.Card(footer);Grid.SetRow(footerCard,2);root.Children.Add(footerCard);Content=root;
         formula.TextChanged+=(_,_)=> {
             if(!loadingPreferences&&mode.SelectedIndex==0&&!string.IsNullOrWhiteSpace(formula.Text)&&formula.Text.Trim()!="base_score")
                 mode.SelectedIndex=2;
@@ -128,15 +156,16 @@ public sealed class UmaScoreEditor : Window
         import.Click+=async(_,_)=>await ImportFile();export.Click+=async(_,_)=>await ExportFile();
     }
 
-    private static TextBlock Note(string text)=>new() {Text=text,TextWrapping=TextWrapping.Wrap,FontSize=13};
+    private static TextBlock Note(string text)=>PacerPolishTheme.TextBlock(text,PacerPolishTheme.HintSize,PacerPolishTheme.Sub);
     private static ScrollViewer Scroll(Control content)=>new() {Content=content,HorizontalContentAlignment=HorizontalAlignment.Stretch,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
     private Control ExamplePicker(string schemaKey,string selectorName,string buttonName,string buttonText,string exampleName,Action<JObject> use)
     {
         var examples=(schema[schemaKey]?.OfType<JObject>()??Enumerable.Empty<JObject>()).ToArray();
         var result=new StackPanel {Spacing=8,IsVisible=examples.Length>0};
-        result.Children.Add(new TextBlock {Text="常见需求 · 选一个例子看怎么算",FontSize=16});
+        result.Children.Add(PacerPolishTheme.TextBlock("常见需求 · 选一个例子看怎么算",16));
         var choices=new ComboBox {Name=selectorName,ItemsSource=examples.Select(x=>(string?)x["name"]).ToArray(),SelectedIndex=0,HorizontalAlignment=HorizontalAlignment.Stretch};
         var button=new Button {Name=buttonName,Content=buttonText};
+        PacerPolishTheme.Secondary(button);
         var row=new Grid {ColumnDefinitions=new("*,Auto"),ColumnSpacing=10};row.Children.Add(choices);Grid.SetColumn(button,1);row.Children.Add(button);result.Children.Add(row);
         var body=new StackPanel {Name=exampleName,Spacing=7};
         void ShowExample() {
@@ -144,15 +173,19 @@ public sealed class UmaScoreEditor : Window
             if(choices.SelectedIndex<0 || choices.SelectedIndex>=examples.Length)return;
             var item=examples[choices.SelectedIndex];
             body.Children.Add(Note((string?)item["description"]??""));
-            if(item["formula"] is JValue code)body.Children.Add(new SelectableTextBlock {Text=(string?)code,FontFamily=new FontFamily("Consolas"),TextWrapping=TextWrapping.Wrap});
+            if(item["formula"] is JValue code)
+            {
+                var expression=new SelectableTextBlock {Text=(string?)code,FontFamily=new FontFamily("Consolas"),TextWrapping=TextWrapping.Wrap};
+                PacerPolishTheme.Bind(expression,SelectableTextBlock.ForegroundProperty,PacerPolishTheme.Text);body.Children.Add(expression);
+            }
             if(item["calculation"]!=null)body.Children.Add(Note("算一遍："+(string?)item["calculation"]));
             if(item["comparison"]!=null)body.Children.Add(Note("如何影响选择："+(string?)item["comparison"]));
             if(item["notice"]!=null)body.Children.Add(Note("注意："+(string?)item["notice"]));
-            body.Children.Add(new TextBlock {Text="以上为假设分数，只演示改分；候选须满足实际执行条件。",FontSize=11,Opacity=.65,TextWrapping=TextWrapping.Wrap});
+            body.Children.Add(Note("以上为假设分数，只演示改分；候选须满足实际执行条件。"));
         }
         choices.SelectionChanged+=(_,_)=>ShowExample();ShowExample();
         button.Click+=(_,_)=> {if(choices.SelectedIndex>=0 && choices.SelectedIndex<examples.Length)use(examples[choices.SelectedIndex]);};
-        result.Children.Add(new Border {BorderBrush=Brushes.LightGray,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(6),Padding=new Thickness(12),Child=body});
+        var exampleCard=PacerPolishTheme.Card(body,12);PacerPolishTheme.Bind(exampleCard,Border.BackgroundProperty,PacerPolishTheme.Panel2);result.Children.Add(exampleCard);
         return result;
     }
     public void Load(JObject value)

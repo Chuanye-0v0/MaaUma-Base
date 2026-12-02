@@ -31,6 +31,7 @@ public sealed class MaaUmaPacerPage : UserControl
         Func<MaaUmaSharedConnection>? readConnection = null)
     {
         PacerRoot = Path.GetFullPath(pacerRoot);
+        StrategyPackCatalog.RegisterPackRoot(Path.Combine(PacerRoot, "strategy_pack"), reloadIfAdded: true);
         // The embedded component shares the ordinary shell's interface/portraits/catalogs.
         CatalogRoot = Path.GetDirectoryName(PacerRoot) ?? throw new InvalidOperationException("基础面板目录未找到。");
         var profile = CutPackageProfile.Read(PacerRoot);

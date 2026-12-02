@@ -1,0 +1,365 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Markup.Xaml.MarkupExtensions;
+using Avalonia.Media;
+using Newtonsoft.Json.Linq;
+using UmaCutPanel;
+
+namespace MFAAvalonia.Helper;
+
+public sealed partial class UmaPacerView
+{
+    // Presentation only: the state, enabled flags and commands are still owned by
+    // Render(), Submit(), and the existing workflow/record selectors.
+    public event Action? ConnectionSettingsRequested;
+
+    private Control? overviewMetricsCard, overviewRecordsCard;
+    private StackPanel? overviewPreflightDisclosure;
+    private ScrollViewer? overviewPreflightContent;
+    private Grid? overviewWarningRow;
+    private readonly Dictionary<Button,(bool Primary,bool Enabled,IDisposable[] Bindings)> overviewActionStyles = new();
+    private readonly TextBlock overviewWarning = PacerPolishTheme.TextBlock("等待连接状态", 13, PacerPolishTheme.Warn);
+    private readonly Button overviewGoConnection = new() {
+        Name="PacerOverviewGoConnection",Content="去连接",FontSize=13,Padding=new Thickness(0),
+        Background=Brushes.Transparent,BorderBrush=Brushes.Transparent,BorderThickness=new Thickness(0),
+        HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Center,IsVisible=false };
+    private readonly Border overviewDeviceDot = new(), overviewAccountDot = new(), overviewOwnerDot = new();
+    private readonly Dictionary<Border,string> overviewDotTones = new();
+    private readonly TextBlock overviewTurnValue = PacerPolishTheme.TextBlock("0 / 72", 13, PacerPolishTheme.Sub);
+    private OverviewProgressStrip? overviewTurnStrip;
+    private readonly Dictionary<string, (OverviewProgressStrip Strip, TextBlock Value)> overviewStatBars = new();
+
+    private static void OverviewTextStyle(TextBlock text, double size, string color = PacerPolishTheme.Text)
+    {
+        text.FontSize=size;
+        PacerPolishTheme.Bind(text,TextBlock.ForegroundProperty,color);
+    }
+
+    private static Border StatusChip(TextBlock text, Border dot)
+    {
+        OverviewTextStyle(text,13,PacerPolishTheme.Sub);
+        text.Margin=new Thickness(0);text.VerticalAlignment=VerticalAlignment.Center;
+        dot.Width=8;dot.Height=8;dot.CornerRadius=new CornerRadius(4);
+        dot.VerticalAlignment=VerticalAlignment.Center;
+        PacerPolishTheme.Bind(dot,Border.BackgroundProperty,PacerPolishTheme.Mute);
+        var content=new StackPanel{Orientation=Orientation.Horizontal,Spacing=7,Children={dot,text}};
+        var chip=new Border{CornerRadius=new CornerRadius(16),Padding=new Thickness(8,3),
+            BorderThickness=new Thickness(1),Margin=new Thickness(0,0,6,3),Child=content};
+        PacerPolishTheme.Bind(chip,Border.BackgroundProperty,PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(chip,Border.BorderBrushProperty,PacerPolishTheme.Line);
+        return chip;
+    }
+
+    private Control BuildOverviewStatusCard(WrapPanel buttons)
+    {
+        OverviewTextStyle(stateText,26);stateText.FontWeight=FontWeight.SemiBold;
+        stateText.Name="PacerOverviewState";
+        OverviewTextStyle(overviewProgress,15,PacerPolishTheme.Sub);
+        OverviewTextStyle(overviewEquipment,13,PacerPolishTheme.Sub);
+        overviewWarning.Name="PacerOverviewStartWarning";
+        overviewWarning.TextWrapping=TextWrapping.NoWrap;overviewWarning.MaxLines=1;
+        overviewWarning.TextTrimming=TextTrimming.CharacterEllipsis;
+        overviewWarning.HorizontalAlignment=HorizontalAlignment.Left;
+
+        var chips=new WrapPanel { Name="PacerOverviewStateChips",Orientation=Orientation.Horizontal };
+        chips.Children.Add(StatusChip(device,overviewDeviceDot));
+        chips.Children.Add(StatusChip(account,overviewAccountDot));
+        chips.Children.Add(StatusChip(owner,overviewOwnerDot));
+
+        var connectionLinkText=PacerPolishTheme.TextBlock("去连接",13,PacerPolishTheme.Accent);
+        connectionLinkText.TextDecorations=TextDecorations.Underline;
+        overviewGoConnection.Content=connectionLinkText;
+        overviewGoConnection.Cursor=new Cursor(StandardCursorType.Hand);
+        PacerPolishTheme.Bind(overviewGoConnection,Button.ForegroundProperty,PacerPolishTheme.Accent);
+        overviewGoConnection.Click+=(_,_)=>ConnectionSettingsRequested?.Invoke();
+        // Auto-width text and link share one line; only the warning is trimmed on narrow views.
+        var warningRow=overviewWarningRow=new Grid { ColumnDefinitions=new("Auto,Auto,*"),ColumnSpacing=6 };
+        warningRow.Children.Add(overviewWarning);Grid.SetColumn(overviewGoConnection,1);warningRow.Children.Add(overviewGoConnection);
+        warningRow.SizeChanged+=(_,_)=>FitOverviewWarning();
+
+        var stateLine = new WrapPanel {Orientation=Orientation.Horizontal};
+        stateText.VerticalAlignment=overviewProgress.VerticalAlignment=VerticalAlignment.Center;
+        overviewProgress.Margin=new Thickness(8,0,0,0);
+        stateLine.Children.Add(stateText);stateLine.Children.Add(overviewProgress);
+        var left=new StackPanel {Spacing=4,Children={stateLine,overviewEquipment,chips,warningRow,newCareerAfterHandoff}};
+        foreach(var button in buttons.Children.OfType<Button>())
+        {
+            if(ReferenceEquals(button,start)||ReferenceEquals(button,pause))
+            {
+                button.FontSize=PacerPolishTheme.BodySize;button.Padding=new Thickness(16,7);
+                button.Height=42;button.MinHeight=42;button.BorderThickness=new Thickness(1);
+                button.VerticalContentAlignment=VerticalAlignment.Center;
+                // Disabled colors are explicit; do not compound them with Suki's disabled opacity.
+                button.Opacity=1;button.Classes.Remove("Accent");
+                button.PropertyChanged+=(_,change)=> {
+                    if(change.Property==Button.IsEnabledProperty)UpdateOverviewActionStyles();
+                };
+            }
+            else PacerPolishTheme.Secondary(button);
+        }
+        buttons.HorizontalAlignment=HorizontalAlignment.Right;
+        buttons.VerticalAlignment=VerticalAlignment.Center;buttons.MaxWidth=450;
+        start.MinWidth=150;pause.MinWidth=82;
+        UpdateOverviewActionStyles();
+        ToolTip.SetTip(start,"按当前配置开始；已有育成则沿用原局规则。");
+        ToolTip.SetTip(stop,"停止脚本会保留当前育成。");
+
+        var panel=new Grid{ColumnDefinitions=new("*,Auto"),RowDefinitions=new("Auto"),ColumnSpacing=16,RowSpacing=8};
+        panel.Children.Add(left);Grid.SetColumn(buttons,1);panel.Children.Add(buttons);
+        bool? lastNarrow=null;
+        panel.SizeChanged+=(_,_)=> {
+            var width=panel.Bounds.Width;if(width<=0)return;
+            bool narrow=PacerLayoutGuard.NextNarrow(width,810,lastNarrow,24);
+            if(lastNarrow==narrow)return;lastNarrow=narrow;
+            panel.ColumnDefinitions=new(narrow?"*":"*,Auto");
+            panel.RowDefinitions=new(narrow?"Auto,Auto":"Auto");
+            Grid.SetColumn(buttons,narrow?0:1);Grid.SetRow(buttons,narrow?1:0);
+            buttons.HorizontalAlignment=narrow?HorizontalAlignment.Left:HorizontalAlignment.Right;
+            buttons.MaxWidth=narrow?double.PositiveInfinity:450;
+        };
+        var card=PacerPolishTheme.Card(new StackPanel{Spacing=3,Children={panel,BuildOverviewPreflightDisclosure()}},12);
+        card.Name="PacerOverviewStatusCard";card.Margin=new Thickness(0,0,0,10);
+        return card;
+    }
+
+    private void FitOverviewWarning()
+    {
+        var width=overviewWarningRow?.Bounds.Width??0;
+        if(width>0)overviewWarning.MaxWidth=Math.Max(0,width-(overviewGoConnection.IsVisible?64:12));
+    }
+
+    private void UpdateOverviewActionStyles()
+    {
+        var running=(string?)snapshot?["control"]?["state"]=="running";
+        SetOverviewActionStyle(start,!running);
+        SetOverviewActionStyle(pause,running);
+    }
+
+    private void SetOverviewActionStyle(Button button,bool primary)
+    {
+        var enabled=button.IsEnabled;
+        primary&=enabled;
+        if(overviewActionStyles.TryGetValue(button,out var old))
+        {
+            if(old.Primary==primary&&old.Enabled==enabled)return;
+            foreach(var binding in old.Bindings)binding.Dispose();
+        }
+        // The render state selects presentation only. Start and pause still use the original IsEnabled gates.
+        button.FontWeight=primary?FontWeight.SemiBold:FontWeight.Normal;
+        button.ClearValue(Button.BackgroundProperty);button.ClearValue(Button.BorderBrushProperty);button.ClearValue(Button.ForegroundProperty);
+        var bindings=new List<IDisposable> {
+            button.Bind(Button.BackgroundProperty,new DynamicResourceExtension(primary?PacerPolishTheme.Accent:PacerPolishTheme.Panel2)),
+            button.Bind(Button.BorderBrushProperty,new DynamicResourceExtension(primary?PacerPolishTheme.Accent:PacerPolishTheme.Line))
+        };
+        if(primary)button.Foreground=Brushes.White;
+        else bindings.Add(button.Bind(Button.ForegroundProperty,new DynamicResourceExtension(enabled?PacerPolishTheme.Text:PacerPolishTheme.Mute)));
+        overviewActionStyles[button]=(primary,enabled,bindings.ToArray());
+    }
+
+    private Control BuildOverviewPreflightDisclosure()
+    {
+        var toggle=new HyperlinkButton {Name="PacerOverviewPreflightToggle",Content="开局配置摘要 +",FontSize=13,
+            Padding=new Thickness(0,2),Margin=new Thickness(0),HorizontalAlignment=HorizontalAlignment.Left};
+        PacerPolishTheme.Bind(toggle,Button.ForegroundProperty,PacerPolishTheme.Text);
+        ToolTip.SetTip(toggle,"查看当前模式、培养目标、策略及事件配置摘要。");
+        var details=overviewPreflightContent=new ScrollViewer {IsVisible=false,MaxHeight=250,
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        toggle.Click+=(_,_)=> {
+            details.IsVisible=!details.IsVisible;
+            toggle.Content=details.IsVisible?"开局配置摘要 −":"开局配置摘要 +";
+        };
+        // Kept compact when collapsed. A bounded scroller prevents expanded details stealing the whole overview.
+        return overviewPreflightDisclosure=new StackPanel{IsVisible=false,Spacing=4,Children={toggle,details}};
+    }
+
+    private JObject? SelectedOverviewOptions()
+    {
+        if(workflowLibrary?.LibraryReady==true)return workflowLibrary.PrimaryOverviewOptions;
+        return currentRecord?["settings"] as JObject;
+    }
+
+    private string OverviewTargetsSummary()
+    {
+        var options=SelectedOverviewOptions();
+        var targets=(options?["target_stats"] as JObject)??(options?["targets"] as JObject);
+        return targets==null?"未设置目标":string.Join(" / ",new[]{"speed","stamina","power","guts","wisdom"}
+            .Select(key=>OverviewNumber(targets[key])?.ToString()??"—"));
+    }
+
+    private void UpdateOverviewStatus(UmaPacerContext current,string state,bool active,bool busy,bool pending,bool ready)
+    {
+        UpdateOverviewActionStyles();
+        var endpoint=(string?)snapshot?["endpoint"]??current.Endpoint;
+        var endpointKnown=!string.IsNullOrWhiteSpace(endpoint);
+        var endpointValid=endpointKnown&&endpointAllowed(current.Endpoint);
+        device.Text=$"模拟器 {(endpointKnown?endpoint:"未选择")} · {(current.Connected?"已连接":endpointKnown?"未连接":"未知")}";
+        SetOverviewDot(overviewDeviceDot,!endpointKnown?PacerPolishTheme.Mute:
+            endpointValid&&current.Connected?PacerPolishTheme.Ok:PacerPolishTheme.Bad);
+
+        var accountStatus=(string?)snapshot?["account"]?["status"];
+        var accountLabel=(string?)snapshot?["account"]?["label"];
+        if(accountLabel!=null) {
+            foreach(var prefix in new[]{"账号：","账号:","账号 · ","账号·"})
+                if(accountLabel.StartsWith(prefix,StringComparison.Ordinal)){accountLabel=accountLabel[prefix.Length..].TrimStart();break;}
+        }
+        account.Text="账号 · "+(string.IsNullOrWhiteSpace(accountLabel)?"未确认":accountLabel);
+        SetOverviewDot(overviewAccountDot,accountStatus is "confirmed" or "verified"
+            ?PacerPolishTheme.Ok:accountStatus is "error" or "blocked" or "conflict" or "failed"?PacerPolishTheme.Bad:PacerPolishTheme.Mute);
+
+        if(snapshot==null)owner.Text="设备占用 · 未知";
+        else owner.Text="设备占用 · "+((string?)snapshot["device_owner"]?["owner"] switch {
+            "pacer"=>"育成助手","umaa_daily"=>"日活任务",null=>"空闲",_=>"其他任务"});
+        SetOverviewDot(overviewOwnerDot,snapshot==null?PacerPolishTheme.Mute:
+            busy||pending||(current.DailyRunning&&!active)?PacerPolishTheme.Bad:PacerPolishTheme.Ok);
+
+        // Explain exactly the pre-existing enabled condition. A disconnected
+        // device is not an extra execution gate: the old workflow checks it on start.
+        string reason=start.IsEnabled?"":!endpointValid?"尚未选择可用模拟器，暂时无法开始":
+            busy||pending||(current.DailyRunning&&!active)?"同设备仍有其他任务或待核实记录，暂时无法开始":
+            submitting||presetBusy?"正在处理请求，请稍候":active&&state!="paused"?(state=="running"?"":"当前育成尚未停止或暂停"):
+            (ManualHandoffWaiting||ManualHandoffTerminal)&&!NewCareerSelected(current)?"当前为人工交接停点，请先处理原局":
+            !ready?"当前配置或连接状态尚未就绪":"当前状态待确认，暂时无法开始";
+        if(!string.IsNullOrWhiteSpace(commandError)&&!start.IsEnabled)reason=RuntimeText(commandError);
+        if(!current.Connected&&start.IsEnabled)reason="尚未连接模拟器；开始时将检查连接。";
+        overviewGoConnection.IsVisible=!endpointValid||!current.Connected;
+        if(overviewGoConnection.IsVisible&&string.IsNullOrWhiteSpace(reason))reason="尚未连接模拟器";
+        overviewWarning.Text=reason;overviewWarning.IsVisible=!string.IsNullOrWhiteSpace(reason);
+        ToolTip.SetTip(overviewWarning,reason.Length>0?reason:hint.Text);
+        if(overviewWarningRow!=null)overviewWarningRow.IsVisible=overviewWarning.IsVisible||overviewGoConnection.IsVisible;
+        FitOverviewWarning();
+    }
+
+    private void SetOverviewDot(Border dot,string tone)
+    {
+        if(overviewDotTones.TryGetValue(dot,out var previous)&&previous==tone)return;
+        overviewDotTones[dot]=tone;
+        PacerPolishTheme.Bind(dot,Border.BackgroundProperty,tone);
+    }
+
+    private Control BuildOverviewMetricsCard()
+    {
+        OverviewTextStyle(timing,15,PacerPolishTheme.Sub);
+        var box=new StackPanel{Spacing=7};
+        var title=PacerPolishTheme.TextBlock("本次运行",PacerPolishTheme.SectionSize);title.FontWeight=FontWeight.SemiBold;
+        box.Children.Add(title);
+        box.Children.Add(timing);
+        box.Children.Add(continuationStatus);
+        box.Children.Add(BuildCaptureLatencyBar());
+        box.Children.Add(BuildCurrentPausePlan());
+        var card=PacerPolishTheme.Card(box,12);card.Name="PacerOverviewTimingCard";return card;
+    }
+
+    private Control BuildOverviewRecordsCard(TextBlock title,Expander detail,Button openRecords)
+    {
+        title.FontWeight=FontWeight.SemiBold;
+        OverviewTextStyle(title,18);OverviewTextStyle(action,15);OverviewTextStyle(lastSegmentText,13,PacerPolishTheme.Sub);
+        PacerPolishTheme.Secondary(submitStopReport);openRecords.Classes.Remove("Accent");PacerPolishTheme.Secondary(openRecords);
+        if(exportStopDiagnostics is Button diagnostic)PacerPolishTheme.Secondary(diagnostic);
+        submitStopReport.Content="提交停止报告";
+        var header=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=10,RowSpacing=7};
+        header.Children.Add(title);
+        openRecords.Name="PacerOpenRecordsLocation";openRecords.Margin=new Thickness(0,0,0,5);
+        var actions=new WrapPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Children={exportStopDiagnostics,submitStopReport,openRecords}};
+        Grid.SetColumn(actions,1);header.Children.Add(actions);
+        bool? lastNarrow=null;
+        header.SizeChanged+=(_,_)=> {
+            if(header.Bounds.Width<=0)return;var narrow=PacerLayoutGuard.NextNarrow(header.Bounds.Width,600,lastNarrow,20);
+            if(narrow==lastNarrow)return;lastNarrow=narrow;
+            header.ColumnDefinitions=new(narrow?"*":"*,Auto");header.RowDefinitions=new(narrow?"Auto,Auto":"Auto");
+            Grid.SetColumn(actions,narrow?0:1);Grid.SetRow(actions,narrow?1:0);
+            actions.HorizontalAlignment=narrow?HorizontalAlignment.Left:HorizontalAlignment.Right;
+        };
+        var inner=new StackPanel{Spacing=6,Children={header,action,lastSegmentText,midSkillRuntimeStatus,continuationResults,detail}};
+        var card=PacerPolishTheme.Card(inner,12);card.Name="PacerOverviewRecordsCard";return card;
+    }
+
+    private Control BuildOverviewProgressBars()
+    {
+        var rows=new StackPanel{Spacing=4};
+        var header=new Grid{ColumnDefinitions=new("*,Auto")};
+        header.Children.Add(PacerPolishTheme.TextBlock("回合进度",13,PacerPolishTheme.Sub));
+        Grid.SetColumn(overviewTurnValue,1);header.Children.Add(overviewTurnValue);rows.Children.Add(header);
+        overviewTurnStrip=new OverviewProgressStrip{Name="PacerOverviewTurnBar"};rows.Children.Add(overviewTurnStrip);
+        foreach(var item in new[]{("speed","速度"),("stamina","耐力"),("power","力量"),("guts","毅力"),("wisdom","智力")}) {
+            var strip=new OverviewProgressStrip{Name="PacerOverviewStat_"+item.Item1};
+            var value=PacerPolishTheme.TextBlock("—",15);value.Name="PacerOverviewStatValue_"+item.Item1;
+            value.VerticalAlignment=VerticalAlignment.Center;
+            var label=PacerPolishTheme.TextBlock(item.Item2,15);label.VerticalAlignment=VerticalAlignment.Center;
+            var row=new Grid {ColumnDefinitions=new("52,*,Auto"),ColumnSpacing=9};
+            row.Children.Add(label);Grid.SetColumn(strip,1);row.Children.Add(strip);Grid.SetColumn(value,2);row.Children.Add(value);
+            rows.Children.Add(row);overviewStatBars[item.Item1]=(strip,value);
+        }
+        rows.Margin=new Thickness(0,2,0,2);
+        return rows;
+    }
+
+    private static int? OverviewNumber(JToken? token)
+    {
+        if(token is null || token.Type is not (JTokenType.Integer or JTokenType.String))return null;
+        return int.TryParse(token.ToString(),out var result)&&result>=0?result:null;
+    }
+
+    private void UpdateOverviewProgressBars(JToken? record,JObject? runtime,JObject? currentStats)
+    {
+        var options=SelectedOverviewOptions();
+        var targetValues=(options?["target_stats"] as JObject)?? (options?["targets"] as JObject);
+        // Goal.total_turns defaults to 72 in the current published L'Arc config;
+        // max_actions is a separate script stop limit, not the scenario length.
+        var total=OverviewNumber(record?["goal"]?["total_turns"]??record?["total_turns"]??options?["total_turns"])??72;
+        if(total<=0)total=72;
+        int? turn=OverviewNumber(runtime?["turn"]??record?["next_turn"]);
+        if(turn==null && string.IsNullOrEmpty(runRoot))turn=0;
+        overviewTurnValue.Text=$"{(turn?.ToString()??"—")} / {total}";
+        overviewTurnStrip?.SetFraction((turn??0)/(double)total);
+        foreach(var item in overviewStatBars) {
+            var current=OverviewNumber(currentStats?[item.Key]);var target=OverviewNumber(targetValues?[item.Key]);
+            var hasTarget=target>0;
+            item.Value.Strip.IsVisible=hasTarget;
+            item.Value.Strip.SetFraction(hasTarget?(current??0)/(double)target!.Value:0);
+            item.Value.Value.Text=hasTarget?$"{(current?.ToString()??"—")} / {target}":current?.ToString()??"—";
+        }
+    }
+
+    private void ReflowPolishedOverview()
+    {
+        if(realtimeLuckCard==null)return;
+        var narrow=PacerLayoutGuard.NextNarrow(Bounds.Width,885,lastShowSideLuck.HasValue?!lastShowSideLuck.Value:null,24);
+        var side=!narrow;
+        void Place(Control? control,int column,int row,int span=1) {
+            if(control==null)return;Grid.SetColumn(control,column);Grid.SetRow(control,row);Grid.SetColumnSpan(control,span);
+        }
+        if(lastShowSideLuck!=side) {
+            lastShowSideLuck=side;
+            body.ColumnDefinitions=new(side?"*,2*":"*");
+            body.RowDefinitions=new(side?"Auto,Auto":"Auto,Auto,Auto,Auto");
+            Place(realtimeLuckCard,0,0);Place(runtimeCard,side?1:0,side?0:1);
+            Place(overviewMetricsCard,0,side?1:2);Place(overviewRecordsCard,side?1:0,side?1:3);
+            foreach(var card in new[]{realtimeLuckCard,runtimeCard,overviewMetricsCard,overviewRecordsCard})
+                if(card!=null)card.VerticalAlignment=VerticalAlignment.Top;
+        }
+        realtimeLuckCard.IsVisible=true;
+        realtimeLuckSummary.IsVisible=false;
+    }
+
+    private sealed class OverviewProgressStrip : Grid
+    {
+        private readonly Border fill=new(){HorizontalAlignment=HorizontalAlignment.Left,CornerRadius=new CornerRadius(4),Width=0};
+        private double fraction;
+        public OverviewProgressStrip()
+        {
+            Height=8;MinHeight=8;VerticalAlignment=VerticalAlignment.Center;ClipToBounds=true;IsHitTestVisible=false;
+            var track=new Border{CornerRadius=new CornerRadius(4)};
+            PacerPolishTheme.Bind(track,Border.BackgroundProperty,PacerPolishTheme.Panel2);
+            PacerPolishTheme.Bind(fill,Border.BackgroundProperty,PacerPolishTheme.Accent);
+            Children.Add(track);Children.Add(fill);SizeChanged+=(_,_)=>UpdateWidth();
+        }
+        public void SetFraction(double value){fraction=Math.Clamp(double.IsFinite(value)?value:0,0,1);UpdateWidth();}
+        private void UpdateWidth()=>fill.Width=Math.Max(0,Bounds.Width*fraction);
+    }
+}

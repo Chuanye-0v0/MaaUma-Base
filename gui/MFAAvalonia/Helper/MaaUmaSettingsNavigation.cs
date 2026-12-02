@@ -9,6 +9,22 @@ namespace MFAAvalonia.Helper;
 
 public static class MaaUmaSettingsNavigation
 {
+    public static void OpenParentWorkspace(Control source, string? section = null)
+    {
+        var top = TopLevel.GetTopLevel(source) ?? Instances.TopLevel;
+        if (top == null) return;
+        foreach (var menu in top.GetVisualDescendants().OfType<SukiSideMenu>())
+        {
+            var item = menu.Items.OfType<SukiSideMenuItem>()
+                .FirstOrDefault(row => row.PageContent is UmaParentWorkspacePage);
+            if (item?.PageContent is not UmaParentWorkspacePage workspace) continue;
+            if (!string.IsNullOrWhiteSpace(section))
+                workspace.OpenSection(section);
+            menu.SelectedItem = item;
+            return;
+        }
+    }
+
     public static void Open(Control source,string section="connection")
     {
         var top=TopLevel.GetTopLevel(source)??Instances.TopLevel;

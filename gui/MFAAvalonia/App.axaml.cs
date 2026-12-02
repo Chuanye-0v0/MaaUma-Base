@@ -422,7 +422,8 @@ public partial class App : Application
         services.AddSingleton<UmaKnowledgeToolsPage>();
         services.AddSingleton<UmaParentWorkspacePage>(provider => new UmaParentWorkspacePage(
             () => provider.GetRequiredService<UmaParentLibraryPage>(),
-            () => provider.GetRequiredService<UmaParentPlannerPage>()));
+            UmaParentPlannerPage.CreateDetachedWorkspaceSections,
+            () => provider.GetRequiredService<UmaKnowledgeToolsPage>()));
         services.AddSingleton<ISukiToastManager, SukiToastManager>();
         services.AddSingleton<ISukiDialogManager, SukiDialogManager>();
     }

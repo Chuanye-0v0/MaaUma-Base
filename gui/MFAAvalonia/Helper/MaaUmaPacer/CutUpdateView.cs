@@ -49,19 +49,42 @@ internal sealed class CutUpdateView:UserControl
     {
         this.client=client;this.install=install;
         channel.SelectedIndex=defaultChannel=="stable" ? 1 : 0;savedChannel=channel.SelectedIndex;
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
+        foreach(var input in new[]{address,invite})
+        {
+            PacerPolishTheme.Bind(input,TextBox.BackgroundProperty,PacerPolishTheme.Panel2);
+            PacerPolishTheme.Bind(input,TextBox.BorderBrushProperty,PacerPolishTheme.Line);
+            PacerPolishTheme.Bind(input,TextBox.ForegroundProperty,PacerPolishTheme.Text);
+        }
+        PacerPolishTheme.Bind(channel,ComboBox.BackgroundProperty,PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(channel,ComboBox.BorderBrushProperty,PacerPolishTheme.Line);
+        PacerPolishTheme.Bind(channel,ComboBox.ForegroundProperty,PacerPolishTheme.Text);
+        foreach(var block in new[]{serviceStatus,lastInstall,notes,distribution})
+        {
+            block.FontSize=PacerPolishTheme.HintSize;
+            PacerPolishTheme.Bind(block,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+        }
+        PacerPolishTheme.Bind(message,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(downloadProgress,ProgressBar.ForegroundProperty,PacerPolishTheme.Accent);
+        PacerPolishTheme.Bind(downloadProgress,ProgressBar.BackgroundProperty,PacerPolishTheme.Panel2);
+        foreach(var button in new[]{save,check,cancelDownload})PacerPolishTheme.Secondary(button);
+        foreach(var button in new[]{activate,download,apply})PacerPolishTheme.Primary(button);
         var body=new StackPanel {Margin=new Thickness(20),Spacing=12};
-        body.Children.Add(new TextBlock {Text="更新与服务",FontSize=22});
-        body.Children.Add(new TextBlock {Text="本地整合候选不安装独立刷切补丁。整包更新由主面板入口管理，当前未配置更新源。",TextWrapping=TextWrapping.Wrap,Opacity=.75});
-        body.Children.Add(new TextBlock {Text="当前为开源基础版：运行育成无需授权验证或激活码；复盘仅在确认后上传，扩展包与更新均由你手动放行或安装。",TextWrapping=TextWrapping.Wrap,Opacity=.75});
-        body.Children.Add(new TextBlock {Name="CutDeviceLicenseHelp",Text="开源版不检查设备绑定或运行期邀请码，停止/暂停后可随时继续当前育成。若需下载可选更新或社区方案，可按需填写服务地址。",TextWrapping=TextWrapping.Wrap,Opacity=.75});
-        body.Children.Add(distribution);
+        var title=PacerPolishTheme.TextBlock("更新与服务",PacerPolishTheme.TitleSize);title.FontWeight=FontWeight.SemiBold;body.Children.Add(title);
+        var licenseHelp=PacerPolishTheme.TextBlock("开源版不检查设备绑定或运行期邀请码，停止/暂停后可随时继续当前育成。若需下载可选更新或社区方案，可按需填写服务地址。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub);
+        licenseHelp.Name="CutDeviceLicenseHelp";
+        body.Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=8,Children={
+            PacerPolishTheme.TextBlock("本地整合候选不安装独立刷切补丁。整包更新由主面板入口管理，当前未配置更新源。",PacerPolishTheme.BodySize,PacerPolishTheme.Sub),
+            PacerPolishTheme.TextBlock("当前为开源基础版：运行育成无需授权验证或激活码；复盘仅在确认后上传，可选内容与更新均由你手动放行或安装。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub),
+            licenseHelp,distribution}}));
         ToolTip.SetTip(distribution,"公开编号用于分发来源核对，不是邀请码；编号本身不证明转发者身份。复盘仅标记本次导出来源。");
-        body.Children.Add(new TextBlock {Text="服务地址"});body.Children.Add(address);
-        body.Children.Add(new TextBlock {Text="更新频道"});body.Children.Add(channel);body.Children.Add(save);
-        body.Children.Add(new TextBlock {Text="邀请码"});body.Children.Add(invite);body.Children.Add(activate);body.Children.Add(serviceStatus);
+        body.Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=10,Children={
+            PacerPolishTheme.TextBlock("服务地址"),address,PacerPolishTheme.TextBlock("更新频道"),channel,save,
+            PacerPolishTheme.TextBlock("邀请码"),invite,activate,serviceStatus}}));
         var buttons=new WrapPanel {Orientation=Orientation.Horizontal};
         foreach(var button in new[]{check,download,apply,cancelDownload}){button.Margin=new Thickness(0,0,10,8);buttons.Children.Add(button);}
-        body.Children.Add(buttons);body.Children.Add(downloadProgress);body.Children.Add(lastInstall);body.Children.Add(message);body.Children.Add(notes);
+        body.Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=8,Children={buttons,downloadProgress,lastInstall,message,notes}}));
         Content=new ScrollViewer {Content=body};
         Loaded+=async(_,_)=>await LoadInfo();
         save.Click+=async(_,_)=>await Configure();
@@ -138,7 +161,9 @@ internal sealed class CutUpdateView:UserControl
     {
         message.Text=MaaUmaPacerPage.UpdateNotice; return;
 
+#pragma warning disable CS0162 // Legacy standalone update flow is intentionally disabled by the notice above.
         if(busy || !active || ConfigurationDirty)return;
+#pragma warning restore CS0162
         using var cancellation=new CancellationTokenSource();
         if(action=="prepare"){downloadCancellation=cancellation;downloadProgress.IsIndeterminate=true;downloadProgress.Value=0;}
         Busy(true);prepared=null;message.Text=action=="check" ? "正在检查更新……" : "正在准备下载；当前程序不会被替换……";
@@ -185,7 +210,9 @@ internal sealed class CutUpdateView:UserControl
     {
         message.Text=MaaUmaPacerPage.UpdateNotice; return;
 
+#pragma warning disable CS0162 // Legacy standalone installation is intentionally disabled by the notice above.
         if(busy || prepared==null || runtimeState is not ("idle" or "stopped"))return;
+#pragma warning restore CS0162
         Busy(true);
         try {await install(prepared);}
         catch(Exception error){message.Text="尚未安装："+error.Message;}

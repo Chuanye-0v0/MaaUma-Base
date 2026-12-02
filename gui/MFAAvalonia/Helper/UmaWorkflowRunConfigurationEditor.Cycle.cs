@@ -1,0 +1,622 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
+using Avalonia.Layout;
+using Avalonia.LogicalTree;
+using Avalonia.Media;
+using Newtonsoft.Json.Linq;
+using UmaCutPanel;
+
+namespace MFAAvalonia.Helper;
+
+public sealed partial class UmaWorkflowRunConfigurationEditor
+{
+    private Control ManualHandoff(JObject options,string prefix)
+    {
+        var start=dirtyFieldDots.Count;
+        var baseline=(BaselineFor(options) as JObject)?["manual_handoff"] as JObject;
+        var body=new StackPanel{Spacing=8};var current=options["manual_handoff"] as JObject;
+        var first=new CheckBox{Name=prefix+"ManualFirstArc",Content="首次凯旋门前停下，手动学技能",IsChecked=(bool?)current?["first_arc"]==true};
+        var final=new CheckBox{Name=prefix+"ManualFinalArc",Content="末次凯旋门前交还操作",IsChecked=(bool?)current?["final_arc"]==true};
+        first.IsCheckedChanged+=(_,_)=>{Object(options,"manual_handoff")["first_arc"]=first.IsChecked==true;Emit();};
+        final.IsCheckedChanged+=(_,_)=>{Object(options,"manual_handoff")["final_arc"]=final.IsChecked==true;Emit();};
+        body.Children.Add(WithDirtyDot(first,BoolDirty((bool?)baseline?["first_arc"]==true,first)));
+        body.Children.Add(WithDirtyDot(final,BoolDirty((bool?)baseline?["final_arc"]==true,final)));
+        var dates=new UmaCareerPauseDates{Name=prefix+"ManualPauseDates"};var status=Note("");
+        try{dates.Load(current?["dates"] as JArray);}catch(FormatException error){dates.IsEnabled=false;status.Text=error.Message+" 原日期设置保留；本页仍可调整两个凯旋门停点。";}
+        var projection=dates.IsEnabled?dates.Read():new JArray();var dirty=false;
+        polishPendingReaders.Add(()=>dirty?new[]{"manual_handoff.dates"}:Array.Empty<string>());
+        bool CommitDates(){
+            if(!dirty)return true;
+            JArray next;try{next=dates.Read();}catch(FormatException error){status.Text=error.Message;return false;}
+            if(!JToken.DeepEquals(projection,next)){Object(options,"manual_handoff")["dates"]=next.DeepClone();projection=next;Emit();}
+            dirty=false;status.Text="日期停点已修改到当前配置草稿，请保存配置。";return true;
+        }
+        dates.Changed+=()=>{dirty=true;PendingChanged?.Invoke();CommitDates();};handoffCommits.Add(CommitDates);
+        // Date IDs and implicit enabled=true are projected exactly as the date editor displays them.
+        var savedDates=new JArray();
+        foreach(var date in (baseline?["dates"] as JArray??new JArray()).OfType<JObject>()){
+            var projected=new JObject{["year_index"]=date["year_index"]?.DeepClone(),["month"]=date["month"]?.DeepClone(),
+                ["half"]=date["half"]?.DeepClone(),["enabled"]=(bool?)date["enabled"]!=false};
+            if(!string.IsNullOrWhiteSpace((string?)date["id"]))projected["id"]=date["id"]!.DeepClone();
+            savedDates.Add(projected);
+        }
+        var datesDirty=TokenDirty(savedDates,()=>dates.IsEnabled?projection:savedDates);
+        if(dates.Content is StackPanel datesPanel&&datesPanel.Children.FirstOrDefault() is TextBlock dateLabel){
+            datesPanel.Children.RemoveAt(0);
+            datesPanel.Children.Insert(0,WithDirtyDot(dateLabel,datesDirty));
+        }
+        body.Children.Add(dates);body.Children.Add(status);
+        ToolTip.SetTip(body,"首次停点由你处理后继续；末次交还后不自动恢复。正在运行的局请在运行总览→本局暂停计划修改，已确认的停点不会因配置编辑而重置。");
+        return CommonGroup(prefix+"ManualHandoff","人工交接",()=>HandoffSummary(options),body,"到指定回合暂停，交给你手动操作",DirtyCountSince(start));
+    }
+    private static void StyleSsPreset(Button button,TextBox minimum,CheckBox ready,int count,bool allowReady)
+    {
+        PacerPolishTheme.Secondary(button);
+        button.Height=34;button.FontSize=PacerPolishTheme.HintSize;
+        var wasActive=false;
+        void Refresh(){
+            var active=int.TryParse(minimum.Text,out var current)&&current==count&&(ready.IsChecked==true)==allowReady;
+            if(active==wasActive)return;
+            wasActive=active;
+            PacerPolishTheme.Bind(button,Button.BorderBrushProperty,active?PacerPolishTheme.Accent:PacerPolishTheme.Line);
+            PacerPolishTheme.Bind(button,Button.BackgroundProperty,active?PacerPolishTheme.AccentSoft:PacerPolishTheme.Panel2);
+        }
+        minimum.PropertyChanged+=(_,change)=>{if(change.Property==TextBox.TextProperty)Refresh();};
+        ready.IsCheckedChanged+=(_,_)=>Refresh();
+        Refresh();
+    }
+
+    private Control SsSieve(JObject sieve,JObject policy,string prefix)
+    {
+        prefix+="SsSieve_";
+        var start=dirtyFieldDots.Count;
+        var baseline=BaselineFor(sieve) as JObject;
+        var debut=new CheckBox{Name=prefix+"PreDebut",Content="出道前至少完成一次五人SS",HorizontalAlignment=HorizontalAlignment.Left,IsChecked=(bool?)sieve["pre_debut"]==true};
+        var minimum=new TextBox{Name=prefix+"Year1Min",Text=sieve["year1_min"]?.ToString(),Width=110};
+        var readyFive=new CheckBox{Name=prefix+"AllowReadyFive",Content="年末恰少一次且五人SS已满员也通过",HorizontalAlignment=HorizontalAlignment.Left,IsChecked=(bool?)sieve["allow_ready_five"]==true};
+        var status=Note("");
+        bool changingPreset=false,countDirty=false;
+        polishPendingReaders.Add(()=>countDirty&&(!int.TryParse(minimum.Text,out var number)||!JToken.DeepEquals(sieve["year1_min"],new JValue(number)))?new[]{"ss_sieve.year1_min"}:Array.Empty<string>());
+        bool CommitCount()
+        {
+            if(!countDirty)return true;
+            if(!int.TryParse(minimum.Text,out var value)||value<1||value>24){status.Text="年末次数请填1—24的整数。";return false;}
+            sieve["year1_min"]=value;
+            countDirty=false;status.Text="筛局条件已更新，请保存配置。";Emit();
+            return true;
+        }
+        minimum.PropertyChanged+=(_,e)=>{if(!changingPreset&&e.Property==TextBox.TextProperty){countDirty=true;PendingChanged?.Invoke();}};
+        minimum.LostFocus+=(_,_)=>CommitCount();
+        handoffCommits.Add(CommitCount);
+        debut.IsCheckedChanged+=(_,_)=>{sieve["pre_debut"]=debut.IsChecked==true;Emit();};
+        readyFive.IsCheckedChanged+=(_,_)=>{if(!changingPreset){sieve["allow_ready_five"]=readyFive.IsChecked==true;Emit();}};
+        Button Preset(string name,string label,int count,bool allowReady)
+        {
+            var button=new Button{Name=prefix+name,Content=label,Margin=new Thickness(0,0,6,4)};
+            StyleSsPreset(button,minimum,readyFive,count,allowReady);
+            button.Click+=(_,_)=> {
+                changingPreset=true;
+                minimum.Text=count.ToString();readyFive.IsChecked=allowReady;
+                changingPreset=false;countDirty=false;
+                sieve["year1_min"]=count;sieve["allow_ready_five"]=allowReady;
+                status.Text="筛局条件已更新，请保存配置。";Emit();
+            };
+            return button;
+        }
+        var shortcuts=new WrapPanel{Children={Preset("Pure4","纯4",4,false),Preset("Standard4","标准4（差一次且满员也通过）",4,true),Preset("Strict5","强筛5",5,false)}};
+        var settings=ReadObject(ReadObject(policy,"cut_options"),"cut");
+        var budgets=new WrapPanel{Children={Text(settings,"max_attempts","最多尝试局数",prefix),Text(settings,"max_tp_items","TP药最多用几瓶",prefix),Text(settings,"max_carrots","萝卜最多消耗",prefix)}};
+        var body=new StackPanel{Spacing=8,Children={
+            WithDirtyDot(debut,BoolDirty((bool?)baseline?["pre_debut"]==true,debut)),shortcuts,
+            Field("初级年末至少完成的五人SS次数（1—24）",minimum,TextDirty(baseline?["year1_min"],minimum,integer:true)),
+            WithDirtyDot(readyFive,BoolDirty((bool?)baseline?["allow_ready_five"]==true,readyFive)),status,
+            Note("判定不明时继续原局。确认未达标会在局数和TP资源限额内弃养重开。首个正常结算、达到限额或实际失败后结束。请在目标与配卡中选择具体角色和衣装。"),
+            Note("提示：当前循环模式暂不启用「黄帽低体选2重开」与「训练失败重开」（将在下期统一重开授权后开放）。"),budgets}};
+        return CommonGroup(prefix+"Group","SS筛局",()=>
+            ((bool?)sieve["pre_debut"]==true?"出道前检查 · ":"")+"年末至少 "+sieve["year1_min"]+" 次"+
+            ((bool?)sieve["allow_ready_five"]==true?" · 差一次且满员也通过":""),body,dirtyCount:DirtyCountSince(start));
+    }
+    private Control AceCycle(JObject ace,JObject policy,string prefix)
+    {
+        prefix+="AceCycle_";
+        var start=dirtyFieldDots.Count;
+        var baseline=BaselineFor(ace) as JObject;
+        var savedGrad=baseline?["graduation"] as JObject;
+        var savedStats=savedGrad?["min_stats"] as JObject;
+        var grad=ReadObject(ace,"graduation");
+        var minStats=ReadObject(grad,"min_stats");
+        var distances=ReadObject(grad,"distances");
+        var surfaces=ReadObject(grad,"surfaces");
+        var targetCount=new NumericUpDown{Name=prefix+"TargetGraduates",Minimum=1,Maximum=50,Increment=1,FormatString="0",Value=Math.Clamp((int?)ace["target_graduates"]??1,1,50),Width=120,Height=34,MinHeight=0,HorizontalAlignment=HorizontalAlignment.Left};
+        var gradEnabled=new CheckBox{Name=prefix+"GraduationEnabled",Content="启用终局毕业验货门槛（不达标则继续下一把）",IsChecked=(bool?)grad["enabled"]==true};
+        var sumBox=new TextBox{Name=prefix+"MinStatSum",Text=grad["min_stat_sum"]?.Type is JTokenType.Integer?(string?)grad["min_stat_sum"]!.ToString():"",Width=128,MinWidth=120,HorizontalAlignment=HorizontalAlignment.Left,Watermark="可留空 (0~15000)"};
+        var statKeys=new[]{("speed","速度"),("stamina","耐力"),("power","力量"),("guts","毅力"),("wisdom","智力")};
+        var statBoxes=statKeys.ToDictionary(pair=>pair.Item1,pair=>new TextBox{Name=prefix+"Min_"+pair.Item1,Text=minStats[pair.Item1]?.Type is JTokenType.Integer?minStats[pair.Item1]!.ToString():"",Width=92,Watermark="留空"});
+        var firstDist=distances.Properties().FirstOrDefault();
+        var distEnabled=new CheckBox{Name=prefix+"DistanceEnabled",Content="要求终局距离适性",IsChecked=firstDist!=null};
+        var distChoices=new[]{"short","mile","medium","long"};
+        var distPicker=new ComboBox{Name=prefix+"DistanceKey",ItemsSource=new[]{"短距离","英里","中距离","长距离"},SelectedIndex=firstDist!=null?Math.Max(0,Array.IndexOf(distChoices,firstDist.Name)):2,MinWidth=110};
+        var rankChoices=new[]{"G","F","E","D","C","B","A","S"};
+        var rankPicker=new ComboBox{Name=prefix+"DistanceRank",ItemsSource=rankChoices,SelectedIndex=firstDist!=null?Math.Max(0,Array.IndexOf(rankChoices,firstDist.Value?.ToString())):7,MinWidth=85};
+        var firstSurf=surfaces.Properties().FirstOrDefault();
+        var surfEnabled=new CheckBox{Name=prefix+"SurfaceEnabled",Content="要求终局场地适性",IsChecked=firstSurf!=null};
+        var surfChoices=new[]{"turf","dirt"};
+        var surfPicker=new ComboBox{Name=prefix+"SurfaceKey",ItemsSource=new[]{"草地","泥地"},SelectedIndex=firstSurf!=null?Math.Max(0,Array.IndexOf(surfChoices,firstSurf.Name)):0,MinWidth=100};
+        var surfRankPicker=new ComboBox{Name=prefix+"SurfaceRank",ItemsSource=rankChoices,SelectedIndex=firstSurf!=null?Math.Max(0,Array.IndexOf(rankChoices,firstSurf.Value?.ToString())):6,MinWidth=85};
+        var status=Note("");
+        var dirty=false;
+        polishPendingReaders.Add(()=>dirty?new[]{"ace_cycle.graduation"}:Array.Empty<string>());
+        bool CommitAce()
+        {
+            if(!dirty)return true;
+            if(targetCount.Value is not decimal tVal||tVal!=decimal.Truncate(tVal)||tVal<1||tVal>50){status.Text="目标成品数量请填 1～50 的整数。";return false;}
+            var nextGrad=new JObject{["enabled"]=gradEnabled.IsChecked==true};
+            var nextStats=new JObject();
+            foreach(var pair in statKeys) {
+                var raw=statBoxes[pair.Item1].Text?.Trim()??"";
+                if(raw.Length==0)continue;
+                if(!int.TryParse(raw,out var sv)||sv<0||sv>3000){status.Text=$"{pair.Item2}最低门槛请填 0～3000 的整数或留空。";return false;}
+                nextStats[pair.Item1]=sv;
+            }
+            nextGrad["min_stats"]=nextStats;
+            var rawSum=sumBox.Text?.Trim()??"";
+            if(rawSum.Length>0) {
+                if(!int.TryParse(rawSum,out var sumVal)||sumVal<0||sumVal>15000){status.Text="五维总和门槛请填 0～15000 的整数或留空。";return false;}
+                nextGrad["min_stat_sum"]=sumVal;
+            } else nextGrad["min_stat_sum"]=JValue.CreateNull();
+            var nextDist=new JObject();
+            if(distEnabled.IsChecked==true) {
+                var dk=distChoices[Math.Clamp(distPicker.SelectedIndex,0,distChoices.Length-1)];
+                var rk=rankChoices[Math.Clamp(rankPicker.SelectedIndex,0,rankChoices.Length-1)];
+                nextDist[dk]=rk;
+            }
+            nextGrad["distances"]=nextDist;
+            var nextSurf=new JObject();
+            if(surfEnabled.IsChecked==true) {
+                var sk=surfChoices[Math.Clamp(surfPicker.SelectedIndex,0,surfChoices.Length-1)];
+                var srk=rankChoices[Math.Clamp(surfRankPicker.SelectedIndex,0,rankChoices.Length-1)];
+                nextSurf[sk]=srk;
+            }
+            nextGrad["surfaces"]=nextSurf;
+            if((bool)nextGrad["enabled"]!&&nextStats.Count==0&&rawSum.Length==0&&nextDist.Count==0&&nextSurf.Count==0) {
+                status.Text="启用毕业验货后请至少填写一项五维、距离或场地适性门槛。";return false;
+            }
+            ace["target_graduates"]=(int)tVal;
+            ace["graduation"]=nextGrad;
+            dirty=false;status.Text="筛选后养与毕业门槛已更新，请保存配置。";Emit();
+            return true;
+        }
+        var gradStart=dirtyFieldDots.Count;
+        var gradToggle=WithDirtyDot(gradEnabled,BoolDirty((bool?)savedGrad?["enabled"]==true,gradEnabled));
+        var statPanel=new WrapPanel();
+        foreach(var pair in statKeys) {
+            var saved=savedStats?[pair.Item1];
+            statPanel.Children.Add(Field(pair.Item2+"最低",statBoxes[pair.Item1],TextDirty(
+                saved?.Type==JTokenType.Integer?saved:null,statBoxes[pair.Item1],integer:true)));
+        }
+        var savedSum=savedGrad?["min_stat_sum"];
+        var sumField=Field("五维总和最低",sumBox,TextDirty(savedSum?.Type==JTokenType.Integer?savedSum:null,sumBox,integer:true));
+        Control AptitudeRow(string key,CheckBox check,ComboBox picker,ComboBox rank,string[] keys,int defaultKey,int defaultRank)
+        {
+            var saved=(savedGrad?[key] as JObject)?.Properties().FirstOrDefault();
+            var savedKey=saved==null?defaultKey:Math.Max(0,Array.IndexOf(keys,saved.Name));
+            var savedRank=saved==null?defaultRank:Math.Max(0,Array.IndexOf(rankChoices,saved.Value.ToString()));
+            bool Active()=>check.IsChecked==true;
+            check.VerticalAlignment=VerticalAlignment.Center;check.Height=34;check.MinHeight=0;
+            foreach(var choice in new[]{picker,rank}){
+                choice.VerticalAlignment=VerticalAlignment.Center;choice.Height=34;choice.MinHeight=0;
+            }
+            var toggle=WithDirtyDot(check,BoolDirty(saved!=null,check));toggle.VerticalAlignment=VerticalAlignment.Center;
+            var choiceField=WithDirtyDot(picker,ScalarDirty(keys[savedKey],()=>keys[Math.Clamp(picker.SelectedIndex,0,keys.Length-1)],Active),picker);
+            var rankField=WithDirtyDot(rank,ScalarDirty(rankChoices[savedRank],()=>rankChoices[Math.Clamp(rank.SelectedIndex,0,rankChoices.Length-1)],Active),rank);
+            foreach(var view in new[]{toggle,choiceField,rankField}){
+                view.VerticalAlignment=VerticalAlignment.Center;view.Margin=new Thickness(0,0,14,4);
+            }
+            return new WrapPanel{Children={toggle,choiceField,rankField}};
+        }
+        var distRow=AptitudeRow("distances",distEnabled,distPicker,rankPicker,distChoices,2,7);
+        var surfRow=AptitudeRow("surfaces",surfEnabled,surfPicker,surfRankPicker,surfChoices,0,6);
+        var gradPanel=new StackPanel{Spacing=8,Children={gradToggle,statPanel,sumField,distRow,surfRow}};
+        var gradCard=DirtySubCard("终局毕业验货门槛",gradPanel,DirtyCountSince(gradStart));
+        void RefreshGradEnabled() {
+            var on=gradEnabled.IsChecked==true;
+            sumBox.IsEnabled=on; foreach(var b in statBoxes.Values)b.IsEnabled=on;
+            distEnabled.IsEnabled=on; distPicker.IsEnabled=on&&distEnabled.IsChecked==true; rankPicker.IsEnabled=on&&distEnabled.IsChecked==true;
+            surfEnabled.IsEnabled=on; surfPicker.IsEnabled=on&&surfEnabled.IsChecked==true; surfRankPicker.IsEnabled=on&&surfEnabled.IsChecked==true;
+        }
+        void Changed(bool commitNow=false) {
+            dirty=true;RefreshGradEnabled();PendingChanged?.Invoke();
+            if(commitNow)CommitAce();
+        }
+        targetCount.ValueChanged+=(_,_)=>Changed(true);
+        gradEnabled.IsCheckedChanged+=(_,_)=>Changed(true);
+        distEnabled.IsCheckedChanged+=(_,_)=>Changed(true);
+        distPicker.SelectionChanged+=(_,_)=>Changed(true);
+        rankPicker.SelectionChanged+=(_,_)=>Changed(true);
+        surfEnabled.IsCheckedChanged+=(_,_)=>Changed(true);
+        surfPicker.SelectionChanged+=(_,_)=>Changed(true);
+        surfRankPicker.SelectionChanged+=(_,_)=>Changed(true);
+        sumBox.PropertyChanged+=(_,e)=>{if(e.Property==TextBox.TextProperty)Changed(false);};
+        sumBox.LostFocus+=(_,_)=>CommitAce();
+        foreach(var b in statBoxes.Values) {
+            b.PropertyChanged+=(_,e)=>{if(e.Property==TextBox.TextProperty)Changed(false);};
+            b.LostFocus+=(_,_)=>CommitAce();
+        }
+        handoffCommits.Add(CommitAce);
+        RefreshGradEnabled();
+
+        // Embedded SS Sieve controls inside ace_cycle["ss_sieve"]
+        var ssStart=dirtyFieldDots.Count;
+        var savedSs=baseline?["ss_sieve"] as JObject;
+        var existingSs=ace["ss_sieve"] as JObject;
+        var ssEnabled=new CheckBox{Name=prefix+"SsSieveEnabled",Content="嵌入首年五人SS前筛（第1年末未达标直接放弃重开）",IsChecked=existingSs!=null};
+        var ssDebut=new CheckBox{Name=prefix+"SsPreDebut",Content="出道前至少完成一次五人SS",HorizontalAlignment=HorizontalAlignment.Left,IsChecked=(bool?)existingSs?["pre_debut"]==true};
+        var ssMin=new TextBox{Name=prefix+"SsYear1Min",Text=existingSs?["year1_min"]?.ToString()??"4",Width=110};
+        var ssReady=new CheckBox{Name=prefix+"SsAllowReadyFive",Content="年末恰少一次且五人SS已满员也通过",HorizontalAlignment=HorizontalAlignment.Left,IsChecked=(bool?)existingSs?["allow_ready_five"]==true};
+        var ssStatus=Note("");
+        bool changingSs=false, ssCountDirty=false;
+        polishPendingReaders.Add(()=>ssCountDirty&&ssEnabled.IsChecked==true&&(!int.TryParse(ssMin.Text,out var number)||number<1||number>24||!JToken.DeepEquals(ace["ss_sieve"]?["year1_min"],new JValue(number)))?new[]{"ace_cycle.ss_sieve.year1_min"}:Array.Empty<string>());
+        JObject EnsureAceSs()=>ace["ss_sieve"] as JObject ?? (JObject)(ace["ss_sieve"]=new JObject{["pre_debut"]=ssDebut.IsChecked==true,["year1_min"]=int.TryParse(ssMin.Text,out var v)&&v>=1&&v<=24?v:4,["allow_ready_five"]=ssReady.IsChecked==true});
+        bool CommitSsCount() {
+            if(!ssCountDirty||ssEnabled.IsChecked!=true)return true;
+            if(!int.TryParse(ssMin.Text,out var v)||v<1||v>24){ssStatus.Text="首年SS年末次数请填 1～24 的整数。";return false;}
+            EnsureAceSs()["year1_min"]=v;ssCountDirty=false;ssStatus.Text="";Emit();return true;
+        }
+        Button SsPreset(string name,string label,int count,bool allowReady) {
+            var b=new Button{Name=prefix+"Ss_"+name,Content=label,Margin=new Thickness(0,0,6,4)};
+            StyleSsPreset(b,ssMin,ssReady,count,allowReady);
+            b.Click+=(_,_)=>{
+                changingSs=true;
+                ssEnabled.IsChecked=true;ssMin.Text=count.ToString();ssReady.IsChecked=allowReady;
+                changingSs=false;ssCountDirty=false;
+                var target=EnsureAceSs();target["year1_min"]=count;target["allow_ready_five"]=allowReady;
+                ssStatus.Text="";Emit();
+            };
+            return b;
+        }
+        bool SsActive()=>ssEnabled.IsChecked==true;
+        var ssToggle=WithDirtyDot(ssEnabled,BoolDirty(savedSs!=null,ssEnabled));
+        var ssControls=new StackPanel{Spacing=6,IsVisible=existingSs!=null,Children={
+            WithDirtyDot(ssDebut,BoolDirty((bool?)savedSs?["pre_debut"]==true,ssDebut,SsActive)),
+            new WrapPanel{Children={SsPreset("Pure4","纯4",4,false),SsPreset("Standard4","标准4（差一次且满员也通过）",4,true),SsPreset("Strict5","强筛5",5,false)}},
+            Field("初级年末至少完成的五人SS次数（1—24）",ssMin,TextDirty(savedSs?["year1_min"]??new JValue(4),ssMin,integer:true,active:SsActive)),
+            WithDirtyDot(ssReady,BoolDirty((bool?)savedSs?["allow_ready_five"]==true,ssReady,SsActive)),ssStatus
+        }};
+        var ssCard=DirtySubCard("首年五人 SS 前筛",new StackPanel{Spacing=8,Children={ssToggle,ssControls}},DirtyCountSince(ssStart));
+        ssEnabled.IsCheckedChanged+=(_,_)=>{
+            if(changingSs)return;
+            var on=ssEnabled.IsChecked==true;
+            ssControls.IsVisible=on;
+            if(on)EnsureAceSs();
+            else { ace["ss_sieve"]=JValue.CreateNull(); ssCountDirty=false; }
+            Emit();
+        };
+        ssDebut.IsCheckedChanged+=(_,_)=>{if(!changingSs&&ssEnabled.IsChecked==true){EnsureAceSs()["pre_debut"]=ssDebut.IsChecked==true;Emit();}};
+        ssReady.IsCheckedChanged+=(_,_)=>{if(!changingSs&&ssEnabled.IsChecked==true){EnsureAceSs()["allow_ready_five"]=ssReady.IsChecked==true;Emit();}};
+        ssMin.PropertyChanged+=(_,e)=>{if(!changingSs&&e.Property==TextBox.TextProperty){ssCountDirty=true;PendingChanged?.Invoke();}};
+        ssMin.LostFocus+=(_,_)=>CommitSsCount();
+        handoffCommits.Add(CommitSsCount);
+
+        // Training failure auto-restart controls inside ace
+        var tfStart=dirtyFieldDots.Count;
+        bool syncingTf=false;
+        var tfRestart=new CheckBox{Name=prefix+"TfRestart",Content="训练失败时自动弃养重开（适合凹上限）",IsChecked=(bool?)ace["restart_after_training_failure"]==true};
+        var tfIgnoreWisdom=new CheckBox{Name=prefix+"TfIgnoreWisdom",Content="容忍智力训练失败（仅体力不足失败不算致命，推荐开启）",IsChecked=(bool?)ace["training_failure_ignore_wisdom"]!=false};
+        var tfStopSenior=new CheckBox{Name=prefix+"TfStopSenior",Content="进入第3年远征（7月上半）后停止因训练失败弃养（保底养完，推荐开启）",IsChecked=(bool?)ace["training_failure_stop_at_senior_expedition"]!=false};
+        void RefreshTfEnabled(){var on=tfRestart.IsChecked==true;tfIgnoreWisdom.IsEnabled=on;tfStopSenior.IsEnabled=on;}
+        RefreshTfEnabled();
+        void WriteTf(){
+            if(syncingTf)return;
+            ace["restart_after_training_failure"]=tfRestart.IsChecked==true;
+            ace["training_failure_ignore_wisdom"]=tfIgnoreWisdom.IsChecked==true;
+            ace["training_failure_stop_at_senior_expedition"]=tfStopSenior.IsChecked==true;
+            RefreshTfEnabled();Emit();
+        }
+        tfRestart.IsCheckedChanged+=(_,_)=>WriteTf();
+        tfIgnoreWisdom.IsCheckedChanged+=(_,_)=>WriteTf();
+        tfStopSenior.IsCheckedChanged+=(_,_)=>WriteTf();
+        applyScreeningTrainingFailure=tf=>{
+            if(tf==null)return;
+            syncingTf=true;
+            var en=(bool?)tf["enabled"]==true;
+            var iw=(bool?)tf["ignore_wisdom"]!=false;
+            var ss=(bool?)tf["stop_at_senior_expedition"]!=false;
+            tfRestart.IsChecked=en;tfIgnoreWisdom.IsChecked=iw;tfStopSenior.IsChecked=ss;
+            syncingTf=false;
+            ace["restart_after_training_failure"]=en;
+            ace["training_failure_ignore_wisdom"]=iw;
+            ace["training_failure_stop_at_senior_expedition"]=ss;
+            RefreshTfEnabled();Emit();
+        };
+        var tfToggle=WithDirtyDot(tfRestart,BoolDirty((bool?)baseline?["restart_after_training_failure"]==true,tfRestart));
+        var tfWisdom=WithDirtyDot(tfIgnoreWisdom,BoolDirty((bool?)baseline?["training_failure_ignore_wisdom"]!=false,tfIgnoreWisdom));
+        var tfSenior=WithDirtyDot(tfStopSenior,BoolDirty((bool?)baseline?["training_failure_stop_at_senior_expedition"]!=false,tfStopSenior));
+        tfWisdom.Margin=tfSenior.Margin=new Thickness(24,0,0,0);
+        var tfPanel=new StackPanel{Spacing=8,Children={tfToggle,tfWisdom,tfSenior}};
+        var tfCard=DirtySubCard("训练失败自动弃养重开",tfPanel,DirtyCountSince(tfStart));
+
+        var budgetStart=dirtyFieldDots.Count;
+        var settings=ReadObject(ReadObject(policy,"cut_options"),"cut");
+        var targetField=Field("目标毕业成品数（1～50 只）",targetCount,
+            ScalarDirty(NumberDisplay(Math.Clamp((int?)baseline?["target_graduates"]??1,1,50)),()=>NumberDisplay(targetCount.Value)));
+        var budgets=new WrapPanel{Children={targetField,Text(settings,"max_attempts","最多尝试局数",prefix),
+            Text(settings,"max_tp_items","TP药最多用几瓶",prefix),Text(settings,"max_carrots","萝卜最多消耗",prefix)}};
+        var budgetCard=DirtySubCard("产出目标与资源预算",budgets,DirtyCountSince(budgetStart));
+        var body=new StackPanel{Spacing=10,Children={
+            Note("支持首年SS前筛、训练失败自动重开、多节点杀马线与终局属性/距离/场地验货；未识别适性或属性时保底保留马匹。"),
+            budgetCard,ssCard,tfCard,gradCard,status}};
+        return CommonGroup(prefix+"Group","筛选后养",()=> {
+            var targetNum=ace["target_graduates"]?.ToString()??"1";
+            var gEnabled=(bool?)ace["graduation"]?["enabled"]==true;
+            var parts=new List<string>{"目标 "+targetNum+" 只"};
+            if(ace["ss_sieve"] is JObject sObj)parts.Add("SS前筛"+(sObj["year1_min"]?.ToString()??"4")+"次");
+            if((bool?)ace["restart_after_training_failure"]==true)parts.Add("失败重开");
+            parts.Add(gEnabled?"毕业验货已开":"完整养完即毕业");
+            return string.Join(" · ",parts);
+        },body,description:"前筛 · 杀马重开 · 毕业门槛",dirtyCount:DirtyCountSince(start));
+    }
+    private Control RaceRetry(JObject options,JObject settings,string kind,string prefix)
+    {
+        var start=dirtyFieldDots.Count;
+        var baseline=(BaselineFor(options) as JObject)?["race_retry"] as JObject;
+        var savedSettings=BaselineFor(settings) as JObject;
+        var baselineEnabled=baseline==null?(kind=="career"||kind=="cut"&&(bool?)savedSettings?["debut_clock_retry"]==true):(bool?)baseline["enabled"]==true;
+        var baselineCount=baseline?["max_clock_uses"]?.Type==JTokenType.Integer?(int)baseline["max_clock_uses"]!:3;
+        var saved=options["race_retry"] as JObject;
+        var legacy=saved==null&&(kind=="career"||kind=="cut"&&(bool?)settings["debut_clock_retry"]==true);
+        var enabled=new CheckBox{Name=prefix+"RaceRetryEnabled",Content="启用比赛失败重赛（使用已有闹钟）",IsChecked=saved==null?legacy:(bool?)saved["enabled"]==true};
+        var count=new NumericUpDown{Name=prefix+"RaceRetryMaxClockUses",Minimum=1,Maximum=5,Increment=1,FormatString="0",Value=saved?["max_clock_uses"]?.Type==JTokenType.Integer?(int)saved["max_clock_uses"]!:3,Height=34,MinHeight=0,Width=120};
+        var status=Note(saved==null?"当前沿用旧版重赛设置；编辑此处后才按整局闹钟预算生效。":"");
+        var body=new StackPanel{Spacing=5,Children={
+            WithDirtyDot(enabled,BoolDirty(baselineEnabled,enabled)),
+            SettingRow("闹钟预算","本局最多使用 1—5 次",count,
+                ScalarDirty(NumberDisplay(baselineCount),()=>NumberDisplay(count.Value))),status}};
+        ToolTip.SetTip(count,"整局累计，恢复或切换培养步骤不会重置。免费重赛不计入闹钟次数；只使用已有资源，不购买。");
+        var dirty=false;
+        polishPendingReaders.Add(()=>dirty?new[]{"race_retry.max_clock_uses"}:Array.Empty<string>());
+        bool Commit(){
+            if(!dirty)return true;
+            if(count.Value is not decimal value||value!=decimal.Truncate(value)||value<1||value>5){status.Text="请输入1—5之间的整数；当前输入保留。";return false;}
+            var target=Object(options,"race_retry");target["enabled"]=enabled.IsChecked==true;target["max_clock_uses"]=(int)value;
+            dirty=false;status.Text="已修改到当前配置草稿，请保存配置。";Emit();return true;
+        }
+        void Changed(){dirty=true;PendingChanged?.Invoke();Commit();}
+        enabled.IsCheckedChanged+=(_,_)=>Changed();count.ValueChanged+=(_,_)=>Changed();handoffCommits.Add(Commit);
+        string Summary(){
+            if(options["race_retry"] is not JObject current)return legacy?(kind=="career"?"沿用旧设置 · 原育成重赛已开":"沿用旧设置 · 原新人赛重赛已开"):"沿用旧设置";
+            return (bool?)current["enabled"]==true?"已开启 · 整局最多 "+(current["max_clock_uses"]?.ToString()??"未填")+" 次闹钟":"关闭";
+        }
+        return CommonGroup(prefix+"RaceRetry","失败重赛",Summary,body,"比赛失利时使用已有闹钟重赛",DirtyCountSince(start));
+    }
+    private static string HandoffSummary(JObject options)
+    {
+        if(options["manual_handoff"] is not JObject handoff)return "未设置停点";
+        string Flag(string key)=>handoff[key]?.Type==JTokenType.Boolean?((bool)handoff[key]! ?"开":"关"):"沿用";
+        var dates=(handoff["dates"] as JArray)?.Count??0;
+        return "首次凯旋门 "+Flag("first_arc")+" · 末次凯旋门 "+Flag("final_arc")+" · 日期 "+dates+" 条";
+    }
+    private void BuildRunEditors(StackPanel body,JObject options,JObject settings,string kind,string prefix,bool aceCycle=false)
+    {
+        var cut=kind=="cut";var run=cut?settings:options;
+        if(section is null or "ai") {
+        var ai=new UmaAiOptions{Name=prefix+"AiOptions"};
+        ai.Load(run["ai_options"] as JObject);
+        var aiProjection=ai.Read();
+        ai.Changed+=()=> {var next=ai.Read();WriteProjection(run,"ai_options",aiProjection,next);aiProjection=next;Emit();};
+        if(bridge!=null) {
+            ai.RefreshStatus=()=>bridge(new JObject{["action"]="ai_schema"});
+            ai.ConfigureConnection=connection=>bridge((JObject)connection.DeepClone());
+            var queried=false;ai.Loaded+=async(_,_)=> {if(queried)return;queried=true;try{ai.SetProvider((await ai.RefreshStatus())["provider"] as JObject);}catch(Exception){}};
+        }
+        SetNamedScope(ai,"决策方式随当前命名配置保存；AI 接口由本机全部配置共用，密钥不写入配置库。",text=>text.Contains("三组配置共用")||text.Contains("模式随配置1～3"));
+        body.Children.Add(Section(prefix+"Ai","当前配置 · AI 决策",ai));
+        }
+
+        if(section is null or "continuation")body.Children.Add(ContinuationSettings(run,cut||aceCycle,prefix,ordinary:false,aceCycle:aceCycle));
+
+        if(section is null or "mid_skills") {
+        var catalog=EventSkillPicker.LoadCatalog(AppContext.BaseDirectory,out var catalogError);
+        var midSkills=new MidSkillLearningEditor(catalog,catalogError){Name=prefix+"MidSkillLearning"};
+        midSkills.SetPresetSaveAvailable(false);midSkills.Load(options,cut,1);
+        SetNamedScope(midSkills,"当前编辑：本命名配置的中途学技能。请使用底部“保存”；续跑沿用原局设置。",text=>text.StartsWith("当前编辑：",StringComparison.Ordinal));
+        var skillProjection=midSkills.ReadDraft();var allowlist=midSkills.SkillValues;
+        void OnMidSkillsChanged() {
+            var next=midSkills.ReadDraft();var nextAllowlist=midSkills.SkillValues;
+            WriteProjection(options,"mid_skill_learning",skillProjection,next);skillProjection=next;
+            if(!JToken.DeepEquals(allowlist,nextAllowlist)){options["early_skill_allowlist"]=nextAllowlist.DeepClone();allowlist=(JArray)nextAllowlist.DeepClone();}
+            Emit();
+        }
+        midSkills.Changed+=OnMidSkillsChanged;
+
+        if(section=="mid_skills") {
+            var timingStack=new StackPanel {Spacing=12};
+            timingStack.Children.Add(Heading("学习时机"));
+
+            if(!cut) {
+                var terminalToggle=new ToggleSwitch {
+                    Name=prefix+"terminal_skills",
+                    OnContent="",
+                    OffContent="",
+                    IsChecked=(bool?)options["terminal_skills"]==true,
+                    VerticalAlignment=VerticalAlignment.Center
+                };
+                terminalToggle.IsCheckedChanged+=(_,_)=> {
+                    options["terminal_skills"]=terminalToggle.IsChecked==true;
+                    Emit();
+                };
+                var termTitle=PacerPolishTheme.TextBlock("结束前学完技能",15);
+                termTitle.FontWeight=FontWeight.SemiBold;
+                var termDesc=PacerPolishTheme.TextBlock("育成结束前自动打开技能页学完可用技能",PacerPolishTheme.HintSize,PacerPolishTheme.Sub);
+                var termRow=new Grid {ColumnDefinitions=new("*,Auto"),ColumnSpacing=16};
+                termRow.Children.Add(new StackPanel {Spacing=3,VerticalAlignment=VerticalAlignment.Center,Children={termTitle,termDesc}});
+                Grid.SetColumn(terminalToggle,1);
+                termRow.Children.Add(terminalToggle);
+                timingStack.Children.Add(termRow);
+
+                var div1=new Border {Height=1};
+                PacerPolishTheme.Bind(div1,Border.BackgroundProperty,PacerPolishTheme.Line);
+                timingStack.Children.Add(div1);
+
+                var arcPolicy=new UmaArcSkillPolicyEditor{Name=prefix+"ArcSkillPolicy"};
+                arcPolicy.Load(options["arc_policy"]);
+                arcPolicy.Changed+=()=> {
+                    options["arc_policy"]=arcPolicy.ReadDraft();
+                    Emit();
+                };
+                handoffCommits.Add(()=> {
+                    var nextArc=arcPolicy.Read();
+                    if(!JToken.DeepEquals(options["arc_policy"],nextArc)) {
+                        options["arc_policy"]=nextArc;
+                        Emit();
+                    }
+                    return true;
+                });
+                timingStack.Children.Add(arcPolicy);
+
+                var div2=new Border {Height=1};
+                PacerPolishTheme.Bind(div2,Border.BackgroundProperty,PacerPolishTheme.Line);
+                timingStack.Children.Add(div2);
+            }
+
+            var midHeaderTitle=PacerPolishTheme.TextBlock("育成中定时学技能",14);
+            midHeaderTitle.FontWeight=FontWeight.SemiBold;
+            var midHeaderSub=PacerPolishTheme.TextBlock(midSkills.Summary,12.5,PacerPolishTheme.Sub);
+            midHeaderSub.Name=prefix+"MidSkillsSummaryHeader";
+            midSkills.Changed+=()=>midHeaderSub.Text=midSkills.Summary;
+            var midExpander=new Expander {
+                Name=prefix+"MidSkills",
+                IsExpanded=false,
+                Header=new StackPanel {
+                    Orientation=Orientation.Horizontal,
+                    Spacing=10,
+                    VerticalAlignment=VerticalAlignment.Center,
+                    Children={midHeaderTitle,midHeaderSub}
+                },
+                Content=midSkills
+            };
+            timingStack.Children.Add(midExpander);
+            body.Children.Add(SettingsCard(prefix+"SkillTimingCard",timingStack));
+        } else {
+            if(!cut) {
+                body.Children.Add(Check(options,"terminal_skills","结束前学习技能",prefix));
+                var arcPolicy=new UmaArcSkillPolicyEditor{Name=prefix+"ArcSkillPolicy"};
+                arcPolicy.Load(options["arc_policy"]);
+                arcPolicy.Changed+=()=> {
+                    options["arc_policy"]=arcPolicy.ReadDraft();
+                    Emit();
+                };
+                handoffCommits.Add(()=> {
+                    var nextArc=arcPolicy.Read();
+                    if(!JToken.DeepEquals(options["arc_policy"],nextArc)) {
+                        options["arc_policy"]=nextArc;
+                        Emit();
+                    }
+                    return true;
+                });
+                body.Children.Add(Section(prefix+"ArcCmSkillPolicy","凯旋门与终盘 · CM 大赛目标自动选技",arcPolicy));
+            }
+            body.Children.Add(Section(prefix+"MidSkills","育成中学习 · 名单、时间与预算",midSkills));
+        }
+        }
+
+        if(section is "custom_races") {
+        var raceEditor=new UmaCustomRaceCalendarEditor(options,kind,prefix,Emit){Name=prefix+"RaceCalendar"};
+        body.Children.Add(raceEditor);
+        }
+    }
+
+    private Control ContinuationSettings(JObject run,bool allowRestart,string prefix,bool ordinary=false,bool aceCycle=false)
+    {
+        var continuation=new UmaContinuationOptions{Name=prefix+"Continuation"};
+        // SetMode can reset failure choices, so apply it before loading the original draft.
+        continuation.SetMode(allowRestart,aceCycle);continuation.Load(run["continuation"] as JObject);
+        var continuationProjection=continuation.ReadDraft();
+        var savedContinuation=(BaselineFor(run) as JObject)?["continuation"] as JObject;
+        var savedProjection=continuationProjection;
+        if(!JToken.DeepEquals(savedContinuation,run["continuation"] as JObject)){
+            // Project the saved values through the same defaults without
+            // altering the live editor's hidden picker selections.
+            var savedEditor=new UmaContinuationOptions();
+            savedEditor.SetMode(allowRestart,aceCycle);savedEditor.Load(savedContinuation);
+            savedProjection=savedEditor.ReadDraft();
+        }
+        void SaveContinuation() {
+            var next=continuation.ReadDraft();
+            if(JToken.DeepEquals(continuationProjection,next))return;
+            WriteProjection(run,"continuation",continuationProjection,next);continuationProjection=next;Emit();
+        }
+        continuation.TemplateApplied+=tf=>{
+            SaveContinuation();
+            if(applyScreeningTrainingFailure!=null) {
+                applyScreeningTrainingFailure(tf);
+            } else if(aceCycle&&tf!=null) {
+                var aceNode=(document["run_graph"]?["nodes"] as JArray)?.OfType<JObject>().FirstOrDefault(n=>n["ace_cycle"] is JObject)?["ace_cycle"] as JObject;
+                if(aceNode!=null) {
+                    aceNode["restart_after_training_failure"]=(bool?)tf["enabled"]==true;
+                    aceNode["training_failure_ignore_wisdom"]=(bool?)tf["ignore_wisdom"]!=false;
+                    aceNode["training_failure_stop_at_senior_expedition"]=(bool?)tf["stop_at_senior_expedition"]!=false;
+                    Emit();
+                }
+            }
+        };
+        ObserveInputs(continuation,SaveContinuation);
+        handoffCommits.Add(()=>{
+            if(!continuation.TryValidateForSave(out var validated))return false;
+            if(validated!=null&&!JToken.DeepEquals(continuationProjection,validated)) {
+                WriteProjection(run,"continuation",continuationProjection,validated);
+                continuationProjection=validated;
+                Emit();
+            }
+            return true;
+        });
+        var comparison=TokenDirty(savedProjection,()=>continuationProjection);
+        return CommonGroup(prefix+"ContinuationSection",ordinary?
+            (allowRestart?(aceCycle?"多节点杀马线与条件筛选":"刷切筛选与续养"):"多节点条件监控"):
+            "当前配置 · 多节点条件筛选",
+            ()=>continuation.EnabledForRun?"已启用":"未启用",continuation,
+            dirtyCount:()=>comparison.IsDirty()?1:0,expanded:!ordinary&&section!=null&&section!="ordinary",exactCount:false);
+    }
+
+    private static void WriteProjection(JObject owner,string key,JObject previous,JObject current)
+    {
+        if(JToken.DeepEquals(previous,current))return;
+        if(owner[key] is not JObject target) {owner[key]=current.DeepClone();return;}
+        ApplyProjectionChanges(target,previous,current);
+    }
+    private static void ApplyProjectionChanges(JObject target,JObject previous,JObject current)
+    {
+        foreach(var property in current.Properties()) {
+            var before=previous[property.Name];if(JToken.DeepEquals(before,property.Value))continue;
+            if(property.Value is JObject value&&before is JObject prior&&target[property.Name] is JObject original)ApplyProjectionChanges(original,prior,value);
+            else if(property.Value is JArray values&&before is JArray priorValues&&target[property.Name] is JArray originals)target[property.Name]=ProjectArray(originals,priorValues,values);
+            else target[property.Name]=property.Value.DeepClone();
+        }
+    }
+    private static JArray ProjectArray(JArray originals,JArray previous,JArray current)
+    {
+        var available=Enumerable.Range(0,previous.Count).ToList();var mapping=new Dictionary<int,int>();
+        for(var i=0;i<current.Count;i++) {
+            var match=available.FirstOrDefault(n=>JToken.DeepEquals(previous[n],current[i]),-1);
+            if(match>=0){mapping[i]=match;available.Remove(match);}
+        }
+        var remaining=Enumerable.Range(0,current.Count).Where(i=>!mapping.ContainsKey(i)).ToArray();
+        if(remaining.Length==available.Count)for(var n=0;n<remaining.Length;n++)mapping[remaining[n]]=available[n];
+        var result=new JArray();
+        for(var i=0;i<current.Count;i++) {
+            if(mapping.TryGetValue(i,out var old)&&old<originals.Count) {
+                var value=originals[old].DeepClone();
+                if(value is JObject target&&previous[old] is JObject before&&current[i] is JObject next)ApplyProjectionChanges(target,before,next);
+                else if(!JToken.DeepEquals(previous[old],current[i]))value=current[i].DeepClone();
+                result.Add(value);
+            } else result.Add(current[i].DeepClone());
+        }
+        return result;
+    }
+}

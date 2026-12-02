@@ -344,6 +344,7 @@ class StrategyExtensionRegistry:
         self.allow_custom_workflows: bool = False
         self.weight_presets: list[dict[str, Any]] = []
         self.skill_ladder_presets: list[dict[str, Any]] = []
+        self.build_presets: list[dict[str, Any]] = []
         self.loaded_packs: list[dict[str, Any]] = []
         self.load_errors: list[dict[str, str]] = []
 
@@ -390,6 +391,23 @@ class StrategyExtensionRegistry:
         for existing in self.skill_ladder_presets:
             if existing.get("id") == pid and isinstance(existing.get("policy"), dict):
                 return deepcopy(existing["policy"])
+        return None
+
+    def register_build_preset(self, preset: dict[str, Any]) -> None:
+        pid = str(preset.get("id") or "").strip()
+        if not pid:
+            return
+        if any(existing.get("id") == pid for existing in self.build_presets):
+            return
+        self.build_presets.append(deepcopy(preset))
+
+    def get_build_preset(self, preset_id: str) -> dict[str, Any] | None:
+        pid = str(preset_id or "").strip()
+        if not pid:
+            return None
+        for existing in self.build_presets:
+            if existing.get("id") == pid and isinstance(existing.get("build"), dict):
+                return deepcopy(existing["build"])
         return None
 
     def set_provider(self, provider: StrategyExtensionProvider) -> None:
@@ -558,6 +576,40 @@ def _load_pack_dir(pack_dir: Path, registry: StrategyExtensionRegistry) -> None:
                 }
             )
 
+    raw_builds = manifest.get("build_presets")
+    if isinstance(raw_builds, list):
+        for item in raw_builds:
+            if not isinstance(item, dict):
+                continue
+            bid = str(item.get("id") or "").strip()
+            bname = str(item.get("name") or "").strip()
+            if not bid or not bname:
+                continue
+            build_obj = None
+            if isinstance(item.get("file"), str) and item["file"].strip():
+                candidate = (pack_dir / item["file"].strip()).resolve()
+                if candidate.is_relative_to(pack_root) and candidate.is_file():
+                    loaded_build = json.loads(candidate.read_text(encoding="utf-8-sig"))
+                    if isinstance(loaded_build, dict):
+                        build_obj = loaded_build
+            elif isinstance(item.get("build"), dict):
+                build_obj = deepcopy(item["build"])
+            if build_obj is None:
+                continue
+            rec_rev = item.get("recommended_revision")
+            char_id = item.get("character_id")
+            registry.register_build_preset(
+                {
+                    "id": bid,
+                    "name": bname,
+                    "summary": str(item.get("summary") or "").strip(),
+                    "character_id": (str(char_id).strip() if char_id is not None and str(char_id).strip() else None),
+                    "recommended_revision": (str(rec_rev).strip() if rec_rev is not None and str(rec_rev).strip() else None),
+                    "build": build_obj,
+                    "pack_id": pack_id,
+                }
+            )
+
     pkg_name = f"_maauma_ext_pack_{pack_id}"
     spec = importlib.util.spec_from_file_location(
         pkg_name,
@@ -627,4 +679,18 @@ def strategy_pack_status() -> dict[str, Any]:
             }
             for preset in reg.skill_ladder_presets
         ],
+        "build_preset_count": len(reg.build_presets),
+        "build_presets": [
+            {
+                key: preset[key]
+                for key in ("id", "name", "summary", "character_id", "recommended_revision", "pack_id")
+                if preset.get(key) is not None
+            }
+            for preset in reg.build_presets
+        ],
     }
+
+
+def get_build_preset(preset_id: str) -> dict[str, Any] | None:
+    """Return a deep copy of a registered external build template by id."""
+    return ensure_bootstrapped().get_build_preset(preset_id)

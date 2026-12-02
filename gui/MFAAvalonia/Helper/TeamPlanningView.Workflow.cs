@@ -7,63 +7,77 @@ using Avalonia.Layout;
 using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
 public sealed partial class TeamPlanningView
 {
-    private readonly Button restoreDraft=new(){Name="TeamRestorePreviousDraft",Content="恢复切换前的编辑",IsVisible=false,Margin=new Thickness(0,0,8,5)};
-    private readonly TextBlock flowHeading=TeamPlanningUi.Title("从一句目标开始",15);
+    private readonly Button restoreDraft=new(){Name="TeamRestorePreviousDraft",Content="恢复切换前的编辑",IsVisible=false};
     private readonly ProgressBar planningProgress=new(){Name="TeamPlanningProgress",IsIndeterminate=true,Height=4,IsVisible=false};
     private readonly WrapPanel planningSteps=new(){Name="TeamPlanningSteps"};
     private readonly Border emptyTeam=new(){Name="TeamPlanningEmptyState"};
     private JObject? previousPlanningDraft;
-    private bool planningError;
 
     private Control BuildPlanningWorkflow()
     {
-        foreach(var label in new[]{"1  目标","2  攻略（可选）","3  生成团队","4  成员系谱"}){
-            var index=planningSteps.Children.Count;var button=new Button{Name="TeamStep"+index,Content=label,Margin=new Thickness(0,0,8,4)};
+        foreach(var label in new[]{"1 比赛目标","2 攻略参考","3 生成团队","4 成员系谱"}){
+            var index=planningSteps.Children.Count;
+            var button=new Button{Name="TeamStep"+index,Content=label,Margin=new Thickness(0,0,6,0)};
+            PacerPolishTheme.Secondary(button);
+            button.FontSize=13;
+            button.MinHeight=30;
+            button.Padding=new Thickness(12,3);
+            button.CornerRadius=new CornerRadius(15);
             button.Click+=(_,_)=>{
-                workspaces.SelectedIndex=index==3?1:0;
-                if(index==0)description.Focus();
+                if(index==0)FocusDescription();
                 if(index==1)DispatcherPost("TeamResearchStep");
                 if(index==2)DispatcherPost("TeamGenerateStep");
-            };planningSteps.Children.Add(button);
+                if(index==3)DispatcherPost("TeamResultSection");
+            };
+            planningSteps.Children.Add(button);
         }
-        var body=new StackPanel{Spacing=5,Children={planningSteps,flowHeading,planningProgress}};
-        var text=TeamPlanningUi.Note("");text.Name="TeamPlanningFeedback";text.MaxLines=5;
-        text.Bind(TextBlock.TextProperty,status.GetObservable(TextBlock.TextProperty));body.Children.Add(text);
-        return TeamPlanningUi.Card(body);
+        var feedback=PacerPolishTheme.TextBlock("",12,PacerPolishTheme.Sub);
+        feedback.Name="TeamPlanningFeedback";
+        feedback.MaxLines=1;
+        feedback.TextTrimming=TextTrimming.CharacterEllipsis;
+        feedback.Bind(TextBlock.TextProperty,status.GetObservable(TextBlock.TextProperty));
+        feedback.Bind(ToolTip.TipProperty,status.GetObservable(TextBlock.TextProperty));
+        var body=new StackPanel{Spacing=5,Children={planningSteps,planningProgress,feedback}};
+        return PacerPolishTheme.Card(body,8);
+    }
+
+    private void FocusDescription()
+    {
+        description.Focus();
+        DispatcherPost("TeamPlanningDescription");
     }
 
     private void DispatcherPost(string name)
         =>Avalonia.Threading.Dispatcher.UIThread.Post(()=>{
             var control=this.GetLogicalDescendants().OfType<Control>().FirstOrDefault(x=>x.Name==name);
-            control?.BringIntoView();
+            if(control!=null)control.BringIntoView(new Rect(0,0,control.Bounds.Width,Math.Min(48,control.Bounds.Height)));
         });
 
     private Control BuildEmptyTeam()
     {
-        var body=new StackPanel{Spacing=10};body.Children.Add(TeamPlanningUi.Title("还没有团队方案，从目标开始就可以",18));
-        body.Children.Add(TeamPlanningUi.Note("① 写比赛或点一个示例  →  ② 生成成员与配卡建议  →  ③ 选成员匹配种马系谱"));
-        body.Children.Add(TeamPlanningUi.Note("账号资料、攻略和部分比赛条件可以后补。保存过的空草稿也能继续编辑。"));
-        var button=new Button{Name="TeamEmptyStart",Content="去描述目标 / 生成团队"};button.Click+=(_,_)=>{workspaces.SelectedIndex=0;description.Focus();};body.Children.Add(button);
-        emptyTeam.Child=TeamPlanningUi.Card(body);return emptyTeam;
+        var body=new StackPanel{Spacing=6};
+        body.Children.Add(TeamPlanningUi.Note("生成团队后，在这里选择成员并编辑系谱。"));
+        var button=new Button{Name="TeamEmptyStart",Content="去描述目标 / 生成团队"};PacerPolishTheme.Secondary(button);button.Click+=(_,_)=>FocusDescription();body.Children.Add(button);
+        emptyTeam.Child=PacerPolishTheme.Card(body,12);return emptyTeam;
     }
 
     private void RefreshPlanningSteps()
     {
         var count=((team["team_plan"] as JObject)?["members"] as JArray)?.OfType<JObject>().Count()??0;
         emptyTeam.IsVisible=count==0;restoreDraft.IsVisible=previousPlanningDraft!=null;restoreDraft.IsEnabled=!busy;
-        if(workspaces.ItemsSource is TabItem[] tabs)tabs[1].Header=count>0?$"团队与系谱 · {count} 匹":"团队与系谱";
-        flowHeading.Text=planningError?"本次没有生成可用结果，编辑仍保留":busy?"正在处理，请看下方进度":count>0?$"已有 {count} 位成员，选择成员继续匹配种马":"先写目标，攻略和账号资料可以后补";
+        if(planningSteps.Children.Count>3&&planningSteps.Children[3] is Button resultStep)resultStep.Content=count>0?$"4 成员系谱 ({count})":"4 成员系谱";
         if(!busy)propose.Content=count>0?"按当前目标重新生成团队":"生成一套团队方案";
     }
 
     private void ShowPlanningFailure(string text)
     {
-        planningError=true;status.Text=text;RefreshPlanningSteps();
+        status.Text=text;
     }
 
     private JObject ReadPlanningOverrides()
@@ -128,7 +142,7 @@ public sealed partial class TeamPlanningView
         }finally{loading=false;}
         previousPlanningDraft=current;generation++;RefreshRouteEntries();await inventory.Load();RenderTeam();
         var selected=((team["team_plan"] as JObject)?["members"] as JArray??new()).OfType<JObject>().FirstOrDefault(x=>MemberId(x)==TeamPlanningUi.Str(previous["selected_member"]));
-        if(selected!=null)await SelectMember(selected);else workspaces.SelectedIndex=0;
-        planningError=false;status.Text="已恢复切换前的编辑；尚未自动写入保存记录。";RefreshPlanningSteps();
+        if(selected!=null)await SelectMember(selected);else FocusDescription();
+        status.Text="已恢复切换前的编辑；尚未自动写入保存记录。";RefreshPlanningSteps();
     }
 }

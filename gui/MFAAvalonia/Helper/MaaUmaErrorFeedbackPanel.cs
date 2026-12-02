@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using UmaCutPanel;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
@@ -30,9 +31,12 @@ public sealed class MaaUmaErrorFeedbackPanel : StackPanel
     {
         root=Path.GetFullPath(packageRoot);
         request=service ?? new ReportClient(root).Request;
-        Spacing=6;
-        Children.Add(status);
-        Children.Add(submit);
+        PacerPolishTheme.Install(this);
+        status.FontSize=PacerPolishTheme.HintSize;
+        PacerPolishTheme.Bind(status,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+        PacerPolishTheme.Primary(submit);
+        Spacing=8;
+        Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=8,Children={status,submit}},12));
         submit.Click+=async (_,_)=>await SubmitCurrentAsync();
         Buttons();
     }

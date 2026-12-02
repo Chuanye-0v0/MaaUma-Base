@@ -14,11 +14,14 @@ v1 `normalize()` semantics or breaking in-flight `runs/`.
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import tempfile
+import uuid
 
 from core.auto_trainer import larc_strategy_versions as _strategy_versions
 from core.auto_trainer.ace_graduation import normalize_ace_cycle
@@ -994,7 +997,7 @@ class BuildLibraryStore:
             return rev if type(rev) is int and rev >= 0 else 0
         return 0
 
-    def save(self, library: dict) -> dict:
+    def save(self, library: dict, *, backup_reason: str | None = None) -> dict:
         disk_rev = self._current_disk_revision()
         existing_v2 = _read_json_obj(self.path)
         has_existing = existing_v2 is not None or self.v1_path.is_file()
@@ -1010,6 +1013,18 @@ class BuildLibraryStore:
         # Preserve exact byte-for-byte backup of pre-V2 library before first V2 write.
         if self.v1_path.is_file() and not self.v1_backup_path.is_file():
             _atomic_write_bytes(self.v1_backup_path, self.v1_path.read_bytes())
+
+        if isinstance(backup_reason, str) and backup_reason.strip() and self.path.is_file():
+            safe_reason = re.sub(r'[^0-9A-Za-z_-]+', '-', backup_reason.strip()).strip('-')
+            if safe_reason:
+                stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+                backup_dir = self.root / 'backup' / f'{safe_reason}-{stamp}'
+                idx = 1
+                while backup_dir.exists():
+                    idx += 1
+                    backup_dir = self.root / 'backup' / f'{safe_reason}-{stamp}-{idx}'
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(self.path, backup_dir / self.path.name)
 
         _atomic_json(self.path, value)
         return deepcopy(value)
@@ -1055,3 +1070,85 @@ class BuildLibraryStore:
         if self._last_load_warnings:
             result['warnings'] = list(self._last_load_warnings)
         return result
+def create_build_from_preset(
+    preset_build: dict,
+    *,
+    name: str | None = None,
+    existing_names: set[str] | None = None,
+    preserve_support_deck: int | str | None = None,
+) -> dict:
+    """Materialize an isolated V2 Build dict from an external template without mutating the source."""
+    if not isinstance(preset_build, dict):
+        raise ValueError("培养方案模板应为 JSON 对象。")
+    copied = deepcopy(preset_build)
+    copied.pop("legacy_slots", None)
+
+    base_name = str(name or copied.get("name") or "扩展包培养方案").strip() or "扩展包培养方案"
+    used = set(existing_names or ())
+    candidate_name = base_name
+    suffix = 2
+    while candidate_name in used:
+        candidate_name = f"{base_name} {suffix}"
+        suffix += 1
+
+    copied["id"] = "build_" + uuid.uuid4().hex[:12]
+    copied["name"] = candidate_name
+
+    recipe = copied.get("recipe")
+    if not isinstance(recipe, dict):
+        recipe = {"setup": {}}
+        copied["recipe"] = recipe
+    setup = recipe.get("setup")
+    if not isinstance(setup, dict):
+        setup = {}
+        recipe["setup"] = setup
+    if preserve_support_deck is not None:
+        setup["support_deck"] = preserve_support_deck
+
+    def_settings = default_mode_settings()
+    raw_ms = copied.get("mode_settings")
+    if isinstance(raw_ms, dict):
+        for mid, def_val in def_settings.items():
+            if mid not in raw_ms or not isinstance(raw_ms.get(mid), dict):
+                raw_ms[mid] = deepcopy(def_val)
+    else:
+        copied["mode_settings"] = def_settings
+
+    return copied
+
+
+def append_build_preset_to_store(
+    store: BuildLibraryStore,
+    preset_build: dict,
+    *,
+    name: str | None = None,
+    select: bool = True,
+    preserve_current_deck: bool = False,
+) -> tuple[dict, dict]:
+    """Append a preset Build as a brand-new Build inside ``store`` (preserving existing builds)."""
+    library = store.load()
+    existing_names = {
+        str(b.get("name") or "").strip()
+        for b in library.get("builds") or []
+        if isinstance(b, dict)
+    }
+    deck_slot = None
+    if preserve_current_deck:
+        cur_id = library.get("selected_build_id")
+        cur_build = next((b for b in library.get("builds") or [] if b.get("id") == cur_id), None)
+        if isinstance(cur_build, dict):
+            deck_slot = ((cur_build.get("recipe") or {}).get("setup") or {}).get("support_deck")
+
+    new_build = create_build_from_preset(
+        preset_build,
+        name=name,
+        existing_names=existing_names,
+        preserve_support_deck=deck_slot,
+    )
+    candidate = deepcopy(library)
+    candidate.setdefault("builds", []).append(new_build)
+    if select:
+        candidate["selected_build_id"] = new_build["id"]
+    saved = store.save(candidate)
+    created = next(b for b in saved["builds"] if b["id"] == new_build["id"])
+    return saved, created

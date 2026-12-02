@@ -9,6 +9,8 @@ using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -28,11 +30,30 @@ public sealed class PacerProfileManagerWindow : Window
     private readonly Func<string, Task> onCreateBlank;
     private readonly Func<string, Task> onRenameCurrent;
     private readonly Func<string, bool, Task> onSaveAsCopy;
+    private readonly Func<BuildPresetEntry, string, bool, Task>? onCreateFromPreset;
+    private readonly Func<IReadOnlyList<BuildPresetEntry>>? readBuildPresets;
+    private readonly Func<string, Task<string>>? onImportConfigPath;
+    private readonly Func<string, Task<string>>? onExportConfigPath;
+    private readonly Func<string>? readSuggestedExportName;
+    private IReadOnlyList<BuildPresetEntry> buildPresets;
 
     private readonly StackPanel listPanel = new() { Name = "ProfileManagerList", Spacing = 8 };
     private readonly TextBox blankNameBox = new() { Name = "ProfileManagerBlankName", Watermark = "例如：2.9 三速纯冲" };
     private readonly TextBox renameBox = new() { Name = "ProfileManagerRename", Watermark = "输入当前配置新名称" };
     private readonly TextBox copyNameBox = new() { Name = "ProfileManagerCopyName", Watermark = "留空自动生成副本名" };
+    private readonly ContentControl presetCardHost = new()
+    {
+        Name = "ProfileManagerPresetHost",
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        IsVisible = false
+    };
+    private ComboBox? presetPicker;
+    private TextBlock? presetSummaryText;
+    private TextBox? presetNameBox;
+    private CheckBox? presetPreserveDeckCheck;
+    private Button? createPresetBtn;
+    private readonly Button? importConfigBtn;
+    private readonly Button? exportConfigBtn;
     private readonly CheckBox copyPurifyCheck = new()
     {
         Name = "ProfileManagerCopyPurify",
@@ -59,7 +80,13 @@ public sealed class PacerProfileManagerWindow : Window
         Func<string, Task> onDeleteProfile,
         Func<string, Task> onCreateBlank,
         Func<string, Task> onRenameCurrent,
-        Func<string, bool, Task> onSaveAsCopy)
+        Func<string, bool, Task> onSaveAsCopy,
+        IReadOnlyList<BuildPresetEntry>? buildPresets = null,
+        Func<BuildPresetEntry, string, bool, Task>? onCreateFromPreset = null,
+        Func<IReadOnlyList<BuildPresetEntry>>? readBuildPresets = null,
+        Func<string, Task<string>>? onImportConfigPath = null,
+        Func<string, Task<string>>? onExportConfigPath = null,
+        Func<string>? readSuggestedExportName = null)
     {
         this.readProfiles = readProfiles;
         this.onSwitchProfile = onSwitchProfile;
@@ -67,10 +94,16 @@ public sealed class PacerProfileManagerWindow : Window
         this.onCreateBlank = onCreateBlank;
         this.onRenameCurrent = onRenameCurrent;
         this.onSaveAsCopy = onSaveAsCopy;
+        this.readBuildPresets = readBuildPresets;
+        this.onImportConfigPath = onImportConfigPath;
+        this.onExportConfigPath = onExportConfigPath;
+        this.readSuggestedExportName = readSuggestedExportName;
+        this.buildPresets = readBuildPresets?.Invoke() ?? buildPresets ?? Array.Empty<BuildPresetEntry>();
+        this.onCreateFromPreset = onCreateFromPreset;
 
         Title = $"配置管理 · 模式「{modeName}」";
         Width = 780;
-        Height = 660;
+        Height = this.buildPresets.Count > 0 ? 780 : 660;
         MinWidth = 620;
         MinHeight = 500;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -87,11 +120,94 @@ public sealed class PacerProfileManagerWindow : Window
             Padding = new Thickness(14, 0),
             VerticalContentAlignment = VerticalAlignment.Center
         };
+        PacerPolishTheme.Secondary(closeBtn);
         closeBtn.Click += (_, _) => Close();
+
+        var headerActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        if (this.onImportConfigPath != null)
+        {
+            importConfigBtn = new Button
+            {
+                Name = "ProfileManagerImportConfig",
+                Content = "导入配置",
+                Height = 32,
+                Padding = new Thickness(12, 0),
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            PacerPolishTheme.Secondary(importConfigBtn);
+            ToolTip.SetTip(importConfigBtn, "导入单套配置 (.json) 或配置包 (.zip)");
+            importConfigBtn.Click += async (_, _) => await RunAction(async () =>
+            {
+                var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                {
+                    Title = "导入配置或配置包",
+                    AllowMultiple = false,
+                    FileTypeFilter = new[]
+                    {
+                        new FilePickerFileType("配置文件与配置包") { Patterns = new[] { "*.json", "*.zip" } },
+                        new FilePickerFileType("配置文件 (.json)") { Patterns = new[] { "*.json" } },
+                        new FilePickerFileType("配置包 (.zip)") { Patterns = new[] { "*.zip" } }
+                    }
+                });
+                var localPath = files.FirstOrDefault()?.TryGetLocalPath();
+                if (string.IsNullOrWhiteSpace(localPath))
+                {
+                    statusText.Text = "已取消导入配置。";
+                    return;
+                }
+                var msg = await this.onImportConfigPath(localPath);
+                RefreshPresets();
+                RefreshList();
+                statusText.Text = msg;
+            });
+            headerActions.Children.Add(importConfigBtn);
+        }
+        if (this.onExportConfigPath != null)
+        {
+            exportConfigBtn = new Button
+            {
+                Name = "ProfileManagerExportConfig",
+                Content = "导出当前配置",
+                Height = 32,
+                Padding = new Thickness(12, 0),
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            PacerPolishTheme.Secondary(exportConfigBtn);
+            ToolTip.SetTip(exportConfigBtn, "将当前培养方案导出为 .json 配置文件（自动清零体力药与萝卜消耗上限）");
+            exportConfigBtn.Click += async (_, _) => await RunAction(async () =>
+            {
+                var suggested = PacerConfigTransfer.SanitizeFileName(this.readSuggestedExportName?.Invoke() ?? "培养方案");
+                var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+                {
+                    Title = "导出当前配置",
+                    SuggestedFileName = $"MaaUma-配置-{suggested}.json",
+                    DefaultExtension = "json",
+                    FileTypeChoices = new[]
+                    {
+                        new FilePickerFileType("配置文件 (.json)") { Patterns = new[] { "*.json" } }
+                    }
+                });
+                var localPath = file?.TryGetLocalPath();
+                if (string.IsNullOrWhiteSpace(localPath))
+                {
+                    statusText.Text = "已取消导出配置。";
+                    return;
+                }
+                var msg = await this.onExportConfigPath(localPath);
+                statusText.Text = msg;
+            });
+            headerActions.Children.Add(exportConfigBtn);
+        }
+        headerActions.Children.Add(closeBtn);
 
         var sub = new TextBlock
         {
-            Text = "切换、删除、重命名运行配置，或基于官方 2.9 模板新建纯净配置。",
+            Text = "切换、删除、重命名运行配置，导入或导出配置，或基于官方 2.9 模板新建纯净配置。",
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap
         };
@@ -107,8 +223,8 @@ public sealed class PacerProfileManagerWindow : Window
                 sub
             }
         });
-        Grid.SetColumn(closeBtn, 1);
-        header.Children.Add(closeBtn);
+        Grid.SetColumn(headerActions, 1);
+        header.Children.Add(headerActions);
 
         var listScroll = new ScrollViewer
         {
@@ -239,7 +355,7 @@ public sealed class PacerProfileManagerWindow : Window
         var root = new Grid
         {
             Margin = new Thickness(22),
-            RowDefinitions = new("Auto,*,Auto,Auto"),
+            RowDefinitions = new("Auto,*,Auto,Auto,Auto"),
             RowSpacing = 12
         };
         root.Children.Add(header);
@@ -247,11 +363,112 @@ public sealed class PacerProfileManagerWindow : Window
         root.Children.Add(listCard);
         Grid.SetRow(actionGrid, 2);
         root.Children.Add(actionGrid);
-        Grid.SetRow(statusText, 3);
+        Grid.SetRow(presetCardHost, 3);
+        root.Children.Add(presetCardHost);
+        Grid.SetRow(statusText, 4);
         root.Children.Add(statusText);
         Content = root;
 
+        RefreshPresets();
         RefreshList();
+    }
+
+    public void RefreshPresets()
+    {
+        if (this.readBuildPresets != null)
+            this.buildPresets = this.readBuildPresets();
+
+        if (this.buildPresets.Count == 0 || this.onCreateFromPreset == null)
+        {
+            presetPicker = null;
+            presetSummaryText = null;
+            presetNameBox = null;
+            presetPreserveDeckCheck = null;
+            createPresetBtn = null;
+            presetCardHost.Content = null;
+            presetCardHost.IsVisible = false;
+            return;
+        }
+
+        presetPicker = new ComboBox
+        {
+            Name = "ProfileManagerPresetPicker",
+            ItemsSource = this.buildPresets,
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        presetSummaryText = new TextBlock
+        {
+            Name = "ProfileManagerPresetSummary",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            Text = this.buildPresets[0].Summary
+        };
+        presetSummaryText.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
+        presetPicker.SelectionChanged += (_, _) =>
+        {
+            if (presetPicker?.SelectedItem is BuildPresetEntry entry && presetSummaryText != null)
+                presetSummaryText.Text = entry.Summary;
+        };
+        presetNameBox = new TextBox
+        {
+            Name = "ProfileManagerPresetName",
+            Watermark = "留空则使用模板默认名称"
+        };
+        presetPreserveDeckCheck = new CheckBox
+        {
+            Name = "ProfileManagerPresetPreserveDeck",
+            Content = "保留当前方案编组槽位（不覆盖卡组号）",
+            IsChecked = false
+        };
+        createPresetBtn = new Button
+        {
+            Name = "ProfileManagerCreatePreset",
+            Content = "套用模板新建并切换",
+            Height = 34,
+            Padding = new Thickness(14, 0),
+            FontWeight = FontWeight.SemiBold,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        createPresetBtn.Classes.Add("Accent");
+        createPresetBtn.Click += async (_, _) => await RunAction(async () =>
+        {
+            if (presetPicker?.SelectedItem is not BuildPresetEntry selected)
+                return;
+            await this.onCreateFromPreset(selected, presetNameBox?.Text?.Trim() ?? "", presetPreserveDeckCheck?.IsChecked == true);
+            if (presetNameBox != null) presetNameBox.Text = "";
+            RefreshList();
+            statusText.Text = $"已从整套模板「{selected.Name}」新建方案并切换（原方案均保留）。";
+        });
+
+        var presetActionRow = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 8 };
+        presetActionRow.Children.Add(presetNameBox);
+        Grid.SetColumn(createPresetBtn, 1);
+        presetActionRow.Children.Add(createPresetBtn);
+
+        presetCardHost.Content = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1.5),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(16, 185, 129)),
+            Background = new SolidColorBrush(Color.FromArgb(16, 16, 185, 129)),
+            Padding = new Thickness(14),
+            Child = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    new TextBlock { Text = "★ 从配置模板包新建（含策略权重 / 技能排表 / 事件防断链 / 杀马线）", FontSize = 14, FontWeight = FontWeight.SemiBold },
+                    presetPicker,
+                    presetSummaryText,
+                    presetActionRow,
+                    presetPreserveDeckCheck
+                }
+            }
+        };
+        presetCardHost.IsVisible = true;
+        if (Height < 780) Height = 780;
+        SetControlsEnabled(!busy);
     }
 
     private async Task RunAction(Func<Task> work)
@@ -278,6 +495,12 @@ public sealed class PacerProfileManagerWindow : Window
         renameBox.IsEnabled = enabled;
         copyNameBox.IsEnabled = enabled;
         copyPurifyCheck.IsEnabled = enabled;
+        if (importConfigBtn != null) importConfigBtn.IsEnabled = enabled;
+        if (exportConfigBtn != null) exportConfigBtn.IsEnabled = enabled;
+        if (presetPicker != null) presetPicker.IsEnabled = enabled;
+        if (presetNameBox != null) presetNameBox.IsEnabled = enabled;
+        if (presetPreserveDeckCheck != null) presetPreserveDeckCheck.IsEnabled = enabled;
+        if (createPresetBtn != null) createPresetBtn.IsEnabled = enabled;
     }
 
     public void RefreshList()

@@ -14,6 +14,11 @@ from unittest.mock import patch
 import numpy as np
 
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("pacer_desktop")
+
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACER_BACKEND = Path(os.environ.get("MAAUMA_PACER_BACKEND_DIR") or (REPO_ROOT / "pacer" / "backend"))
 

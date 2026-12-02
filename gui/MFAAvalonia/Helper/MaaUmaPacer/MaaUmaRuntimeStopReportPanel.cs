@@ -11,7 +11,6 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
-using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Newtonsoft.Json.Linq;
@@ -36,7 +35,7 @@ public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
     private readonly TextBox preview=new() {Name="PacerStopReportPreviewText",IsReadOnly=true,
         AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,MinHeight=100,MaxHeight=180,
         Text="正在准备脱敏停止摘要……"};
-    private readonly Button submit=new() {Name="MaaUmaSubmitPrivateError",Content=Text("私密提交停止报告")};
+    private readonly Button submit=new() {Name="MaaUmaSubmitPrivateError",Content=PrimaryText("私密提交停止报告")};
     private readonly Button copy=new() {Name="PacerCopyStopReport",Content=Text("复制脱敏报告")};
     private JObject? context;
     private string mode="career",runId="",message="",details="",imageIssue="";
@@ -52,16 +51,40 @@ public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
         this.packageRoot=Path.GetFullPath(packageRoot);this.request=request;
         this.upload=upload??((value,progress,token)=>new CutServiceClient(Path.Combine(this.packageRoot,"pacer")).Feedback(value,progress,token));
         cancelUpload.Click+=(_,_)=>uploadCancellation?.Cancel();
-        Name="PacerRuntimeStopReportPanel";Spacing=10;
+        Name="PacerRuntimeStopReportPanel";Spacing=12;
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
         status.Name="PacerStopReportStatus";imageNotice.Name="PacerStopScreenshotNotice";
-        Children.Add(status);Children.Add(imageNotice);Children.Add(image);Children.Add(zoom);Children.Add(include);
-        var textPreview=new Expander {Header=Text("脱敏文字预览"),Content=preview,IsExpanded=true};
+        status.FontWeight=FontWeight.SemiBold;
+        imageNotice.FontSize=PacerPolishTheme.HintSize;
+        PacerPolishTheme.Bind(imageNotice,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+        include.FontSize=PacerPolishTheme.BodySize;
+        PacerPolishTheme.Bind(include,CheckBox.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Secondary(zoom);
+        PacerPolishTheme.Primary(submit);
+        PacerPolishTheme.Secondary(copy);
+        PacerPolishTheme.Secondary(cancelUpload);
+        preview.FontSize=PacerPolishTheme.BodySize;
+        PacerPolishTheme.Bind(preview,TextBox.BackgroundProperty,PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(preview,TextBox.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(preview,TextBox.BorderBrushProperty,PacerPolishTheme.Line);
+        Children.Add(PacerPolishTheme.Card(status));
+        var imageHeading=PacerPolishTheme.TextBlock("留档游戏画面",PacerPolishTheme.SectionSize);
+        imageHeading.FontWeight=FontWeight.SemiBold;
+        Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=10,Children={imageHeading,imageNotice,image,zoom,include}}));
+        var textPreview=new Expander {Header=Text("脱敏文字预览"),Content=PacerPolishTheme.Card(preview,12),IsExpanded=true,
+            FontSize=PacerPolishTheme.BodySize,HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        PacerPolishTheme.Bind(textPreview,Expander.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(textPreview,Expander.BackgroundProperty,PacerPolishTheme.Panel);
+        PacerPolishTheme.Bind(textPreview,Expander.BorderBrushProperty,PacerPolishTheme.Line);
         Children.Add(textPreview);
-        Children.Add(new WrapPanel {Children={submit,copy,cancelUpload}});
-        foreach(var control in new TemplatedControl[] {include,zoom,preview,submit,copy,textPreview})
-            control.Bind(TemplatedControl.ForegroundProperty,new DynamicResourceExtension("SukiText"));
-        preview.Bind(TemplatedControl.BackgroundProperty,new DynamicResourceExtension("SukiStrongBackground"));
-        submit.Margin=new Thickness(0,0,10,0);
+        var actions=new WrapPanel {Orientation=Orientation.Horizontal};
+        foreach(var button in new[]{submit,copy,cancelUpload})
+        {
+            button.Margin=new Thickness(0,0,8,4);
+            actions.Children.Add(button);
+        }
+        Children.Add(PacerPolishTheme.Card(actions));
         submit.Click+=async(_,_)=>await SubmitCurrentAsync();
         copy.Click+=async(_,_)=> {
             if(TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)await CopyCurrentAsync(clipboard.SetTextAsync);
@@ -72,7 +95,9 @@ public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
             zoomWindow=new Window {Title="本次停止的留档游戏画面",Width=500,Height=850,
                 WindowStartupLocation=WindowStartupLocation.CenterOwner,
                 Content=new Image {Source=bitmap,Stretch=Stretch.Uniform}};
-            zoomWindow.Bind(TemplatedControl.BackgroundProperty,new DynamicResourceExtension("SukiStrongBackground"));
+            PacerPolishTheme.Install(zoomWindow);
+            PacerPolishTheme.Bind(zoomWindow,TemplatedControl.BackgroundProperty,PacerPolishTheme.Bg);
+            PacerPolishTheme.Bind(zoomWindow,TemplatedControl.ForegroundProperty,PacerPolishTheme.Text);
             if(TopLevel.GetTopLevel(this) is Window owner&&owner.IsVisible)zoomWindow.Show(owner);else zoomWindow.Show();
         };
         include.PropertyChanged+=(_,args)=> {
@@ -84,10 +109,11 @@ public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
         Buttons();
     }
 
-    private static TextBlock Text(string value)
+    private static TextBlock Text(string value)=>PacerPolishTheme.TextBlock(value);
+    private static TextBlock PrimaryText(string value)
     {
-        var text=new TextBlock {Text=value,TextWrapping=TextWrapping.Wrap};
-        text.Bind(TextBlock.ForegroundProperty,new DynamicResourceExtension("SukiText"));return text;
+        return new TextBlock {Text=value,TextWrapping=TextWrapping.Wrap,FontSize=PacerPolishTheme.BodySize,
+            VerticalAlignment=VerticalAlignment.Center,Foreground=Brushes.White};
     }
     private static string S(JToken? token,int limit=300)
     {
@@ -230,16 +256,16 @@ public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
             var response=await upload(new JObject {["action"]="submit_runtime_stop_report",["report_id"]=reportId},entry=>Dispatcher.UIThread.Post(()=>{
                 if(!disposed&&uploadCancellation?.IsCancellationRequested==false)status.Text=$"正在上传 {entry["completed_parts"]} / {entry["total_parts"]} 段……";
             }),uploadCancellation.Token);
-            if((bool?)response["ok"]==false){submit.Content=Text("重试私密提交");status.Text=S(response["message"],400);if(string.IsNullOrWhiteSpace(status.Text))status.Text="报告及所选截图尚未确认提交，原报告和分段进度保留，可重试。";return;}
+            if((bool?)response["ok"]==false){submit.Content=PrimaryText("重试私密提交");status.Text=S(response["message"],400);if(string.IsNullOrWhiteSpace(status.Text))status.Text="报告及所选截图尚未确认提交，原报告和分段进度保留，可重试。";return;}
             var feedback=S(response["feedback_id"]);
             if((bool?)response["ok"]!=true || !Regex.IsMatch(feedback,@"\ABF-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\z",RegexOptions.IgnoreCase))
                 throw new IOException();
-            feedbackId=feedback;submitted=true;submit.Content=Text("已私密提交");
+            feedbackId=feedback;submitted=true;submit.Content=PrimaryText("已私密提交");
             var actualCount=response["screenshot_count"]?.Type==JTokenType.Integer?(int?)response["screenshot_count"]:null;
             var attachment=actualCount switch {1=>"已随报告提交留档游戏截图。",0=>"本次仅提交文字，未附图。",_=>"附图状态未确认，可凭编号核对。"};
             status.Text="服务端已确认报告，反馈编号："+feedback+"。"+attachment+"仅维护者可见。";
-        }catch(OperationCanceledException){submit.Content=Text("重试私密提交");status.Text="上传已取消，原报告和分段进度保留，可重试同一次提交。";}
-        catch {submit.Content=Text("重试私密提交");status.Text="提交未确认，可重试或复制脱敏报告；本次已准备的内容会保留。";}
+        }catch(OperationCanceledException){submit.Content=PrimaryText("重试私密提交");status.Text="上传已取消，原报告和分段进度保留，可重试同一次提交。";}
+        catch {submit.Content=PrimaryText("重试私密提交");status.Text="提交未确认，可重试或复制脱敏报告；本次已准备的内容会保留。";}
         finally {uploadCancellation?.Dispose();uploadCancellation=null;busy=false;Buttons();}
     }
     public async Task CopyCurrentAsync(Func<string,Task> copyText)

@@ -32,6 +32,19 @@ public sealed record ScreeningPresetEntry(
     string PackId
 );
 
+public sealed record BuildPresetEntry(
+    string Id,
+    string Name,
+    string Summary,
+    string? CharacterId,
+    string? RecommendedRevision,
+    string BuildJson,
+    string PackId
+)
+{
+    public override string ToString() => Name;
+}
+
 public sealed record StrategyRevisionEntry(
     string Revision,
     string Label,
@@ -85,6 +98,7 @@ public static class StrategyPackCatalog
     };
 
     private static readonly object SyncRoot = new();
+    private static readonly HashSet<string> ExtraPackRoots = new(StringComparer.OrdinalIgnoreCase);
     private static Snapshot _current = BuildSnapshot();
 
     private sealed record Snapshot(
@@ -99,7 +113,8 @@ public static class StrategyPackCatalog
         bool AllowCustomWorkflowModes,
         WeightPresetEntry[] WeightPresets,
         SkillLadderPresetEntry[] SkillLadderPresets,
-        ScreeningPresetEntry[] ScreeningPresets
+        ScreeningPresetEntry[] ScreeningPresets,
+        BuildPresetEntry[] BuildPresets
     );
 
     public static bool HasExternalPack { get { lock (SyncRoot) return _current.HasExternalPack; } }
@@ -112,6 +127,7 @@ public static class StrategyPackCatalog
     public static WeightPresetEntry[] WeightPresets { get { lock (SyncRoot) return _current.WeightPresets; } }
     public static IReadOnlyList<SkillLadderPresetEntry> SkillLadderPresets { get { lock (SyncRoot) return _current.SkillLadderPresets; } }
     public static IReadOnlyList<ScreeningPresetEntry> ScreeningPresets { get { lock (SyncRoot) return _current.ScreeningPresets; } }
+    public static IReadOnlyList<BuildPresetEntry> BuildPresets { get { lock (SyncRoot) return _current.BuildPresets; } }
 
     public static bool IsWorkflowModeUnlocked(string? modeId)
     {
@@ -134,6 +150,21 @@ public static class StrategyPackCatalog
                 return idx >= 0 ? idx + 1 : 1;
             }
         }
+    }
+
+    public static void RegisterPackRoot(string? directory, bool reloadIfAdded = false)
+    {
+        if (string.IsNullOrWhiteSpace(directory)) return;
+        string full;
+        try { full = Path.GetFullPath(directory.Trim()); }
+        catch { return; }
+        bool added;
+        lock (SyncRoot)
+        {
+            added = ExtraPackRoots.Add(full);
+        }
+        if (added && reloadIfAdded)
+            Reload();
     }
 
     public static void Reload()
@@ -338,6 +369,14 @@ public static class StrategyPackCatalog
                 TryAddPackRoot(part);
         }
 
+        string[] registeredRoots;
+        lock (SyncRoot)
+        {
+            registeredRoots = ExtraPackRoots.ToArray();
+        }
+        foreach (var root in registeredRoots)
+            TryAddPackRoot(root);
+
         var baseDir = AppContext.BaseDirectory;
         foreach (var rel in new[]
         {
@@ -371,6 +410,8 @@ public static class StrategyPackCatalog
         var seenLadderPresetIds = new HashSet<string>(StringComparer.Ordinal);
         var screeningPresets = new List<ScreeningPresetEntry>();
         var seenScreeningPresetIds = new HashSet<string>(StringComparer.Ordinal);
+        var buildPresets = new List<BuildPresetEntry>();
+        var seenBuildPresetIds = new HashSet<string>(StringComparer.Ordinal);
         string? packDefaultRevision = null;
 
         foreach (var manifestPath in DiscoverManifestPaths())
@@ -532,6 +573,48 @@ public static class StrategyPackCatalog
                     }
                 }
 
+                if (obj["build_presets"] is JArray buildPresetList)
+                {
+                    var packRootFull = Path.GetFullPath(packDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    foreach (var bItem in buildPresetList.OfType<JObject>())
+                    {
+                        var bid = ((string?)bItem["id"] ?? "").Trim();
+                        var bname = ((string?)bItem["name"] ?? "").Trim();
+                        if (string.IsNullOrEmpty(bid) || string.IsNullOrEmpty(bname) || seenBuildPresetIds.Contains(bid))
+                            continue;
+                        string? buildJson = null;
+                        if (bItem["file"] is JValue { Type: JTokenType.String } bFileTok)
+                        {
+                            var rel = (bFileTok.Value<string>() ?? "").Trim();
+                            if (!string.IsNullOrEmpty(rel))
+                            {
+                                var targetFull = Path.GetFullPath(Path.Combine(packDir, rel));
+                                if (targetFull.StartsWith(packRootFull, StringComparison.OrdinalIgnoreCase) && File.Exists(targetFull))
+                                {
+                                    var parsedBuild = JObject.Parse(File.ReadAllText(targetFull));
+                                    buildJson = parsedBuild.ToString(Newtonsoft.Json.Formatting.None);
+                                }
+                            }
+                        }
+                        else if (bItem["build"] is JObject inlineBuild)
+                        {
+                            buildJson = inlineBuild.ToString(Newtonsoft.Json.Formatting.None);
+                        }
+                        if (string.IsNullOrWhiteSpace(buildJson))
+                            continue;
+                        seenBuildPresetIds.Add(bid);
+                        buildPresets.Add(new BuildPresetEntry(
+                            bid,
+                            bname,
+                            ((string?)bItem["summary"] ?? "").Trim(),
+                            string.IsNullOrWhiteSpace((string?)bItem["character_id"]) ? null : ((string?)bItem["character_id"])!.Trim(),
+                            string.IsNullOrWhiteSpace((string?)bItem["recommended_revision"]) ? null : ((string?)bItem["recommended_revision"])!.Trim(),
+                            buildJson,
+                            packId ?? packKey
+                        ));
+                    }
+                }
+
                 if (obj["ui_revisions"] is JArray uiList)
                 {
                     foreach (var item in uiList.OfType<JObject>())
@@ -616,7 +699,8 @@ public static class StrategyPackCatalog
             allowCustomModes,
             weightPresets.ToArray(),
             skillLadderPresets.ToArray(),
-            screeningPresets.ToArray()
+            screeningPresets.ToArray(),
+            buildPresets.ToArray()
         );
     }
 

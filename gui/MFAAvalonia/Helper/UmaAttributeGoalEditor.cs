@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -15,13 +17,16 @@ public sealed class UmaAttributeGoalEditor : StackPanel
     private static readonly (string Key,string Label,int Goal)[] Attributes={
         ("speed","速度",1550),("stamina","耐力",1200),("power","力量",1200),("guts","毅力",1200),("wisdom","智力",1200)};
     private readonly Func<JObject?> readTargets,readPolicy;
+    private readonly JObject baselineTargets;
     private readonly Action<JObject,JObject> applyRow;
     private readonly Action<JToken?> applyCredit;
     private readonly Func<string?>? readPriority;
     private readonly TextBlock status=Note("");
     private readonly TextBlock priority=Note("");
     private readonly List<Func<bool>> pendingCommits=new();
+    private readonly List<Func<IEnumerable<string>>> pendingFieldReaders=new();
     private readonly List<Action> contextRefresh=new();
+    private Control? priorityTooltipHost;
     public event Action? PendingChanged;
     private JObject? Weights()=>readPolicy()?["attribute_weights"] as JObject;
     private double DefaultWeight(string key)=>readPolicy() is JObject policy && (string?)policy["variant"]=="baseline"
@@ -31,9 +36,12 @@ public sealed class UmaAttributeGoalEditor : StackPanel
         && (string?)policy["variant"]=="baseline" ? UmaPacerView.DefaultAfterTargetCreditForRevision((string?)policy["revision"]) : .5;
 
     public UmaAttributeGoalEditor(Func<JObject?> targets,Func<JObject?> policy,Action<JObject,JObject> update,
-        Action<JToken?> updateCredit,string prefix,Func<string?>? priorityNotice=null,bool compactCards=false)
+        Action<JToken?> updateCredit,string prefix,Func<string?>? priorityNotice=null,bool compactCards=false,JObject? visualBaselineTargets=null)
     {
         Name=prefix+"AttributeGoals";Spacing=10;readTargets=targets;readPolicy=policy;applyRow=update;applyCredit=updateCredit;readPriority=priorityNotice;
+        status.IsVisible=false;
+        status.PropertyChanged+=(_,change)=>{if(change.Property==TextBlock.TextProperty)status.IsVisible=!string.IsNullOrWhiteSpace(status.Text);};
+        baselineTargets=(JObject)(visualBaselineTargets??readTargets()??new JObject()).DeepClone();
         var table=new StackPanel{Spacing=6,MinWidth=690};
         var heading=RowGrid();
         var labels=new[]{"属性","目标","基础属性偏好 ×","快捷填写",""};
@@ -42,36 +50,47 @@ public sealed class UmaAttributeGoalEditor : StackPanel
         for(var idx=0;idx<Attributes.Length;idx++)
         {
             var attribute=Attributes[idx];
-            TextBox? cardBox=null;TextBlock? cardBadge=null;
+            TextBox? cardBox=null;TextBlock? cardBadge=null;Border? targetCard=null;
             if(compactCards&&cardPanel!=null)
             {
-                cardBadge=new TextBlock{FontSize=11,VerticalAlignment=VerticalAlignment.Center};
-                cardBadge.Bind(TextBlock.ForegroundProperty,new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SukiLowText"));
+                cardBadge=Note("");cardBadge.IsVisible=false;
                 cardBox=new TextBox{
                     Name=prefix+"CardTarget_"+attribute.Key,
                     Height=36,
                     MinHeight=0,
-                    FontSize=15,
-                    FontWeight=FontWeight.SemiBold,
-                    FontFamily=new FontFamily("Cascadia Mono, Consolas"),
+                    FontSize=PacerPolishTheme.BodySize,
+                    FontWeight=FontWeight.Normal,
+                    Padding=new Thickness(6,4),
                     TextAlignment=TextAlignment.Center,
+                    MaxWidth=120,
+                    MinWidth=0,
+                    HorizontalAlignment=HorizontalAlignment.Stretch,
                     VerticalContentAlignment=VerticalAlignment.Center
                 };
+                // The five compact cards are single-line numeric text inputs, not
+                // spin boxes. Avoid the old theme's right-edge scrollbar/eraser
+                // glyph and keep the application's ordinary body font.
+                ScrollViewer.SetVerticalScrollBarVisibility(cardBox,Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
+                ScrollViewer.SetHorizontalScrollBarVisibility(cardBox,Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden);
+                SukiUI.Theme.TextBoxExtensions.SetAddDeleteButton(cardBox,false);
+                PacerPolishTheme.Bind(cardBox,TextBox.ForegroundProperty,PacerPolishTheme.Text);
+                PacerPolishTheme.Bind(cardBox,TextBox.BackgroundProperty,PacerPolishTheme.Panel);
                 ToolTip.SetTip(cardBox,"属性目标 0—3000；空白恢复默认目标，失焦即写入草稿。");
-                var cardHeader=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=4};
-                cardHeader.Children.Add(new TextBlock{Text=attribute.Label+"目标",FontSize=13,FontWeight=FontWeight.SemiBold,VerticalAlignment=VerticalAlignment.Center});
-                Grid.SetColumn(cardBadge,1);cardHeader.Children.Add(cardBadge);
+                var cardLabel=Note(attribute.Label);
                 var card=new Border{
+                    Name=prefix+"TargetCard_"+attribute.Key,
                     CornerRadius=new CornerRadius(10),
                     BorderThickness=new Thickness(1),
-                    Padding=new Thickness(10,8),
-                    Child=new StackPanel{Spacing=6,Children={cardHeader,cardBox}}
+                    Padding=new Thickness(10,10),
+                    Child=new StackPanel{Spacing=5,Children={cardLabel,cardBox,cardBadge}}
                 };
-                card.Bind(Border.BorderBrushProperty,new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SukiControlBorderBrush"));
+                PacerPolishTheme.Bind(card,Border.BackgroundProperty,PacerPolishTheme.Panel2);
+                PacerPolishTheme.Bind(card,Border.BorderBrushProperty,PacerPolishTheme.Line);
                 Grid.SetColumn(card,idx);
                 cardPanel.Children.Add(card);
+                targetCard=card;
             }
-            table.Children.Add(BuildRow(attribute.Key,attribute.Label,attribute.Goal,prefix,cardBox,cardBadge));
+            table.Children.Add(BuildRow(attribute.Key,attribute.Label,attribute.Goal,prefix,cardBox,cardBadge,targetCard));
         }
         if(compactCards&&cardPanel!=null)
         {
@@ -79,7 +98,7 @@ public sealed class UmaAttributeGoalEditor : StackPanel
             cardPanel.SizeChanged+=(_,_)=>{
                 var w=cardPanel.Bounds.Width;
                 if(w<=0)return;
-                var narrow=PacerLayoutGuard.NextNarrow(w,560,lastCardNarrow,24);
+                var narrow=PacerLayoutGuard.NextNarrow(w,680,lastCardNarrow,24);
                 if(lastCardNarrow==narrow)return;
                 lastCardNarrow=narrow;
                 cardPanel.ColumnDefinitions=new(narrow?"*,*":"*,*,*,*,*");
@@ -98,20 +117,21 @@ public sealed class UmaAttributeGoalEditor : StackPanel
                 try{applyRow(nextTargets,new JObject());RefreshContext();status.Text=msg;}
                 catch(Exception err){status.Text=err.Message;}
             }
-            var qStd=Button(prefix+"QuickStdGoals","标准 1550/1150",()=>ApplyQuickTargets(1550,1150,1200,1000,1200,"已填入标准目标 1550/1150，请点顶栏「保存配置」。"));
-            var qHigh=Button(prefix+"QuickHighGoals","三速冲上限 1650/1200",()=>ApplyQuickTargets(1650,1200,1200,1000,1200,"已填入三速冲上限目标 1650/1200，请点顶栏「保存配置」。"));
+            var qStd=Button(prefix+"QuickStdGoals","标准 1550/1150",()=>ApplyQuickTargets(1550,1150,1200,1000,1200,"已填入标准目标 1550/1150，请点底部「保存」。"));
+            var qHigh=Button(prefix+"QuickHighGoals","三速冲上限 1650/1200",()=>ApplyQuickTargets(1650,1200,1200,1000,1200,"已填入三速冲上限目标 1650/1200，请点底部「保存」。"));
             var qReset=Button(prefix+"ResetAllTargets","恢复默认目标",()=>{
                 var clr=new JObject();
                 foreach(var a in Attributes)AddDelta(clr,a.Key,readTargets()?[a.Key],null);
-                try{if(clr.Count>0)applyRow(clr,new JObject());RefreshContext();status.Text="五维目标已恢复策略默认，请点顶栏「保存配置」。";}
+                try{if(clr.Count>0)applyRow(clr,new JObject());RefreshContext();status.Text="五维目标已恢复策略默认，请点底部「保存」。";}
                 catch(Exception err){status.Text=err.Message;}
             });
-            foreach(var b in new[]{qStd,qHigh,qReset}){b.FontSize=12;b.Height=28;b.Padding=new Thickness(10,0);quickRow.Children.Add(b);}
+            foreach(var b in new[]{qStd,qHigh,qReset}){PacerPolishTheme.Secondary(b);b.FontSize=PacerPolishTheme.HintSize;b.Height=34;b.Padding=new Thickness(10,5);quickRow.Children.Add(b);}
+            var targetHeading=PacerPolishTheme.TextBlock("目标属性",PacerPolishTheme.SectionSize);
+            targetHeading.FontWeight=FontWeight.SemiBold;
             var headLeft=new StackPanel{
                 Spacing=2,
                 Children={
-                    new TextBlock{Text="五维培养目标（本局期望到达数值）",FontSize=16,FontWeight=FontWeight.SemiBold},
-                    Note("✓ 仅修改五维培养目标仍属于官方纯净策略；输入失焦自动写入草稿。")
+                    targetHeading,Note("本局期望达到的五维数值。")
                 }
             };
             var topGrid=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=12};
@@ -121,7 +141,7 @@ public sealed class UmaAttributeGoalEditor : StackPanel
             topGrid.SizeChanged+=(_,_)=>{
                 var w=topGrid.Bounds.Width;
                 if(w<=0)return;
-                var narrow=PacerLayoutGuard.NextNarrow(w,640,lastTopNarrow,24);
+                var narrow=PacerLayoutGuard.NextNarrow(w,760,lastTopNarrow,24);
                 if(lastTopNarrow==narrow)return;
                 lastTopNarrow=narrow;
                 topGrid.ColumnDefinitions=new(narrow?"*":"*,Auto");
@@ -130,22 +150,24 @@ public sealed class UmaAttributeGoalEditor : StackPanel
             };
             Children.Add(topGrid);
             Children.Add(cardPanel);
-            priority.Name=prefix+"AttributePriorityNotice";RefreshPriority();Children.Add(priority);
+            priority.Name=prefix+"AttributePriorityNotice";
+            priorityTooltipHost=topGrid;RefreshPriority();Children.Add(priority);
             var advBody=new StackPanel{
                 Spacing=8,
                 Children={
-                    Note("仅当你需要手动偏移策略五维评分偏好或修改达标后保留比例时展开此处；一般保持空默认跟随所选策略即可。"),
                     new ScrollViewer{Content=table,HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,VerticalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled},
                     BuildCredit(prefix)
                 }
             };
-            Children.Add(new Expander{
+            var advanced=new Expander{
                 Name=prefix+"AdvancedAttributeWeights",
-                Header="高级：自定义基础属性偏好 × 与达标后保留比例（99% 场景无需调整）",
+                Header="高级 · 属性偏好与达标后保留比例",
                 Content=advBody,
                 IsExpanded=false,
                 HorizontalContentAlignment=HorizontalAlignment.Stretch
-            });
+            };
+            ToolTip.SetTip(advanced,"当需要手动偏移评分偏好或调整达标后保留比例时展开。空白表示跟随所选策略默认值。");
+            Children.Add(advanced);
             status.Name=prefix+"AttributeGoalStatus";Children.Add(status);
         }
         else
@@ -158,7 +180,7 @@ public sealed class UmaAttributeGoalEditor : StackPanel
         }
     }
 
-    private Control BuildRow(string key,string label,int defaultGoal,string prefix,TextBox? cardTargetBox=null,TextBlock? cardWeightBadge=null)
+    private Control BuildRow(string key,string label,int defaultGoal,string prefix,TextBox? cardTargetBox=null,TextBlock? cardWeightBadge=null,Border? targetCard=null)
     {
         var grid=RowGrid();grid.Margin=new Thickness(0,0,0,3);
         var source=Note("");source.IsVisible=false;
@@ -171,12 +193,32 @@ public sealed class UmaAttributeGoalEditor : StackPanel
         Grid.SetColumn(presets,3);grid.Children.Add(presets);
         var buttons=new WrapPanel();Grid.SetColumn(buttons,4);grid.Children.Add(buttons);
         var loading=false;var targetDirty=false;var weightDirty=false;
-        void Reload(){loading=true;target.ClearValue(Border.BorderBrushProperty);weight.ClearValue(Border.BorderBrushProperty);var tText=NumberText(readTargets()?[key],defaultGoal);var wToken=Weights()?[key];var defW=DefaultWeight(key);var wText=NumberText(wToken,defW);target.Text=tText;weight.Text=wText;if(cardTargetBox!=null){cardTargetBox.ClearValue(Border.BorderBrushProperty);cardTargetBox.Text=tText;}if(cardWeightBadge!=null){var hasCustom=!Unset(wToken);cardWeightBadge.Text=hasCustom?$"指定 {wText}":$"跟随 {defW.ToString("0.###",CultureInfo.InvariantCulture)}";cardWeightBadge.ClearValue(TextBlock.ForegroundProperty);if(hasCustom)cardWeightBadge.Foreground=new SolidColorBrush(Color.Parse("#D97706"));else cardWeightBadge.Bind(TextBlock.ForegroundProperty,new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SukiLowText"));}source.Text=(Unset(readTargets()?[key])?"目标默认":"目标已设")+" · "+(Unset(wToken)?"偏好默认":"偏好已设");ToolTip.SetTip(name,source.Text);ToolTip.SetTip(target,source.Text+"\n属性目标0—3000；0不表示禁止训练。空白恢复策略默认目标。");ToolTip.SetTip(weight,source.Text+"\n每点属性收益的基础偏好，大于0且不超过10；空白恢复所选策略的默认值。");presets.SelectedIndex=0;targetDirty=weightDirty=false;loading=false;}
+        pendingFieldReaders.Add(()=>{
+            var fields=new List<string>();
+            if(targetDirty&&(!TryTarget(target.Text,out var t)||!Same(readTargets()?[key],t)))fields.Add("targets."+key);
+            if(weightDirty&&(!TryWeight(weight.Text,out var w)||!Same(Weights()?[key],w)))fields.Add("attribute_weights."+key);
+            return fields;
+        });
+        var originalNumber=NumberText(baselineTargets[key],defaultGoal);
+        string? cardTone=null;
+        void PaintTargetCard()
+        {
+            if(targetCard==null)return;
+            var valid=TryTarget(target.Text,out var current);
+            // Compare displayed numeric meaning (implicit default vs the same
+            // explicit value is not a change). The baseline is saved data, not
+            // a comparison against the last keystroke or the last commit.
+            var modified=valid&&NumberText(current,defaultGoal)!=originalNumber;
+            var tone=!valid?PacerPolishTheme.Bad:modified?PacerPolishTheme.Warn:PacerPolishTheme.Line;
+            if(cardTone!=tone){cardTone=tone;PacerPolishTheme.Bind(targetCard,Border.BorderBrushProperty,tone);}
+            ToolTip.SetTip(targetCard,label+" · 已保存目标 "+originalNumber+(modified?" · 有未保存修改":"")+"\n属性目标 0—3000，空白恢复策略默认。"+(cardWeightBadge?.Text is {Length:>0} badge?"\n基础偏好："+badge:""));
+        }
+        void Reload(){loading=true;target.ClearValue(Border.BorderBrushProperty);weight.ClearValue(Border.BorderBrushProperty);var tText=NumberText(readTargets()?[key],defaultGoal);var wToken=Weights()?[key];var defW=DefaultWeight(key);var wText=NumberText(wToken,defW);target.Text=tText;weight.Text=wText;if(cardTargetBox!=null){cardTargetBox.ClearValue(Border.BorderBrushProperty);cardTargetBox.Text=tText;}if(cardWeightBadge!=null){var hasCustom=!Unset(wToken);cardWeightBadge.Text=hasCustom?$"指定 {wText}":$"跟随 {defW.ToString("0.###",CultureInfo.InvariantCulture)}";}source.Text=(Unset(readTargets()?[key])?"目标默认":"目标已设")+" · "+(Unset(wToken)?"偏好默认":"偏好已设");ToolTip.SetTip(name,source.Text);ToolTip.SetTip(target,source.Text+"\n属性目标0—3000；0不表示禁止训练。空白恢复策略默认目标。");ToolTip.SetTip(weight,source.Text+"\n每点属性收益的基础偏好，大于0且不超过10；空白恢复所选策略的默认值。");presets.SelectedIndex=0;targetDirty=weightDirty=false;loading=false;PaintTargetCard();}
         contextRefresh.Add(()=>{if(!targetDirty&&!weightDirty)Reload();});
         Reload();
-        target.PropertyChanged+=(_,e)=>{if(!loading&&e.Property==TextBox.TextProperty){targetDirty=true;if(cardTargetBox!=null&&cardTargetBox.Text!=target.Text){loading=true;cardTargetBox.Text=target.Text;loading=false;}PendingChanged?.Invoke();}};
+        target.PropertyChanged+=(_,e)=>{if(!loading&&e.Property==TextBox.TextProperty){targetDirty=true;if(cardTargetBox!=null&&cardTargetBox.Text!=target.Text){loading=true;cardTargetBox.Text=target.Text;loading=false;}PaintTargetCard();PendingChanged?.Invoke();}};
         if(cardTargetBox!=null)
-            cardTargetBox.PropertyChanged+=(_,e)=>{if(!loading&&e.Property==TextBox.TextProperty){targetDirty=true;if(target.Text!=cardTargetBox.Text){loading=true;target.Text=cardTargetBox.Text;loading=false;}PendingChanged?.Invoke();}};
+            cardTargetBox.PropertyChanged+=(_,e)=>{if(!loading&&e.Property==TextBox.TextProperty){targetDirty=true;if(target.Text!=cardTargetBox.Text){loading=true;target.Text=cardTargetBox.Text;loading=false;}PaintTargetCard();PendingChanged?.Invoke();}};
         weight.PropertyChanged+=(_,e)=>{if(!loading&&e.Property==TextBox.TextProperty){weightDirty=true;PendingChanged?.Invoke();}};
         bool CommitRow(){
             if(!targetDirty&&!weightDirty)return true;
@@ -188,7 +230,7 @@ public sealed class UmaAttributeGoalEditor : StackPanel
             if(weightDirty){TryWeight(weight.Text,out var value);AddDelta(weights,key,Weights()?[key],value);}
             var changed=targets.Count>0||weights.Count>0;
             try{if(changed)applyRow(targets,weights);}catch(Exception error){status.Text=error.Message;return false;}
-            Reload();RefreshPriority();status.Text=changed?label+"已写入当前配置草稿；顶栏点“保存配置”提交。":label+"没有需要修改的内容。";return true;
+            Reload();RefreshPriority();status.Text=changed?label+"已写入当前配置草稿；底部点“保存”提交。":label+"没有需要修改的内容。";return true;
         }
         presets.SelectionChanged+=(_,_)=>{if(loading||presets.SelectedIndex<=0)return;var value=new[]{"","0.8","1","1.2"}[presets.SelectedIndex];weight.Text=value;weightDirty=true;CommitRow();};
         target.LostFocus+=(_,_)=>CommitRow();weight.LostFocus+=(_,_)=>CommitRow();
@@ -201,8 +243,17 @@ public sealed class UmaAttributeGoalEditor : StackPanel
     private Control BuildCredit(string prefix)
     {
         var body=new StackPanel{Spacing=7};var description=Note("");description.Name=prefix+"AfterTargetCreditNotice";body.Children.Add(description);
-        var field=Field(prefix+"AfterTargetCredit");field.Width=130;
+        var field=Field(prefix+"AfterTargetCredit");field.Width=120;
         var row=new WrapPanel();row.Children.Add(field);var dirty=false;var loadingCredit=false;
+        pendingFieldReaders.Add(()=>{
+            if(!dirty)return Array.Empty<string>();
+            JToken? value=null;var text=field.Text?.Trim();
+            if(!string.IsNullOrEmpty(text)){
+                if(!double.TryParse(text,NumberStyles.Float,CultureInfo.InvariantCulture,out var number)||!double.IsFinite(number)||number<=0||number>1)return new[]{"after_target_credit"};
+                value=new JValue(number);
+            }
+            return Same(readPolicy()?["after_target_credit"],value)?Array.Empty<string>():new[]{"after_target_credit"};
+        });
         Button reset=null!;
         void RefreshCreditLabels(){
             var defaultText=DefaultCredit().ToString("0.###",CultureInfo.InvariantCulture);
@@ -217,7 +268,7 @@ public sealed class UmaAttributeGoalEditor : StackPanel
             if(!string.IsNullOrEmpty(text)){if(!double.TryParse(text,NumberStyles.Float,CultureInfo.InvariantCulture,out var number)||!double.IsFinite(number)||number<=0||number>1){status.Text="共用保留比例请填大于0、不超过1的数值。";field.BorderBrush=Brushes.IndianRed;return false;}value=new JValue(number);}
             field.ClearValue(Border.BorderBrushProperty);
             try{if(!Same(readPolicy()?["after_target_credit"],value))applyCredit(value);}catch(Exception error){status.Text=error.Message;return false;}
-            ReloadCredit();status.Text="已写入五项共用保留比例到草稿；顶栏点“保存配置”提交。";return true;
+            ReloadCredit();status.Text="已写入五项共用保留比例到草稿；底部点“保存”提交。";return true;
         }
         field.LostFocus+=(_,_)=>CommitCredit();
         pendingCommits.Add(CommitCredit);
@@ -228,11 +279,12 @@ public sealed class UmaAttributeGoalEditor : StackPanel
         body.Children.Add(row);return new Expander{Name=prefix+"SharedAfterTargetCredit",Header="更多 · 达标后的取舍（五项共用）",Content=body,IsExpanded=false,HorizontalContentAlignment=HorizontalAlignment.Stretch};
     }
 
-    private void RefreshPriority(){priority.Text=readPriority?.Invoke()??"";priority.IsVisible=!string.IsNullOrEmpty(priority.Text);}
+    private void RefreshPriority(){priority.Text=readPriority?.Invoke()??"";priority.IsVisible=priorityTooltipHost==null&&!string.IsNullOrEmpty(priority.Text);if(priorityTooltipHost!=null)ToolTip.SetTip(priorityTooltipHost,priority.Text);}
     public void RefreshContext(){RefreshPriority();foreach(var refresh in contextRefresh)refresh();}
+    public IReadOnlyList<string> ReadPolishPendingFields()=>pendingFieldReaders.SelectMany(read=>read()).Distinct(StringComparer.Ordinal).ToArray();
     public bool TryCommitPending(){foreach(var commit in pendingCommits)if(!commit())return false;return true;}
     private static Grid RowGrid()=>new(){ColumnDefinitions=new("100,110,135,150,*"),ColumnSpacing=10};
-    private static TextBlock Note(string text)=>new(){Text=text,TextWrapping=TextWrapping.Wrap,FontSize=12};
+    private static TextBlock Note(string text)=>PacerPolishTheme.TextBlock(text,PacerPolishTheme.HintSize,PacerPolishTheme.Mute);
     private static TextBox Field(string name)=>new(){Name=name,Height=34,MinHeight=0,FontSize=14,VerticalContentAlignment=VerticalAlignment.Center};
     private static Button Button(string name,string text,Action action){var result=new Button{Name=name,Content=text,Height=32,MinHeight=0,FontSize=14,Padding=new Thickness(10,5),Margin=new Thickness(4,0,0,0)};result.Click+=(_,_)=>action();return result;}
     private static bool Unset(JToken? value)=>value==null||value.Type==JTokenType.Null;

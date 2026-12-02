@@ -9,11 +9,12 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Controls.Documents;
-using Avalonia.Markup.Xaml.MarkupExtensions;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Newtonsoft.Json.Linq;
-using SukiUI.Controls;
+
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -24,66 +25,204 @@ public sealed class UmaParentPlannerView : UserControl
         ("umadna","umDNA 主页","https://umadna.com","https://umadna.com/"),
         ("umadna","umDNA 技能页","https://umadna.com","https://umadna.com/skill_preview.html"),
         ("614","614 技能筛选","https://614tools.top","https://614tools.top/skillselect/")];
+    internal sealed record WorkspaceSections(
+        Control TeamView,
+        Control MaterialFinderView,
+        Control CompatibilityView,
+        Control SkillReferenceView,
+        Control AuthorToolsView,
+        Func<Task> EnsureCatalogLoadedAsync,
+        Func<Task> RefreshTeamAccountsAsync);
+
+    private readonly WorkspaceSections sections;
+    private readonly Action<string>? navigateSection;
+    private Task? catalogLoad;
     private readonly Func<JObject,Task<JObject>> request;
     private readonly Func<string,Control>? fakeBrowserFactory;
     private readonly Func<Task<JArray>>? fakeReadTargets;
     private readonly Dictionary<string,Control> browsers = new(StringComparer.Ordinal);
     private readonly Dictionary<string,string> requestedUrls = new(StringComparer.Ordinal);
     private readonly Grid webStage = new();
-    private readonly Grid webPane = new() { RowDefinitions=new("Auto,*"),Margin=new Thickness(0,10,0,0) };
-    private readonly Grid localPane = new() { RowDefinitions=new("Auto,*,Auto"),Margin=new Thickness(0,10,0,0) };
+    private readonly Grid webPane = new() { RowDefinitions=new("Auto,*"), RowSpacing=8, Margin=new Thickness(0,8,0,0) };
+    private readonly Grid localPane = new() { RowDefinitions=new("Auto,*"), RowSpacing=8, Margin=new Thickness(0,8,0,0) };
+    private const string TargetColumns = "*,68,68,28";
     private readonly TabControl plannerTabs = new() { Name="ParentPlannerSections",SelectedIndex=0,
         HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch,
         ItemsPanel=new FuncTemplate<Panel?>(()=>new WrapPanel()) };
-    private readonly TextBlock webStatus = Label("选择作者原站后联网打开；本地种马库不会自动传给网页。",12);
+    private readonly TextBlock webStatus = Label("尚未打开网站",12);
     private readonly TextBlock status = Label("读取本地目标目录…",12);
-    private readonly TextBox input = new() { Name="ParentPlannerInput",Watermark="技能或因子名，支持逗号分隔；从候选确认" };
+    private readonly TextBox input = new() { Name="ParentPlannerInput",Watermark="技能或因子名，可用逗号分隔" };
     private readonly ListBox suggestions = new() { Name="ParentPlannerSuggestions",MaxHeight=150,IsVisible=false };
     private readonly StackPanel selectedList = new() { Name="ParentPlannerTargets",Spacing=4 };
     private readonly List<JObject> targets = new();
     private readonly List<JObject> webSelections = new();
     private JObject[] catalog = [];
     private readonly ComboBox scope = new() { Name="ParentPlannerScope",ItemsSource=new[]{"本体＋两亲代","仅本体"},SelectedIndex=0,Width=150 };
-    private readonly Button evaluate = new() { Name="ParentPlannerEvaluate",Content="查找本地素材" };
+    private readonly Button evaluate = new() { Name="ParentPlannerEvaluate", Content="🔍 查找本地匹配素材", HorizontalAlignment=HorizontalAlignment.Stretch, HorizontalContentAlignment=HorizontalAlignment.Center };
     private readonly Button readTargets = new() { Name="ParentPlannerReadWebTargets",Content="读取网页目标",IsEnabled=false };
+    private readonly Button openExternal = new() { Content="作者原站 ↗", IsEnabled=false };
     private readonly StackPanel results = new() { Name="ParentPlannerResults",Spacing=8 };
     private string selectedSite="",selectedUrl="";
     private bool busy,loaded;
 
     public UmaParentPlannerView(Func<JObject,Task<JObject>> request,Func<string,Control>? browserFactory=null,Func<Task<JArray>>? readWebTargets=null)
+        : this(request,browserFactory,readWebTargets,null) { }
+
+    internal UmaParentPlannerView(Func<JObject,Task<JObject>> request,Action<string> navigateSection,Func<string,Control>? browserFactory=null,Func<Task<JArray>>? readWebTargets=null)
+        : this(request,browserFactory,readWebTargets,navigateSection) { }
+
+    private UmaParentPlannerView(Func<JObject,Task<JObject>> request,Func<string,Control>? browserFactory,Func<Task<JArray>>? readWebTargets,Action<string>? navigateSection)
     {
-        this.request=request;fakeBrowserFactory=browserFactory;fakeReadTargets=readWebTargets;
-        this.Bind(TextElement.ForegroundProperty,new DynamicResourceExtension("SukiText"));
-        var root=new Grid { RowDefinitions=new("Auto,*"),Margin=new Thickness(16),RowSpacing=7 };
-        var heading=new StackPanel { Spacing=3 };heading.Children.Add(Label("种马规划",22));
+        this.request=request;this.navigateSection=navigateSection;fakeBrowserFactory=browserFactory;fakeReadTargets=readWebTargets;
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
+        PacerPolishTheme.Bind(this,TextElement.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Primary(evaluate);PacerPolishTheme.Secondary(readTargets);
+        var root=new Grid { RowDefinitions=new("Auto,*"),Margin=new Thickness(16),RowSpacing=12 };
+        var heading=new StackPanel { Spacing=3 };heading.Children.Add(Label("种马规划",(int)PacerPolishTheme.TitleSize));
         heading.Children.Add(Label("从比赛需求组建团队，再为每名成员匹配种马；也可独立查询素材、相性与技能。",12));root.Children.Add(heading);
-        var toolbar=new StackPanel { Spacing=5 };var siteButtons=new WrapPanel { Orientation=Orientation.Horizontal };
-        foreach(var site in Sites) { var button=new Button { Content=site.Label,Margin=new Thickness(0,0,6,3) };button.Click+=(_,_)=>OpenSite(site.Key,site.Url);siteButtons.Children.Add(button); }
-        var external=new Button { Content="作者原站 ↗",Margin=new Thickness(0,0,6,3) };external.Click+=(_,_)=> { if(selectedUrl.Length>0)Process.Start(new ProcessStartInfo(selectedUrl){UseShellExecute=true}); };siteButtons.Children.Add(external);
-        var openMali=new Button { Name="ParentPlannerOpenMaliTool",Content="吗哩吗哩种马库（登录/一键入池）",Margin=new Thickness(0,0,6,3) };openMali.Click+=(_,_)=>MaliSeedSearchBridge.OpenOrActivate(TopLevel.GetTopLevel(this) as Window,request,CurrentPlanningGoals,null);siteButtons.Children.Add(openMali);
-        ToolTip.SetTip(readTargets,"尝试读取umDNA主页已选技能；网页改版后未匹配的目标，可直接在本地规划搜索添加。攻略页和614可复制名称添加。");readTargets.Click+=async(_,_)=>await ReadWebTargets();siteButtons.Children.Add(readTargets);toolbar.Children.Add(siteButtons);toolbar.Children.Add(webStatus);webPane.Children.Add(toolbar);
-        webStage.Children.Add(Label("请选择 umDNA 或 614 作者原站。网页只按你的操作联网；你可复制目标名称到“本地规划”添加。",14));Grid.SetRow(webStage,1);webPane.Children.Add(webStage);
-        var editor=new StackPanel { Spacing=5 };editor.Children.Add(Label("本地目标清单",18));editor.Children.Add(input);
-        var add=new Button { Content="确认名称",Name="ParentPlannerConfirm" };add.Click+=(_,_)=>ConfirmNames();
-        var goalActions=new WrapPanel { Orientation=Orientation.Horizontal };goalActions.Children.Add(add);scope.Margin=new Thickness(6,0,0,0);goalActions.Children.Add(scope);editor.Children.Add(goalActions);
+        BuildWebPane();
+        BuildMaterialFinder();
+        var teamView=new TeamPlanningView(request);
+        var compatView=new UmaParentCompatibilityView(request,CurrentPlanningGoals,RestorePlanningGoals);
+        var skillView=new UmaSkillReferenceView(request,AddMappedSkillTarget);
+        sections=new WorkspaceSections(teamView,localPane,compatView,skillView,webPane,
+            EnsureCatalogLoadedAsync,teamView.RefreshAccountsIfChangedAsync);
+        if(navigateSection==null)
+        {
+            plannerTabs.ItemsSource=new[] {
+                new TabItem {Header="比赛与团队",Content=teamView},
+                new TabItem {Header="种马素材",Content=localPane},
+                new TabItem {Header="配种与相性",Content=compatView},
+                new TabItem {Header="技能查询",Content=skillView},
+                new TabItem {Header="作者工具",Content=webPane} };
+            plannerTabs.SelectionChanged+=(_,_)=>{if(plannerTabs.SelectedIndex==0)_=teamView.RefreshAccountsIfChangedAsync();};
+            Grid.SetRow(plannerTabs,1);root.Children.Add(plannerTabs);Content=root;
+        }
+        input.TextChanged+=(_,_)=>UpdateSuggestions();input.KeyDown+=(_,e)=> { if(e.Key==Avalonia.Input.Key.Enter){e.Handled=true;ConfirmNames();} };
+        evaluate.Click+=async(_,_)=>await Evaluate();Loaded+=async(_,_)=>await EnsureCatalogLoadedAsync();
+    }
+    internal WorkspaceSections GetWorkspaceSections()=>sections;
+
+    private static TextBlock Heading(string text, int size)
+    {
+        var heading = Label(text, size);
+        heading.FontWeight = FontWeight.SemiBold;
+        return heading;
+    }
+
+    private void BuildMaterialFinder()
+    {
+        PacerPolishTheme.Install(localPane);
+        localPane.Children.Add(Card(new StackPanel { Spacing=3, Children={
+            Heading("按目标因子找素材",18),
+            Label("输入你想继承的技能或红/白因子并设最低星数与优先级，从本地种马库挑出最匹配的成品，顺便给出缺失技能补种来源。",12)
+        }}));
+
+        var add = new Button { Name="ParentPlannerConfirm", Content="加入目标" };
+        PacerPolishTheme.Secondary(add);
+        add.Click += (_,_) => ConfirmNames();
+        var search = new Grid { ColumnDefinitions=new("*,Auto"), ColumnSpacing=6, Children={input,add} };
+        Grid.SetColumn(add,1);
         suggestions.ItemTemplate=new FuncDataTemplate<JObject>((row,_)=>Label((bool?)row?["raw"]==true?(Text(row,"web_id").Length>0?"未映射网页ID "+Text(row,"web_id")+" · ":"")+"按原文匹配："+Text(row,"name"):Display(row)+" · "+(Text(row,"kind")=="skill"?"技能":"因子"),13));
         suggestions.SelectionChanged+=(_,_)=> { if(suggestions.SelectedItem is not JObject row)return;AddTarget(row);var pending=Tokens(input.Text);input.Text=string.Join("，",pending.Skip(1));UpdateSuggestions(); };
-        editor.Children.Add(suggestions);editor.Children.Add(Label("每项依次为最低星数、优先级（1低～5高）。",11));editor.Children.Add(new ScrollViewer { Content=selectedList,MaxHeight=220,HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
-        editor.Children.Add(evaluate);editor.Children.Add(status);localPane.Children.Add(editor);
-        var resultScroll=new ScrollViewer { Name="ParentPlannerResultScroll",Content=results,Margin=new Thickness(0,8,0,0),HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };Grid.SetRow(resultScroll,1);localPane.Children.Add(resultScroll);
-        var footer=Label("素材信息只在本机读取。星数未知会单独标记，不算作没有。",11);footer.Margin=new Thickness(0,5,0,0);Grid.SetRow(footer,2);localPane.Children.Add(footer);
-        var teamView=new TeamPlanningView(request);
-        plannerTabs.ItemsSource=new[] {
-            new TabItem {Header="比赛与团队",Content=teamView},
-            new TabItem {Header="种马素材",Content=localPane},
-            new TabItem {Header="配种与相性",Content=new UmaParentCompatibilityView(request,CurrentPlanningGoals,RestorePlanningGoals)},
-            new TabItem {Header="技能查询",Content=new UmaSkillReferenceView(request,AddMappedSkillTarget)},
-            new TabItem {Header="作者工具",Content=webPane} };
-        plannerTabs.SelectionChanged+=(_,_)=>{if(plannerTabs.SelectedIndex==0)_=teamView.RefreshAccountsIfChangedAsync();};
-        Grid.SetRow(plannerTabs,1);root.Children.Add(plannerTabs);Content=root;
-        input.TextChanged+=(_,_)=>UpdateSuggestions();input.KeyDown+=(_,e)=> { if(e.Key==Avalonia.Input.Key.Enter){e.Handled=true;ConfirmNames();} };
-        evaluate.Click+=async(_,_)=>await Evaluate();Loaded+=async(_,_)=>{if(!loaded)await LoadCatalog();};
+
+        var scopeRow = new StackPanel { Orientation=Orientation.Horizontal, Spacing=8, Children={Label("查找范围",12),scope} };
+        var columns = new Grid { ColumnDefinitions=new(TargetColumns), ColumnSpacing=4 };
+        foreach (var caption in new[] { "目标技能 / 因子","最低星","优先级" })
+        {
+            var label = PacerPolishTheme.TextBlock(caption,12,PacerPolishTheme.Mute);
+            Grid.SetColumn(label,columns.Children.Count);
+            columns.Children.Add(label);
+        }
+        var targetTable = new StackPanel { Spacing=4, Children={columns,selectedList} };
+        var editor = new StackPanel { Spacing=8, Children={
+            Heading("目标清单",16), search, suggestions, scopeRow,
+            new ScrollViewer { Content=targetTable, MaxHeight=220, HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled },
+            evaluate, status
+        }};
+        status.MaxLines=1;
+        status.TextTrimming=TextTrimming.CharacterEllipsis;
+        status.Bind(ToolTip.TipProperty,status.GetObservable(TextBlock.TextProperty));
+        var master = Card(new ScrollViewer { Content=editor, HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled });
+        master.VerticalAlignment=VerticalAlignment.Top;
+
+        var resultScroll = new ScrollViewer { Name="ParentPlannerResultScroll", Content=results, HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled };
+        var resultPanel = new Grid { RowDefinitions=new("Auto,*"), RowSpacing=8, Children={Heading("匹配结果",16),resultScroll} };
+        Grid.SetRow(resultScroll,1);
+        results.Children.Add(Label("加入目标并查找后，这里显示匹配的成品与补种来源。",12));
+        var detail = Card(resultPanel);
+        var body = new Grid { ColumnDefinitions=new("390,*"), ColumnSpacing=10, Children={master,detail} };
+        Grid.SetColumn(detail,1);
+        var viewport = new ScrollViewer { Content=body, HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility=ScrollBarVisibility.Disabled, VerticalContentAlignment=VerticalAlignment.Stretch };
+        Grid.SetRow(viewport,1);
+        localPane.Children.Add(viewport);
+        localPane.SizeChanged += (_,e) =>
+        {
+            bool stacked = e.NewSize.Width < 840;
+            if (stacked == (body.ColumnDefinitions.Count == 1)) return;
+            body.ColumnDefinitions = new(stacked ? "*" : "390,*");
+            body.RowDefinitions = new(stacked ? "Auto,Auto" : "*");
+            body.RowSpacing = stacked ? 8 : 0;
+            Grid.SetColumn(detail,stacked ? 0 : 1);
+            Grid.SetRow(detail,stacked ? 1 : 0);
+            viewport.VerticalScrollBarVisibility = stacked ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+        };
     }
+
+    private void BuildWebPane()
+    {
+        PacerPolishTheme.Install(webPane);
+        var sites = new WrapPanel();
+        Button ActionButton(string caption, Action action)
+        {
+            var button = new Button { Content=caption, Margin=new Thickness(0,0,6,2) };
+            PacerPolishTheme.Secondary(button);
+            button.Click += (_,_) => action();
+            return button;
+        }
+        foreach (var site in Sites)
+            sites.Children.Add(ActionButton(site.Label,() => OpenSite(site.Key,site.Url)));
+        PacerPolishTheme.Secondary(openExternal);
+        openExternal.Click += (_,_) => Process.Start(new ProcessStartInfo(selectedUrl){UseShellExecute=true});
+        openExternal.Margin=new Thickness(0,0,6,0);
+        var openMali = ActionButton("吗哩吗哩种马库（登录/一键入池）",() =>
+            MaliSeedSearchBridge.OpenOrActivate(TopLevel.GetTopLevel(webPane) as Window,request,CurrentPlanningGoals,null));
+        openMali.Name="ParentPlannerOpenMaliTool";
+        sites.Children.Add(openMali);
+        ToolTip.SetTip(readTargets,"读取 umDNA 主页已选技能，回到目标清单确认。其他页面可复制名称添加。");
+        readTargets.Click+=async(_,_)=>await ReadWebTargets();
+        webStatus.Margin=new Thickness(10,0,0,0);
+        var actions = new WrapPanel { Children={openExternal,readTargets,webStatus} };
+        var toolbar = new StackPanel { Spacing=5, Children={
+            Heading("外部辅助网站（仅点击时联网）",18),
+            Label("本地种马库与个人配置不会自动传给任何外部网站；在下方打开站点后，可复制技能名回「按因子找素材」使用。",12),
+            sites, actions
+        }};
+        webPane.Children.Add(Card(toolbar));
+        var prompt = Label("选择 umDNA 或 614 站点，在此浏览。",14);
+        prompt.HorizontalAlignment=HorizontalAlignment.Center;
+        prompt.VerticalAlignment=VerticalAlignment.Center;
+        webStage.Children.Add(prompt);
+        var frame = PacerPolishTheme.Card(webStage,4);
+        Grid.SetRow(frame,1);
+        webPane.Children.Add(frame);
+    }
+
+    private async Task EnsureCatalogLoadedAsync()
+    {
+        if(loaded)return;
+        await (catalogLoad??=LoadCatalog());
+        if(!loaded)catalogLoad=null;
+    }
+
+    private void NavigateMaterials()
+    {
+        if(navigateSection!=null)navigateSection("materials");
+        else plannerTabs.SelectedIndex=1;
+    }
+
     private JObject CurrentPlanningGoals()=>new() {
         ["targets"]=new JArray(targets.Where(t=>Text(t,"target_id").Length>0).Select(t=>new JObject {
             ["target_id"]=t["target_id"]?.DeepClone(),["min_stars"]=t["min_stars"]?.DeepClone(),["priority"]=t["priority"]?.DeepClone()})),
@@ -106,13 +245,13 @@ public sealed class UmaParentPlannerView : UserControl
     private bool AddMappedSkillTarget(string targetId)
     {
         var match=catalog.SingleOrDefault(row=>Text(row,"target_id")==targetId);
-        plannerTabs.SelectedIndex=1;
+        NavigateMaterials();
         if(match==null){status.Text="该技能暂未对应本地规划目录，请先核对目录或手动选择目标。";return false;}
         AddTarget(match);status.Text="已加入目标清单；可继续设置最低星数和优先级。";return true;
     }
     private static string Text(JObject? row,string key)=>row?[key]?.Type==JTokenType.String?(string?)row[key]??"":"";
     private static string Display(JObject? row)=>Text(row,"display_name").Length>0?Text(row,"display_name"):Text(row,"name");
-    private static TextBlock Label(string text,int size=13)=>new(){Text=text,FontSize=size,TextWrapping=TextWrapping.Wrap};
+    private static TextBlock Label(string text,int size=13)=>PacerPolishTheme.TextBlock(text,size,size<13?PacerPolishTheme.Sub:PacerPolishTheme.Text);
     private static string[] Tokens(string? text)=>(text??"").Split([',','，','\n','\r'],StringSplitOptions.RemoveEmptyEntries).Select(s=>s.Trim()).Where(s=>s.Length>0).ToArray();
     private static string Normal(string text)=>new(text.Normalize(NormalizationForm.FormKC).Where(c=>!char.IsWhiteSpace(c)&&!char.IsPunctuation(c)).Select(char.ToLowerInvariant).ToArray());
     private static IEnumerable<string> Names(JObject row)=>new[]{Text(row,"name")}.Concat((row["aliases"] as JArray??new()).Values<string>().OfType<string>());
@@ -150,11 +289,11 @@ public sealed class UmaParentPlannerView : UserControl
     private void RenderTargets()
     {
         selectedList.Children.Clear();foreach(var target in targets.ToArray()) {
-            var row=new Grid { ColumnDefinitions=new("*,68,68,Auto"),ColumnSpacing=4 };
+            var row=new Grid { ColumnDefinitions=new(TargetColumns),ColumnSpacing=4 };
             var name=Label((bool?)target["raw"]==true?"原文 · "+Text(target,"name"):Display(target),12);name.VerticalAlignment=VerticalAlignment.Center;row.Children.Add(name);
             var stars=new NumericUpDown { Value=(int)target["min_stars"]!,Minimum=1,Maximum=9,Increment=1,FormatString="0",Name="ParentPlannerStars" };ToolTip.SetTip(stars,"目标最低星数");stars.ValueChanged+=(_,_)=>target["min_stars"]=(int)(stars.Value??1);Grid.SetColumn(stars,1);row.Children.Add(stars);
             var priority=new NumericUpDown { Value=(int)target["priority"]!,Minimum=1,Maximum=5,Increment=1,FormatString="0",Name="ParentPlannerPriority" };ToolTip.SetTip(priority,"目标优先级：1低，5高");priority.ValueChanged+=(_,_)=>target["priority"]=(int)(priority.Value??3);Grid.SetColumn(priority,2);row.Children.Add(priority);
-            var remove=new Button { Content="×",Padding=new Thickness(6,2) };remove.Click+=(_,_)=>{targets.Remove(target);RenderTargets();};Grid.SetColumn(remove,3);row.Children.Add(remove);selectedList.Children.Add(row);
+            var remove=new Button { Content="×" };PacerPolishTheme.Secondary(remove);remove.MinWidth=0;remove.Padding=new Thickness(3,2);ToolTip.SetTip(remove,"移除此目标");remove.Click+=(_,_)=>{targets.Remove(target);RenderTargets();};Grid.SetColumn(remove,3);row.Children.Add(remove);selectedList.Children.Add(row);
         }
     }
     public async Task Evaluate()
@@ -166,21 +305,70 @@ public sealed class UmaParentPlannerView : UserControl
         Lock(true);try { RenderResults(await request(command));status.Text="已按当前目标读取本地素材。"; }
         catch(InvalidOperationException e){status.Text=e.Message;}catch{status.Text="本地素材暂未读取成功，请重试。";}finally{Lock(false);}
     }
+    private static Border Pill(string caption, string background, string foreground)
+    {
+        var pill = new Border { CornerRadius=new CornerRadius(12), Padding=new Thickness(8,2),
+            VerticalAlignment=VerticalAlignment.Center, Child=PacerPolishTheme.TextBlock(caption,12,foreground) };
+        PacerPolishTheme.Bind(pill,Border.BackgroundProperty,background);
+        return pill;
+    }
+
+    private static string[] ResultNames(JObject material, string key) =>
+        (material[key] as JArray ?? new()).Select(x => x is JObject item ? Text(item,"name") : x.ToString())
+            .Where(name => name.Length > 0).ToArray();
+
+    private static void AddResultLine(StackPanel panel, string caption, string background, string foreground, string[] names)
+    {
+        if (names.Length == 0) return;
+        var values = Label(string.Join("、",names),13);
+        Grid.SetColumn(values,1);
+        panel.Children.Add(new Grid { ColumnDefinitions=new("Auto,*"), ColumnSpacing=8, Children={Pill(caption,background,foreground),values} });
+    }
+
     private void RenderResults(JObject response)
     {
-        results.Children.Clear();results.Children.Add(Label(Text(response,"message"),12));
-        var missing=(response["missing_targets"] as JArray??new()).OfType<JObject>().ToArray();
-        if(missing.Length>0){var lines=new StackPanel{Spacing=5};lines.Children.Add(Label("待补目标",16));foreach(var row in missing){lines.Children.Add(Label(Text(row,"name")+" · "+Text(row,"message"),12));if(row["sources"] is JObject sources)lines.Children.Add(SourceReferences(sources));}results.Children.Add(Card(lines));}
-        var materials=(response["materials"] as JArray??new()).OfType<JObject>().ToArray();results.Children.Add(Label($"本地素材 · {materials.Length} 匹",16));
-        foreach(var row in materials){var lines=new StackPanel{Spacing=4};lines.Children.Add(Label(Text(row,"title"),15));
-            void List(string key,string label){var values=(row[key] as JArray??new()).Select(x=>x is JObject item?Text(item,"name"):x.ToString()).Where(x=>x.Length>0).ToArray();if(values.Length>0)lines.Children.Add(Label(label+string.Join("、",values),12));}
-            List("matched_targets","可用：");
-            var unknownNames=(row["uncertain_targets"] as JArray??new()).Select(x=>x.ToString()).ToHashSet(StringComparer.Ordinal);
-            var confirmedMissing=(row["missing_targets"] as JArray??new()).Select(x=>x.ToString()).Where(x=>!unknownNames.Contains(x)).ToArray();
-            if(confirmedMissing.Length>0)lines.Children.Add(Label("待补："+string.Join("、",confirmedMissing),12));List("uncertain_targets","未确认：");
-            var completeness=Text(row,"completeness");if(completeness.Length>0)lines.Children.Add(Label(completeness switch{"complete"=>"已读全","partial"=>"因子未读全","insufficient_data"=>"资料不足",_=>completeness},11));
-            var explanation=row["rank_explanation"];if(explanation!=null)ToolTip.SetTip(lines,explanation.Type==JTokenType.Array?string.Join("\n",explanation.Select(x=>x.ToString())):explanation.ToString());results.Children.Add(Card(lines));}
-        if(materials.Length==0)results.Children.Add(Label("当前库里没有可展示的素材；可以先确认种马库中的记录。",12));
+        results.Children.Clear();
+        var message = Text(response,"message");
+        if (message.Length > 0) results.Children.Add(Label(message,12));
+        var missing = (response["missing_targets"] as JArray ?? new()).OfType<JObject>().ToArray();
+        if (missing.Length > 0)
+        {
+            var lines = new StackPanel { Spacing=6, Children={Heading("待补目标",15)} };
+            foreach (var row in missing)
+            {
+                lines.Children.Add(Label(string.Join(" · ",new[]{Text(row,"name"),Text(row,"message")}.Where(x=>x.Length>0)),13));
+                if (row["sources"] is JObject sources) lines.Children.Add(SourceReferences(sources));
+            }
+            results.Children.Add(Card(lines));
+        }
+
+        var materials = (response["materials"] as JArray ?? new()).OfType<JObject>().ToArray();
+        results.Children.Add(Heading($"本地素材 · {materials.Length} 匹",15));
+        foreach (var row in materials)
+        {
+            var header = new Grid { ColumnDefinitions=new("*,Auto"), ColumnSpacing=6, Children={Heading(Text(row,"title"),15)} };
+            var readiness = Text(row,"completeness") switch
+            {
+                "complete" => "已读全", "partial" => "因子未读全", "insufficient_data" => "资料不足", var other => other
+            };
+            if (readiness.Length > 0)
+            {
+                var badge = Pill(readiness,PacerPolishTheme.Panel2,PacerPolishTheme.Sub);
+                Grid.SetColumn(badge,1);
+                header.Children.Add(badge);
+            }
+            var lines = new StackPanel { Spacing=6, Children={header} };
+            var unknown = ResultNames(row,"uncertain_targets");
+            var missingNames = ResultNames(row,"missing_targets").Except(unknown,StringComparer.Ordinal).ToArray();
+            AddResultLine(lines,"可用",PacerPolishTheme.OkSoft,PacerPolishTheme.Ok,ResultNames(row,"matched_targets"));
+            AddResultLine(lines,"待补",PacerPolishTheme.WarnSoft,PacerPolishTheme.Warn,missingNames);
+            AddResultLine(lines,"未确认",PacerPolishTheme.Panel2,PacerPolishTheme.Sub,unknown);
+            var explanation = row["rank_explanation"];
+            if (explanation != null)
+                ToolTip.SetTip(lines,explanation.Type==JTokenType.Array ? string.Join("\n",explanation.Select(x=>x.ToString())) : explanation.ToString());
+            results.Children.Add(Card(lines));
+        }
+        if (materials.Length == 0) results.Children.Add(Label("当前范围内没有素材，可在种马库核对成品记录。",12));
     }
     private static Control SourceReferences(JObject sources)
     {
@@ -204,7 +392,7 @@ public sealed class UmaParentPlannerView : UserControl
         };
         return expander;
     }
-    private static GlassCard Card(Control content)=>new(){Content=content,Padding=new Thickness(10),CornerRadius=new CornerRadius(9),IsAnimated=false,IsOpaque=true};
+    private static Border Card(Control content)=>PacerPolishTheme.Card(content,12);
     public void OpenSite(string key,string url)
     {
         var site=Sites.FirstOrDefault(x=>x.Key==key&&x.Url==url);if(site.Key==null)throw new InvalidOperationException("不支持这个规划器地址。");
@@ -212,9 +400,9 @@ public sealed class UmaParentPlannerView : UserControl
             if(fakeBrowserFactory!=null)control=fakeBrowserFactory(key);else { var host=new UmaParentPlannerBrowser(site.Origin,Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MaaUma","web-tools","parent-planner-"+key));host.StatusChanged+=text=>{if(selectedSite==key){webStatus.Text=text+(!CanReadTargets(host.CurrentUrl)?" · 可复制目标名称后手动添加":"");readTargets.IsEnabled=CanReadTargets(host.CurrentUrl);}};control=host; }
             browsers[key]=control;webStage.Children.Add(control);
         }
-        foreach(var pair in browsers)pair.Value.IsVisible=pair.Key==key;selectedSite=key;selectedUrl=url;readTargets.IsEnabled=key=="umadna"&&CanReadTargets(url);
+        foreach(var pair in browsers)pair.Value.IsVisible=pair.Key==key;selectedSite=key;selectedUrl=url;openExternal.IsEnabled=true;readTargets.IsEnabled=key=="umadna"&&CanReadTargets(url);
         webStatus.Text=key=="umadna"?"umDNA 作者原站 · umadna.com · 仅网页联网，不传本地库":"614 作者原站 · 614tools.top · 仅网页联网，不传本地库";
-        if(!requestedUrls.TryGetValue(key,out var requested)||requested!=url){if(control is UmaParentPlannerBrowser browser)browser.Navigate(url);requestedUrls[key]=url;}plannerTabs.SelectedIndex=3;
+        if(!requestedUrls.TryGetValue(key,out var requested)||requested!=url){if(control is UmaParentPlannerBrowser browser)browser.Navigate(url);requestedUrls[key]=url;}if(navigateSection!=null)navigateSection("author_tools");else plannerTabs.SelectedIndex=4;
     }
     public async Task ReadWebTargets()
     {
@@ -224,9 +412,10 @@ public sealed class UmaParentPlannerView : UserControl
                 rows=await browser.EvaluateReadOnlyTargetsAsync(UmadnaReadTargetsScript);
             }else return;
             webSelections.Clear();webSelections.AddRange(rows.OfType<JObject>().Where(x=>Text(x,"id").Length>0&&Text(x,"id").All(char.IsDigit)&&Text(x,"name").Length>0).Select(x=>(JObject)x.DeepClone()));
-            var names=webSelections.Select(x=>Text(x,"name")).Distinct().ToArray();if(names.Length==0){status.Text="未读到可导入的目标。可以直接在本地规划搜索技能或因子，也可复制网页名称添加。";plannerTabs.SelectedIndex=0;return;}
-            input.Text=string.Join("，",names);UpdateSuggestions();var unmapped=webSelections.Count(x=>!catalog.Any(c=>Text(c,"target_id")=="skill:"+Text(x,"id")));status.Text=$"读取 {names.Length} 个网页目标"+(unmapped>0?$"，{unmapped} 个ID未映射":"")+"；请确认候选后查找本地素材。";plannerTabs.SelectedIndex=0;
-        }catch(InvalidOperationException e){webStatus.Text=status.Text=e.Message;plannerTabs.SelectedIndex=0;}catch{webStatus.Text=status.Text="网页目标暂未读取成功，可手动复制名称到本地目标清单。";plannerTabs.SelectedIndex=0;}
+            var names=webSelections.Select(x=>Text(x,"name")).Distinct().ToArray();if(names.Length==0){status.Text="未读到可导入的目标。可以直接在本地规划搜索技能或因子，也可复制网页名称添加。";NavigateMaterials();return;}
+            await EnsureCatalogLoadedAsync();
+            input.Text=string.Join("，",names);UpdateSuggestions();var unmapped=webSelections.Count(x=>!catalog.Any(c=>Text(c,"target_id")=="skill:"+Text(x,"id")));status.Text=$"读取 {names.Length} 个网页目标"+(unmapped>0?$"，{unmapped} 个ID未映射":"")+"；请确认候选后查找本地素材。";NavigateMaterials();
+        }catch(InvalidOperationException e){webStatus.Text=status.Text=e.Message;NavigateMaterials();}catch{webStatus.Text=status.Text="网页目标暂未读取成功，可手动复制名称到本地目标清单。";NavigateMaterials();}
     }
     internal static bool CanReadTargets(string? url)=>Uri.TryCreate(url,UriKind.Absolute,out var uri)
         &&UmaParentPlannerBrowser.IsAllowedUrl(new Uri("https://umadna.com/"),url)&&uri.AbsolutePath=="/";

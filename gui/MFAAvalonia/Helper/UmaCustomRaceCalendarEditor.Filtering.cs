@@ -1,0 +1,306 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Rectangle = Avalonia.Controls.Shapes.Rectangle;
+using Shape = Avalonia.Controls.Shapes.Shape;
+using Avalonia.Collections;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Layout;
+using Avalonia.Markup.Xaml.MarkupExtensions;
+using Avalonia.Media;
+using Newtonsoft.Json.Linq;
+using UmaCutPanel;
+
+namespace MFAAvalonia.Helper;
+
+public sealed partial class UmaCustomRaceCalendarEditor
+{
+    private void RefreshRaceList()
+    {
+        if (raceListPanel == null || filterSummaryText == null)
+            return;
+
+        var query = (searchBox?.Text ?? "").Trim().ToLowerInvariant();
+        var yearIdx = yearFilter?.SelectedIndex ?? 0;
+        var gradeIdx = gradeFilter?.SelectedIndex ?? 0;
+        var surfaceIdx = surfaceFilter?.SelectedIndex ?? 0;
+        var distIdx = distanceFilter?.SelectedIndex ?? 0;
+        var includeConflicts = showConflictsCheck?.IsChecked == true;
+
+        var selectedSet = new HashSet<string>(selectedRaceIds, StringComparer.Ordinal);
+        var selectedByTurn = new Dictionary<int, UmaCustomRaceEntry>();
+        foreach (var id in selectedRaceIds)
+        {
+            if (byId.TryGetValue(id, out var sel))
+                selectedByTurn[sel.LarcOrdinal] = sel;
+        }
+
+        var matches = catalog.Where(e =>
+        {
+            if (!includeConflicts && !e.LarcSelectable) return false;
+            if (yearIdx is >= 1 and <= 3 && e.YearIndex != yearIdx) return false;
+            if (gradeIdx == 1 && e.Grade != "G1") return false;
+            if (gradeIdx == 2 && e.Grade != "G2") return false;
+            if (gradeIdx == 3 && e.Grade != "G3") return false;
+            if (surfaceIdx == 1 && e.Surface != "turf") return false;
+            if (surfaceIdx == 2 && e.Surface != "dirt") return false;
+            if (distIdx == 1 && e.DistanceCategory != "sprint") return false;
+            if (distIdx == 2 && e.DistanceCategory != "mile") return false;
+            if (distIdx == 3 && e.DistanceCategory != "medium") return false;
+            if (distIdx == 4 && e.DistanceCategory != "long") return false;
+            if (query.Length > 0)
+            {
+                foreach (var token in query.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (!e.SearchHaystack.Contains(token, StringComparison.Ordinal))
+                        return false;
+                }
+            }
+            return true;
+        }).ToArray();
+
+        var selectableMatchCount = matches.Count(m => m.LarcSelectable);
+        filterSummaryText.Text = includeConflicts
+            ? $"共 {matches.Length} 场（其中 {selectableMatchCount} 场可在凯旋门加赛）"
+            : $"共 {matches.Length} 场可选重赏（点击「+ 排入」同步定位左侧日历）";
+
+        raceListPanel.Children.Clear();
+        if (matches.Length == 0)
+        {
+            var empty = Note("没有找到符合筛选条件的赛事，可清空关键词或调整筛选条件。");
+            empty.Margin = new Thickness(6, 10);
+            raceListPanel.Children.Add(empty);
+            return;
+        }
+
+        foreach (var entry in matches)
+            raceListPanel.Children.Add(BuildInGameRaceCard(entry, selectedSet, selectedByTurn, jumpCalendarOnPick: true, showDateLine: true));
+    }
+
+    private Control BuildInGameRaceCard(
+        UmaCustomRaceEntry entry,
+        HashSet<string> selectedSet,
+        Dictionary<int, UmaCustomRaceEntry> selectedByTurn,
+        bool jumpCalendarOnPick,
+        bool showDateLine = false)
+    {
+        var isSelected = selectedSet.Contains(entry.RaceId);
+        selectedByTurn.TryGetValue(entry.LarcOrdinal, out var sameTurnOther);
+        var hasSameTurnOther = !isSelected && sameTurnOther != null;
+
+        var rowGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 9,
+        };
+
+        // 1. Left Race Banner (matching Screenshot 4: Grade gradient card + crisp race name)
+        var bannerBg = entry.Grade switch
+        {
+            "G1" => G1BannerBrush,
+            "G2" => G2BannerBrush,
+            _ => G3BannerBrush,
+        };
+        var leftBanner = new Border
+        {
+            Width = 86,
+            MinHeight = 48,
+            CornerRadius = new CornerRadius(6),
+            Background = bannerBg,
+            Opacity = entry.LarcSelectable ? 1.0 : 0.55,
+            Padding = new Thickness(5, 4),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = entry.ShortNameZhCn,
+                FontSize = entry.ShortNameZhCn.Length >= 8 ? 10.5 : 11.5,
+                FontWeight = FontWeight.Bold,
+                Foreground = Brushes.White,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        rowGrid.Children.Add(leftBanner);
+
+        // 2. Middle Info (Grade Pill + Track/Dist/Direction + Fans + Surface/Dist Pills)
+        var infoStack = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+
+        var topLine = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        var gradePill = GradeBadge(entry.Grade, compact: true);
+        gradePill.Margin = new Thickness(0, 0, 6, 1);
+        gradePill.VerticalAlignment = VerticalAlignment.Center;
+        topLine.Children.Add(gradePill);
+
+        var dirSuffix = string.IsNullOrEmpty(entry.DirectionZh) ? "" : " " + entry.DirectionZh;
+        var trackText = $"{entry.VenueZh} {entry.SurfaceZh} {entry.DistanceM}米（{entry.DistanceCategoryZh}）{dirSuffix}";
+        topLine.Children.Add(new TextBlock
+        {
+            Text = trackText,
+            FontSize = 11.5,
+            FontWeight = FontWeight.SemiBold,
+            Opacity = entry.LarcSelectable ? 0.96 : 0.62,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        infoStack.Children.Add(topLine);
+
+        var bottomRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        if (showDateLine)
+        {
+            bottomRow.Children.Add(new TextBlock
+            {
+                Text = entry.DateLabelZh + "  ·  ",
+                FontSize = 11,
+                FontWeight = FontWeight.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+        }
+        bottomRow.Children.Add(new TextBlock
+        {
+            Text = $"粉丝 ≥ {entry.FanRequirement:N0} 人",
+            FontSize = 11,
+            Opacity = 0.82,
+            Margin = new Thickness(0, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        bottomRow.Children.Add(MiniAptitudeTag(entry.SurfaceZh, entry.Surface == "turf"));
+        bottomRow.Children.Add(MiniAptitudeTag(entry.DistanceCategoryZh, true));
+        infoStack.Children.Add(bottomRow);
+
+        if (!entry.LarcSelectable && !string.IsNullOrWhiteSpace(entry.LarcConflictReason))
+        {
+            infoStack.Children.Add(new TextBlock
+            {
+                Text = "不可选：" + entry.LarcConflictReason,
+                FontSize = 10.5,
+                Foreground = ConflictWarningBrush,
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
+        else if (hasSameTurnOther && sameTurnOther != null)
+        {
+            infoStack.Children.Add(new TextBlock
+            {
+                Text = $"同回合已排：{sameTurnOther.ShortNameZhCn}（点击可换选）",
+                FontSize = 10.5,
+                Opacity = 0.78,
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
+
+        Grid.SetColumn(infoStack, 1);
+        rowGrid.Children.Add(infoStack);
+
+        // 3. Right Action Button + Optional Per-Race Style Selector
+        var actionCol = new StackPanel
+        {
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        var actionBtn = new Button
+        {
+            Name = prefix + "RaceToggle_" + SanitizeId(entry.RaceId),
+            Tag = entry.RaceId,
+            MinWidth = 78,
+            Height = 28,
+            MinHeight = 0,
+            Padding = new Thickness(8, 2),
+            CornerRadius = new CornerRadius(6),
+            FontSize = 11.5,
+            FontWeight = isSelected ? FontWeight.SemiBold : FontWeight.Normal,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            IsEnabled = entry.LarcSelectable,
+            Content = !entry.LarcSelectable
+                ? "剧本冲突"
+                : isSelected
+                    ? "✓ 已排参赛"
+                    : hasSameTurnOther
+                        ? "⇄ 换选本场"
+                        : "＋ 排入",
+        };
+        PacerPolishTheme.Secondary(actionBtn);
+        actionBtn.FontSize = 12;
+        actionBtn.Padding = new Thickness(8, 5);
+        if (isSelected)
+        {
+            PacerPolishTheme.Bind(actionBtn, Button.BackgroundProperty, PacerPolishTheme.OkSoft);
+            PacerPolishTheme.Bind(actionBtn, Button.ForegroundProperty, PacerPolishTheme.Ok);
+        }
+        var captured = entry;
+        actionBtn.Click += (_, _) => ToggleOrReplaceRace(captured, jumpCalendar: jumpCalendarOnPick);
+        actionCol.Children.Add(actionBtn);
+
+        if (isSelected)
+        {
+            var hasOverride = raceRunningStyles.TryGetValue(entry.RaceId, out var curOv);
+            var curStyleId = hasOverride && curOv != null ? curOv : "inherit";
+            var styleIdx = Math.Max(0, Array.FindIndex(PerRaceRunningStyles, p => p.Id == curStyleId));
+            var turnStyleCombo = new ComboBox
+            {
+                Name = prefix + "TurnRaceStyle_" + SanitizeId(entry.RaceId),
+                Tag = entry.RaceId,
+                ItemsSource = PerRaceRunningStyles.Select(p => "跑法·" + p.CompactLabel).ToArray(),
+                SelectedIndex = styleIdx,
+                MinWidth = 86,
+                Height = 29,
+                MinHeight = 0,
+                Padding = new Thickness(6, 2),
+                FontSize = 11.5,
+            };
+            turnStyleCombo.SelectionChanged += (_, _) =>
+            {
+                if (suppressEvents || turnStyleCombo.SelectedIndex < 0 || turnStyleCombo.SelectedIndex >= PerRaceRunningStyles.Length)
+                    return;
+                var picked = PerRaceRunningStyles[turnStyleCombo.SelectedIndex].Id;
+                SetPerRaceRunningStyle(captured.RaceId, picked, captured.ShortNameZhCn);
+            };
+            ToolTip.SetTip(turnStyleCombo, "单独设置本场跑法");
+            actionCol.Children.Add(turnStyleCombo);
+        }
+
+        Grid.SetColumn(actionCol, 2);
+        rowGrid.Children.Add(actionCol);
+
+        var raceCard = new Border
+        {
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(8, 6),
+            Opacity = entry.LarcSelectable ? 1 : 0.72,
+            Child = rowGrid,
+        };
+        PacerPolishTheme.Bind(raceCard, Border.BackgroundProperty, isSelected ? PacerPolishTheme.OkSoft : PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(raceCard, Border.BorderBrushProperty, isSelected ? PacerPolishTheme.Ok : PacerPolishTheme.Line);
+        return raceCard;
+    }
+
+    private static Control MiniAptitudeTag(string label, bool showStar)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        if (showStar)
+            row.Children.Add(new TextBlock { Text = "★", FontSize = 9.5, Foreground = StarTint, VerticalAlignment = VerticalAlignment.Center });
+        row.Children.Add(new TextBlock { Text = label, FontSize = 10, Opacity = 0.88, VerticalAlignment = VerticalAlignment.Center });
+        return new Border
+        {
+            Background = TagBg,
+            BorderBrush = TagBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(5, 1),
+            Margin = new Thickness(0, 0, 4, 0),
+            Child = row,
+        };
+    }
+
+    private static string SanitizeId(string raceId) => raceId.Replace('.', '_').Replace('-', '_');
+}

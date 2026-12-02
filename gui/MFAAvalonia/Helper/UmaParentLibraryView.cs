@@ -7,15 +7,18 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
+using Avalonia.Controls.Documents;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.Styling;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using SukiUI.Controls;
+
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -31,22 +34,31 @@ public sealed class UmaParentLibraryView : UserControl
     private readonly TextBlock actualTarget=Text("",13);
     private readonly TextBlock targetPath=Text("尚未选择设备",12);
     private bool devicesLoaded,loadingDevices;
-    private readonly TextBox search=new(){Name="ParentLibrarySearch",Watermark="关键词：角色、衣装、因子原文或备注"};
-    private readonly TextBox factorSearch=new(){Name="ParentLibraryFactorSearch",Watermark="添加因子，逗号分隔；输入部分名称可选候选"};
-    private readonly ComboBox factorMode=new(){Name="ParentLibraryFactorMode",ItemsSource=new[]{"全部满足","任意满足"},SelectedIndex=0,Width=130};
-    private readonly WrapPanel factorChips=new(){Name="ParentLibraryFactorChips",Orientation=Orientation.Horizontal};
+    private readonly TextBox search=new(){Name="ParentLibrarySearch",Watermark="搜马娘名、衣装或备注..."};
+    private readonly TextBox factorSearch=new(){Name="ParentLibraryFactorSearch",Watermark="加因子筛选：如 速度、英里、弯道（输入可选候选）"};
+    private readonly ComboBox factorMode=new(){Name="ParentLibraryFactorMode",ItemsSource=new[]{"全部满足","任意满足"},SelectedIndex=0,Width=104};
+    private readonly WrapPanel factorChips=new(){Name="ParentLibraryFactorChips",IsVisible=false,Orientation=Orientation.Horizontal};
     private readonly ListBox factorSuggestions=new(){Name="ParentLibraryFactorSuggestions",MaxHeight=125,IsVisible=false};
     private readonly TextBlock factorHint=Text("可先输入名称，再从目录候选选择；不把相似名称自动当作命中。",12);
     private readonly List<JObject> selectedFactors=new();
     private JObject[] factorCatalog=[];
+    private ILookup<string, JObject> catalogByKey = Array.Empty<JObject>().ToLookup(x => "");
     private readonly HashSet<string> scenarioNames=new(StringComparer.Ordinal);
     private readonly HashSet<string> observedRawNames=new(StringComparer.Ordinal);
     private bool factorCatalogLoaded,editingFactorText;
     private readonly List<Bitmap> portraitBitmaps=new();
-    private readonly Button refresh=new(){Name="ParentLibraryRefresh",Content="搜索 / 刷新"};
-    private readonly Button import=new(){Name="ParentLibraryImport",Content="导入并替换"};
-    private readonly Button export=new(){Name="ParentLibraryExport",Content="导出本地库"};
-    private readonly Button planner=new(){Name="ParentLibraryPlanner",Content="导出规划快照"};
+    private readonly Button refresh=new(){Name="ParentLibraryRefresh",Content="筛选"};
+    private readonly Button import=new(){Name="ParentLibraryImport",Content="导入"};
+    private readonly Button export=new(){Name="ParentLibraryExport",Content="导出"};
+    private readonly Button planner=new(){Name="ParentLibraryPlanner",Content="规划快照"};
+    private readonly Button scanPill = new() { HorizontalAlignment = HorizontalAlignment.Left, IsVisible = false };
+    private readonly Button scanToggle = new() { Name = "ParentLibraryScanToggle", Content = "扫描种马库 ▾" };
+    private readonly Expander scannerPanel = new()
+    {
+        Name = "ParentLibraryScanExpander", Header = "扫描设置", IsVisible = false,
+        HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch
+    };
+    private readonly TextBlock scanMessage = Text("", 12);
     private readonly Button scanStart=new(){Name="ParentLibraryScanStart",Content="扫描种马库",IsEnabled=false};
     private readonly Button scanStop=new(){Name="ParentLibraryScanStop",Content="停止扫描并保存",IsEnabled=false};
     private readonly Button scanRefresh=new(){Name="ParentLibraryScanRefresh",Content="刷新进度"};
@@ -54,12 +66,14 @@ public sealed class UmaParentLibraryView : UserControl
     private readonly DispatcherTimer scanTimer=new(){Interval=TimeSpan.FromSeconds(1)};
     private readonly ListBox entries=new(){Name="ParentLibraryEntries",MinHeight=130};
     private readonly StackPanel details=new(){Name="ParentLibraryDetails",Spacing=9};
-    private readonly TextBlock status=Text("读取本地种马库…",13);
-    private readonly TextBlock scan=Text("扫描页面待校准",13);
-    private readonly TextBlock count=Text("",13);
-    private readonly Grid columns=new(){ColumnDefinitions=new("280,*"),ColumnSpacing=16};
+    private readonly TextBlock status = SingleLine("读取本地种马库…", 12, PacerPolishTheme.Sub);
+    private readonly TextBlock scan = SingleLine("扫描状态待确认", 12, PacerPolishTheme.Sub);
+    private readonly TextBlock count = SingleLine("读取中", 12, PacerPolishTheme.Accent);
+    private readonly Grid toolbar = new() { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 8 };
+    private readonly WrapPanel actions = new() { HorizontalAlignment = HorizontalAlignment.Right };
+    private readonly Grid filterRow = new() { ColumnDefinitions = new("*,1.2*,Auto,Auto"), ColumnSpacing = 8 };
+    private readonly Grid columns = new() { ColumnDefinitions = new("300,*"), ColumnSpacing = 12 };
     private readonly ScrollViewer detailScroll;
-    private readonly Grid listPane;
     private JObject? selected;
     private bool busy,selecting;
     private int selectionGeneration;
@@ -71,51 +85,62 @@ public sealed class UmaParentLibraryView : UserControl
     {
         this.request=request;
         this.explicitDeviceSelection=explicitDeviceSelection;
-        status.Name="ParentLibraryStatus";scan.Name="ParentLibraryScanStatus";count.Name="ParentLibraryCount";
-        selectedTarget.Name="ParentLibraryTargetSummary";actualTarget.Name="ParentLibraryActualTarget";targetPath.Name="ParentLibraryTargetPath";
-        var root=new Grid {RowDefinitions=new("Auto,Auto,*,Auto"),Margin=new Thickness(16),RowSpacing=7};
-        var header=new StackPanel{Spacing=3};
-        var heading=new Grid{ColumnDefinitions=new("Auto,*"),ColumnSpacing=12};heading.Children.Add(Text("种马库",22));
-        var introduction=Text("共用本机库 · 每匹成品分别记录",12);introduction.VerticalAlignment=VerticalAlignment.Center;Grid.SetColumn(introduction,1);heading.Children.Add(introduction);header.Children.Add(heading);
-        var devicePanel=new StackPanel{Spacing=2,IsVisible=explicitDeviceSelection};
-        var deviceRow=new Grid{ColumnDefinitions=new("Auto,*,Auto"),ColumnSpacing=8};
-        var deviceTitle=Text("扫描设备",12);deviceTitle.VerticalAlignment=VerticalAlignment.Center;deviceRow.Children.Add(deviceTitle);
-        Grid.SetColumn(devices,1);deviceRow.Children.Add(devices);Grid.SetColumn(refreshDevices,2);deviceRow.Children.Add(refreshDevices);
-        devices.ItemTemplate=new FuncDataTemplate<JObject>((item,_)=>Text(DeviceLabel(item),13));
-        devicePanel.Children.Add(deviceRow);devicePanel.Children.Add(selectedTarget);header.Children.Add(devicePanel);
-        actualTarget.IsVisible=false;header.Children.Add(actualTarget);
-        var scanControls=new WrapPanel{Orientation=Orientation.Horizontal};
-        foreach(var control in new Control[]{scanStart,scanStop,scanRefresh,scanLimit}){control.Margin=new Thickness(0,0,8,3);scanControls.Children.Add(control);}
-        ToolTip.SetTip(scanLimit,"本次最多扫描多少匹（1～2000）；留空按全库扫描。");
-        var scanBody=new StackPanel{Spacing=4};scanBody.Children.Add(scanControls);
-        scanBody.Children.Add(Text("开始前停在名人堂列表，关闭筛选并回到顶部。只读取列表与因子，不切号或消费。",12));
-        if(explicitDeviceSelection)scanBody.Children.Add(targetPath);
-        var scanHeading=new Grid{ColumnDefinitions=new("Auto,*"),ColumnSpacing=10};scanHeading.Children.Add(Text("扫描操作",13));Grid.SetColumn(scan,1);scanHeading.Children.Add(scan);
-        header.Children.Add(new Expander{Name="ParentLibraryScanExpander",Header=scanHeading,Content=scanBody,IsExpanded=false,HorizontalAlignment=HorizontalAlignment.Stretch});
-        root.Children.Add(header);
-        var toolbar=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=8};toolbar.Children.Add(search);
-        Grid.SetColumn(refresh,1);toolbar.Children.Add(refresh);
-        var filters=new StackPanel{Spacing=3};filters.Children.Add(toolbar);
-        var factorRow=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=8};factorRow.Children.Add(factorSearch);Grid.SetColumn(factorMode,1);factorRow.Children.Add(factorMode);
-        filters.Children.Add(factorRow);filters.Children.Add(factorChips);filters.Children.Add(factorHint);filters.Children.Add(factorSuggestions);
-        factorSuggestions.ItemTemplate=new FuncDataTemplate<JObject>((item,_)=>Text((bool?)item?["is_raw"]==true?
-            "按原文匹配："+Value(item,"raw_name",""):Value(item,"name","未知因子")+" · "+Kind((string?)item?["kind"]),13));
-        Grid.SetRow(filters,1);root.Children.Add(filters);
-        entries.ItemTemplate=new FuncDataTemplate<JObject>((row,_)=> {
-            var text=new StackPanel{Spacing=4,Margin=new Thickness(6,8)};
-            text.Children.Add(Text(EntryTitle(row),16));
-            text.Children.Add(Text("成品编号："+Value(row,"entry_id","未记录"),11));
-            if(!string.IsNullOrWhiteSpace(Value(row,"nickname","")))text.Children.Add(Text(Value(row,"nickname",""),12));
-            if(row?["assessment"] is JObject assessed)text.Children.Add(Text(Value(assessed,"status","")=="known_satisfied"?"符合条件":Value(assessed,"label","可用程度待评估"),12));
-            return text;
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
+        PacerPolishTheme.Bind(this,Avalonia.Controls.Documents.TextElement.ForegroundProperty,PacerPolishTheme.Text);
+        status.Name = "ParentLibraryStatus";
+        scan.Name = "ParentLibraryScanStatus";
+        count.Name = "ParentLibraryCount";
+        selectedTarget.Name = "ParentLibraryTargetSummary";
+        actualTarget.Name = "ParentLibraryActualTarget";
+        targetPath.Name = "ParentLibraryTargetPath";
+
+        var root = new Grid { RowDefinitions = new("Auto,Auto,Auto,*,Auto"), Margin = new Thickness(12) };
+        root.Children.Add(BuildToolbar());
+        var filterCard = BuildFilters();
+        Grid.SetRow(filterCard, 1);
+        root.Children.Add(filterCard);
+        BuildScanner();
+        Grid.SetRow(scannerPanel, 2);
+        root.Children.Add(scannerPanel);
+
+        entries.ItemTemplate = new FuncDataTemplate<JObject>((row, _) => EntryRow(row));
+        entries.Styles.Add(new Style(x => x.OfType<ListBoxItem>())
+        {
+            Setters =
+            {
+                new Setter(ListBoxItem.PaddingProperty, new Thickness(6, 4)),
+                new Setter(ListBoxItem.MarginProperty, new Thickness(0, 1)),
+                new Setter(ListBoxItem.CornerRadiusProperty, new CornerRadius(8)),
+                new Setter(ListBoxItem.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch)
+            }
         });
-        listPane=new Grid{RowDefinitions=new("Auto,*"),RowSpacing=5};listPane.Children.Add(count);Grid.SetRow(entries,1);listPane.Children.Add(entries);
-        columns.Children.Add(Card(listPane));
-        detailScroll=new ScrollViewer{Name="ParentLibraryDetailScroll",Content=details,HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled};
-        Grid.SetColumn(detailScroll,1);columns.Children.Add(detailScroll);Grid.SetRow(columns,2);root.Children.Add(columns);
-        var footer=new StackPanel{Spacing=3};var buttons=new WrapPanel{Orientation=Orientation.Horizontal};
-        foreach(var button in new[]{import,export,planner}){button.Margin=new Thickness(0,0,8,4);buttons.Children.Add(button);}
-        footer.Children.Add(buttons);footer.Children.Add(Text("导入会替换共享库，请先导出需要保留的记录。",12));footer.Children.Add(status);Grid.SetRow(footer,3);root.Children.Add(footer);Content=root;
+        // Suki's Fluent list uses a selection rail and leaves the title line free for factor status.
+        entries.Classes.Add("Fluent");
+        entries.Styles.Add(new Style(x => x.OfType<ListBoxItem>().Template().OfType<Border>().Name("BorderBasicStyle"))
+        {
+            Setters = { new Setter(Border.PaddingProperty, new Thickness(0)) }
+        });
+        entries.ContainerPrepared += (_, args) =>
+            ToolTip.SetTip(args.Container, "成品编号：" + Value(entries.Items[args.Index] as JObject, "entry_id", "未记录"));
+        var listCard = Card(entries);
+        listCard.Padding = new Thickness(4);
+        columns.Children.Add(listCard);
+        detailScroll = new ScrollViewer
+        {
+            Name = "ParentLibraryDetailScroll", Content = details,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled
+        };
+        Grid.SetColumn(detailScroll, 1);
+        columns.Children.Add(detailScroll);
+        columns.Margin = new Thickness(0, 8, 0, 4);
+        Grid.SetRow(columns, 3);
+        root.Children.Add(columns);
+        status.Bind(ToolTip.TipProperty, status.GetObservable(TextBlock.TextProperty));
+        status.Margin = new Thickness(2, 0, 2, 0);
+        Grid.SetRow(status, 4);
+        root.Children.Add(status);
+        Content = root;
         ShowEmpty();
         refresh.Click+=async(_,_)=>await ApplyFilters();
         search.KeyDown+=async(_,args)=>{if(args.Key==Avalonia.Input.Key.Enter){args.Handled=true;await ApplyFilters();}};
@@ -136,7 +161,142 @@ public sealed class UmaParentLibraryView : UserControl
         Loaded+=async(_,_)=>{scanTimer.Start();await Refresh();};Unloaded+=(_,_)=>scanTimer.Stop();SizeChanged+=(_,_)=>Reflow();
     }
 
-    private static TextBlock Text(string text,int size=14)=>new(){Text=text,FontSize=size,TextWrapping=TextWrapping.Wrap};
+    private static TextBlock Text(string text,int size=14)=>PacerPolishTheme.TextBlock(text,size,size<13?PacerPolishTheme.Sub:PacerPolishTheme.Text);
+
+    private static TextBlock SingleLine(string text, double size, string color = PacerPolishTheme.Text)
+    {
+        var label = PacerPolishTheme.TextBlock(text, size, color);
+        label.TextWrapping = TextWrapping.NoWrap;
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
+        return label;
+    }
+
+    private static Border Badge(Control label, string background, Thickness padding, double radius = 999)
+    {
+        var border = new Border
+        {
+            Child = label, Padding = padding, CornerRadius = new CornerRadius(radius),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center
+        };
+        PacerPolishTheme.Bind(border, Border.BackgroundProperty, background);
+        return border;
+    }
+
+    private static void CompactSecondary(Button button)
+    {
+        PacerPolishTheme.Secondary(button);
+        button.FontSize = 13;
+        button.MinHeight = 32;
+        button.Padding = new Thickness(10, 4);
+    }
+
+    private Border BuildToolbar()
+    {
+        var heading = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+        var title = SingleLine("我的种马库", 20);
+        title.FontWeight = FontWeight.SemiBold;
+        heading.Children.Add(title);
+        var total = Badge(count, PacerPolishTheme.AccentSoft, new Thickness(10, 3));
+        total.Margin = new Thickness(10, 0);
+        heading.Children.Add(total);
+
+        scanPill.Content = scan;
+        CompactSecondary(scanPill);
+        scanPill.CornerRadius = new CornerRadius(999);
+        scanPill.MinHeight = 24;
+        scanPill.Padding = new Thickness(10, 2);
+        scanPill.Click += (_, _) => scannerPanel.IsExpanded = true;
+        ToolTip.SetTip(scanPill, "查看扫描详情");
+        heading.Children.Add(scanPill);
+        toolbar.Children.Add(heading);
+
+        foreach (var button in new[] { scanToggle, import, export, planner })
+        {
+            CompactSecondary(button);
+            button.Margin = new Thickness(4, 0, 0, 0);
+            actions.Children.Add(button);
+        }
+        ToolTip.SetTip(import, "导入 JSON 并替换共享库（建议先导出备份）");
+        ToolTip.SetTip(planner, "导出当前筛选条件的规划快照");
+        scanToggle.Click += (_, _) => scannerPanel.IsExpanded = !scannerPanel.IsExpanded;
+        Grid.SetColumn(actions, 1);
+        toolbar.Children.Add(actions);
+        var card = Card(toolbar);
+        card.Padding = new Thickness(10, 6);
+        return card;
+    }
+
+    private void BuildScanner()
+    {
+        var body = new StackPanel { Spacing = 6 };
+        var deviceRow = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 8 };
+        deviceRow.Children.Add(Text("扫描设备", 12));
+        devices.ItemTemplate = new FuncDataTemplate<JObject>((item, _) => Text(DeviceLabel(item), 13));
+        Grid.SetColumn(devices, 1);
+        deviceRow.Children.Add(devices);
+        CompactSecondary(refreshDevices);
+        Grid.SetColumn(refreshDevices, 2);
+        deviceRow.Children.Add(refreshDevices);
+        body.Children.Add(deviceRow);
+        body.Children.Add(selectedTarget);
+        deviceRow.IsVisible = selectedTarget.IsVisible = targetPath.IsVisible = explicitDeviceSelection;
+        body.Children.Add(actualTarget);
+        actualTarget.IsVisible = false;
+
+        PacerPolishTheme.Primary(scanStart);
+        CompactSecondary(scanStop);
+        CompactSecondary(scanRefresh);
+        var controls = new WrapPanel();
+        foreach (var control in new Control[] { scanStart, scanStop, scanRefresh, scanLimit })
+        {
+            control.Margin = new Thickness(0, 0, 8, 2);
+            controls.Children.Add(control);
+        }
+        ToolTip.SetTip(scanLimit, "本次最多扫描多少匹（1～2000）；留空按全库扫描。");
+        body.Children.Add(controls);
+        body.Children.Add(Text("开始前停在名人堂列表，关闭筛选并回到顶部。", 12));
+        body.Children.Add(scanMessage);
+        body.Children.Add(targetPath);
+        scannerPanel.Content = body;
+        scannerPanel.Margin = new Thickness(0, 6, 0, 0);
+        scannerPanel.PropertyChanged += (_, args) =>
+        {
+            if (args.Property != Expander.IsExpandedProperty) return;
+            scannerPanel.IsVisible = scannerPanel.IsExpanded;
+            scanToggle.Content = scannerPanel.IsExpanded ? "扫描种马库 ▴" : "扫描种马库 ▾";
+        };
+    }
+
+    private Border BuildFilters()
+    {
+        PacerPolishTheme.Primary(refresh);
+        refresh.FontSize = 13;
+        refresh.MinHeight = 34;
+        refresh.Padding = new Thickness(14, 4);
+        search.FontSize = factorSearch.FontSize = factorMode.FontSize = 13;
+        search.MinHeight = factorSearch.MinHeight = factorMode.MinHeight = 32;
+        search.Padding = factorSearch.Padding = new Thickness(8, 3);
+        filterRow.Children.Add(search);
+        Grid.SetColumn(factorSearch, 1);
+        filterRow.Children.Add(factorSearch);
+        Grid.SetColumn(factorMode, 2);
+        filterRow.Children.Add(factorMode);
+        Grid.SetColumn(refresh, 3);
+        filterRow.Children.Add(refresh);
+        factorHint.IsVisible = false;
+        factorSuggestions.ItemTemplate = new FuncDataTemplate<JObject>((item, _) => Text((bool?)item?["is_raw"] == true ?
+            "按原文匹配：" + Value(item, "raw_name", "") : Value(item, "name", "未知因子") + " · " + Kind((string?)item?["kind"]), 13));
+        var filters = new StackPanel { Spacing = 4 };
+        filters.Children.Add(filterRow);
+        filters.Children.Add(factorChips);
+        filters.Children.Add(factorHint);
+        filters.Children.Add(factorSuggestions);
+        var card = Card(filters);
+        card.Padding = new Thickness(10, 8);
+        card.Margin = new Thickness(0, 6, 0, 0);
+        return card;
+    }
+
     private static string Value(JObject? obj,string key,string fallback)=>obj?[key]?.Type==JTokenType.String?(string?)obj[key]??fallback:fallback;
     private static string EntryTitle(JObject? row)=>string.Join(" · ",new[]{Value(row,"character_name","未识别角色"),Value(row,"variant_name","")}.Where(x=>x.Length>0));
     private static string DeviceLabel(JObject? value)=>value==null?"请选择本次扫描设备":
@@ -163,17 +323,122 @@ public sealed class UmaParentLibraryView : UserControl
         catch(Exception){selectedTarget.Text="设备列表暂未读取成功，请刷新设备后再试。";}
         finally{loadingDevices=false;Lock(busy);}
     }
-    private static GlassCard Card(Control content)=>new(){Content=content,Padding=new Thickness(12),IsAnimated=false,IsOpaque=true,CornerRadius=new CornerRadius(12)};
+    private static Border Card(Control content)=>PacerPolishTheme.Card(content,12);
     private static string Kind(string? kind)=>kind switch{"blue"=>"蓝因子","red"=>"红因子","white"=>"白因子","green"=>"绿因子",_=>"类型待校对"};
     private static string Stars(JToken? value)=>value?.Type==JTokenType.Integer&&value.Value<int>() is >=1 and <=3?new string('★',value.Value<int>()):"星级未识别";
 
     private void Reflow()
     {
-        var narrow=Bounds.Width<650;
-        columns.ColumnDefinitions=new(narrow?"*":Bounds.Width<950?"210,*":"250,*");columns.RowDefinitions=new(narrow?"Auto,*":"*");
-        Grid.SetColumn(detailScroll,narrow?0:1);Grid.SetRow(detailScroll,narrow?1:0);
-        detailScroll.Margin=narrow?new Thickness(0,12,0,0):new Thickness(0);
-        entries.MinHeight=narrow?80:130;entries.MaxHeight=narrow?105:double.PositiveInfinity;
+        var narrow = Bounds.Width < 650;
+        toolbar.ColumnDefinitions = new(narrow ? "*" : "*,Auto");
+        toolbar.RowDefinitions = new(narrow ? "Auto,Auto" : "Auto");
+        toolbar.RowSpacing = narrow ? 4 : 0;
+        Grid.SetColumn(actions, narrow ? 0 : 1);
+        Grid.SetRow(actions, narrow ? 1 : 0);
+        actions.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+
+        filterRow.ColumnDefinitions = new(narrow ? "*,Auto,Auto" : "*,1.2*,Auto,Auto");
+        filterRow.RowDefinitions = new(narrow ? "Auto,Auto" : "Auto");
+        filterRow.RowSpacing = narrow ? 4 : 0;
+        Grid.SetColumnSpan(search, narrow ? 3 : 1);
+        Grid.SetRow(factorSearch, narrow ? 1 : 0);
+        Grid.SetRow(factorMode, narrow ? 1 : 0);
+        Grid.SetRow(refresh, narrow ? 1 : 0);
+        Grid.SetColumn(factorSearch, narrow ? 0 : 1);
+        Grid.SetColumn(factorMode, narrow ? 1 : 2);
+        Grid.SetColumn(refresh, narrow ? 2 : 3);
+
+        columns.ColumnDefinitions = new(narrow ? "*" : Bounds.Width < 950 ? "235,*" : "300,*");
+        columns.RowDefinitions = new(narrow ? "Auto,*" : "*");
+        columns.RowSpacing = narrow ? 8 : 0;
+        Grid.SetColumn(detailScroll, narrow ? 0 : 1);
+        Grid.SetRow(detailScroll, narrow ? 1 : 0);
+        entries.MinHeight = narrow ? 80 : 130;
+        entries.MaxHeight = narrow ? 120 : double.PositiveInfinity;
+    }
+
+    private static string ShortFactorName(string key) => key[(key.IndexOf(':') + 1)..] switch
+    {
+        "speed" => "速度", "stamina" => "耐力", "power" => "力量", "guts" => "毅力",
+        "wisdom" or "intelligence" => "智力", "turf" => "草地", "dirt" => "泥地",
+        "short" or "sprint" => "短距离", "mile" => "英里", "middle" or "medium" => "中距离",
+        "long" => "长距离", "nige" => "领跑", "senko" or "senkou" => "跟前",
+        "sashi" => "居中", "oikomi" => "后追", var other => other
+    };
+
+    private IEnumerable<(string Kind, string Name, int Stars)> MiniFactors(JObject? scope)
+    {
+        if (scope?["known_stars"] is not JObject stars) yield break;
+        foreach (var property in stars.Properties())
+        {
+            if (property.Value.Type != JTokenType.Integer || (int)property.Value <= 0) continue;
+            var key = property.Name;
+            var sep = key.IndexOf(':');
+            if (sep <= 0) continue;
+            var kind = key[..sep];
+            if (kind is not ("blue" or "red")) continue;
+            var name = Value(catalogByKey[key].FirstOrDefault(), "name", ShortFactorName(key));
+            yield return (kind, name, (int)property.Value);
+        }
+    }
+
+    private Control EntryRow(JObject? row)
+    {
+        var item = new StackPanel { Margin = new Thickness(4, 5), Spacing = 2 };
+        var assessment = row?["assessment"] as JObject;
+        var summary = assessment?["summary"] as JObject;
+        var pedigree = summary?["pedigree"] as JObject;
+        var kinds = pedigree?["complete_kinds"] as JArray;
+        var complete = kinds != null && new[] { "blue", "red", "green", "white" }.All(k => kinds.Values<string>().Contains(k))
+            && pedigree?["missing"] is not JArray { Count: > 0 };
+
+        var top = new DockPanel();
+        var flags = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(4, 0, 0, 0) };
+        var dot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center };
+        PacerPolishTheme.Bind(dot, Border.BackgroundProperty, complete ? PacerPolishTheme.Ok : PacerPolishTheme.Warn);
+        ToolTip.SetTip(dot, complete ? "因子已读全" : "待校对或未读全");
+        flags.Children.Add(dot);
+        if (selectedFactors.Count > 0 && Value(assessment, "status", "") == "known_satisfied")
+            flags.Children.Add(Badge(SingleLine("✓ 命中", 11, PacerPolishTheme.Ok), PacerPolishTheme.OkSoft, new Thickness(5, 1)));
+        DockPanel.SetDock(flags, Dock.Right);
+        top.Children.Add(flags);
+        var title = SingleLine(EntryTitle(row), 14);
+        title.FontWeight = FontWeight.SemiBold;
+        var nickname = Value(row, "nickname", "");
+        if (!string.IsNullOrWhiteSpace(nickname))
+        {
+            var alias = new Run("  " + nickname) { FontSize = 11.5, FontWeight = FontWeight.Normal };
+            PacerPolishTheme.Bind(alias, TextElement.ForegroundProperty, PacerPolishTheme.Sub);
+            title.Inlines!.Add(alias);
+        }
+        top.Children.Add(title);
+        item.Children.Add(top);
+
+        var self = summary?["self"] as JObject;
+        var pedigreeBlue = MiniFactors(pedigree).Where(x => x.Kind == "blue").ToArray();
+        var pedigreeRed = MiniFactors(pedigree).Where(x => x.Kind == "red").ToArray();
+        var selfFactors = pedigreeBlue.Length == 0 || pedigreeRed.Length == 0 ? MiniFactors(self).ToArray() : [];
+        var blues = pedigreeBlue.Length > 0 ? pedigreeBlue : selfFactors.Where(x => x.Kind == "blue").ToArray();
+        var reds = pedigreeRed.Length > 0 ? pedigreeRed : selfFactors.Where(x => x.Kind == "red").ToArray();
+        var pills = new WrapPanel();
+        foreach (var kind in new[] { "blue", "red" })
+        {
+            var blue = kind == "blue";
+            var source = blue ? blues : reds;
+            foreach (var factor in source.OrderByDescending(x => x.Stars)
+                         .ThenBy(x => x.Name, StringComparer.Ordinal).Take(blue ? 3 : 2))
+            {
+                var label = SingleLine($"{factor.Name} {factor.Stars}★", 11, blue ? PacerPolishTheme.Accent : PacerPolishTheme.Bad);
+                var pill = Badge(label, blue ? PacerPolishTheme.AccentSoft : PacerPolishTheme.BadSoft, new Thickness(6, 1), 5);
+                pill.Margin = new Thickness(0, 2, 4, 0);
+                pills.Children.Add(pill);
+            }
+        }
+        var hasAnyKnown = new[] { pedigree?["known_stars"], pedigree?["known_raw_stars"], self?["known_stars"], self?["known_raw_stars"] }
+            .Any(obj => obj is JObject { Count: > 0 });
+        var emptyHint = complete ? "无蓝 / 红因子" : hasAnyKnown ? "已有其他因子，点右侧查看" : "待读取详细因子";
+        item.Children.Add(pills.Children.Count > 0 ? pills : SingleLine(emptyHint, 11, PacerPolishTheme.Sub));
+        return item;
     }
     private void Lock(bool value)
     {
@@ -194,6 +459,7 @@ public sealed class UmaParentLibraryView : UserControl
         try{
             var response=await request(new JObject{["action"]="parent_library_catalog"});
             factorCatalog=(response["factors"] as JArray??new()).OfType<JObject>().Where(x=>x["factor_key"]?.Type==JTokenType.String).ToArray();
+            catalogByKey = factorCatalog.ToLookup(x => Value(x, "factor_key", ""), StringComparer.Ordinal);
             scenarioNames.Clear();foreach(var name in (response["scenario_names"] as JArray??new()).Values<string>())if(name!=null)scenarioNames.Add(name);
             factorCatalogLoaded=true;UpdateFactorSuggestions();
         }catch{factorHint.Text="因子目录暂未读取，可先用关键词查询；不会猜配目录项。";}
@@ -206,6 +472,7 @@ public sealed class UmaParentLibraryView : UserControl
     private void UpdateFactorSuggestions()
     {
         var tokens=ParentLibraryUiLogic.Tokens(factorSearch.Text);
+        factorHint.IsVisible = !string.IsNullOrWhiteSpace(factorSearch.Text) || selectedFactors.Count > 0;
         factorSuggestions.SelectedItem=null;
         var rawScenarios=scenarioNames.Concat(observedRawNames).Distinct(StringComparer.Ordinal).Where(name=>!factorCatalog.Any(x=>Value(x,"name","")==name))
             .Select(name=>new JObject{["raw_name"]=name,["name"]=name,["kind"]="white",["category"]=scenarioNames.Contains(name)?"scenario":"white",["is_raw"]=true});
@@ -225,10 +492,11 @@ public sealed class UmaParentLibraryView : UserControl
     }
     private void RenderFactorChips()
     {
+        factorChips.IsVisible = selectedFactors.Count > 0;
         factorChips.Children.Clear();
         foreach(var row in selectedFactors.ToArray()){
             var chip=new Button{Content=(Value(row,"factor_key","").Length==0?"原文 · ":"")+Value(row,"name","因子")+"  ×",Margin=new Thickness(0,0,6,3),Padding=new Thickness(9,4)};
-            ToolTip.SetTip(chip,"移除此因子条件");chip.Click+=async(_,_)=>{selectedFactors.Remove(row);RenderFactorChips();UpdateFactorSuggestions();await Refresh();};factorChips.Children.Add(chip);
+            PacerPolishTheme.Secondary(chip);chip.FontSize=13;chip.Padding=new Thickness(9,4);ToolTip.SetTip(chip,"移除此因子条件");chip.Click+=async(_,_)=>{selectedFactors.Remove(row);RenderFactorChips();UpdateFactorSuggestions();await Refresh();};factorChips.Children.Add(chip);
         }
     }
     public async Task ApplyFilters()
@@ -246,24 +514,34 @@ public sealed class UmaParentLibraryView : UserControl
     private void ShowScan(JObject response)
     {
         var raw=response["scan_status"];
+        scanPill.IsVisible = raw?.Type is JTokenType.Object or JTokenType.String;
         if(raw is JObject job){
+            var wasRunning=scanRunning;
             scanAvailable=(bool?)job["available"]==true;scanRunning=(bool?)job["running"]==true;
             scanId=Value(job,"scan_id","");
             var endpoint=Value(job,"endpoint","");
             actualTarget.IsVisible=endpoint.Length>0;
             actualTarget.Text=(scanRunning?"本次扫描实际目标：":"最近扫描目标：")+endpoint;
-            var progress=job["scanned"]?.Type==JTokenType.Integer?" · 已扫描 "+job["scanned"]+(job["total"]?.Type==JTokenType.Integer?" / "+job["total"]:"")+" 匹":"";
-            scan.Text=Value(job,"message","扫描状态待确认")+progress;
-            if((bool?)job["complete"]==true)scan.Text+=" · 已完成当前库";
+            var progress = job["scanned"]?.Type == JTokenType.Integer
+                ? $" · {job["scanned"]}" + (job["total"]?.Type == JTokenType.Integer ? $" / {job["total"]}" : "") + " 匹" : "";
+            var state = Value(job, "state", "");
+            scan.Text = scanRunning ? "扫描中" + progress : state switch
+            {
+                "idle" => "待扫描", "stopped" => "已停止" + progress, "error" => "扫描中断" + progress,
+                "completed" => "扫描结束" + progress, _ => Value(job, "message", "扫描状态待确认")
+            };
+            scanMessage.Text = Value(job, "message", "扫描状态待确认") + ((bool?)job["complete"] == true ? " · 已完成当前库" : "");
+            if (scanRunning && !wasRunning) scannerPanel.IsExpanded = true;
             Lock(busy);return;
         }
         scanAvailable=scanRunning=false;scanId=null;
         actualTarget.IsVisible=false;
-        scan.Text=raw is JObject value ? Value(value,"message","扫描状态待确认") : (string?)raw switch {
-            "awaiting_calibration"=>"扫描页面待校准 · 当前可以导入、浏览与校对本地记录。",
-            "ready"=>"扫描页面已校准 · 采集入口由面板提供。",
-            "scanning"=>"正在采集种马库，已保存的记录仍可查看。",
-            _=>"扫描状态待确认 · 当前可以查看本地记录。"};
+        scan.Text = (string?)raw switch
+        {
+            "awaiting_calibration" => "扫描待校准", "ready" => "扫描已就绪",
+            "scanning" => "正在采集", _ => "扫描状态待确认"
+        };
+        scanMessage.Text = scan.Text;
         Lock(busy);
     }
 
@@ -279,7 +557,7 @@ public sealed class UmaParentLibraryView : UserControl
             UpdateFactorSuggestions();
             var rows=loadedRows.Where(x=>selectedFactors.Count==0||(string?)x["assessment"]?["status"]=="known_satisfied").ToArray();
             selecting=true;entries.ItemsSource=rows;entries.SelectedItem=rows.FirstOrDefault(r=>Value(r,"entry_id","")==prior)??rows.FirstOrDefault();selecting=false;
-            count.Text=selectedFactors.Count==0?$"共 {rows.Length} 匹成品":$"{(factorMode.SelectedIndex==1?"任意":"全部")}匹配：{rows.Length} 匹";status.Text="记录保存在本机；导出不会上传。";
+            count.Text=selectedFactors.Count==0?$"共 {rows.Length} 匹":$"{(factorMode.SelectedIndex==1?"任意":"全部")}匹配：{rows.Length} 匹";status.Text="已读取本地种马库。";
         }catch(Exception){status.Text="本地种马库未读成功，请重试。";}
         finally{selecting=false;Lock(false);}
         await LoadSelection();
@@ -298,20 +576,31 @@ public sealed class UmaParentLibraryView : UserControl
     private void RenderEntry(JObject result)
     {
         ClearDetails();if(selected==null){ShowEmpty();return;}
-        var header=new StackPanel{Spacing=4};header.Children.Add(Text(EntryTitle(selected),18));
+        var header = new StackPanel { Spacing = 8 };
+        var headline = new WrapPanel();
+        var title = Text(EntryTitle(selected), 20);
+        title.FontWeight = FontWeight.SemiBold;
+        title.Margin = new Thickness(0, 0, 10, 0);
+        headline.Children.Add(title);
+        header.Children.Add(headline);
         var parents=selected["parents"] as JArray;
         var nodes=new JObject?[]{selected["self"] as JObject,parents?.ElementAtOrDefault(0) as JObject,parents?.ElementAtOrDefault(1) as JObject};
         var states=nodes.Select(ParentLibraryUiLogic.NodeState).ToArray();
         var state=states.Contains("unread")?"unread":states.Contains("review")?"review":"complete";
-        var readState=Text(state=="unread"?"因子未读全":state=="review"?"有因子待校对":"因子已读全",13);
-        var readExplanation=state=="complete"?"已读取本体与两亲代的完整范围。":"合计只含已确认星数，未知项以问号显示，没有按0计算。";
-        ToolTip.SetTip(readState,readExplanation);
-        readState.Name="ParentLibraryCompleteness";readState.Foreground=Brush.Parse(state!="complete"?"#9B6613":"#397045");header.Children.Add(readState);
+        var complete = state == "complete";
+        var readState = SingleLine(complete ? "✓ 因子已读全" : state == "review" ? "⚠ 因子待校对" : "⚠ 因子未读全",
+            12, complete ? PacerPolishTheme.Ok : PacerPolishTheme.Warn);
+        readState.Name = "ParentLibraryCompleteness";
+        readState.FontWeight = FontWeight.SemiBold;
+        var readBadge = Badge(readState, complete ? PacerPolishTheme.OkSoft : PacerPolishTheme.WarnSoft, new Thickness(10, 3));
+        var readExplanation = complete ? "已读取本体与两亲代的完整范围。" : "合计只含已确认星数，未知项以问号显示。";
+        ToolTip.SetTip(readBadge, readExplanation);
+        headline.Children.Add(readBadge);
         var portraitRow=new Grid{ColumnDefinitions=new("*,*,*"),ColumnSpacing=8};
         var portraits=result["portraits"] as JObject;
         var titles=new[]{"本体","亲代 1","亲代 2"};var portraitKeys=new[]{"self","parent_1","parent_2"};
         for(var i=0;i<3;i++){
-            var visual=PortraitCard(titles[i],i==0?selected:nodes[i],portraits?[portraitKeys[i]] as JObject);
+            var visual=PortraitCard(titles[i],i==0?selected:nodes[i],portraits?[portraitKeys[i]] as JObject,i==0);
             Grid.SetColumn(visual,i);portraitRow.Children.Add(visual);
         }
         header.Children.Add(portraitRow);
@@ -331,55 +620,139 @@ public sealed class UmaParentLibraryView : UserControl
         }
         var recordInformation=new Expander{Header="记录信息与评估",Content=information};
         details.Children.Add(Card(header));
-        var overview=new StackPanel{Spacing=5};overview.Children.Add(Text("本体＋两亲代 · 因子合计",17));
-        var overviewRows=ParentLibraryUiLogic.Overview(selected,assessment?["summary"] as JObject,factorCatalog,scenarioNames);
-        var categoryCounts=string.Join(" · ",new[]{("blue","蓝"),("red","红"),("green","绿"),("scenario","剧本"),("white","白")}.Select(group=>group.Item2+" "+overviewRows.Count(x=>Value(x,"category","white")==group.Item1)));
-        var factorCounts=Text(categoryCounts+" · 全部展开，可向下滚动查看",12);factorCounts.Name="ParentLibraryFactorCounts";overview.Children.Add(factorCounts);
-        if(!overviewRows.Any(x=>Value(x,"category","white")=="white")){var emptyWhite=Text("白因子：0 条记录",12);ToolTip.SetTip(emptyWhite,"尚未读全时不能据此判断没有。");overview.Children.Add(emptyWhite);}
-        var tiles=new WrapPanel{Orientation=Orientation.Horizontal,Name="ParentLibraryFactorOverview"};
-        foreach(var row in overviewRows){
-            var total=(int?)row["known_total_stars"];var own=(int?)row["self_stars"];
-            var totalText=total.HasValue?total+"★":"?★";
-            var ownText=own==0?"":"（本体"+(own.HasValue?own+"★":"?")+"）";
-            var label=Text(Value(row,"name","未识别因子")+totalText+ownText,13);
-            var category=Value(row,"category","white");
-            var color=category switch{"blue"=>"#EAF4FF","red"=>"#FFF0F3","green"=>"#EEF8EA","scenario"=>"#FFF6D8",_=>"#F1F3F6"};
-            var chip=new Border{MaxWidth=300,Margin=new Thickness(0,0,6,6),Padding=new Thickness(10,6),CornerRadius=new CornerRadius(8),Background=Brush.Parse(color),Child=label};
-            ToolTip.SetTip(chip,((bool?)row["contains_unmatched_raw"]==true?"含待匹配原文：仅按同色同名合计，未改写原记录。\n":(bool?)row["unmatched"]==true?"未匹配目录，保留原文。\n":"")+
-                (!total.HasValue?"合计星数待确认。":(bool?)row["complete"]==true?"已知范围内的合计星数。":"仅含已确认的星数，尚有信息待核对。")+
-                (!own.HasValue?"\n本体星数未知，未按0计算。":""));
-            tiles.Children.Add(chip);
-        }
-        if(tiles.Children.Count==0)overview.Children.Add(Text("还没有可汇总的因子记录。",13));else overview.Children.Add(tiles);
-        if((assessment?["summary"]?["pedigree"]?["duplicate_nodes"] as JArray)?.Count>0)overview.Children.Add(Text("重复亲代引用只计一次星数。",12));
-        details.Children.Add(Card(overview));details.Children.Add(recordInformation);
-        details.Children.Add(NodeCard("本体因子","self",selected["self"] as JObject));
-        details.Children.Add(NodeCard("亲代 1 因子","parent1",parents?.ElementAtOrDefault(0) as JObject));
-        details.Children.Add(NodeCard("亲代 2 因子","parent2",parents?.ElementAtOrDefault(1) as JObject));
+        var summary = assessment?["summary"] as JObject;
+        var overviewRows = ParentLibraryUiLogic.Overview(selected, summary, factorCatalog, scenarioNames);
+        details.Children.Add(FactorOverview(overviewRows, summary));
+        for (var i = 0; i < nodes.Length; i++)
+            details.Children.Add(NodeCard(i == 0 ? "本体因子" : titles[i] + " 因子", i == 0 ? "self" : "parent" + i, nodes[i]));
+        details.Children.Add(recordInformation);
     }
-    private Control PortraitCard(string title,JObject? identity,JObject? portrait)
+
+    private static Border FactorOverview(JObject[] rows, JObject? summary)
     {
-        var body=new Grid{ColumnDefinitions=new("48,*"),ColumnSpacing=6};
+        var cardBody = new StackPanel { Spacing = 8 };
+        var heading = new DockPanel();
+        var categories = new[] { ("blue", "蓝"), ("red", "红"), ("green", "绿"), ("scenario", "剧本"), ("white", "白") };
+        var counts = string.Join(" · ", categories.Select(c => c.Item2 + " " + rows.Count(r => Value(r, "category", "") == c.Item1)));
+        var factorCounts = SingleLine(counts, 12, PacerPolishTheme.Sub);
+        factorCounts.Name = "ParentLibraryFactorCounts";
+        factorCounts.Margin = new Thickness(8, 0, 0, 0);
+        DockPanel.SetDock(factorCounts, Dock.Right);
+        heading.Children.Add(factorCounts);
+        var title = Text("因子合计（本体 + 两亲代）", 16);
+        title.FontWeight = FontWeight.SemiBold;
+        heading.Children.Add(title);
+        cardBody.Children.Add(heading);
+
+        var groups = new StackPanel { Name = "ParentLibraryFactorOverview", Spacing = 5 };
+        cardBody.Children.Add(groups);
+        var core = new WrapPanel();
+        var white = new WrapPanel();
+        foreach (var row in rows)
+        {
+            var group = Value(row, "category", "") == "white" ? white : core;
+            group.Children.Add(OverviewPill(row));
+        }
+        groups.Children.Add(Text("核心因子（蓝 · 红 · 绿 · 剧本）", 12));
+        if (core.Children.Count > 0) groups.Children.Add(core);
+        else groups.Children.Add(Text("暂无核心因子记录", 12));
+        if (white.Children.Count > 0)
+        {
+            var line = new Border { Height = 1, Margin = new Thickness(0, 1) };
+            PacerPolishTheme.Bind(line, Border.BackgroundProperty, PacerPolishTheme.Line);
+            groups.Children.Add(line);
+            groups.Children.Add(Text($"白因子（技能 · 比赛，共 {white.Children.Count} 项）", 12));
+            groups.Children.Add(white);
+        }
+        if ((summary?["pedigree"]?["duplicate_nodes"] as JArray)?.Count > 0)
+            cardBody.Children.Add(Text("重复亲代引用只计一次星数。", 12));
+        return Card(cardBody);
+    }
+
+    private static Border OverviewPill(JObject row)
+    {
+        var total = (int?)row["known_total_stars"];
+        var own = (int?)row["self_stars"];
+        var category = Value(row, "category", "white");
+        var (fill, stroke) = category switch
+        {
+            "blue" => (PacerPolishTheme.AccentSoft, PacerPolishTheme.Accent),
+            "red" => (PacerPolishTheme.BadSoft, PacerPolishTheme.Bad),
+            "green" => (PacerPolishTheme.OkSoft, PacerPolishTheme.Ok),
+            "scenario" => (PacerPolishTheme.WarnSoft, PacerPolishTheme.Warn),
+            _ => (PacerPolishTheme.Panel2, PacerPolishTheme.Line)
+        };
+        var label = Text(Value(row, "name", "未识别因子") + " ", category == "white" ? 12 : 13);
+        PacerPolishTheme.Bind(label, TextBlock.ForegroundProperty, PacerPolishTheme.Text);
+        label.Inlines!.Add(new Run((total?.ToString() ?? "?") + "★") { FontWeight = FontWeight.Bold });
+        if (own != 0)
+        {
+            var self = new Run("（本体" + (own.HasValue ? own + "★" : "?") + "）") { FontSize = 11 };
+            PacerPolishTheme.Bind(self, TextElement.ForegroundProperty, PacerPolishTheme.Sub);
+            label.Inlines.Add(self);
+        }
+        var chip = Badge(label, fill, category == "white" ? new Thickness(7, 2) : new Thickness(9, 3), 6);
+        chip.MaxWidth = 300;
+        chip.Margin = new Thickness(0, 0, 5, 4);
+        chip.BorderThickness = new Thickness(1);
+        PacerPolishTheme.Bind(chip, Border.BorderBrushProperty, stroke);
+        ToolTip.SetTip(chip, ((bool?)row["contains_unmatched_raw"] == true ? "含待匹配原文：仅按同色同名合计，未改写原记录。\n"
+            : (bool?)row["unmatched"] == true ? "未匹配目录，保留原文。\n" : "") +
+            (!total.HasValue ? "合计星数待确认。" : (bool?)row["complete"] == true ? "已知范围内的合计星数。" : "仅含已确认的星数，尚有信息待核对。") +
+            (!own.HasValue ? "\n本体星数未知，未按0计算。" : ""));
+        return chip;
+    }
+
+    private Control PortraitCard(string title,JObject? identity,JObject? portrait,bool isSelf)
+    {
+        var body=new Grid{ColumnDefinitions=new("44,*"),ColumnSpacing=6};
         Control picture=new TextBlock{Text="无头像",FontSize=10,TextWrapping=TextWrapping.Wrap,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
         var encoded=Value(portrait,"png_base64","");
         if(encoded.Length>0)try{
             using var stream=new MemoryStream(Convert.FromBase64String(encoded));var bitmap=new Bitmap(stream);portraitBitmaps.Add(bitmap);
-            picture=new Image{Source=bitmap,Width=48,Height=48,Stretch=Stretch.Uniform};
+            picture=new Image{Source=bitmap,Width=44,Height=44,Stretch=Stretch.Uniform};
         }catch{picture=Text("图未读",10);}
-        var portraitBox=new Border{Width=48,Height=48,Background=Brush.Parse("#F1F3F6"),CornerRadius=new CornerRadius(6),Child=picture};
+        var portraitBox=new Border{Width=44,Height=44,CornerRadius=new CornerRadius(6),Child=picture};
+        PacerPolishTheme.Bind(portraitBox,Border.BackgroundProperty,PacerPolishTheme.Panel2);
+        if(picture is TextBlock placeholder)
+        {
+            PacerPolishTheme.Bind(placeholder,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+            portraitBox.BorderThickness=new Thickness(1);
+            PacerPolishTheme.Bind(portraitBox,Border.BorderBrushProperty,PacerPolishTheme.Mute);
+        }
         ToolTip.SetTip(portraitBox,encoded.Length==0?"未提供头像；不会根据名字猜图。":title+" · 保存的来源截图");body.Children.Add(portraitBox);
-        var names=new StackPanel{Spacing=2,VerticalAlignment=VerticalAlignment.Center};names.Children.Add(Text(title,11));
+        var names=new StackPanel{Spacing=2,VerticalAlignment=VerticalAlignment.Center};var role = SingleLine(title, 11, isSelf ? PacerPolishTheme.Accent : PacerPolishTheme.Sub);
+        role.FontWeight = FontWeight.SemiBold;
+        names.Children.Add(role);
         var identityText=Text(identity==null?"未读取":EntryTitle(identity),12);identityText.MaxLines=2;identityText.TextTrimming=TextTrimming.CharacterEllipsis;
-        ToolTip.SetTip(identityText,identityText.Text);names.Children.Add(identityText);Grid.SetColumn(names,1);body.Children.Add(names);return body;
+        ToolTip.SetTip(identityText,identityText.Text);names.Children.Add(identityText);Grid.SetColumn(names,1);body.Children.Add(names);
+        var card = new Border
+        {
+            Child = body, CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Padding = new Thickness(8, 6)
+        };
+        PacerPolishTheme.Bind(card, Border.BackgroundProperty, PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(card, Border.BorderBrushProperty, PacerPolishTheme.Line);
+        return card;
     }
 
     private Control NodeCard(string title,string nodeKey,JObject? node)
     {
-        var panel=new StackPanel{Spacing=8};panel.Children.Add(Text(title,17));
-        if(node==null){panel.Children.Add(Text("未读取 · 不能据此判断没有因子。",13));return Card(panel);}
-        if(nodeKey!="self")panel.Children.Add(Text(EntryTitle(node),13));
-        var nodeState=ParentLibraryUiLogic.NodeState(node);
-        panel.Children.Add(Text(nodeState=="complete"?"已读完所选范围":nodeState=="review"?"有因子待校对":"因子未读全",13));
+        var nodeState = ParentLibraryUiLogic.NodeState(node);
+        var panel = new StackPanel { Spacing = 4 };
+        var expander = new Expander
+        {
+            Header = title + "  ·  " + (nodeState == "complete" ? "已读全" : nodeState == "review" ? "待校对" : "未读全"),
+            Content = panel, IsExpanded = nodeKey == "self" || nodeState != "complete",
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch
+        };
+        var card = Card(expander);
+        card.Padding = new Thickness(4);
+        if (node == null)
+        {
+            panel.Children.Add(Text("尚未读取这条因子记录。", 13));
+            return card;
+        }
+        if (nodeKey != "self") panel.Children.Add(Text(EntryTitle(node), 13));
         if(node["scope"] is JArray scope)panel.Children.Add(Text("读取范围："+string.Join("、",scope.Values<string>().Select(Kind)),12));
         if(node["missing"] is JArray missing&&missing.Count>0)panel.Children.Add(Text("缺失信息："+string.Join("、",missing.Select(x=>x.ToString())),12));
         var factors=(node["factors"] as JArray??new()).OfType<JObject>().ToArray();
@@ -390,11 +763,13 @@ public sealed class UmaParentLibraryView : UserControl
             var key=Value(factor,"factor_key","");
             if(key.Length==0)lines.Children.Add(Text("名称尚未匹配目录，待校对",12));
             if(factor["sources"] is JArray sources&&sources.Count>0)lines.Children.Add(Text("来源页："+string.Join("、",sources.OfType<JObject>().Select(x=>x["page"]?.ToString()??"未知")),11));
-            var edit=new Button{Content="校对",Name=$"ParentFactorEdit_{nodeKey}_{index}"};var captured=index;
+            var edit=new Button{Content="校对",Name=$"ParentFactorEdit_{nodeKey}_{index}"};
+            CompactSecondary(edit);
+            var captured=index;
             edit.Click+=async(_,_)=>await EditFactor(nodeKey,captured,(JObject)factor.DeepClone());
             row.Children.Add(lines);Grid.SetColumn(edit,1);row.Children.Add(edit);panel.Children.Add(row);
         }
-        return Card(panel);
+        return card;
     }
 
     public async Task ImportDocument(JObject library)
@@ -462,6 +837,7 @@ public sealed class UmaParentLibraryView : UserControl
         try{var result=await request(new JObject{["action"]="parent_library_catalog"});catalog=(result["factors"] as JArray??new()).OfType<JObject>().ToArray();}catch{/* Manual raw-name/star corrections remain available. */}
         if(Value(selected,"entry_id","")!=entryId)return;
         var window=new Window{Title="校对因子 · "+EntryTitle(selected),Width=530,Height=650,MinWidth=400,MinHeight=450,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        PacerPolishTheme.Install(window);PacerPolishTheme.Bind(window,Window.BackgroundProperty,PacerPolishTheme.Bg);
         var kind=new ComboBox{ItemsSource=new[]{"蓝因子","红因子","白因子","绿因子"},SelectedIndex=Array.IndexOf(new[]{"blue","red","white","green"},(string?)factor["kind"])};
         var name=new TextBox{Name="ParentFactorRawName",Text=Value(factor,"raw_name",""),Watermark="填写游戏中实际显示的名称"};
         var stars=new ComboBox{Name="ParentFactorStars",ItemsSource=new[]{"未识别","1 星","2 星","3 星"},SelectedIndex=(int?)factor["stars"]??0};
@@ -489,7 +865,7 @@ public sealed class UmaParentLibraryView : UserControl
         body.Children.Add(Text("匹配因子目录（不确定时保持未知）",12));body.Children.Add(catalogSearch);body.Children.Add(matched);
         if(catalog.Length==0)body.Children.Add(Text("当前没有可用目录，仍可修正名称与星级；原有匹配保留，未知项不会自动猜测。",12));
         var message=Text("",12);body.Children.Add(message);
-        var buttons=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};var save=new Button{Name="ParentFactorSave",Content="保存校对"};var cancel=new Button{Name="ParentFactorCancel",Content="取消"};
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};var save=new Button{Name="ParentFactorSave",Content="保存校对"};var cancel=new Button{Name="ParentFactorCancel",Content="取消"};PacerPolishTheme.Primary(save);PacerPolishTheme.Secondary(cancel);
         buttons.Children.Add(save);buttons.Children.Add(cancel);body.Children.Add(buttons);window.Content=new ScrollViewer{Content=body};
         cancel.Click+=(_,_)=>window.Close(false);
         save.Click+=async(_,_)=>{
@@ -500,7 +876,12 @@ public sealed class UmaParentLibraryView : UserControl
             if(await CorrectFactor(entryId,node,index,changes,expectedRevision,note.Text??""))window.Close(true);
             else{message.Text=status.Text;save.IsEnabled=true;}
         };
-        if(await window.ShowDialog<bool>(owner))await LoadSelection();
+        if(await window.ShowDialog<bool>(owner))
+        {
+            var savedStatus = status.Text;
+            await Refresh();
+            if (status.Text == "已读取本地种马库。") status.Text = savedStatus;
+        }
     }
 
     private async Task ConfirmScan()
@@ -510,11 +891,12 @@ public sealed class UmaParentLibraryView : UserControl
         if(explicitDeviceSelection&&confirmed==null){status.Text="请先选择本次扫描设备。";return;}
         var confirmedId=explicitDeviceSelection?Value(confirmed,"id",""):null;
         var dialog=new Window{Title="开始只读扫描",Width=510,SizeToContent=SizeToContent.Height,CanResize=false,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        PacerPolishTheme.Install(dialog);PacerPolishTheme.Bind(dialog,Window.BackgroundProperty,PacerPolishTheme.Bg);
         var body=new StackPanel{Margin=new Thickness(22),Spacing=14};
         if(explicitDeviceSelection)body.Children.Add(Text("本次固定扫描："+DeviceLabel(confirmed)+"\nADB："+Value(confirmed,"adb_path","未配置"),14));
         body.Children.Add(Text(explicitDeviceSelection?"请先把以上设备停在名人堂列表，关闭筛选，并回到列表顶部。":"请先把当前选中的设备停在名人堂列表，关闭筛选，并回到列表顶部。",16));
         body.Children.Add(Text("本次只打开详情、翻页和返回读取因子；不会切换账号、消费资源或修改育成。停止时保留已经扫描的成品。",13));
-        var buttons=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};var yes=new Button{Content="已准备好，开始扫描"};var cancel=new Button{Content="取消"};
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};var yes=new Button{Content="已准备好，开始扫描"};var cancel=new Button{Content="取消"};PacerPolishTheme.Primary(yes);PacerPolishTheme.Secondary(cancel);
         yes.Click+=(_,_)=>dialog.Close(true);cancel.Click+=(_,_)=>dialog.Close(false);buttons.Children.Add(yes);buttons.Children.Add(cancel);body.Children.Add(buttons);dialog.Content=body;
         if(await dialog.ShowDialog<bool>(owner))await BeginScan(confirmedId);
     }
@@ -541,7 +923,7 @@ public sealed class UmaParentLibraryView : UserControl
     {
         if(scanPolling||busy)return;scanPolling=true;Lock(busy);var wasRunning=scanRunning;
         try{ShowScan(await request(new JObject{["action"]="parent_library_scan_status",["scan_id"]=scanId}));}
-        catch(Exception){scan.Text="扫描进度暂未读到，可点击刷新重试；未自动重发开始或停止。";}
+        catch(Exception){scanPill.IsVisible=true;scan.Text="进度待读取";scanMessage.Text="扫描进度暂未读到，可点击刷新重试。";}
         finally{scanPolling=false;Lock(busy);}
         if(wasRunning&&!scanRunning)await Refresh();
     }

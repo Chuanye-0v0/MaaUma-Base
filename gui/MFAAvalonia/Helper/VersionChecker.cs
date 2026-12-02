@@ -50,7 +50,6 @@ namespace MFAAvalonia.Helper;
 #pragma warning  disable CS4014 // 由于此调用不会等待，因此在此调用完成之前将会继续执行当前方法。
 public static class VersionChecker
 {
-    private static bool shouldShowToast = false;
     private const string ResourceUpdateDebugEnv = "MFA_DEBUG_UPDATE_RESOURCE";
     private const string ResourceUpdateDryRunEnv = "MFA_DEBUG_UPDATE_RESOURCE_DRY_RUN";
     private const string ResourceUpdateKeepArtifactsEnv = "MFA_DEBUG_UPDATE_RESOURCE_KEEP";
@@ -66,7 +65,7 @@ public static class VersionChecker
     private static readonly SemaphoreSlim CheckExecutionLock = new(1, 1);
     private static readonly object StartupCheckLock = new();
     private static Task? _startupCheckTask;
-    private static int _restartPending;
+    private static int _restartPending = 0;
 
     public static bool IsRestartPending => Volatile.Read(ref _restartPending) != 0;
 
@@ -361,6 +360,7 @@ public static class VersionChecker
     {
         return; // Suite updates use MaaUmaActivationView.
 
+#pragma warning disable CS0162 // Legacy update path is intentionally disabled by the suite updater.
         await CheckExecutionLock.WaitAsync();
         try
         {
@@ -405,6 +405,7 @@ public static class VersionChecker
         {
             CheckExecutionLock.Release();
         }
+#pragma warning restore CS0162
     }
 
     public static void CheckCDKAsync() => TaskManager.RunTaskAsync(() => CheckForCDK(Instances.VersionUpdateSettingsUserControlModel.DownloadSourceIndex == 0), name: "查询CDK剩余时间");

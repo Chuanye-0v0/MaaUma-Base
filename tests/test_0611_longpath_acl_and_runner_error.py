@@ -16,6 +16,11 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("pacer_desktop")
+
+
 ROOT = Path(__file__).resolve().parents[1]
 PACER_BACKEND = ROOT / "pacer/backend"
 if str(PACER_BACKEND) not in sys.path:

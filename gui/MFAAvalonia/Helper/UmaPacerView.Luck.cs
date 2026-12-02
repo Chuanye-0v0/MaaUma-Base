@@ -7,412 +7,150 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
 public sealed partial class UmaPacerView
 {
     private const double LuckThermometerRange = 30.0;
-    private const double LuckThermometerHalfHeight = 64.0;
-    private const int LuckMascotDipSize = 48;
-
-    private static readonly IBrush WarmScoreBrush = new SolidColorBrush(Color.Parse("#F59E0B"));
-    private static readonly IBrush HotScoreBrush = new SolidColorBrush(Color.Parse("#EF4444"));
-    private static readonly IBrush ColdScoreBrush = new SolidColorBrush(Color.Parse("#38BDF8"));
-    private static readonly IBrush DeepColdScoreBrush = new SolidColorBrush(Color.Parse("#2563EB"));
-    private static readonly IBrush NeutralScoreBrush = new SolidColorBrush(Color.Parse("#94A3B8"));
-    private static readonly IBrush TubeTrackBrush = new SolidColorBrush(Color.Parse("#26888888"));
-    private static readonly IBrush TubeBorderBrush = new SolidColorBrush(Color.Parse("#4D888888"));
-    private static readonly IBrush ZeroTickBrush = new SolidColorBrush(Color.Parse("#D9FFFFFF"));
-    private static readonly IBrush MinorTickBrush = new SolidColorBrush(Color.Parse("#59FFFFFF"));
-    private static readonly IBrush WarmBadgeBgBrush = new SolidColorBrush(Color.Parse("#1AF59E0B"));
-    private static readonly IBrush WarmBadgeBorderBrush = new SolidColorBrush(Color.Parse("#40F59E0B"));
-    private static readonly IBrush ColdBadgeBgBrush = new SolidColorBrush(Color.Parse("#1A38BDF8"));
-    private static readonly IBrush ColdBadgeBorderBrush = new SolidColorBrush(Color.Parse("#4038BDF8"));
-    private static readonly IBrush StateBadgeBgBrush = new SolidColorBrush(Color.Parse("#22888888"));
-
-    private static readonly IBrush WarmMercuryBrush = new LinearGradientBrush
-    {
-        StartPoint = new RelativePoint(0.5, 1.0, RelativeUnit.Relative),
-        EndPoint = new RelativePoint(0.5, 0.0, RelativeUnit.Relative),
-        GradientStops =
-        {
-            new GradientStop(Color.Parse("#F59E0B"), 0.0),
-            new GradientStop(Color.Parse("#EF4444"), 1.0)
-        }
+    private const int LuckMascotDipSize = 84;
+    // Display copy only; score calculation remains the existing backend snapshot.
+    private static readonly IReadOnlyDictionary<string,string> LuckBubbleCopy=new Dictionary<string,string> {
+        ["idle"]="还没开局哦～",["starting"]="准备出发！",["positive"]="今天手气不错！",
+        ["negative"]="稳住，还有机会",["steady"]="按自己的节奏来～",["paused"]="等你回来继续",["stopped"]="我先停一下"
     };
-
-    private static readonly IBrush ColdMercuryBrush = new LinearGradientBrush
-    {
-        StartPoint = new RelativePoint(0.5, 0.0, RelativeUnit.Relative),
-        EndPoint = new RelativePoint(0.5, 1.0, RelativeUnit.Relative),
-        GradientStops =
-        {
-            new GradientStop(Color.Parse("#38BDF8"), 0.0),
-            new GradientStop(Color.Parse("#2563EB"), 1.0)
-        }
+    private readonly WrapPanel realtimeLuckSummary = new() { Name = "PacerRealtimeLuckSummary", IsVisible=false };
+    private readonly TextBlock realtimeLuckScore=new(){Name="PacerRealtimeLuckScore",FontSize=13};
+    private readonly TextBlock realtimeLuckDailySummary=new(){Name="PacerRealtimeLuckDailySummary",FontSize=13};
+    private readonly TextBlock realtimeLuckJudgment=new(){Name="PacerRealtimeLuckJudgment",FontSize=13,IsVisible=false};
+    private readonly TextBlock realtimeLuckTitle=PacerPolishTheme.TextBlock("本局胡度",18);
+    private readonly TextBlock realtimeLuckStateTag=PacerPolishTheme.TextBlock("",13,PacerPolishTheme.Sub);
+    private readonly Border realtimeLuckStateBadge=new(){CornerRadius=new CornerRadius(5),Padding=new Thickness(6,3),IsVisible=false};
+    private readonly TextBlock realtimeLuckCardScore=PacerPolishTheme.TextBlock("0.0",32);
+    private readonly TextBlock realtimeLuckRecentTag=PacerPolishTheme.TextBlock("",13,PacerPolishTheme.Sub);
+    private readonly Border realtimeLuckRecentBadge=new(){CornerRadius=new CornerRadius(5),Padding=new Thickness(6,3),IsVisible=false};
+    private readonly TextBlock realtimeLuckCardCoverage=PacerPolishTheme.TextBlock("",13,PacerPolishTheme.Sub);
+    private readonly TextBlock realtimeLuckCardJudgment=PacerPolishTheme.TextBlock("",13,PacerPolishTheme.Sub);
+    private readonly TextBlock realtimeLuckDailyBestText=PacerPolishTheme.TextBlock("--",18);
+    private readonly TextBlock realtimeLuckDailyWorstText=PacerPolishTheme.TextBlock("--",18);
+    private readonly TextBlock realtimeLuckBubble=PacerPolishTheme.TextBlock("还没开局哦～",13,PacerPolishTheme.Sub);
+    private readonly Image realtimeLuckMascot = new() {
+        Name="PacerRealtimeLuckMascot",Width=LuckMascotDipSize,Height=LuckMascotDipSize,
+        Stretch=Stretch.Uniform,UseLayoutRounding=true,VerticalAlignment=VerticalAlignment.Top,
+        IsVisible=false,Effect=new DropShadowEffect{BlurRadius=8,OffsetX=0,OffsetY=2,Opacity=.22}
     };
-
-    private readonly WrapPanel realtimeLuckSummary = new() { Name = "PacerRealtimeLuckSummary", IsVisible = false };
-    private readonly TextBlock realtimeLuckScore = new()
-    {
-        Name = "PacerRealtimeLuckScore", FontSize = 13, FontWeight = FontWeight.SemiBold,
-        Margin = new Thickness(0, 0, 12, 0)
-    };
-    private readonly TextBlock realtimeLuckDailySummary = new()
-    {
-        Name = "PacerRealtimeLuckDailySummary", FontSize = 12, Opacity = 0.86,
-        Margin = new Thickness(0, 0, 12, 0)
-    };
-    private readonly TextBlock realtimeLuckJudgment = new()
-    {
-        Name = "PacerRealtimeLuckJudgment", FontSize = 12, IsVisible = false
-    };
-    private readonly TextBlock realtimeLuckTitle = new()
-    {
-        Name = "PacerRealtimeLuckTitle", Text = "本局胡度", FontSize = 18, FontWeight = FontWeight.SemiBold,
-        VerticalAlignment = VerticalAlignment.Center
-    };
-    private readonly TextBlock realtimeLuckStateTag = new()
-    {
-        Name = "PacerRealtimeLuckStateTag", FontSize = 11, FontWeight = FontWeight.Medium,
-        VerticalAlignment = VerticalAlignment.Center, Opacity = 0.85
-    };
-    private readonly Border realtimeLuckStateBadge = new()
-    {
-        Name = "PacerRealtimeLuckStateBadge", CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 2),
-        Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
-        Background = StateBadgeBgBrush, IsVisible = false
-    };
-    private readonly TextBlock realtimeLuckCardScore = new()
-    {
-        Name = "PacerRealtimeLuckCardScore", FontSize = 28, FontWeight = FontWeight.Bold,
-        VerticalAlignment = VerticalAlignment.Center
-    };
-    private readonly TextBlock realtimeLuckRecentTag = new()
-    {
-        Name = "PacerRealtimeLuckRecentTag", FontSize = 11, FontWeight = FontWeight.Medium,
-        VerticalAlignment = VerticalAlignment.Center, Opacity = 0.85
-    };
-    private readonly Border realtimeLuckRecentBadge = new()
-    {
-        CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 2),
-        Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
-        Background = new SolidColorBrush(Color.Parse("#1F888888")), IsVisible = false
-    };
-    private readonly TextBlock realtimeLuckCardCoverage = new()
-    {
-        Name = "PacerRealtimeLuckCardCoverage", FontSize = 12, Opacity = 0.82,
-        TextWrapping = TextWrapping.Wrap
-    };
-    private readonly TextBlock realtimeLuckCardJudgment = new()
-    {
-        Name = "PacerRealtimeLuckCardJudgment", FontSize = 12, TextWrapping = TextWrapping.Wrap, IsVisible = false
-    };
-    private readonly TextBlock realtimeLuckDailyBestText = new()
-    {
-        Name = "PacerDailyBestText", Text = "--", FontSize = 12.5, FontWeight = FontWeight.SemiBold,
-        Foreground = NeutralScoreBrush, TextTrimming = TextTrimming.CharacterEllipsis
-    };
-    private readonly TextBlock realtimeLuckDailyWorstText = new()
-    {
-        Name = "PacerDailyWorstText", Text = "--", FontSize = 12.5, FontWeight = FontWeight.SemiBold,
-        Foreground = NeutralScoreBrush, TextTrimming = TextTrimming.CharacterEllipsis
-    };
-    private readonly Image realtimeLuckMascot = new()
-    {
-        Name = "PacerRealtimeLuckMascot", Width = LuckMascotDipSize, Height = LuckMascotDipSize,
-        Stretch = Stretch.Uniform, UseLayoutRounding = true,
-        VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8, -2, 0, -2), IsVisible = false
-    };
-    private readonly Border realtimeLuckWarmBar = new()
-    {
-        Name = "PacerRealtimeLuckWarmBar", Width = 8, Height = 0,
-        CornerRadius = new CornerRadius(4, 4, 0, 0),
-        HorizontalAlignment = HorizontalAlignment.Center,
-        VerticalAlignment = VerticalAlignment.Bottom,
-        Background = WarmMercuryBrush
-    };
-    private readonly Border realtimeLuckColdBar = new()
-    {
-        Name = "PacerRealtimeLuckColdBar", Width = 8, Height = 0,
-        CornerRadius = new CornerRadius(0, 0, 4, 4),
-        HorizontalAlignment = HorizontalAlignment.Center,
-        VerticalAlignment = VerticalAlignment.Top,
-        Background = ColdMercuryBrush
-    };
-    private readonly Border realtimeLuckBulb = new()
-    {
-        Name = "PacerRealtimeLuckBulb", Width = 16, Height = 16,
-        CornerRadius = new CornerRadius(8),
-        Margin = new Thickness(0, -3, 0, 0),
-        HorizontalAlignment = HorizontalAlignment.Center,
-        Background = NeutralScoreBrush,
-        BorderBrush = TubeBorderBrush,
-        BorderThickness = new Thickness(1)
-    };
-    private readonly Dictionary<string, Bitmap?> realtimeLuckIcons = new();
-    private readonly Dictionary<string, Bitmap?> realtimeLuckCrispIcons = new();
+    private readonly Canvas realtimeLuckGaugeCanvas=new(){Name="PacerLuckGauge",Height=26,IsHitTestVisible=false};
+    private readonly Border realtimeLuckGaugeMarker=new(){Name="PacerLuckGaugeMarker",Width=3,Height=24,CornerRadius=new CornerRadius(1),IsHitTestVisible=false};
+    private double realtimeLuckGaugeScore;
+    private readonly Dictionary<string,Bitmap?> realtimeLuckIcons=new();
+    private readonly Dictionary<string,Bitmap?> realtimeLuckCrispIcons=new();
     private Control? realtimeLuckCard;
     private TopLevel? realtimeLuckWatchedTopLevel;
-    private bool realtimeLuckHasScore = true;
-    private string? realtimeLuckMood = "steady";
+    private bool realtimeLuckHasScore=true;
+    private string? realtimeLuckMood="steady";
     private string? realtimeLuckRenderedMood;
     private int realtimeLuckRenderedPixels;
-    private JObject? cachedRecordedLuck;
-    private JObject? cachedDailyBest;
-    private JObject? cachedDailyWorst;
+    private JObject? cachedRecordedLuck,cachedDailyBest,cachedDailyWorst;
 
-    private Control BuildVerticalThermometer()
+    private Control BuildHorizontalLuckGauge()
     {
-        var chamber = new Grid
-        {
-            RowDefinitions = new("*,*"),
-            Width = 10,
-            Height = LuckThermometerHalfHeight * 2
-        };
-        Grid.SetRow(realtimeLuckWarmBar, 0);
-        Grid.SetRow(realtimeLuckColdBar, 1);
-        chamber.Children.Add(realtimeLuckWarmBar);
-        chamber.Children.Add(realtimeLuckColdBar);
-
-        var plusHalfTick = new Border
-        {
-            Width = 8, Height = 1,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Background = MinorTickBrush,
-            ZIndex = 2
-        };
-        Grid.SetRow(plusHalfTick, 0);
-        chamber.Children.Add(plusHalfTick);
-
-        var minusHalfTick = new Border
-        {
-            Width = 8, Height = 1,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Background = MinorTickBrush,
-            ZIndex = 2
-        };
-        Grid.SetRow(minusHalfTick, 1);
-        chamber.Children.Add(minusHalfTick);
-
-        var zeroLine = new Border
-        {
-            Width = 12, Height = 2,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Background = ZeroTickBrush,
-            ZIndex = 3
-        };
-        Grid.SetRowSpan(zeroLine, 2);
-        chamber.Children.Add(zeroLine);
-
-        var tube = new Border
-        {
-            Width = 12,
-            Height = LuckThermometerHalfHeight * 2 + 2,
-            CornerRadius = new CornerRadius(6),
-            Background = TubeTrackBrush,
-            BorderBrush = TubeBorderBrush,
-            BorderThickness = new Thickness(1),
-            Child = chamber
-        };
-
-        var tubeWithBulb = new StackPanel
-        {
-            Orientation = Orientation.Vertical,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Children = { tube, realtimeLuckBulb }
-        };
-
-        var scaleColumn = new Grid
-        {
-            RowDefinitions = new("Auto,*,Auto,*,Auto"),
-            Height = LuckThermometerHalfHeight * 2 + 2,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(0, 0, 5, 0)
-        };
-        var topTick = new TextBlock { Text = "+30", FontSize = 10, Opacity = 0.62, HorizontalAlignment = HorizontalAlignment.Right };
-        var upperMidTick = new TextBlock { Text = "+15", FontSize = 9.5, Opacity = 0.48, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
-        var zeroTick = new TextBlock { Text = "0", FontSize = 10, Opacity = 0.8, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
-        var lowerMidTick = new TextBlock { Text = "-15", FontSize = 9.5, Opacity = 0.48, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
-        var bottomTick = new TextBlock { Text = "-30", FontSize = 10, Opacity = 0.62, VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Right };
-        Grid.SetRow(topTick, 0);
-        Grid.SetRow(upperMidTick, 1);
-        Grid.SetRow(zeroTick, 2);
-        Grid.SetRow(lowerMidTick, 3);
-        Grid.SetRow(bottomTick, 4);
-        scaleColumn.Children.Add(topTick);
-        scaleColumn.Children.Add(upperMidTick);
-        scaleColumn.Children.Add(zeroTick);
-        scaleColumn.Children.Add(lowerMidTick);
-        scaleColumn.Children.Add(bottomTick);
-
-        var thermometer = new StackPanel
-        {
-            Name = "PacerRealtimeLuckThermometer",
-            Orientation = Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { scaleColumn, tubeWithBulb }
-        };
-        ToolTip.SetTip(thermometer, "竖向胡度温度计：0.0 为本局配卡理论期望均线，向上暖色代表发牌高于期望（欧），向下冷色代表低于期望（坐牢）。");
-        return thermometer;
+        var track=new Border{Height=14,CornerRadius=new CornerRadius(7),VerticalAlignment=VerticalAlignment.Center};
+        PacerPolishTheme.Bind(track,Border.BackgroundProperty,PacerPolishTheme.Gauge);
+        PacerPolishTheme.Bind(realtimeLuckGaugeMarker,Border.BackgroundProperty,PacerPolishTheme.GaugeMarker);
+        Canvas.SetTop(realtimeLuckGaugeMarker,1);realtimeLuckGaugeCanvas.Children.Add(realtimeLuckGaugeMarker);
+        realtimeLuckGaugeCanvas.SizeChanged+=(_,_)=>UpdateLuckGaugeMarker();
+        var gauge=new Grid{Height=26,Children={track,realtimeLuckGaugeCanvas},IsHitTestVisible=false};
+        ToolTip.SetTip(gauge,"0 为本局配卡理论期望，左侧低于期望，右侧高于期望。标线只展示数值，不能拖动。超出±30显示在末端。");
+        var ticks=new Grid{ColumnDefinitions=new("*,*,*")};
+        var low=PacerPolishTheme.TextBlock("-30 拉",13,PacerPolishTheme.Mute);
+        var mid=PacerPolishTheme.TextBlock("0",13,PacerPolishTheme.Mute);mid.HorizontalAlignment=HorizontalAlignment.Center;
+        var high=PacerPolishTheme.TextBlock("胡 +30",13,PacerPolishTheme.Mute);high.HorizontalAlignment=HorizontalAlignment.Right;
+        ticks.Children.Add(low);Grid.SetColumn(mid,1);ticks.Children.Add(mid);Grid.SetColumn(high,2);ticks.Children.Add(high);
+        return new StackPanel{Spacing=2,Children={gauge,ticks}};
     }
-
-    private static Border BuildDailyExtremumBadge(string name, string caption, TextBlock valueBlock, IBrush bg, IBrush border, string tip)
+    private void UpdateLuckGaugeMarker()
     {
-        var inner = new StackPanel
-        {
-            Spacing = 2,
-            Children =
-            {
-                new TextBlock { Text = caption, FontSize = 10.5, Opacity = 0.78 },
-                valueBlock
-            }
-        };
-        var badge = new Border
-        {
-            Name = name,
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(8, 5),
-            Background = bg,
-            BorderBrush = border,
-            BorderThickness = new Thickness(1),
-            Child = inner
-        };
-        ToolTip.SetTip(badge, tip);
-        return badge;
+        var fraction=(Math.Clamp(realtimeLuckGaugeScore,-LuckThermometerRange,LuckThermometerRange)+LuckThermometerRange)/(2*LuckThermometerRange);
+        Canvas.SetLeft(realtimeLuckGaugeMarker,Math.Max(0,realtimeLuckGaugeCanvas.Bounds.Width-realtimeLuckGaugeMarker.Width)*fraction);
     }
-
+    private void UpdateThermometerVisuals(double scoreValue){realtimeLuckGaugeScore=scoreValue;UpdateLuckGaugeMarker();}
+    private void UpdateLuckBubble(string? state,double? score)
+    {
+        var key=state switch {
+            "stopped" or "unresponsive" or "stop_requested"=>"stopped",
+            "paused" or "pause_requested"=>"paused",
+            "starting" or "resume_requested"=>"starting",
+            null or "idle"=>"idle",
+            _ when score>=10=>"positive",_ when score<=-10=>"negative",_=>"steady"
+        };
+        realtimeLuckBubble.Text=LuckBubbleCopy[key];
+    }
+    private static Border BuildDailyExtremumBadge(string name,string caption,TextBlock valueBlock,string tip)
+    {
+        var body=new StackPanel{Spacing=2,Children={PacerPolishTheme.TextBlock(caption,13,PacerPolishTheme.Mute),valueBlock}};
+        var badge=new Border{Name=name,Padding=new Thickness(8,6),CornerRadius=new CornerRadius(8),Child=body};
+        PacerPolishTheme.Bind(badge,Border.BackgroundProperty,PacerPolishTheme.Panel2);
+        ToolTip.SetTip(badge,tip);return badge;
+    }
     private void AttachMascotScalingWatcher()
     {
-        var top = TopLevel.GetTopLevel(realtimeLuckMascot);
-        if (!ReferenceEquals(top, realtimeLuckWatchedTopLevel))
-        {
-            if (realtimeLuckWatchedTopLevel is not null)
-                realtimeLuckWatchedTopLevel.ScalingChanged -= OnMascotTopLevelScalingChanged;
-            realtimeLuckWatchedTopLevel = top;
-            if (top is not null)
-                top.ScalingChanged += OnMascotTopLevelScalingChanged;
+        var top=TopLevel.GetTopLevel(realtimeLuckMascot);
+        if(!ReferenceEquals(top,realtimeLuckWatchedTopLevel)) {
+            if(realtimeLuckWatchedTopLevel!=null)realtimeLuckWatchedTopLevel.ScalingChanged-=OnMascotTopLevelScalingChanged;
+            realtimeLuckWatchedTopLevel=top;
+            if(top!=null)top.ScalingChanged+=OnMascotTopLevelScalingChanged;
         }
-        RenderRealtimeLuckMascot(realtimeLuckCard?.IsVisible == true);
+        RenderRealtimeLuckMascot(realtimeLuckCard?.IsVisible==true);
     }
-
-    private void OnMascotTopLevelScalingChanged(object? sender, EventArgs e)
-    {
-        RenderRealtimeLuckMascot(realtimeLuckCard?.IsVisible == true);
-    }
-
+    private void OnMascotTopLevelScalingChanged(object? sender,EventArgs e)=>RenderRealtimeLuckMascot(realtimeLuckCard?.IsVisible==true);
     private Control BuildRealtimeLuckCard()
     {
-        RenderOptions.SetBitmapInterpolationMode(realtimeLuckMascot, BitmapInterpolationMode.HighQuality);
-        realtimeLuckMascot.AttachedToVisualTree += (_, _) => AttachMascotScalingWatcher();
-        ToolTip.SetTip(realtimeLuckCardScore, "相对本局配卡发牌理论期望的纯 RNG 胡度（0.0 为理论期望均线，剥离残血惩罚与配卡满破贫富差距）。");
-        ToolTip.SetTip(realtimeLuckMascot, "奇宝 · 根据本局相对理论期望的正负胡度切换表情");
-        realtimeLuckRecentBadge.Child = realtimeLuckRecentTag;
-        realtimeLuckStateBadge.Child = realtimeLuckStateTag;
-
-        var titleRow = new WrapPanel
-        {
-            Orientation = Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { realtimeLuckTitle, realtimeLuckStateBadge }
-        };
-        var headerGrid = new Grid { ColumnDefinitions = new("*,Auto") };
-        Grid.SetColumn(titleRow, 0);
-        Grid.SetColumn(realtimeLuckMascot, 1);
-        headerGrid.Children.Add(titleRow);
-        headerGrid.Children.Add(realtimeLuckMascot);
-
-        var scoreRow = new WrapPanel
-        {
-            Orientation = Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { realtimeLuckCardScore, realtimeLuckRecentBadge }
-        };
-
-        var dailyGrid = new Grid
-        {
-            Name = "PacerRealtimeLuckDailyGrid",
-            ColumnDefinitions = new("*,*"),
-            ColumnSpacing = 8,
-            Margin = new Thickness(0, 4, 0, 0)
-        };
-        var bestBadge = BuildDailyExtremumBadge(
-            "PacerDailyBestBadge", "今日最胡", realtimeLuckDailyBestText,
-            WarmBadgeBgBrush, WarmBadgeBorderBrush, "今日（自然日）已记录对局的最高胡度极值。");
-        var worstBadge = BuildDailyExtremumBadge(
-            "PacerDailyWorstBadge", "今日最拉", realtimeLuckDailyWorstText,
-            ColdBadgeBgBrush, ColdBadgeBorderBrush, "今日（自然日）已记录对局的最低胡度极值。");
-        Grid.SetColumn(bestBadge, 0);
-        Grid.SetColumn(worstBadge, 1);
-        dailyGrid.Children.Add(bestBadge);
-        dailyGrid.Children.Add(worstBadge);
-
-        var rightStack = new StackPanel
-        {
-            Spacing = 6,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { headerGrid, scoreRow, realtimeLuckCardCoverage, realtimeLuckCardJudgment, dailyGrid }
-        };
-
-        var layout = new Grid
-        {
-            ColumnDefinitions = new("Auto,*"),
-            ColumnSpacing = 12,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var thermometer = BuildVerticalThermometer();
-        Grid.SetColumn(thermometer, 0);
-        Grid.SetColumn(rightStack, 1);
-        layout.Children.Add(thermometer);
-        layout.Children.Add(rightStack);
-
-        ApplyNeutralLuckDefaults(isLive: false);
-        return layout;
+        realtimeLuckTitle.Name="PacerRealtimeLuckTitle";realtimeLuckTitle.FontWeight=FontWeight.SemiBold;
+        realtimeLuckStateTag.Name="PacerRealtimeLuckStateTag";realtimeLuckStateBadge.Name="PacerRealtimeLuckStateBadge";
+        realtimeLuckCardScore.Name="PacerRealtimeLuckCardScore";realtimeLuckCardScore.FontWeight=FontWeight.Bold;
+        realtimeLuckRecentTag.Name="PacerRealtimeLuckRecentTag";
+        realtimeLuckCardCoverage.Name="PacerRealtimeLuckCardCoverage";realtimeLuckCardCoverage.TextWrapping=TextWrapping.Wrap;
+        realtimeLuckCardJudgment.Name="PacerRealtimeLuckCardJudgment";realtimeLuckCardJudgment.IsVisible=false;
+        realtimeLuckDailyBestText.Name="PacerDailyBestText";realtimeLuckDailyWorstText.Name="PacerDailyWorstText";
+        realtimeLuckDailyBestText.FontWeight=realtimeLuckDailyWorstText.FontWeight=FontWeight.SemiBold;
+        realtimeLuckDailyBestText.TextTrimming=realtimeLuckDailyWorstText.TextTrimming=TextTrimming.CharacterEllipsis;
+        realtimeLuckBubble.Name="PacerLuckMascotBubble";realtimeLuckBubble.TextWrapping=TextWrapping.Wrap;
+        PacerPolishTheme.Bind(realtimeLuckStateBadge,Border.BackgroundProperty,PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(realtimeLuckRecentBadge,Border.BackgroundProperty,PacerPolishTheme.Panel2);
+        realtimeLuckStateBadge.Child=realtimeLuckStateTag;realtimeLuckRecentBadge.Child=realtimeLuckRecentTag;
+        var bubble=new Border{CornerRadius=new CornerRadius(8),Padding=new Thickness(6,3),BorderThickness=new Thickness(1),
+            MaxWidth=108,VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Right,Child=realtimeLuckBubble};
+        PacerPolishTheme.Bind(bubble,Border.BackgroundProperty,PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(bubble,Border.BorderBrushProperty,PacerPolishTheme.Line);
+        var headline=new StackPanel{Spacing=3,Children={realtimeLuckTitle,realtimeLuckCardScore}};
+        var header=new Grid{ColumnDefinitions=new("*,Auto,Auto"),ColumnSpacing=6};header.Children.Add(headline);
+        Grid.SetColumn(bubble,1);header.Children.Add(bubble);
+        Grid.SetColumn(realtimeLuckMascot,2);header.Children.Add(realtimeLuckMascot);
+        // Keep the full historical/live labels visible, but outside the headline so
+        // the 84px mascot and bubble remain side by side on a smaller screen.
+        var badges=new WrapPanel{Orientation=Orientation.Horizontal,Children={realtimeLuckStateBadge,realtimeLuckRecentBadge}};
+        void RefreshBadgeRow()=>badges.IsVisible=realtimeLuckStateBadge.IsVisible||realtimeLuckRecentBadge.IsVisible;
+        realtimeLuckStateBadge.PropertyChanged+=(_,e)=>{if(e.Property==IsVisibleProperty)RefreshBadgeRow();};
+        realtimeLuckRecentBadge.PropertyChanged+=(_,e)=>{if(e.Property==IsVisibleProperty)RefreshBadgeRow();};
+        RefreshBadgeRow();
+        RenderOptions.SetBitmapInterpolationMode(realtimeLuckMascot,BitmapInterpolationMode.HighQuality);
+        realtimeLuckMascot.AttachedToVisualTree+=(_,_)=>AttachMascotScalingWatcher();
+        ToolTip.SetTip(realtimeLuckCardScore,"相对本局理论期望的纯 RNG 胡度，0 为理论期望均线。");
+        var daily=new Grid{Name="PacerRealtimeLuckDailyGrid",ColumnDefinitions=new("*,*"),ColumnSpacing=8};
+        var best=BuildDailyExtremumBadge("PacerDailyBestBadge","今日最胡",realtimeLuckDailyBestText,"今日（自然日）已记录对局的最高胡度极值。");
+        var worst=BuildDailyExtremumBadge("PacerDailyWorstBadge","今日最拉",realtimeLuckDailyWorstText,"今日（自然日）已记录对局的最低胡度极值。");
+        daily.Children.Add(best);Grid.SetColumn(worst,1);daily.Children.Add(worst);
+        ApplyNeutralLuckDefaults(false);
+        return new StackPanel {Spacing=7,Children={header,BuildHorizontalLuckGauge(),daily,badges,realtimeLuckCardCoverage,realtimeLuckCardJudgment}};
     }
 
     private Control BuildRealtimeLuckSummary()
     {
-        ToolTip.SetTip(realtimeLuckScore, "相对本局配卡发牌理论期望的正负胡度（0.0 为理论期望均线）。");
         realtimeLuckSummary.Children.Add(realtimeLuckScore);
         realtimeLuckSummary.Children.Add(realtimeLuckDailySummary);
         realtimeLuckSummary.Children.Add(realtimeLuckJudgment);
-        ApplyNeutralLuckDefaults(isLive: false);
-        return realtimeLuckSummary;
-    }
-
-    private void UpdateThermometerVisuals(double scoreValue)
-    {
-        var clamped = Math.Clamp(scoreValue, -LuckThermometerRange, LuckThermometerRange);
-        if (clamped >= 0)
-        {
-            realtimeLuckWarmBar.Height = Math.Round((clamped / LuckThermometerRange) * LuckThermometerHalfHeight, 1);
-            realtimeLuckColdBar.Height = 0;
-        }
-        else
-        {
-            realtimeLuckWarmBar.Height = 0;
-            realtimeLuckColdBar.Height = Math.Round((-clamped / LuckThermometerRange) * LuckThermometerHalfHeight, 1);
-        }
-
-        if (scoreValue >= 5.0)
-        {
-            realtimeLuckCardScore.Foreground = scoreValue >= 15.0 ? HotScoreBrush : WarmScoreBrush;
-            realtimeLuckBulb.Background = scoreValue >= 15.0 ? HotScoreBrush : WarmScoreBrush;
-        }
-        else if (scoreValue <= -5.0)
-        {
-            realtimeLuckCardScore.Foreground = scoreValue <= -15.0 ? DeepColdScoreBrush : ColdScoreBrush;
-            realtimeLuckBulb.Background = scoreValue <= -15.0 ? DeepColdScoreBrush : ColdScoreBrush;
-        }
-        else
-        {
-            realtimeLuckCardScore.Foreground = scoreValue > 1.5 ? WarmScoreBrush : (scoreValue < -1.5 ? ColdScoreBrush : NeutralScoreBrush);
-            realtimeLuckBulb.Background = NeutralScoreBrush;
-        }
+        ApplyNeutralLuckDefaults(false);return realtimeLuckSummary;
     }
 
     private void RenderDailyExtrema(JObject? bestObj, JObject? worstObj)
@@ -422,13 +160,10 @@ public sealed partial class UmaPacerView
         if (bestScore.HasValue && bestDates > 0)
         {
             realtimeLuckDailyBestText.Text = $"{bestScore.Value:+0.0;-0.0;0.0} · {bestDates}回合";
-            realtimeLuckDailyBestText.Foreground = bestScore.Value >= 15.0 ? HotScoreBrush
-                : (bestScore.Value > 0.0 ? WarmScoreBrush : NeutralScoreBrush);
         }
         else
         {
             realtimeLuckDailyBestText.Text = "--";
-            realtimeLuckDailyBestText.Foreground = NeutralScoreBrush;
         }
 
         var worstScore = LuckNumber(worstObj?["score"]);
@@ -436,13 +171,10 @@ public sealed partial class UmaPacerView
         if (worstScore.HasValue && worstDates > 0)
         {
             realtimeLuckDailyWorstText.Text = $"{worstScore.Value:+0.0;-0.0;0.0} · {worstDates}回合";
-            realtimeLuckDailyWorstText.Foreground = worstScore.Value <= -15.0 ? DeepColdScoreBrush
-                : (worstScore.Value < 0.0 ? ColdScoreBrush : NeutralScoreBrush);
         }
         else
         {
             realtimeLuckDailyWorstText.Text = "--";
-            realtimeLuckDailyWorstText.Foreground = NeutralScoreBrush;
         }
 
         var shortBest = bestScore.HasValue && bestDates > 0 ? $"{bestScore.Value:+0.0;-0.0;0.0}" : "--";
@@ -507,6 +239,7 @@ public sealed partial class UmaPacerView
         if (displayLuck is null)
         {
             ApplyNeutralLuckDefaults(isLive);
+            UpdateLuckBubble(state,null);
             SetRealtimeLuckVisible(true);
             RenderRealtimeLuckMascot(realtimeLuckCard?.IsVisible == true);
             return;
@@ -534,12 +267,12 @@ public sealed partial class UmaPacerView
 
         realtimeLuckCardScore.Text = formattedScore;
         UpdateThermometerVisuals(scoreVal);
+        UpdateLuckBubble(state,scoreVal);
 
         if (recentDelta.HasValue)
         {
             realtimeLuckRecentTag.Text = $"近5手 {recentDelta.Value:+0.0;-0.0;0.0}";
-            realtimeLuckRecentTag.Foreground = recentDelta.Value >= 2.0 ? WarmScoreBrush
-                : (recentDelta.Value <= -2.0 ? ColdScoreBrush : NeutralScoreBrush);
+
             realtimeLuckRecentBadge.IsVisible = true;
         }
         else
@@ -598,7 +331,8 @@ public sealed partial class UmaPacerView
             {
                 if (!realtimeLuckIcons.TryGetValue(key, out var raw))
                 {
-                    var path = Path.Combine(AppContext.BaseDirectory, "resource", "pacer", "luck-mascot", key + ".png");
+                    var path = Path.Combine(AppContext.BaseDirectory, "resource", "umaa-hishi-miracle.png");
+                    if(!File.Exists(path))path=Path.Combine(AppContext.BaseDirectory,"resource","pacer","luck-mascot",key+".png");
                     try
                     {
                         if (File.Exists(path))

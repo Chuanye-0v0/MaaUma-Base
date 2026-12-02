@@ -13,6 +13,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -87,23 +88,52 @@ public sealed class MaaUmaActivationView : UserControl
         openFeedback=feedbackBrowser ?? (info=>{using var browser=Process.Start(info);});
         launch=launchHelper ?? (info=>{using var child=Process.Start(info) ?? throw new IOException("无法启动安装助手。");});
         exit=closeWindow ?? (()=>{if(TopLevel.GetTopLevel(this) is Window window)window.Close();});
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
+        foreach(var input in new[]{address,code})
+        {
+            PacerPolishTheme.Bind(input,TextBox.BackgroundProperty,PacerPolishTheme.Panel2);
+            PacerPolishTheme.Bind(input,TextBox.BorderBrushProperty,PacerPolishTheme.Line);
+            PacerPolishTheme.Bind(input,TextBox.ForegroundProperty,PacerPolishTheme.Text);
+        }
+        foreach(var picker in new[]{channel,downloadSource,storageRetention})
+        {
+            PacerPolishTheme.Bind(picker,ComboBox.BackgroundProperty,PacerPolishTheme.Panel2);
+            PacerPolishTheme.Bind(picker,ComboBox.BorderBrushProperty,PacerPolishTheme.Line);
+            PacerPolishTheme.Bind(picker,ComboBox.ForegroundProperty,PacerPolishTheme.Text);
+        }
+        foreach(var block in new[]{rights,trace,startupMaintenanceStatus,cacheCleanupStatus,pacerCleanupStatus,storagePolicyStatus})
+            PacerPolishTheme.Bind(block,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+        PacerPolishTheme.Bind(message,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(lastUpdateStatus,TextBlock.ForegroundProperty,PacerPolishTheme.Warn);
+        PacerPolishTheme.Bind(progress,ProgressBar.ForegroundProperty,PacerPolishTheme.Accent);
+        PacerPolishTheme.Bind(progress,ProgressBar.BackgroundProperty,PacerPolishTheme.Panel2);
+        foreach(var section in new[]{settings,activation})
+        {
+            PacerPolishTheme.Bind(section,Expander.BackgroundProperty,PacerPolishTheme.Panel);
+            PacerPolishTheme.Bind(section,Expander.BorderBrushProperty,PacerPolishTheme.Line);
+            PacerPolishTheme.Bind(section,Expander.ForegroundProperty,PacerPolishTheme.Text);
+        }
         var body=new StackPanel {Margin=new Thickness(24),Spacing=12,MaxWidth=920,HorizontalAlignment=HorizontalAlignment.Stretch};
-        body.Children.Add(new TextBlock {Name="MaaUmaUpdateTitle",Text="版本更新",FontSize=25,FontWeight=FontWeight.Bold});
-        body.Children.Add(new TextBlock {Text="基础更新无需激活。下载完成后，请停止任务再安装。",TextWrapping=TextWrapping.Wrap});
+        var title=PacerPolishTheme.TextBlock("版本更新",PacerPolishTheme.TitleSize);title.Name="MaaUmaUpdateTitle";title.FontWeight=FontWeight.SemiBold;body.Children.Add(title);
+        body.Children.Add(PacerPolishTheme.TextBlock("基础更新无需激活。下载完成后，请停止任务再安装。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
         var actions=new WrapPanel {Orientation=Orientation.Horizontal};
         // MaaUma local update announcement v1
         var announcement = new Button { Name="MaaUmaShowUpdateAnnouncement", Content="更新公告" };
         announcement.Click += (_, _) => MaaUmaUpdateAnnouncement.ShowCurrent(TopLevel.GetTopLevel(this) as Window, root);
+        foreach(var button in new[]{refresh,retryApply,repairRollback,feedback,announcement,networkCheck,configure,saveStorageRetention})PacerPolishTheme.Secondary(button);
+        foreach(var button in new[]{prepare,install,activate})PacerPolishTheme.Primary(button);
         foreach(var button in new[]{refresh,prepare,install,retryApply,repairRollback,feedback,announcement,networkCheck}){button.Margin=new Thickness(0,0,12,8);actions.Children.Add(button);}
-        body.Children.Add(actions);body.Children.Add(progress);body.Children.Add(downloadProgress);body.Children.Add(message);body.Children.Add(lastUpdateStatus);body.Children.Add(startupMaintenanceStatus);body.Children.Add(cacheCleanupStatus);body.Children.Add(pacerCleanupStatus);
-        body.Children.Add(new TextBlock {Text="旧育成记录保留",FontWeight=FontWeight.SemiBold});
-        body.Children.Add(new WrapPanel {Children={storageRetention,saveStorageRetention}});
-        body.Children.Add(storagePolicyStatus);
-        body.Children.Add(new TextBlock {Text="到期回收已结束局的截图、JSON 和临时日志；当前局、明确待续局、账号配置、技能清单和导出复盘保留。",TextWrapping=TextWrapping.Wrap,FontSize=13});
+        body.Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=8,Children={actions,progress,downloadProgress,message,lastUpdateStatus,startupMaintenanceStatus,cacheCleanupStatus,pacerCleanupStatus}}));
+        var retentionHeading=PacerPolishTheme.TextBlock("旧育成记录保留",PacerPolishTheme.SectionSize);retentionHeading.FontWeight=FontWeight.SemiBold;
+        storageRetention.Margin=new Thickness(0,0,8,4);
+        body.Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=8,Children={
+            retentionHeading,new WrapPanel {Children={storageRetention,saveStorageRetention}},storagePolicyStatus,
+            PacerPolishTheme.TextBlock("到期回收已结束局的截图、JSON 和临时日志；当前局、明确待续局、账号配置、技能清单和导出复盘保留。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub)}}));
         var serviceFields=new StackPanel {Spacing=10,Children={
-            new TextBlock {Text="服务地址"},address,new TextBlock {Text="更新频道"},channel,
-            new TextBlock {Text="下载渠道"},downloadSource,
-            new TextBlock {Text="选择后请保存设置，再检查更新。下载渠道不影响激活状态。",TextWrapping=TextWrapping.Wrap},configure}};
+            PacerPolishTheme.TextBlock("服务地址"),address,PacerPolishTheme.TextBlock("更新频道"),channel,
+            PacerPolishTheme.TextBlock("下载渠道"),downloadSource,
+            PacerPolishTheme.TextBlock("选择后请保存设置，再检查更新。下载渠道不影响激活状态。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub),configure}};
         var activationFields=new StackPanel {Spacing=10,Children={code,activate,rights,trace}};
         serviceFields.Bind(IsVisibleProperty,settings.GetObservable(Expander.IsExpandedProperty));
         activationFields.Bind(IsVisibleProperty,activation.GetObservable(Expander.IsExpandedProperty));
@@ -596,7 +626,9 @@ public sealed class MaaUmaActivationView : UserControl
                 try
                 {
                     using var fs=new FileStream(file,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite);
+#pragma warning disable CA1416 // An unsupported byte-range lock is treated as occupied by the catch below.
                     if(fs.Length>0){fs.Lock(0,1);fs.Unlock(0,1);}
+#pragma warning restore CA1416
                 }
                 catch(FileNotFoundException){}
                 catch(DirectoryNotFoundException){}

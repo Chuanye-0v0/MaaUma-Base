@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -17,9 +18,11 @@ public sealed partial class TeamPlanningView
         var row=new WrapPanel{Name="TeamToolboxActions"};
         var send=new Button{Name="TeamToolboxExport",Content="带当前账号与目标到工具箱",Margin=new Thickness(0,0,8,4)};
         var take=new Button{Name="TeamToolboxImport",Content="取回工具箱系谱草稿",Margin=new Thickness(0,0,8,4)};
-        send.Click+=async(_,_)=>{send.IsEnabled=false;try{await SendPlanningToToolbox();}catch(Exception error){status.Text="带入未完成："+error.Message;}finally{send.IsEnabled=true;}};
+        PacerPolishTheme.Secondary(send);PacerPolishTheme.Secondary(take);send.Click+=async(_,_)=>{send.IsEnabled=false;try{await SendPlanningToToolbox();}catch(Exception error){status.Text="带入未完成："+error.Message;}finally{send.IsEnabled=true;}};
         take.Click+=async(_,_)=>{take.IsEnabled=false;try{await TakePlanningFromToolbox();}catch(Exception error){status.Text="系谱草稿未采用："+error.Message;}finally{take.IsEnabled=true;}};
-        row.Children.Add(send);row.Children.Add(take);ToolTip.SetTip(row,"只传本机资料副本；取回仅修改当前成员的未保存系谱，不更换游戏父母。");return row;
+        row.Children.Add(send);row.Children.Add(take);ToolTip.SetTip(row,"只传本机资料副本；取回仅修改当前成员的未保存系谱，不更换游戏父母。");
+        return new Expander{Name="TeamToolboxBridgeExpander",Header="与工具箱同步草稿",IsExpanded=false,FontSize=12,
+            Padding=new Thickness(8,3),MaxWidth=330,VerticalAlignment=Avalonia.Layout.VerticalAlignment.Top,Content=row};
     }
     public async Task SendPlanningToToolbox()
     {
@@ -42,7 +45,7 @@ public sealed partial class TeamPlanningView
         var target=(lineage["nodes"] as JObject)?["target"] as JObject;
         if(target?["character_id"]!=null&&target["character_id"]!.ToString()!=selectedMember["character_id"]?.ToString()){status.Text="工具箱系谱目标不是当前成员，未采用；请重新带入当前成员。";return;}
         var value=UmaKnowledgeToolsContext.RouteDraft(route.ReadDraft(),lineage,planningState["entries"] as JArray??new(),AccountId,out var notice);
-        route.ApplyDraft(value);StoreMemberRoute();toolboxPlanningSnapshot=null;workspaces.SelectedIndex=1;
+        route.ApplyDraft(value);StoreMemberRoute();toolboxPlanningSnapshot=null;DispatcherPost("TeamResultSection");
         status.Text="已带回当前成员的未保存系谱草稿。"+notice+" 请检查后保存团队方案。";
     }
 }

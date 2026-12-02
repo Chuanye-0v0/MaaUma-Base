@@ -258,6 +258,11 @@ public partial class RootView : SukiWindow
 #pragma warning disable CS4014 // 由于此调用不会等待，因此在此调用完成之前将会继续执行当前方法。请考虑将 "await" 运算符应用于调用结果。
     protected override void OnClosing(WindowClosingEventArgs e)
     {
+        if (UmaCutPanel.PacerCenterLayout.TryDelayClose(this,Close))
+        {
+            e.Cancel=true;
+            return;
+        }
         if (UmaPacerBridge.DelayClose(Close,ConfirmPacerFrontendExit))
         {
             e.Cancel = true;
@@ -291,6 +296,7 @@ public partial class RootView : SukiWindow
 
     public void ShutdownAfterConfirmedExit()
     {
+        if (UmaCutPanel.PacerCenterLayout.TryDelayClose(this,ShutdownAfterConfirmedExit)) return;
         if (UmaPacerBridge.DelayClose(ShutdownAfterConfirmedExit,ConfirmPacerFrontendExit)) return;
         _exitConfirmed = true;
         Instances.ShutdownApplication();

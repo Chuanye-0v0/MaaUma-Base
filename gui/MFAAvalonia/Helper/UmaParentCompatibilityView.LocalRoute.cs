@@ -5,6 +5,8 @@ using System.Threading.Tasks;
 using Avalonia.Controls;
 using Newtonsoft.Json.Linq;
 
+using UmaCutPanel;
+
 namespace MFAAvalonia.Helper;
 
 public sealed partial class UmaParentCompatibilityView
@@ -55,7 +57,7 @@ public sealed partial class UmaParentCompatibilityView
     private Control FamilyRecordActions(int index,Control card)
     {
         if(!FamilyEvidenceCurrent||!familyRouteEvidence.TryGetValue(index,out var row)||row["record_binding"] is not JObject binding)return card;
-        var panel=new Avalonia.Controls.StackPanel{Spacing=4};panel.Children.Add(card);var edit=new Button{Name="CompatActualWins_"+NodeKeys[index],Content="编辑实际胜场"};edit.Click+=async(_,_)=>{if(localRouteEditor!=null)await localRouteEditor.EditRecordBinding(binding,NodeLabels[index],TopLevel.GetTopLevel(edit) as Window);};panel.Children.Add(edit);return panel;
+        var panel=new Avalonia.Controls.StackPanel{Spacing=4};panel.Children.Add(card);var edit=new Button{Name="CompatActualWins_"+NodeKeys[index],Content="编辑实际胜场"};PacerPolishTheme.Secondary(edit);edit.Click+=async(_,_)=>{if(localRouteEditor!=null)await localRouteEditor.EditRecordBinding(binding,NodeLabels[index],TopLevel.GetTopLevel(edit) as Window);};panel.Children.Add(edit);return panel;
     }
     private async Task RefreshFamilyAvailability()
     {

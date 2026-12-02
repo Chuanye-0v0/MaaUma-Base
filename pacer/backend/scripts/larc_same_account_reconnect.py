@@ -10,7 +10,10 @@ import numpy as np
 from core.auto_trainer.safe_advance import SafeAdvancePlanner, SafeAdvanceExecutor, ADVANCE_CONFIRM_TOKEN
 from core.native_capture_adb import adb_for_capture
 from core.auto_trainer.frame_safety import FrameSafetyAnalyzer
-from core.auto_trainer.global_home_layout import home_layout_anchors
+from core.auto_trainer.global_home_layout import (
+    global_home_portal_point, has_blocking_home_overlay, home_layout_anchors,
+)
+from core.auto_trainer.transition_wait import connecting_overlay_visible
 from core.frame_io import io_path, read_image_with_retry
 from scripts.ug_parent_one_turn_pipeline import _atomic_write_json
 
@@ -26,6 +29,38 @@ CAREER_READY = frozenset({"ready_main_menu", "ready_training_menu", "ready_larc_
     "enable_shorten_settings_skip_toggle", "select_shorten_all_events",
     "uncheck_do_not_shorten_unread", "confirm_shorten_all_events",
     "skip_bottom_dialogue", "advance_dialogue", "enable_bottom_skip_toggle"})
+
+HOME_RESOURCE_LABELS = frozenset({"TP", "RP", "招募", "商店"})
+HOME_TRANSITION_WAITS = frozenset({"reconnect_home_fade_wait", "reconnect_home_continue_wait",
+                                  "reconnect_home_modal_wait"})
+
+
+def _existing_career_date_visible(text):
+    return (any(term in text for term in ("初级", "经典级", "高级"))
+            and any(term in text for term in ("出道前", "月", "远征")))
+
+
+def _verified_home_surface(image, text, resource_terms):
+    """Passive home labels are not payment evidence when the home itself is visible.
+
+    This predicate grants no input, including on an incomplete home. Keep
+    transaction/login text and foreground modals outside the waiting scope.
+    """
+    if not text or not set(resource_terms).issubset(HOME_RESOURCE_LABELS):
+        return False
+    compact = "".join(text.split())
+    if (SafeAdvancePlanner._is_account_login_conflict_text(compact)
+            or any(term in compact for term in (
+                "购买", "购入", "消耗", "消费", "支付", "充值", "付费", "宝石", "萝卜", "闹钟",
+                "花费", "取消", "确定", "确认", "余额不足", "恢复TP", "恢复RP", "使用TP", "使用RP", "连接已断开", "返回标题",
+                "选择账号", "更换账号", "输入密码", "手机号登录", "验证码"))):
+        return False
+    anchors = home_layout_anchors(image)
+    # The navigation/HUD may render before the portal or partially fade in.
+    # Do not use the OCR labels alone to establish a home scene.
+    footer = all(label in compact for label in ("主页", "强化编成", "剧情"))
+    return bool((all(anchors) or (anchors[1] and anchors[2] and footer))
+                and not has_blocking_home_overlay(image))
 
 
 def received_login_reward_skip(decision):
@@ -80,27 +115,46 @@ class ReconnectPlanner(SafeAdvancePlanner):
             return self._stop("account_login_conflict", evidence=decision.get("evidence", {}))
         if any(term in text for term in ("选择账号", "更换账号", "输入密码", "手机号登录", "验证码")):
             return self._stop("reconnect_manual_account_login_required", evidence=decision.get("evidence", {}))
-        if decision.get("reason") == "resource_prompt":
-            terms=set(decision.get('evidence',{}).get('screen_text',{}).get('resource_terms',()))
-            anchors=home_layout_anchors(read_image_with_retry(image_path))
-            fading_home=(all(anchors) or (anchors[1] and anchors[2]
-                and all(label in text for label in ('主页','强化编成','剧情'))))
-            if ('continue_training_modal' in self.submitted_navigation
-                    and terms and terms.issubset({'TP','RP','商店','招募'})
-                    and fading_home):
-                # The acknowledged free Continue can fade over the home HUD.
-                # Only observe; never submit Continue again or authorize cost.
-                return {'action':'wait','reason':'reconnect_navigation_transition','route_state':'loading',
-                    'evidence':decision.get('evidence',{})}
-            if ('enter_training_from_home' in self.submitted_navigation
-                    and terms.issubset({'TP','RP','商店','招募'})):
-                probe_kwargs={**kwargs,'visible_text':None,'allow_enter_training_from_global_home':True}
-                home=super().plan(image_path,**probe_kwargs)
-                if home.get('reason')=='enter_training_from_home':
-                    return {'action':'wait','reason':'reconnect_navigation_transition','route_state':'loading',
-                        'evidence':decision.get('evidence',{})}
-            return decision
         image = read_image_with_retry(image_path)
+        terms = set(decision.get("evidence", {}).get("screen_text", {}).get("resource_terms", ()))
+        continued = "continue_training_modal" in self.submitted_navigation
+        entered = "enter_training_from_home" in self.submitted_navigation
+        after_title = self.require_existing_career and self.title_start_submitted and not entered
+        if ((continued or entered or after_title)
+                and (decision.get("action") in {"stop", "wait"}
+                     or decision.get("reason") in {"enter_training_from_home", "dismiss_global_home_greeting"})
+                and _verified_home_surface(image, text, terms)):
+            reason = None
+            if continued:
+                # The single acknowledged Continue can leave home and its
+                # connecting caption visible for several further frames.
+                reason = "reconnect_home_continue_wait"
+            elif entered:
+                # Already entered the portal; wait for its modal, not a
+                # second home tap or a greeting action over that transition.
+                reason = "reconnect_home_modal_wait"
+            elif (connecting_overlay_visible(image) or global_home_portal_point(image) is None
+                  or not _existing_career_date_visible(text)):
+                reason = "reconnect_home_fade_wait"
+            if reason:
+                return {"action": "wait", "reason": reason, "route_state": "loading",
+                        "evidence": decision.get("evidence", {})}
+        if decision.get("reason") == "resource_prompt":
+            # Some matured home frames still enter the generic resource
+            # stop branch because OCR sees the fixed bottom 招募 label.
+            # Only the explicit free portal action may use the existing
+            # executor's exact same-frame home-navigation scope. Retain
+            # the original risk evidence rather than dropping the OCR text.
+            if (self.require_existing_career and not entered and not continued
+                    and kwargs.get("allow_enter_training_from_global_home")
+                    and terms and _existing_career_date_visible(text)
+                    and _verified_home_surface(image, text, terms)
+                    and not connecting_overlay_visible(image)):
+                point = global_home_portal_point(image)
+                if point is not None:
+                    return self._tap_decision("enter_training_from_home", "safe_advance.home_training",
+                                              point, decision.get("evidence", {}))
+            return decision
         if self.allow_bilibili_sdk_terms:
             terms = bilibili_sdk_terms_point(image,text)
             if terms is not None:
@@ -203,18 +257,33 @@ def reconnect_existing_career(ctx, output, *, executor_factory=SafeAdvanceExecut
             sleep(.3);continue
         preview = planner.plan(path, scenario="larc", visible_text=packet.visible_text,
             allow_enter_training_from_global_home=True)
-        if preview.get("reason") in {"global_home", "resource_prompt"}:
+        if preview.get("reason") == "global_home" and not packet.dangerous:
             preview = planner.plan(path, scenario="larc", allow_enter_training_from_global_home=True)
-        if preview.get("reason") == "account_login_conflict":
-            report["reason"] = "account_login_conflict"
-            report["records"].append({"performed": False, "reason": "account_login_conflict",
-                "decision": preview, "source": str(path)})
+        if (preview.get("action") == "wait" and preview.get("reason") in HOME_TRANSITION_WAITS
+                and _verified_home_surface(image, packet.visible_text, packet.resource_terms)):
+            # This exact recorded frame authorizes only a read. Do not run
+            # the executor's second OCR/planning pass over a fading home or
+            # the already submitted Continue, and keep the raw risk packet.
+            report["records"].append({"performed": False, "reason": preview["reason"],
+                "decision": preview, "source": str(path), "frame_safety": packet.to_dict()})
+            _atomic_write_json(output / "report.json", report)
+            if clock() >= deadline:
+                report["reason"] = "reconnect_timeout"; break
+            sleep(.3); continue
+        if preview.get("reason") in {"account_login_conflict", "reconnect_manual_account_login_required",
+                                     "resource_prompt"}:
+            # A real blocker must not be downgraded by the executor's own
+            # subsequent text/planning pass. Home transition and the exact
+            # free portal action were already considered above.
+            report["reason"] = preview["reason"]
+            report["records"].append({"performed": False, "reason": preview["reason"],
+                "decision": preview, "source": str(path), "frame_safety": packet.to_dict()})
             _atomic_write_json(output / "report.json", report)
             break
-        from core.auto_trainer.transition_wait import connecting_overlay_visible
         packet_lines = {line.strip() for line in str(packet.visible_text or "").splitlines() if line.strip()}
         if (preview.get("reason") == "reconnect_existing_career_not_visible"
                 and (connecting_overlay_visible(image) or "连接中" in packet_lines)
+                and not packet.dangerous
                 and not planner._is_account_login_conflict_text(packet.visible_text)):
             report["records"].append({"performed": False, "reason": "reconnect_connecting_wait",
                 "decision": {"action": "wait"}, "source": str(path)})
@@ -267,8 +336,7 @@ def reconnect_existing_career(ctx, output, *, executor_factory=SafeAdvanceExecut
             sleep(.3);continue
         enter_home = preview.get("reason") == "enter_training_from_home"
         if (enter_home and require_existing_career
-                and not (any(term in packet.visible_text for term in ("初级", "经典级", "高级"))
-                         and any(term in packet.visible_text for term in ("出道前", "月", "远征")))):
+                and not _existing_career_date_visible(packet.visible_text)):
             report["reason"] = "reconnect_existing_career_not_visible"
             break
         result = executor.run_once(mode="live",execute=True,confirm_token=ADVANCE_CONFIRM_TOKEN,

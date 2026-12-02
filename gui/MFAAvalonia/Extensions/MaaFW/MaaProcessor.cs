@@ -1211,7 +1211,6 @@ public class MaaProcessor
     private readonly Lock _screencapLogLock = new();
     private bool _screencapAbortLogPending;
     private bool _screencapDisconnectedLogPending;
-    private bool _screencapFailureLogged;
     private int _isConnecting;
     private readonly SemaphoreSlim _connectionGate = new(1, 1);
     private bool _suppressConnectionAttemptErrorToast;
@@ -3168,7 +3167,6 @@ public class MaaProcessor
         {
             _screencapAbortLogPending = false;
             _screencapDisconnectedLogPending = false;
-            _screencapFailureLogged = false;
         }
     }
 

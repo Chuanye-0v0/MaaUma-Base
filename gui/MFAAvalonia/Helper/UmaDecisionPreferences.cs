@@ -11,6 +11,7 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -66,13 +67,17 @@ public sealed class UmaDecisionPreferences : StackPanel
 
     public UmaDecisionPreferences()
     {
+        PacerPolishTheme.Install(this);
         scorePreview = new UmaWeightScorePreview(ReadProfile);
         Spacing = 12;
+        strategyViewTools.Spacing = 10;
         timeline = new UmaWeightTimelineEditor(() => graph.ReadGraph(), candidate => {
             graph.Load(UmaWeightGraphModel.Compile(candidate)); preservedWorkflow = null; hasWorkflow = true;
             scorePreview.InvalidatePreview(); Changed?.Invoke();
         }, id => { if(ChangeStrategyView(1))graph.FocusTimelineNode(timeline.SelectedStageId,id); });
         var viewTools = new WrapPanel { Orientation = Orientation.Horizontal };
+        PacerPolishTheme.Secondary(advancedEntry);
+        PacerPolishTheme.Secondary(backToSheet);
         advancedEntry.Margin = new Thickness(0, 0, 8, 0);
         viewTools.Children.Add(advancedEntry); viewTools.Children.Add(backToSheet);
         advancedEntry.Click += (_, _) => ChangeStrategyView(1);
@@ -82,20 +87,33 @@ public sealed class UmaDecisionPreferences : StackPanel
         strategyViewMode.SelectionChanged += (_, _) => ShowStrategyView();
         ShowStrategyView();
         var files = new WrapPanel { Orientation = Orientation.Horizontal };
-        foreach (var button in new[] { import, export, check, generated, detailed, written }) { button.Margin = new Thickness(0, 0, 8, 8); files.Children.Add(button); }
-        advancedTools.Children.Add(new Expander {Name="PacerStrategyFileTools",Header="导入、导出与评分工具",Content=files,IsExpanded=false,HorizontalContentAlignment=HorizontalAlignment.Stretch});
+        foreach (var button in new[] { import, export, check, generated, detailed, written })
+        {
+            PacerPolishTheme.Secondary(button);
+            button.Margin = new Thickness(0, 0, 8, 8);
+            files.Children.Add(button);
+        }
+        PacerPolishTheme.Primary(check);
+        advancedTools.Children.Add(PolishSection(new Expander {Name="PacerStrategyFileTools",Header="导入、导出与评分工具",Content=PacerPolishTheme.Card(files),IsExpanded=false,HorizontalContentAlignment=HorizontalAlignment.Stretch}));
         var copyCode = new Button { Name = "PacerCopyGeneratedWeightCode", Content = "复制策略文件内容" };
+        PacerPolishTheme.Secondary(copyCode);
+        PacerPolishTheme.Bind(generatedCode, TextBox.BackgroundProperty, PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(generatedCode, TextBox.ForegroundProperty, PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(generatedCode, TextBox.BorderBrushProperty, PacerPolishTheme.Line);
         var codePanel = new StackPanel { Spacing = 8 }; codePanel.Children.Add(generatedCode); codePanel.Children.Add(copyCode);
         codePanel.Children.Add(Note("策略方案包含阶段安排、权重、画布位置和连线；导入后仍可继续编辑。"));
-        generatedSection = new Expander { Name = "PacerGeneratedWeightSection", Header = "完整策略文件", Content = codePanel, IsExpanded = false, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        generatedSection = PolishSection(new Expander { Name = "PacerGeneratedWeightSection", Header = "完整策略文件", Content = PacerPolishTheme.Card(codePanel), IsExpanded = false, HorizontalContentAlignment = HorizontalAlignment.Stretch });
         advancedTools.Children.Add(generatedSection);
         generated.Click += (_, _) => { try { generatedCode.Text = ExportJson(); generatedSection.IsExpanded = true; status.Text = "已生成完整策略方案，可复制或导出。"; } catch(Exception error) { status.Text = error.Message; } };
         copyCode.Click += async (_, _) => { try { var text = ExportJson(); generatedCode.Text = text; var top = TopLevel.GetTopLevel(this); if(top?.Clipboard != null) { await top.Clipboard.SetTextAsync(text); status.Text = "已复制完整权重代码。"; } } catch(Exception error) { status.Text = error.Message; } };
 
-        var legacy = new WrapPanel { Orientation = Orientation.Horizontal };
+        var legacy = new StackPanel { Spacing = 8 };
+        var baseHeading = PacerPolishTheme.TextBlock("基础倍率与在场额外分", PacerPolishTheme.SectionSize);
+        baseHeading.FontWeight = FontWeight.SemiBold;
+        legacy.Children.Add(baseHeading);
         foreach (var pair in new (string Label, Control Input)[] { ("数值收益", numeric), ("普通支援羁绊", bond), ("充电进度", charge), ("黄金船在场额外分", gold), ("黄帽在场额外分", mei) })
         {
-            var cell = new StackPanel { Width = 155, Spacing = 5, Margin = new Thickness(0, 0, 12, 8) }; cell.Children.Add(Note(pair.Label)); cell.Children.Add(pair.Input); legacy.Children.Add(cell);
+            legacy.Children.Add(SettingRow(pair.Label, pair.Input));
         }
         var reset = new Button { Name = "PacerResetPreferences", Content = "恢复基础倍率默认值（5项）" };
         reset.Click += (_, _) =>
@@ -121,44 +139,36 @@ public sealed class UmaDecisionPreferences : StackPanel
         var baseActions = new WrapPanel { Orientation = Orientation.Horizontal };
         foreach (var btn in new[] { reset, resetAll, quickDetailed, quickFormula })
         {
+            PacerPolishTheme.Secondary(btn);
             btn.Margin = new Thickness(0, 0, 8, 6);
             baseActions.Children.Add(btn);
         }
-        baseWeights.Children.Add(legacy); baseWeights.Children.Add(baseActions);
+        legacy.Children.Add(baseActions);
+        legacy.Children.Add(Note("基础设置对全部阶段生效。分段策略启用时，独立评分和公式暂存；关闭分段策略后恢复。"));
+        baseWeights.Children.Add(PacerPolishTheme.Card(legacy));
         var packPresetRow = new WrapPanel { Orientation = Orientation.Horizontal };
         packWeightPresetPicker.Margin = new Thickness(0, 0, 8, 4);
         applyPackWeightPreset.Margin = new Thickness(0, 0, 8, 4);
         packPresetRow.Children.Add(packWeightPresetPicker);
         packPresetRow.Children.Add(applyPackWeightPreset);
-        packWeightPresetPanel = new Border
+        PacerPolishTheme.Primary(applyPackWeightPreset);
+        var presetHeading = PacerPolishTheme.TextBlock("配置包推荐权重预设", PacerPolishTheme.SectionSize);
+        presetHeading.FontWeight = FontWeight.SemiBold;
+        packWeightPresetPanel = PacerPolishTheme.Card(new StackPanel
         {
-            Name = "PacerPackWeightPresetPanel",
-            IsVisible = false,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 8),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(72, 148, 163, 184)),
-            Background = new SolidColorBrush(Color.FromArgb(14, 100, 116, 139)),
-            Child = new StackPanel
-            {
-                Spacing = 6,
-                Children =
-                {
-                    new TextBlock { Text = "扩展包推荐权重预设", FontSize = 13, FontWeight = FontWeight.SemiBold },
-                    packPresetRow,
-                    packWeightPresetSummary
-                }
-            }
-        };
+            Spacing = 8,
+            Children = { presetHeading, packPresetRow, packWeightPresetSummary }
+        });
+        packWeightPresetPanel.Name = "PacerPackWeightPresetPanel";
+        packWeightPresetPanel.IsVisible = false;
         packWeightPresetPicker.SelectionChanged += (_, _) => UpdatePackWeightPresetSummary();
         applyPackWeightPreset.Click += async (_, _) => await ApplySelectedPackWeightPresetAsync();
         RefreshPackWeightPresets();
         baseWeights.Children.Add(packWeightPresetPanel);
-        baseWeights.Children.Add(Note("基础设置对全部阶段生效。分段策略启用时，独立评分和公式暂存；关闭分段策略后恢复。"));
-        baseWeightsSection = new Expander { Name = "PacerLegacyPreferences", Header = "全年基础设置", Content = baseWeights, IsExpanded = false, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        baseWeightsSection = PolishSection(new Expander { Name = "PacerLegacyPreferences", Header = "全年基础设置", Content = baseWeights, IsExpanded = false, HorizontalContentAlignment = HorizontalAlignment.Stretch });
         advancedTools.Children.Add(baseWeightsSection);
         status.Name = "PacerAdvancedWeightsStatus"; Children.Add(status);
-        var previewSection = new Expander { Name = "PacerScorePreview", Header = "示例回合 · 对比调整前后的得分", Content = scorePreview, IsExpanded = false, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var previewSection = PolishSection(new Expander { Name = "PacerScorePreview", Header = "示例回合 · 对比调整前后的得分", Content = PacerPolishTheme.Card(scorePreview), IsExpanded = false, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch });
         advancedTools.Children.Add(previewSection); Children.Add(advancedTools);
         graph.ScorePreviewRequested += () => { previewSection.IsExpanded = true; scorePreview.BringIntoView(); };
         graph.DraftChanged += () => scorePreview.InvalidatePreview();
@@ -278,7 +288,7 @@ public sealed class UmaDecisionPreferences : StackPanel
         try
         {
             await ImportJson(selected.ProfileJson);
-            status.Text = $"已套用扩展包权重预设「{selected.Name}」；请点击顶栏“保存配置”。";
+            status.Text = $"已套用配置包权重预设「{selected.Name}」；请点击顶栏“保存配置”。";
         }
         catch (Exception error)
         {
@@ -455,5 +465,25 @@ public sealed class UmaDecisionPreferences : StackPanel
     private static NumericUpDown Bonus(string name, decimal value) => new() { Name = name, Minimum = 0, Maximum = 20, Increment = 1, Value = value, FormatString = "0.##" };
     private static double Factor(ComboBox value) => new[] { .8, 1.0, 1.2 }[Math.Clamp(value.SelectedIndex, 0, 2)];
     private static int Index(JObject? value, string key) => (double?)value?[key] switch { .8 => 0, 1.2 => 2, _ => 1 };
-    private static TextBlock Note(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+    private static Control SettingRow(string title, Control input)
+    {
+        var label = PacerPolishTheme.TextBlock(title);
+        label.FontWeight = FontWeight.SemiBold;
+        input.HorizontalAlignment = HorizontalAlignment.Stretch;
+        input.MinHeight = 34;
+        var row = new Grid { ColumnDefinitions = new("*,180"), ColumnSpacing = 12 };
+        row.Children.Add(label);
+        Grid.SetColumn(input, 1);
+        row.Children.Add(input);
+        return row;
+    }
+
+    private static Expander PolishSection(Expander section)
+    {
+        section.FontSize = PacerPolishTheme.BodySize;
+        PacerPolishTheme.Bind(section, Expander.ForegroundProperty, PacerPolishTheme.Text);
+        return section;
+    }
+
+    private static TextBlock Note(string text) => PacerPolishTheme.TextBlock(text, PacerPolishTheme.HintSize, PacerPolishTheme.Sub);
 }

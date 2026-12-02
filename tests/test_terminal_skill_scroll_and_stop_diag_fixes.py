@@ -331,7 +331,10 @@ class TestSkillScrollOverlapHardeningAndDegradation(unittest.TestCase):
         import copy
 
         for tag, root, catalog_root in (
-            ("main", self._REPO / "backend", self._REPO / "backend/data/skills/cn-20260916"),
+            # The public source export contains the master, not generated
+            # resolver/planner catalogs. Use the shipped CN catalog fixture to
+            # exercise the public reader and optimizer with identical inputs.
+            ("main", self._REPO / "backend", self._PACER_SKILLS_BRIDGE / "backend/data/skills/cn-20260916"),
             ("pacer", self._PACER_SKILLS_BRIDGE / "backend", self._PACER_BACKEND / "data/skills/cn_larc_end"),
         ):
             def check():

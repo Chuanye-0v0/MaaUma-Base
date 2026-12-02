@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -27,22 +28,39 @@ public sealed class MaaUmaAiStatusPanel : StackPanel
 
     public MaaUmaAiStatusPanel()
     {
-        Name="PacerAiStatusPanel"; Spacing=8;
+        Name="PacerAiStatusPanel"; Spacing=12;
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
         selected.Name="PacerAiSelectedMode"; connection.Name="PacerAiConnectionStatus";
         current.Name="PacerAiRuntimeStatus"; duration.Name="PacerAiResponseDuration";
-        Children.Add(selected); Children.Add(connection); Children.Add(model);
+        selected.FontWeight=FontWeight.SemiBold;
+        PacerPolishTheme.Bind(selected,TextBlock.ForegroundProperty,PacerPolishTheme.Accent);
+        model.FontSize=duration.FontSize=PacerPolishTheme.HintSize;
+        PacerPolishTheme.Bind(model,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+        PacerPolishTheme.Bind(duration,TextBlock.ForegroundProperty,PacerPolishTheme.Mute);
+        var connectionHeading=PacerPolishTheme.TextBlock("AI 接口状态",PacerPolishTheme.SectionSize);
+        connectionHeading.FontWeight=FontWeight.SemiBold;
+        var connectionBody=new StackPanel {Spacing=8,Children={connectionHeading,selected,connection,model}};
         var buttons=new WrapPanel { Orientation=Orientation.Horizontal };
         test.Margin=refresh.Margin=new Thickness(0,0,8,4);
-        buttons.Children.Add(test); buttons.Children.Add(refresh); Children.Add(buttons);
-        Children.Add(Text("测试连接会发送一次小型 API 请求，可能产生少量用量。保存接口、打开页面和刷新状态只读取本机信息。"));
-        Children.Add(current); Children.Add(duration);
-        detail=new Expander { Name="PacerAiDecisionExplanation", Header="决策说明", Content=explanation, IsVisible=false };
-        Children.Add(detail);
+        PacerPolishTheme.Secondary(test);
+        PacerPolishTheme.Secondary(refresh);
+        buttons.Children.Add(test); buttons.Children.Add(refresh); connectionBody.Children.Add(buttons);
+        connectionBody.Children.Add(PacerPolishTheme.TextBlock("测试连接会发送一次小型 API 请求，可能产生少量用量。保存接口、打开页面和刷新状态只读取本机信息。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
+        Children.Add(PacerPolishTheme.Card(connectionBody));
+        var runtimeHeading=PacerPolishTheme.TextBlock("本局 AI 状态",PacerPolishTheme.SectionSize);
+        runtimeHeading.FontWeight=FontWeight.SemiBold;
+        detail=new Expander { Name="PacerAiDecisionExplanation", Header="决策说明", Content=PacerPolishTheme.Card(explanation,12),
+            IsVisible=false,FontSize=PacerPolishTheme.BodySize,HorizontalContentAlignment=HorizontalAlignment.Stretch };
+        PacerPolishTheme.Bind(detail,Expander.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(detail,Expander.BackgroundProperty,PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(detail,Expander.BorderBrushProperty,PacerPolishTheme.Line);
+        Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=8,Children={runtimeHeading,current,duration,detail}}));
         test.Click+=async(_,_)=>await TestAsync();
         refresh.Click+=async(_,_)=>await RefreshAsync();
     }
 
-    private static TextBlock Text(string value)=>new() { Text=value, TextWrapping=TextWrapping.Wrap };
+    private static TextBlock Text(string value)=>PacerPolishTheme.TextBlock(value);
     private static string S(JToken? token,int max=500)
     {
         if(token?.Type!=JTokenType.String)return "";
@@ -87,16 +105,27 @@ public sealed class MaaUmaAiStatusPanel : StackPanel
         if(decision["state"] is JArray state && state.Count>0)
             explanation.Children.Add(Text("用到的状态："+string.Join("；",state.OfType<JObject>().Take(16).Select(row=>S(row["label"],80)+"="+Number(row["value"])))));
         if(decision["candidates"] is JArray candidates && candidates.Count>0) {
-            explanation.Children.Add(Text("候选对比："));
+            var heading=PacerPolishTheme.TextBlock("候选对比：",PacerPolishTheme.BodySize);
+            heading.FontWeight=FontWeight.SemiBold;
+            explanation.Children.Add(heading);
             foreach(var row in candidates.OfType<JObject>().Take(24)) {
                 var flags=((bool?)row["selected"]==true?" [最终选择]":"")+((bool?)row["local"]==true?" [本地推荐]":"")+((bool?)row["allowed"]!=true?" [不参与执行]":"");
-                explanation.Children.Add(Text("• "+S(row["action_id"],160)+"　得分 "+Number(row["score"])+flags));
+                var candidate=Text("• "+S(row["action_id"],160)+"　得分 "+Number(row["score"])+flags);
+                if((bool?)row["selected"]==true)
+                {
+                    candidate.FontWeight=FontWeight.SemiBold;
+                    PacerPolishTheme.Bind(candidate,TextBlock.ForegroundProperty,PacerPolishTheme.Accent);
+                }
+                var candidateBody=new StackPanel {Spacing=4,Children={candidate}};
                 if(row["components"] is JObject parts) {
                     var items=parts.Properties().Take(12).Where(part=>part.Value.Type is JTokenType.Integer or JTokenType.Float)
                         .Select(part=>part.Name+"="+Number(part.Value));
                     var text=string.Join("；",items);
-                    if(text.Length>0)explanation.Children.Add(Text("  "+text));
+                    if(text.Length>0)candidateBody.Children.Add(PacerPolishTheme.TextBlock("  "+text,PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
                 }
+                var card=PacerPolishTheme.Card(candidateBody,10);
+                PacerPolishTheme.Bind(card,Border.BackgroundProperty,PacerPolishTheme.Panel2);
+                explanation.Children.Add(card);
             }
         }
         if(decision["key_factors"] is JArray factors)

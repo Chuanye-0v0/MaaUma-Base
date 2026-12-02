@@ -8,18 +8,17 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.LogicalTree;
+using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
 /// <summary>Free node canvas over the shared typed graph compiler.</summary>
 public sealed class UmaWeightGraphEditor : Border
 {
-    private readonly IBrush ForegroundBrush;
-    private readonly IBrush MutedBrush;
-    private readonly IBrush PanelBrush;
     private readonly GraphSurface surface;
     private readonly StackPanel properties = new() { Spacing = 10 };
     private readonly ComboBox outputs = new() { Name = "WeightGraphOutputPort", HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -62,13 +61,32 @@ public sealed class UmaWeightGraphEditor : Border
     public UmaWeightGraphEditor()
     {
         Name = "UmaWeightGraphEditor"; MinHeight = 680;
-        ForegroundBrush = UmaWeightTheme.Brush(this, "text"); MutedBrush = UmaWeightTheme.Brush(this, "muted"); PanelBrush = UmaWeightTheme.Brush(this, "panel");
-        Background = UmaWeightTheme.Brush(this, "canvas"); BorderBrush = UmaWeightTheme.Brush(this, "border"); BorderThickness = new Thickness(1); CornerRadius = new CornerRadius(10);
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this, BackgroundProperty, PacerPolishTheme.Bg);
+        PacerPolishTheme.Bind(this, BorderBrushProperty, PacerPolishTheme.Line);
+        BorderThickness = new Thickness(1); CornerRadius = new CornerRadius(12);
+        // Scope the form palette to the host, including properties rebuilt on selection.
+        foreach (var style in new[] { new Style(x => x.OfType<ComboBox>()), new Style(x => x.OfType<TextBox>()), new Style(x => x.OfType<NumericUpDown>()) })
+        {
+            style.Setters.Add(new Setter(TemplatedControl.ForegroundProperty, new DynamicResourceExtension(PacerPolishTheme.Text)));
+            Styles.Add(style);
+        }
+        foreach (var style in new[] {
+            new Style(x => x.OfType<ComboBox>().Not(s => s.Class(":focus")).Not(s => s.Class(":focus-within")).Not(s => s.Class(":pointerover"))),
+            new Style(x => x.OfType<TextBox>().Not(s => s.Class(":focus")).Not(s => s.Class(":focus-within")).Not(s => s.Class(":pointerover"))),
+            new Style(x => x.OfType<NumericUpDown>().Not(s => s.Class(":focus")).Not(s => s.Class(":focus-within")).Not(s => s.Class(":pointerover"))) })
+        {
+            style.Setters.Add(new Setter(TemplatedControl.BackgroundProperty, new DynamicResourceExtension(PacerPolishTheme.Panel2)));
+            style.Setters.Add(new Setter(TemplatedControl.BorderBrushProperty, new DynamicResourceExtension(PacerPolishTheme.Line)));
+            Styles.Add(style);
+        }
+        Styles.Add(new Style(x => x.OfType<CheckBox>()) { Setters = { new Setter(TemplatedControl.ForegroundProperty, new DynamicResourceExtension(PacerPolishTheme.Text)) } });
         surface = new GraphSurface(() => graph) { Name = "WeightGraphSurface", MinHeight = 480, Focusable = true, ReferencePhase="baseline" };
         surface.SizeChanged+=(_,_)=>{if(pendingFrame!=null&&surface.Bounds.Width>=10&&surface.Bounds.Height>=10)FrameNow(pendingFrame);};
         var body = new Grid { RowDefinitions = new("Auto,Auto,480,Auto"), RowSpacing = 1 };canvasRow=body.RowDefinitions[2];
         var toolbar = new WrapPanel { Margin = new Thickness(12, 10), Orientation = Orientation.Horizontal };
-        toolbar.Children.Add(new TextBlock { Text = "节点权重画布", FontSize = 20, FontWeight = FontWeight.SemiBold, Foreground = ForegroundBrush, Margin = new Thickness(0, 0, 18, 0) });
+        var title = PacerPolishTheme.TextBlock("节点权重画布", PacerPolishTheme.SectionSize);
+        title.FontWeight = FontWeight.SemiBold; title.Margin = new Thickness(0, 0, 18, 0); toolbar.Children.Add(title);
         enabled.Margin = new Thickness(0, 0, 16, 0); toolbar.Children.Add(enabled);
         toolbar.Children.Add(Button("WeightGraphExample", "载入三年六组模板", LoadExample));
         toolbar.Children.Add(Button("WeightGraphBaseWeights", "查看共用基础", FocusBaseWeights));
@@ -93,19 +111,21 @@ public sealed class UmaWeightGraphEditor : Border
         surface.GroupRequested = (owner, key) => { if (!Prepare()) return; Select(owner, null); OpenWeightGroup(UmaWeightGraphModel.WeightGroups.First(g => g.Key == key)); };
         Grid.SetColumn(surface, 1); work.Children.Add(surface);
         var side = new StackPanel { Margin = new Thickness(12), Spacing = 12 };
-        side.Children.Add(new TextBlock { Text = "选中节点 / 连线", FontSize = 16, FontWeight = FontWeight.SemiBold, Foreground = ForegroundBrush });
+        side.Children.Add(Heading("选中节点 / 连线"));
         side.Children.Add(Note("修改属性后点“应用节点属性”；保存也会检查当前编辑。"));
         side.Children.Add(properties);
         side.Children.Add(new Separator());
-        side.Children.Add(new TextBlock { Text = "用按钮连接端口", Foreground = ForegroundBrush, FontWeight = FontWeight.SemiBold });
+        side.Children.Add(Heading("用按钮连接端口"));
         side.Children.Add(Note("输出 → 输入；端口颜色代表数据类型。"));
         side.Children.Add(outputs); side.Children.Add(inputs);
-        side.Children.Add(Button("WeightGraphConnectPorts", "创建连线", ConnectChoices));
+        side.Children.Add(Button("WeightGraphConnectPorts", "创建连线", ConnectChoices, primary: true));
         side.Children.Add(Button("WeightGraphDisconnect", "断开选中连线", DeleteSelection));
         side.Children.Add(Button("WeightGraphDeleteNode", "删除选中节点", DeleteSelection));
-        var inspector = new ScrollViewer { Content = side, Background = PanelBrush, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var inspector = new ScrollViewer { Content = side, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        PacerPolishTheme.Bind(inspector, ScrollViewer.BackgroundProperty, PacerPolishTheme.Panel);
         Grid.SetColumn(inspector, 2); work.Children.Add(inspector);
-        var footer = new Border { Background = PanelBrush, Padding = new Thickness(12, 9), Child = status };
+        var footer = new Border { Padding = new Thickness(12, 9), Child = status };
+        PacerPolishTheme.Bind(footer, BackgroundProperty, PacerPolishTheme.Panel);
         Grid.SetRow(footer, 3); body.Children.Add(footer);
         Child = body;
         outputs.SelectionChanged += (_, _) => RefreshInputPorts();
@@ -135,7 +155,7 @@ public sealed class UmaWeightGraphEditor : Border
     private Control BuildPalette()
     {
         var palette = new StackPanel { Margin = new Thickness(12), Spacing = 10 };
-        palette.Children.Add(new TextBlock { Text = "节点库", Foreground = ForegroundBrush, FontSize = 16, FontWeight = FontWeight.SemiBold });
+        palette.Children.Add(Heading("节点库"));
         palette.Children.Add(Note("点击添加到画布\n拖动标题自由排版"));
         foreach (var type in new[] { "stage", "condition", "priority", "weights" }.Concat(UmaWeightGraphModel.WeightGroups.Select(g => g.Key)).Concat(new[] { "attributes", "adaptation", "rule" }))
         {
@@ -145,7 +165,9 @@ public sealed class UmaWeightGraphEditor : Border
         }
         palette.Children.Add(new Separator());
         palette.Children.Add(Note("实线：阶段 / 安排顺序\n彩线：条件 / 行动 / 倍率\n\n滚轮缩放\n中键或右键拖动画布\n空白处左键也可平移\n\n位置不改变执行次序。\n每回合按连线重新检查，只采用首条成立的安排。"));
-        return new ScrollViewer { Background = PanelBrush, Content = palette, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var scroll = new ScrollViewer { Content = palette, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        PacerPolishTheme.Bind(scroll, ScrollViewer.BackgroundProperty, PacerPolishTheme.Panel);
+        return scroll;
     }
 
     public void Configure(JObject? value) { schema = value; surface.ReferenceSchema = value; surface.ComponentNames = value?["components"]?.OfType<JObject>().Where(c => c["key"] != null).ToDictionary(c => (string)c["key"]!, c => (string?)c["label"] ?? (string)c["key"]!) ?? new Dictionary<string, string>(); BuildProperties(); }
@@ -192,14 +214,15 @@ public sealed class UmaWeightGraphEditor : Border
     }
     private Control BuildCalendarGuide()
     {
-        var guide=new StackPanel{Spacing=6,Margin=new Thickness(12,0,12,10)};
+        var guide=new StackPanel{Spacing=6};
         guide.Children.Add(Note("先选实际时间段，再选一条安排。六组评分默认收起；切换只改变视图，不重排节点。"));
         var picks=new WrapPanel();
         foreach(var pair in new[]{("育成年份",yearPicker),("实际时间段",stagePicker),("具体安排",arrangementPicker)}) {
             var field=new StackPanel{Spacing=3,Margin=new Thickness(0,0,10,5)};field.Children.Add(Note(pair.Item1));field.Children.Add(pair.Item2);picks.Children.Add(field);
         }
         picks.Children.Add(Button("WeightGraphReturnArrangement","回到当前安排",()=>{if(sectionStage!=null)FocusArrangement(sectionStage,sectionRule);}));
-        guide.Children.Add(picks);guide.Children.Add(sectionSummary);return guide;
+        guide.Children.Add(picks);guide.Children.Add(sectionSummary);
+        var card=PacerPolishTheme.Card(guide,10);card.Margin=new Thickness(12,0,12,10);return card;
     }
     private void SetNavigation(Action update) {var previous=navigating;navigating=true;try{update();}finally{navigating=previous;}}
     private void SyncSectionPickers()
@@ -431,7 +454,7 @@ public sealed class UmaWeightGraphEditor : Border
         if (type == "rule") properties.Children.Add(Note("“安排顺序”接入前一安排；条件、行动、训练类型倍率、属性收益和可选适应性安排可分别接入。未接项目沿当前策略。"));
         if (type == "start") properties.Children.Add(Note("每个回合重新从这个入口开始。“下一阶段”接入首个育成阶段；每回合都会重新检查。"));
         readProperties = target => { target["label"] = label.Text?.Trim() ?? ""; var value = target["data"] is JObject existing ? (JObject)existing.DeepClone() : new JObject(); foreach (var reader in readers) reader(value); target["data"] = value; };
-        properties.Children.Add(Button("WeightGraphApplyProperties", "应用节点属性", () => { if (Prepare()) { RefreshPorts(); surface.InvalidateVisual(); Changed?.Invoke(); status.Text = "节点属性已应用，连线保留。"; } }));
+        properties.Children.Add(Button("WeightGraphApplyProperties", "应用节点属性", () => { if (Prepare()) { RefreshPorts(); surface.InvalidateVisual(); Changed?.Invoke(); status.Text = "节点属性已应用，连线保留。"; } }, primary: true));
         foreach (var control in properties.GetLogicalDescendants().OfType<Control>().Where(c => c is TextBox or ComboBox or CheckBox or NumericUpDown)) control.PropertyChanged += (_, e) => { if (e.Property.Name is "Text" or "SelectedIndex" or "IsChecked" or "Value") MarkDraftDirty(); };
     }
     private void BuildStageProperties(JObject data, List<Action<JObject>> readers)
@@ -663,9 +686,10 @@ public sealed class UmaWeightGraphEditor : Border
     private static readonly string[] OpKeys = { "lt", "lte", "eq", "gte", "gt" };
     private static readonly string[] OpLabels = { "低于", "不高于", "等于", "不低于", "高于" };
     public static string TypeLabel(string type) => type switch { "start" => "每回合开始", "stage" => "游戏时间段", "condition" => "条件／回合", "priority" => "优先行动", "weights" => "权重汇总", "attributes" => "属性收益权重", "adaptation" => "适应性购买安排", "rule" => "安排输出", _ => UmaWeightGraphModel.WeightGroups.FirstOrDefault(g => g.Key == type)?.Label ?? type };
-    private static TextBlock Note(string text) { var note = new TextBlock { Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap }; note.Foreground = UmaWeightTheme.Brush(note, "muted"); return note; }
-    private static Border ReferenceCard(string text) { var card = new Border { Padding = new Thickness(8), CornerRadius = new CornerRadius(5), Child = Note(text) }; card.Background = UmaWeightTheme.Brush(card, "reference"); return card; }
-    private static Button Button(string name, string text, Action action) { var button = new Button { Name = name, Content = text, FontSize = 14, Height=32,MinHeight=0, Padding = new Thickness(10, 5), Margin = new Thickness(0, 0, 5, 0) }; button.Click += (_, _) => action(); return button; }
+    private static TextBlock Note(string text) => PacerPolishTheme.TextBlock(text, PacerPolishTheme.HintSize, PacerPolishTheme.Sub);
+    private static TextBlock Heading(string text) { var heading = PacerPolishTheme.TextBlock(text, 16); heading.FontWeight = FontWeight.SemiBold; return heading; }
+    private static Border ReferenceCard(string text) { var card = PacerPolishTheme.Card(Note(text), 8); PacerPolishTheme.Bind(card, BackgroundProperty, PacerPolishTheme.Panel2); return card; }
+    private static Button Button(string name, string text, Action action, bool primary = false) { var button = new Button { Name = name, Content = text, Margin = new Thickness(0, 0, 5, 0) }; if (primary) PacerPolishTheme.Primary(button); else PacerPolishTheme.Secondary(button); button.Click += (_, _) => action(); return button; }
     private static Control Labeled(string label, Control child) { var stack = new StackPanel { Spacing = 5 }; stack.Children.Add(Note(label)); stack.Children.Add(child); return stack; }
     private static ComboBox Choice(string name, string[] options, int value) => new() { Name = name, ItemsSource = options, SelectedIndex = value,Height=34,MinHeight=0,FontSize=14, HorizontalAlignment = HorizontalAlignment.Stretch };
     private static NumericUpDown Numeric(string name, decimal value, decimal min, decimal max, decimal step = 1) => new() { Name = name, Minimum = min, Maximum = max, Value = Math.Clamp(value, min, max), Increment = step, ShowButtonSpinner = false, FormatString = "0.############################" };
@@ -693,6 +717,7 @@ public sealed class UmaWeightGraphEditor : Border
         private readonly TextBox value;
         public ConditionFields(JObject condition)
         {
+            PacerPolishTheme.Secondary(Remove);
             field = Choice("WeightGraphConditionField", ConditionLabels, Math.Max(0, Array.IndexOf(ConditionKeys, (string?)condition["field"]))); op = Choice("WeightGraphConditionOperator", OpLabels, Math.Max(0, Array.IndexOf(OpKeys, (string?)condition["op"]))); value = new TextBox { Name = "WeightGraphConditionValue", Text = condition["value"]?.ToString(Newtonsoft.Json.Formatting.None) ?? "40" };
             var row = new Grid { ColumnDefinitions = new("*,*"), ColumnSpacing = 5 }; row.Children.Add(field); Grid.SetColumn(op, 1); row.Children.Add(op); Root.Children.Add(row); Root.Children.Add(value); Root.Children.Add(Remove);
         }

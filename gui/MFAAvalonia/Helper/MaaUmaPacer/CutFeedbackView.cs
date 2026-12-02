@@ -5,7 +5,6 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Threading;
 using Avalonia.Threading;
 using System.Diagnostics;
 using Avalonia;
@@ -47,16 +46,67 @@ internal sealed class CutFeedbackView:UserControl
     {
         this.client=client;this.root=root;
         cancelUpload.Click+=(_,_)=>uploadCancellation?.Cancel();DetachedFromVisualTree+=(_,_)=>uploadCancellation?.Cancel();
-        var body=new StackPanel {Spacing=9};
-        body.Children.Add(selected);body.Children.Add(description);body.Children.Add(includeImage);body.Children.Add(preview);body.Children.Add(summary);
-        imagePanel.Content=stopImage;body.Children.Add(imagePanel);
-        body.Children.Add(new Expander {Name="FeedbackDetails",Header="查看具体上传内容",Content=detail,HorizontalContentAlignment=HorizontalAlignment.Stretch});
-        body.Children.Add(full);
-        confirmed.Content=new TextBlock {Text="我已查看预览，同意将这份复盘、问题说明及选中的停机截图提交给维护者",TextWrapping=TextWrapping.Wrap};
-        body.Children.Add(confirmed);
+        PacerPolishTheme.Install(this);
+        foreach(var block in new[]{selected,summary,receipt,message})
+        {
+            block.FontSize=PacerPolishTheme.HintSize;
+            PacerPolishTheme.Bind(block,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+        }
+        selected.FontSize=PacerPolishTheme.BodySize;
+        selected.FontWeight=FontWeight.SemiBold;
+        PacerPolishTheme.Bind(selected,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
+        foreach(var input in new[]{description,detail})
+        {
+            input.FontSize=PacerPolishTheme.BodySize;
+            PacerPolishTheme.Bind(input,TextBox.BackgroundProperty,PacerPolishTheme.Panel2);
+            PacerPolishTheme.Bind(input,TextBox.BorderBrushProperty,PacerPolishTheme.Line);
+            PacerPolishTheme.Bind(input,TextBox.ForegroundProperty,PacerPolishTheme.Text);
+        }
+        PacerPolishTheme.Primary(preview);
+        PacerPolishTheme.Primary(submit);
+        foreach(var button in new[]{full,cancelUpload,discardDraft,query})PacerPolishTheme.Secondary(button);
+
+        includeImage.Content=PacerPolishTheme.TextBlock("附上本局异常停机游戏截图（如有，可在下方预览）");
+        confirmed.Content=PacerPolishTheme.TextBlock("我已查看预览，同意将这份复盘、问题说明及选中的停机截图提交给维护者");
+        var body=new StackPanel {Spacing=12};
+        var descriptionHeading=PacerPolishTheme.TextBlock("问题说明",PacerPolishTheme.SectionSize);
+        descriptionHeading.FontWeight=FontWeight.SemiBold;
+        body.Children.Add(PacerPolishTheme.Card(new StackPanel
+        {
+            Spacing=10,
+            Children={descriptionHeading,selected,description,includeImage,preview}
+        }));
+
+        var previewHeading=PacerPolishTheme.TextBlock("上传预览",PacerPolishTheme.SectionSize);
+        previewHeading.FontWeight=FontWeight.SemiBold;
+        imagePanel.Content=stopImage;
+        imagePanel.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+        var detailsSection=new Expander {Name="FeedbackDetails",Header="查看具体上传内容",Content=detail,HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        foreach(var section in new[]{imagePanel,detailsSection})
+        {
+            section.FontSize=PacerPolishTheme.BodySize;
+            PacerPolishTheme.Bind(section,Expander.ForegroundProperty,PacerPolishTheme.Text);
+        }
+        body.Children.Add(PacerPolishTheme.Card(new StackPanel
+        {
+            Spacing=8,
+            Children={previewHeading,summary,imagePanel,detailsSection,full}
+        }));
+
+        var submitHeading=PacerPolishTheme.TextBlock("确认与提交",PacerPolishTheme.SectionSize);
+        submitHeading.FontWeight=FontWeight.SemiBold;
         var actions=new WrapPanel {Orientation=Orientation.Horizontal};
-        submit.Margin=new Thickness(0,0,10,0);actions.Children.Add(submit);actions.Children.Add(cancelUpload);actions.Children.Add(discardDraft);actions.Children.Add(query);
-        body.Children.Add(actions);body.Children.Add(receipt);body.Children.Add(message);Content=body;
+        foreach(var button in new[]{submit,cancelUpload,discardDraft,query})
+        {
+            button.Margin=new Thickness(0,0,8,6);
+            actions.Children.Add(button);
+        }
+        body.Children.Add(PacerPolishTheme.Card(new StackPanel
+        {
+            Spacing=10,
+            Children={submitHeading,confirmed,actions,receipt,message}
+        }));
+        Content=body;
         description.TextChanged+=(_,_)=>{if(draftId!=null && description.Text!=draftDescription)Invalidate();else Buttons();};
         confirmed.IsCheckedChanged+=(_,_)=>Buttons();
         includeImage.IsCheckedChanged+=(_,_)=>Invalidate();

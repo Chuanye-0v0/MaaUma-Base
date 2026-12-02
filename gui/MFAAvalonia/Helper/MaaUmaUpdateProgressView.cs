@@ -11,6 +11,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -137,8 +138,19 @@ public sealed class MaaUmaUpdateProgressView : Border
     public MaaUmaUpdateProgressView(Func<DateTimeOffset> clock)
     {
         now=clock;Name="MaaUmaUpdateProgressCard";IsVisible=false;
-        Padding=new Thickness(16);CornerRadius=new CornerRadius(10);BorderThickness=new Thickness(1);
-        BorderBrush=Brushes.LightGray;
+        PacerPolishTheme.Install(this);
+        Padding=new Thickness(16);CornerRadius=new CornerRadius(12);BorderThickness=new Thickness(1);
+        PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Panel);
+        PacerPolishTheme.Bind(this,BorderBrushProperty,PacerPolishTheme.Line);
+        stage.FontSize=PacerPolishTheme.SectionSize;stage.FontWeight=FontWeight.SemiBold;
+        PacerPolishTheme.Bind(stage,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
+        foreach(var block in new[]{overallBytes,counts,lastByte})
+        {
+            block.FontSize=PacerPolishTheme.HintSize;
+            PacerPolishTheme.Bind(block,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+        }
+        PacerPolishTheme.Bind(wait,TextBlock.ForegroundProperty,PacerPolishTheme.Warn);
+        StyleProgress(overall,PacerPolishTheme.Accent);
         Child=new StackPanel {Spacing=9,Children={stage,overall,overallBytes,counts,lastByte,wait,rows}};
     }
     public void Begin(Guid localInvocation)
@@ -164,7 +176,12 @@ public sealed class MaaUmaUpdateProgressView : Border
         globalLastByte=DateTimeOffset.TryParse((string?)data["last_received_at"],out var receivedAt)?receivedAt:null;
         HasFailed=failed>0||phase=="failed";
         if((string?)data["item_id"] is string id) {
-            if(!items.TryGetValue(id,out var item)){item=CreateItem(id);items[id]=item;rows.Children.Add(item.View);}
+            if(!items.TryGetValue(id,out var item)){
+                item=CreateItem(id);items[id]=item;
+                var card=PacerPolishTheme.Card(item.View,12);
+                PacerPolishTheme.Bind(card,BackgroundProperty,PacerPolishTheme.Panel2);
+                rows.Children.Add(card);
+            }
             item.Stage=phase;item.Status=(string?)data["item_status"]??"active";
             if(data.Property("transfer_kind")!=null)item.TransferKind=(string?)data["transfer_kind"];
             if(data.Property("fallback_reason")!=null)item.FallbackReason=(string?)data["fallback_reason"];
@@ -186,10 +203,24 @@ public sealed class MaaUmaUpdateProgressView : Border
         item.Verify.Name="MaaUmaItemVerification_"+id;
         item.Transfer.Name="MaaUmaItemTransfer_"+id;item.Fallback.Name="MaaUmaItemFallback_"+id;
         item.View.Name="MaaUmaDownloadItem_"+id;
-        item.View.Children.Add(new TextBlock {Text=label,FontWeight=FontWeight.SemiBold,FontSize=15});
+        var heading=PacerPolishTheme.TextBlock(label);heading.FontWeight=FontWeight.SemiBold;item.View.Children.Add(heading);
+        foreach(var block in new[]{item.Bytes,item.Rate,item.Last,item.Transfer,item.VerifyText})
+        {
+            block.FontSize=PacerPolishTheme.HintSize;
+            PacerPolishTheme.Bind(block,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+        }
+        PacerPolishTheme.Bind(item.Phase,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(item.Fallback,TextBlock.ForegroundProperty,PacerPolishTheme.Warn);
+        StyleProgress(item.Download,PacerPolishTheme.Accent);
+        StyleProgress(item.Verify,PacerPolishTheme.Ok);
         foreach(var child in new Control[]{item.Transfer,item.Fallback,item.Phase,item.Download,item.Bytes,item.Rate,item.Last})item.View.Children.Add(child);
         item.Verification.Children.Add(item.VerifyText);item.Verification.Children.Add(item.Verify);
         item.View.Children.Add(item.Verification);return item;
+    }
+    private static void StyleProgress(ProgressBar bar,string key)
+    {
+        PacerPolishTheme.Bind(bar,ProgressBar.ForegroundProperty,key);
+        PacerPolishTheme.Bind(bar,ProgressBar.BackgroundProperty,PacerPolishTheme.Line);
     }
     public void RefreshClock(){if(IsActive)Render();}
     private void Render()

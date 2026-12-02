@@ -4,9 +4,11 @@ using System.Globalization;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -45,17 +47,31 @@ public sealed class UmaSupportDeckInputEditor : StackPanel
 
     public UmaSupportDeckInputEditor(JToken? value,Action<JToken?> changed,IEnumerable<UmaSupportDeckCardChoice>? cards=null,string prefix="SupportDeck",Func<bool>? suppressCatalogAutofill=null)
     {
-        Name=prefix;Spacing=8;write=changed;externalRestore=suppressCatalogAutofill;catalog=(cards??Array.Empty<UmaSupportDeckCardChoice>()).Where(c=>!string.IsNullOrWhiteSpace(c.CardId)).GroupBy(c=>c.CardId).Select(g=>g.First()).ToArray();
-        Children.Add(new TextBlock{Text="本次实际卡组 · 手动填写",FontSize=16,FontWeight=FontWeight.SemiBold});
-        Children.Add(Note("只描述已配好的5张自有卡和1张借卡；不换卡、不借卡、不升级。类型可单独填写，等级、突破未知可留空。"));
-        Children.Add(provenance);
-        useReference=Button(prefix+"UseReference","用作本次填写",()=>{copyReference=true;referenceOnly=false;SetEditable();PendingChanged?.Invoke();TryCommitPending();});Children.Add(useReference);
-        var table=new StackPanel{Spacing=6,MinWidth=760};var header=RowGrid();
+        Name=prefix;Spacing=12;write=changed;externalRestore=suppressCatalogAutofill;catalog=(cards??Array.Empty<UmaSupportDeckCardChoice>()).Where(c=>!string.IsNullOrWhiteSpace(c.CardId)).GroupBy(c=>c.CardId).Select(g=>g.First()).ToArray();
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
+        var body=new StackPanel{Spacing=10};
+        var title=PacerPolishTheme.TextBlock("本次实际卡组 · 手动填写",PacerPolishTheme.SectionSize);
+        title.FontWeight=FontWeight.SemiBold;
+        body.Children.Add(title);
+        body.Children.Add(Note("只描述已配好的5张自有卡和1张借卡；不换卡、不借卡、不升级。类型可单独填写，等级、突破未知可留空。"));
+        body.Children.Add(provenance);
+        useReference=Button(prefix+"UseReference","用作本次填写",()=>{copyReference=true;referenceOnly=false;SetEditable();PendingChanged?.Invoke();TryCommitPending();},primary:true);
+        body.Children.Add(useReference);
+        var table=new StackPanel{Spacing=6,MinWidth=778};var header=RowGrid();
+        header.Margin=new Thickness(9,0);
         var labels=new[]{"位置","类型","具体卡片（可选）","等级","突破",""};
-        for(var i=0;i<labels.Length;i++){var label=Note(labels[i]);Grid.SetColumn(label,i);header.Children.Add(label);}table.Children.Add(header);
-        for(var i=0;i<6;i++){var slot=BuildSlot(i,prefix);slots.Add(slot);table.Children.Add(slot.Row);}
-        Children.Add(new ScrollViewer{Content=table,HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,VerticalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled});
-        Children.Add(status);Load(value);
+        for(var i=0;i<labels.Length;i++){var label=Note(labels[i]);label.FontWeight=FontWeight.SemiBold;Grid.SetColumn(label,i);header.Children.Add(label);}table.Children.Add(header);
+        for(var i=0;i<6;i++){
+            var slot=BuildSlot(i,prefix);slots.Add(slot);
+            var card=PacerPolishTheme.Card(slot.Row,8);
+            PacerPolishTheme.Bind(card,Border.BackgroundProperty,PacerPolishTheme.Panel2);
+            table.Children.Add(card);
+        }
+        body.Children.Add(new ScrollViewer{Content=table,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalScrollBarVisibility=ScrollBarVisibility.Disabled});
+        body.Children.Add(status);
+        Children.Add(PacerPolishTheme.Card(body));
+        Load(value);
     }
 
     public static IReadOnlyList<UmaSupportDeckCardChoice> FromChoices(IEnumerable<UmaSupportChoice> values)
@@ -82,12 +98,18 @@ public sealed class UmaSupportDeckInputEditor : StackPanel
     private Slot BuildSlot(int index,string prefix)
     {
         var slot=new Slot{Index=index};var key=prefix+"Slot"+index;var row=slot.Row=RowGrid();
-        row.Children.Add(new TextBlock{Text=index==5?"借卡位":"自有 "+(index+1),VerticalAlignment=VerticalAlignment.Center});
-        slot.Type=new ComboBox{Name=key+"Type",ItemsSource=TypeLabels,Height=34,MinHeight=0,FontSize=14,SelectedIndex=0};Grid.SetColumn(slot.Type,1);row.Children.Add(slot.Type);
+        var position=PacerPolishTheme.TextBlock(index==5?"借卡位":"自有 "+(index+1));
+        position.FontWeight=FontWeight.SemiBold;
+        row.Children.Add(position);
+        slot.Type=new ComboBox{Name=key+"Type",ItemsSource=TypeLabels,SelectedIndex=0};PolishInput(slot.Type);Grid.SetColumn(slot.Type,1);row.Children.Add(slot.Type);
         slot.Search=Field(key+"Search");slot.Search.Watermark="搜卡名、类型或编号";
-        slot.Cards=new ComboBox{Name=key+"Card",MinHeight=0,Height=34,FontSize=13,HorizontalAlignment=HorizontalAlignment.Stretch};
-        var cardBody=new StackPanel{Spacing=5,Children={slot.Search,slot.Cards,Button(key+"ClearCard","清除具体卡资料",()=>{if(referenceOnly)return;ClearIdentity(slot,false);})}};
-        slot.CardSection=new Expander{Name=key+"CardSearch",Header="选择具体卡",Content=cardBody,HorizontalContentAlignment=HorizontalAlignment.Stretch};Grid.SetColumn(slot.CardSection,2);row.Children.Add(slot.CardSection);
+        slot.Cards=new ComboBox{Name=key+"Card",HorizontalAlignment=HorizontalAlignment.Stretch};PolishInput(slot.Cards);
+        var cardBody=new StackPanel{Spacing=8,Children={slot.Search,slot.Cards,Button(key+"ClearCard","清除具体卡资料",()=>{if(referenceOnly)return;ClearIdentity(slot,false);})}};
+        slot.CardSection=new Expander{Name=key+"CardSearch",Header="选择具体卡",Content=PacerPolishTheme.Card(cardBody,8),FontSize=PacerPolishTheme.BodySize,HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        PacerPolishTheme.Bind(slot.CardSection,Expander.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(slot.CardSection,Expander.BackgroundProperty,PacerPolishTheme.Panel);
+        PacerPolishTheme.Bind(slot.CardSection,Expander.BorderBrushProperty,PacerPolishTheme.Line);
+        Grid.SetColumn(slot.CardSection,2);row.Children.Add(slot.CardSection);
         slot.Level=Field(key+"Level");slot.Level.Watermark="未知";Grid.SetColumn(slot.Level,3);row.Children.Add(slot.Level);
         slot.Breaks=Field(key+"Breaks");slot.Breaks.Watermark="未知";Grid.SetColumn(slot.Breaks,4);row.Children.Add(slot.Breaks);
         var clear=Button(key+"Clear","清空",()=>{if(referenceOnly)return;ClearIdentity(slot,true);});Grid.SetColumn(clear,5);row.Children.Add(clear);
@@ -172,7 +194,29 @@ public sealed class UmaSupportDeckInputEditor : StackPanel
     private static bool Empty(JToken? value)=>value==null||value.Type==JTokenType.Null||value.Type==JTokenType.String&&string.IsNullOrWhiteSpace((string?)value);
     private static bool Same(JToken? first,JToken? second)=>Empty(first)&&Empty(second)||JToken.DeepEquals(first,second);
     private static Grid RowGrid()=>new(){ColumnDefinitions=new("70,115,*,75,75,65"),ColumnSpacing=9};
-    private static TextBlock Note(string text)=>new(){Text=text,FontSize=12,TextWrapping=TextWrapping.Wrap};
-    private static TextBox Field(string name)=>new(){Name=name,Height=34,MinHeight=0,FontSize=14};
-    private static Button Button(string name,string text,Action click){var button=new Button{Name=name,Content=text,Height=32,MinHeight=0,Padding=new Thickness(9,4)};button.Click+=(_,_)=>click();return button;}
+    private static TextBlock Note(string text)=>PacerPolishTheme.TextBlock(text,PacerPolishTheme.HintSize,PacerPolishTheme.Sub);
+    private static void PolishInput(TemplatedControl input)
+    {
+        input.FontSize=PacerPolishTheme.BodySize;
+        input.MinHeight=34;
+        input.HorizontalAlignment=HorizontalAlignment.Stretch;
+        input.VerticalAlignment=VerticalAlignment.Top;
+        PacerPolishTheme.Bind(input,TemplatedControl.BackgroundProperty,PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(input,TemplatedControl.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(input,TemplatedControl.BorderBrushProperty,PacerPolishTheme.Line);
+    }
+    private static TextBox Field(string name)
+    {
+        var field=new TextBox{Name=name};
+        PolishInput(field);
+        return field;
+    }
+    private static Button Button(string name,string text,Action click,bool primary=false)
+    {
+        var button=new Button{Name=name,Content=text};
+        if(primary)PacerPolishTheme.Primary(button);else PacerPolishTheme.Secondary(button);
+        button.VerticalAlignment=VerticalAlignment.Top;
+        button.Click+=(_,_)=>click();
+        return button;
+    }
 }

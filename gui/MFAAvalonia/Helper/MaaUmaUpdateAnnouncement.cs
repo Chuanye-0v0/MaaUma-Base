@@ -89,10 +89,12 @@ public static class MaaUmaUpdateAnnouncement
     // Announcement edition detection begin.
     private static bool HasEnhancedComponent(string root)
     {
+#pragma warning disable CS0162 // Edition-specific builds retain this compile-time guard.
         if (!EnhancedBuild) return false;
         var modules = ReadObject(Path.Combine(root, "config", "maauma-modules.json"), 4 * 1024 * 1024);
         return modules?["components"] is JObject components && components["pacer"] is JObject &&
             Directory.Exists(Path.Combine(root, "pacer", "backend"));
+#pragma warning restore CS0162
     }
     // Announcement edition detection end.
 

@@ -2,11 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -75,47 +77,61 @@ public sealed class UmaContinuationOptions : StackPanel
 
     public UmaContinuationOptions()
     {
-        Spacing = 10;
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this, BackgroundProperty, PacerPolishTheme.Bg);
+        Spacing = 12;
+        foreach (var check in new[] { enabled, distanceEnabled, inh2DistanceEnabled, notify })
+        {
+            check.FontSize = PacerPolishTheme.BodySize;
+            PacerPolishTheme.Bind(check, CheckBox.ForegroundProperty, PacerPolishTheme.Text);
+        }
+        foreach (var input in new TemplatedControl[] { templateChoice, skills, inh2Skills, customMonth })
+            PolishInput(input);
+        validation.FontSize = PacerPolishTheme.HintSize;
+        PacerPolishTheme.Bind(validation, TextBlock.ForegroundProperty, PacerPolishTheme.Sub);
         enabled.IsCheckedChanged += (_, _) => EnabledChanged?.Invoke();
-        Children.Add(enabled);
-        Children.Add(validation);
+        Children.Add(PacerPolishTheme.Card(new StackPanel { Spacing = 8, Children = {
+            enabled, validation,
+            Note("门槛由你定义；支持首年12月下、第2年经典4月首次继承、经典6月远征前、经典10月上首次凯旋门、第3年高级4月二次继承及任意自定义年月节点。普通育成模式下仅暂停保留并通知。")
+        }}));
         Children.Add(BuildTemplateBar());
-        Children.Add(Note("门槛由你定义；支持首年12月下、第2年经典4月首次继承、经典6月远征前、经典10月上首次凯旋门、第3年高级4月二次继承及任意自定义年月节点。普通育成模式下仅暂停保留并通知。"));
 
         juniorSection = new ConditionSectionEditor("条件", defaultFilterIndex: 1, showModeAndFail: true, sectionLabel: "首年");
         Children.Add(Section("第一节点 · 初级12月下", juniorSection));
 
         Children.Add(Section("第二节点 · 第2年 经典4月（首次继承 · 距离适性/技能）",
-            Labelled("节点模式", inheritanceMode),
+            SettingRow("节点模式", inheritanceMode),
             skills,
-            Labelled("技能最低命中数", skillMinimum),
+            SettingRow("技能最低命中数", skillMinimum),
             Note("已学和已可学习都算，不购买；满足技能数量或指定距离等级任一条即继续。"),
-            distanceEnabled, Labelled("目标距离", distance), Labelled("要求等级", rank),
+            distanceEnabled, SettingRow("目标距离", distance), SettingRow("要求等级", rank),
             Note("若希望保留两次继承机会到第3年终审，此处可保持「仅记录，不筛选」，改在下方「第五节点 · 第3年 高级4月」勾选距离适性。"),
-            Labelled("明确未通过时", inheritanceFailure)));
+            SettingRow("明确未通过时", inheritanceFailure)));
 
         preExpeditionSection = new ConditionSectionEditor("条件", defaultFilterIndex: 1, showModeAndFail: true, sectionLabel: "首次远征前");
         Children.Add(Section("第三节点 · 经典6月下（首次远征前）", preExpeditionSection));
 
         Children.Add(Section("第四节点 · 第2年 经典10月上（首次凯旋门后）",
-            Labelled("节点模式", classicArcMode),
-            Labelled("要求名次上限（1 = 必须夺冠，可填 1～20）", classicArcMaxRank),
+            SettingRow("节点模式", classicArcMode),
+            SettingRow("要求名次上限（1 = 必须夺冠，可填 1～20）", classicArcMaxRank),
             Note("经典10月上首次凯旋门（含闹钟重赛）完赛后按最终名次判定：填 1 表示未夺冠即触发未通过动作，填 3 表示前 3 名通过；若名次未能清晰识别将自动暂停保留，不会误杀。"),
-            Labelled("明确未通过时", classicArcFailure)));
+            SettingRow("明确未通过时", classicArcFailure)));
 
         inheritance2Conditions = new ConditionSectionEditor("二继承条件", defaultFilterIndex: 1, showModeAndFail: false, sectionLabel: "第二次继承后");
         Children.Add(Section("第五节点 · 第3年 高级4月（二次继承 · 距离适性/五维/技能）",
-            Labelled("节点模式", inh2Mode),
+            SettingRow("节点模式", inh2Mode),
             inheritance2Conditions,
             inh2Skills,
-            Labelled("二继承技能最低命中数", inh2SkillMinimum),
-            inh2DistanceEnabled, Labelled("二继承目标距离", inh2Distance), Labelled("要求等级", inh2Rank),
+            SettingRow("二继承技能最低命中数", inh2SkillMinimum),
+            inh2DistanceEnabled, SettingRow("二继承目标距离", inh2Distance), SettingRow("要求等级", inh2Rank),
             Note("第3年两次继承均已完成，推荐在此配置「中距离 S + 未通过重开」；若同时配置了五维条件与距离适性，需全部达标才通过。"),
-            Labelled("明确未通过时", inh2Failure)));
+            SettingRow("明确未通过时", inh2Failure)));
 
         Children.Add(Section("自定义日期筛选节点（支持经典12月下 / 高级6月下等任意时间）", BuildCustomDatesContent()));
-        Children.Add(notify);
-        Children.Add(Note("胡度值门槛以 0.0 为理论期望中心（约半数正常局 < 0），检查点按全阶段累计胡度判定且中途接管/样本不足时自动跳过；仅建议用于「刷切保底 (cut_preserve)」早期筛胚，成品马循环（ace_career_cycle）优先使用五维总和（stat_sum_min）硬结果筛选。未知状态不会误杀，自动重开仅在支持自动重开的循环模式下可用。"));
+        Children.Add(PacerPolishTheme.Card(new StackPanel { Spacing = 8, Children = {
+            notify,
+            Note("胡度值门槛以 0.0 为理论期望中心（约半数正常局 < 0），检查点按全阶段累计胡度判定且中途接管/样本不足时自动跳过；仅建议用于「刷切保底 (cut_preserve)」早期筛胚，成品马循环（ace_career_cycle）优先使用五维总和（stat_sum_min）硬结果筛选。未知状态不会误杀，自动重开仅在支持自动重开的循环模式下可用。")
+        }}));
 
         distance.SelectedIndex = 2;
         rank.SelectedIndex = 7;
@@ -132,7 +148,8 @@ public sealed class UmaContinuationOptions : StackPanel
 
     private Control BuildTemplateBar()
     {
-        var panel = new StackPanel { Spacing = 6 };
+        var panel = new StackPanel { Spacing = 8 };
+        PacerPolishTheme.Primary(applyTemplateBtn);
         var row = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
@@ -150,10 +167,12 @@ public sealed class UmaContinuationOptions : StackPanel
         };
         applyTemplateBtn.Click += (_, _) => ApplySelectedTemplate();
 
-        panel.Children.Add(Note("筛选 / 杀马预设模板（可一键导入后继续微调）"));
+        var heading = PacerPolishTheme.TextBlock("筛选 / 杀马预设模板（可一键导入后继续微调）", PacerPolishTheme.SectionSize);
+        heading.FontWeight = FontWeight.SemiBold;
+        panel.Children.Add(heading);
         panel.Children.Add(row);
         panel.Children.Add(templateSummary);
-        return panel;
+        return PacerPolishTheme.Card(panel);
     }
 
     public void RefreshTemplateChoices()
@@ -207,16 +226,20 @@ public sealed class UmaContinuationOptions : StackPanel
     private Control BuildCustomDatesContent()
     {
         var wrap = new StackPanel { Spacing = 8 };
-        var quickRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var quickRow = new WrapPanel { Orientation = Orientation.Horizontal };
         var btnClassicDec = new Button { Content = "+ 经典12月下" };
+        PacerPolishTheme.Secondary(btnClassicDec);
         btnClassicDec.Click += (_, _) => AddCustomDate(2, 12, "second", "经典12月下");
         var btnSeniorJun = new Button { Content = "+ 高级6月下" };
+        PacerPolishTheme.Secondary(btnSeniorJun);
         btnSeniorJun.Click += (_, _) => AddCustomDate(3, 6, "second", "高级6月下");
+        btnClassicDec.Margin = btnSeniorJun.Margin = new Thickness(0, 0, 8, 4);
         quickRow.Children.Add(btnClassicDec);
         quickRow.Children.Add(btnSeniorJun);
 
-        var addRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var addRow = new WrapPanel { Orientation = Orientation.Horizontal };
         var addBtn = new Button { Content = "+ 添加日期节点" };
+        PacerPolishTheme.Secondary(addBtn);
         addBtn.Click += (_, _) =>
         {
             var y = customYear.SelectedIndex + 1;
@@ -225,10 +248,11 @@ public sealed class UmaContinuationOptions : StackPanel
             var yName = y == 1 ? "初级" : y == 2 ? "经典" : "高级";
             AddCustomDate(y, m, h, $"{yName}{m}月{(h == "second" ? "下" : "上")}");
         };
-        addRow.Children.Add(customYear);
-        addRow.Children.Add(customMonth);
-        addRow.Children.Add(customHalf);
-        addRow.Children.Add(addBtn);
+        foreach (var control in new Control[] { customYear, customMonth, customHalf, addBtn })
+        {
+            control.Margin = new Thickness(0, 0, 8, 4);
+            addRow.Children.Add(control);
+        }
 
         wrap.Children.Add(quickRow);
         wrap.Children.Add(addRow);
@@ -281,7 +305,7 @@ public sealed class UmaContinuationOptions : StackPanel
         if (!EnabledForRun)
         {
             HasUnsubmittedDraft = false;
-            validation.ClearValue(TextBlock.ForegroundProperty);
+            PacerPolishTheme.Bind(validation, TextBlock.ForegroundProperty, PacerPolishTheme.Sub);
             validation.Text = "";
             validated = ReadDraft();
             return true;
@@ -290,14 +314,14 @@ public sealed class UmaContinuationOptions : StackPanel
         {
             validated = Read(true);
             HasUnsubmittedDraft = false;
-            validation.ClearValue(TextBlock.ForegroundProperty);
+            PacerPolishTheme.Bind(validation, TextBlock.ForegroundProperty, PacerPolishTheme.Sub);
             validation.Text = "";
             return true;
         }
         catch (FormatException error)
         {
             HasUnsubmittedDraft = true;
-            validation.Foreground = Brushes.IndianRed;
+            PacerPolishTheme.Bind(validation, TextBlock.ForegroundProperty, PacerPolishTheme.Bad);
             validation.Text = error.Message;
             validated = null;
             return false;
@@ -310,7 +334,7 @@ public sealed class UmaContinuationOptions : StackPanel
         {
             var result = Read();
             HasUnsubmittedDraft = false;
-            validation.ClearValue(TextBlock.ForegroundProperty);
+            PacerPolishTheme.Bind(validation, TextBlock.ForegroundProperty, PacerPolishTheme.Sub);
             validation.Text = "";
             return result;
         }
@@ -319,12 +343,12 @@ public sealed class UmaContinuationOptions : StackPanel
             if (EnabledForRun)
             {
                 HasUnsubmittedDraft = false;
-                validation.Foreground = Brushes.IndianRed;
+                PacerPolishTheme.Bind(validation, TextBlock.ForegroundProperty, PacerPolishTheme.Bad);
                 validation.Text = "续养/筛选配置未完成：" + error.Message;
                 throw;
             }
             HasUnsubmittedDraft = true;
-            validation.ClearValue(TextBlock.ForegroundProperty);
+            PacerPolishTheme.Bind(validation, TextBlock.ForegroundProperty, PacerPolishTheme.Sub);
             validation.Text = "未启用筛选：未完成的草稿仅保留在本窗口，不会提交；已保存的条件保留。";
             var result = saved == null
                 ? new JObject { ["schema_version"] = "larc_continuation.v1" }
@@ -380,7 +404,7 @@ public sealed class UmaContinuationOptions : StackPanel
     public void Load(JObject? value)
     {
         HasUnsubmittedDraft = false;
-        validation.ClearValue(TextBlock.ForegroundProperty);
+        PacerPolishTheme.Bind(validation, TextBlock.ForegroundProperty, PacerPolishTheme.Sub);
         validation.Text = "";
         value ??= new JObject();
         enabled.IsChecked = (bool?)value["enabled"] == true;
@@ -475,18 +499,18 @@ public sealed class UmaContinuationOptions : StackPanel
         {
             if (fallback >= min && fallback <= max)
             {
-                box.ClearValue(TemplatedControl.BorderBrushProperty);
+                PacerPolishTheme.Bind(box, TextBox.BorderBrushProperty, PacerPolishTheme.Line);
                 return fallback;
             }
-            box.BorderBrush = Brushes.IndianRed;
+            PacerPolishTheme.Bind(box, TextBox.BorderBrushProperty, PacerPolishTheme.Bad);
             throw new FormatException($"续养配置：{fieldLabel}应为 {min}～{max} 的整数。");
         }
         if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n >= min && n <= max)
         {
-            box.ClearValue(TemplatedControl.BorderBrushProperty);
+            PacerPolishTheme.Bind(box, TextBox.BorderBrushProperty, PacerPolishTheme.Line);
             return n;
         }
-        box.BorderBrush = Brushes.IndianRed;
+        PacerPolishTheme.Bind(box, TextBox.BorderBrushProperty, PacerPolishTheme.Bad);
         throw new FormatException($"续养配置：{fieldLabel}应为 {min}～{max} 的整数。");
     }
 
@@ -501,16 +525,53 @@ public sealed class UmaContinuationOptions : StackPanel
             ? new JValue(parsed)
             : new JValue(text);
     }
-    private static TextBox Input(string text, string hint) => new() { Text = text, Watermark = hint, MinWidth = 110 };
-    private static ComboBox Choice(params string[] values) => new() { ItemsSource = values, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
-    private static TextBlock Note(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 12 };
-    private static Control Labelled(string label, Control field) => new StackPanel { Spacing = 4, Children = { Note(label), field } };
+    private static void PolishInput(TemplatedControl input)
+    {
+        input.FontSize = PacerPolishTheme.BodySize;
+        input.MinHeight = Math.Max(input.MinHeight, 34);
+        PacerPolishTheme.Bind(input, TemplatedControl.BackgroundProperty, PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(input, TemplatedControl.ForegroundProperty, PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(input, TemplatedControl.BorderBrushProperty, PacerPolishTheme.Line);
+    }
+
+    private static TextBox Input(string text, string hint)
+    {
+        var box = new TextBox { Text = text, Watermark = hint, MinWidth = 110 };
+        PolishInput(box);
+        return box;
+    }
+
+    private static ComboBox Choice(params string[] values)
+    {
+        var box = new ComboBox { ItemsSource = values, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+        PolishInput(box);
+        return box;
+    }
+
+    private static TextBlock Note(string text) => PacerPolishTheme.TextBlock(text, PacerPolishTheme.HintSize, PacerPolishTheme.Sub);
+
+    private static Control SettingRow(string label, Control field)
+    {
+        var title = PacerPolishTheme.TextBlock(label);
+        title.FontWeight = FontWeight.SemiBold;
+        field.HorizontalAlignment = HorizontalAlignment.Stretch;
+        var row = new Grid { ColumnDefinitions = new("*,*"), ColumnSpacing = 12 };
+        row.Children.Add(title);
+        Grid.SetColumn(field, 1);
+        row.Children.Add(field);
+        return row;
+    }
     private static Expander Section(string label, params Control[] children)
     {
         var panel = new StackPanel { Spacing = 8 };
         foreach (var child in children)
             panel.Children.Add(child);
-        return new Expander { Header = label, IsExpanded = false, Content = panel };
+        var section = new Expander { Header = label, IsExpanded = false, Content = PacerPolishTheme.Card(panel, 12),
+            FontSize = PacerPolishTheme.BodySize, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        PacerPolishTheme.Bind(section, Expander.ForegroundProperty, PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(section, Expander.BackgroundProperty, PacerPolishTheme.Panel);
+        PacerPolishTheme.Bind(section, Expander.BorderBrushProperty, PacerPolishTheme.Line);
+        return section;
     }
 
     private sealed class CustomDateSection : Border
@@ -531,17 +592,20 @@ public sealed class UmaContinuationOptions : StackPanel
             half = (string?)value["half"] == "first" ? "first" : "second";
             label = (string?)value["label"] ?? $"{(year == 1 ? "初级" : year == 2 ? "经典" : "高级")}{month}月{(half == "second" ? "下" : "上")}";
 
-            Padding = new Avalonia.Thickness(8);
-            CornerRadius = new Avalonia.CornerRadius(4);
-            BorderThickness = new Avalonia.Thickness(1);
-            BorderBrush = Brushes.Gray;
+            Padding = new Thickness(12);
+            CornerRadius = new CornerRadius(12);
+            BorderThickness = new Thickness(1);
+            PacerPolishTheme.Bind(this, BackgroundProperty, PacerPolishTheme.Panel2);
+            PacerPolishTheme.Bind(this, BorderBrushProperty, PacerPolishTheme.Line);
 
             editor = new ConditionSectionEditor("日期条件", defaultFilterIndex: 0, showModeAndFail: true, sectionLabel: label);
             editor.Load(value, defaultObserve: false);
 
             var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-            var title = new TextBlock { Text = $"{label}（{NodeId}）", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            var title = PacerPolishTheme.TextBlock($"{label}（{NodeId}）", PacerPolishTheme.SectionSize);
+            title.FontWeight = FontWeight.SemiBold;
             var removeBtn = new Button { Content = "删除此日期" };
+            PacerPolishTheme.Secondary(removeBtn);
             removeBtn.Click += (_, _) => Removed?.Invoke();
             Grid.SetColumn(title, 0);
             Grid.SetColumn(removeBtn, 1);
@@ -584,15 +648,16 @@ public sealed class UmaContinuationOptions : StackPanel
             this.sectionLabel = sectionLabel;
             Spacing = 8;
             if (showModeAndFail)
-                Children.Add(Labelled("节点模式", mode));
-            Children.Add(Labelled("条件组合", combine));
-            Children.Add(Labelled("最低达标项数", minimum));
+                Children.Add(SettingRow("节点模式", mode));
+            Children.Add(SettingRow("条件组合", combine));
+            Children.Add(SettingRow("最低达标项数", minimum));
             Children.Add(conditionPanel);
             var addBtn = new Button { Content = $"添加{addTargetName}" };
+            PacerPolishTheme.Secondary(addBtn);
             addBtn.Click += (_, _) => AddRow(new JObject { ["kind"] = "stat_sum_min" });
             Children.Add(addBtn);
             if (showModeAndFail)
-                Children.Add(Labelled("明确未通过时", onFail));
+                Children.Add(SettingRow("明确未通过时", onFail));
             mode.SelectedIndex = defaultFilterIndex;
         }
 
@@ -600,11 +665,12 @@ public sealed class UmaContinuationOptions : StackPanel
         {
             var row = new ConditionRow(value);
             rows.Add(row);
-            conditionPanel.Children.Add(row);
+            var card = PacerPolishTheme.Card(row, 12);
+            conditionPanel.Children.Add(card);
             row.Remove.Click += (_, _) =>
             {
                 rows.Remove(row);
-                conditionPanel.Children.Remove(row);
+                conditionPanel.Children.Remove(card);
             };
         }
 
@@ -672,7 +738,8 @@ public sealed class UmaContinuationOptions : StackPanel
 
         public ConditionRow(JObject value)
         {
-            Spacing = 5;
+            Spacing = 8;
+            PacerPolishTheme.Secondary(Remove);
             Children.Add(kind);
             Children.Add(stat);
             Children.Add(minimum);
@@ -713,7 +780,7 @@ public sealed class UmaContinuationOptions : StackPanel
                 var minText = (minimum.Text ?? "").Trim();
                 if (validate && string.IsNullOrWhiteSpace(minText))
                 {
-                    minimum.BorderBrush = Brushes.IndianRed;
+                    PacerPolishTheme.Bind(minimum, TextBox.BorderBrushProperty, PacerPolishTheme.Bad);
                     throw new FormatException($"续养配置：{sectionLabel}·条件最低值不能为空。");
                 }
                 if (key == "realtime_luck_min")
@@ -723,10 +790,10 @@ public sealed class UmaContinuationOptions : StackPanel
                         if (!double.TryParse(minText, NumberStyles.Float, CultureInfo.InvariantCulture, out var d)
                             || !double.IsFinite(d) || d < -30.0 || d > 30.0)
                         {
-                            minimum.BorderBrush = Brushes.IndianRed;
+                            PacerPolishTheme.Bind(minimum, TextBox.BorderBrushProperty, PacerPolishTheme.Bad);
                             throw new FormatException($"续养配置：{sectionLabel}·胡度值最低门槛请填写 -30 ～ 30 的数值。");
                         }
-                        minimum.ClearValue(TemplatedControl.BorderBrushProperty);
+                        PacerPolishTheme.Bind(minimum, TextBox.BorderBrushProperty, PacerPolishTheme.Line);
                         value["minimum"] = Math.Abs(d - Math.Round(d)) < 1e-9 ? new JValue((long)Math.Round(d)) : new JValue(d);
                     }
                     else

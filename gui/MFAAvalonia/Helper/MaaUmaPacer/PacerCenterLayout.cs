@@ -1,10 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
+using Avalonia.Input;
+using Avalonia.LogicalTree;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -18,13 +22,38 @@ internal sealed class PacerCenterLayout : Grid
 {
     public SukiSideMenu Navigation { get; }
     public IReadOnlyList<SukiSideMenuItem> Pages { get; }
+    private UmaWorkflowLibraryView? polishLibrary;
+    private sealed class CloseGuard { public readonly List<PacerCenterLayout> Layouts=new(); public bool Confirming; }
+    private static readonly ConditionalWeakTable<Window,CloseGuard> closeGuards=new();
+
+    // Register at the real window before the existing bridge shutdown path.
+    // This guard only resolves frontend drafts; it does not stop a run.
+    internal static bool TryDelayClose(Window owner,Action retryClose)
+    {
+        if(!closeGuards.TryGetValue(owner,out var guard))return false;
+        var pending=guard.Layouts.Select(x=>x.polishLibrary).Where(x=>x?.HasAnyPolishUnsavedChanges==true).Cast<UmaWorkflowLibraryView>().Distinct().ToArray();
+        if(pending.Length==0)return false;
+        if(guard.Confirming)return true;
+        guard.Confirming=true;
+        _=Resolve();return true;
+        async Task Resolve()
+        {
+            var close=false;
+            try {
+                foreach(var lib in pending)if(!await lib.ConfirmPolishCloseAsync(owner))return;
+                close=true;
+            } catch { close=false; } finally {guard.Confirming=false;}
+            if(close)retryClose();
+        }
+    }
 
     public PacerCenterLayout(Control connection, Control status, UmaPacerView runtime,
         EventPreferenceEditor preferences, Control review, Control updates, Control? exchange,
         Control? parentLibrary = null, bool showConnectionBar = true)
     {
         Name = "PacerCenterRoot";
-        this.Bind(BackgroundProperty, new DynamicResourceExtension("SukiStrongBackground"));
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
         ColumnDefinitions = new("Auto,*");
 
         var settings = runtime.SeparateSettingsPages();
@@ -32,7 +61,8 @@ internal sealed class PacerCenterLayout : Grid
         if (exchange is ScoringExchangeView scoringExchange)
             runtime.BindExchangeView(scoringExchange);
 
-        var libView = runtime.WorkflowLibraryView;
+        var libView = polishLibrary = runtime.WorkflowLibraryView;
+        libView?.BindPolishSharedEvents(preferences);
 
         // Top utility + SelectorBar + Toast + PageContent
         var workspace = new Grid { RowDefinitions = new("Auto,Auto,Auto,*") };
@@ -89,8 +119,26 @@ internal sealed class PacerCenterLayout : Grid
         Grid.SetRow(toastBanner, 2);
         workspace.Children.Add(toastBanner);
 
+        // Only successful persistence notices expire. Keep real warnings and
+        // the existing reversible purity operation visible until dismissed.
+        var toastGeneration=0;
+        var isSaveToast=false;
+        void HideToast()
+        {
+            ++toastGeneration;isSaveToast=false;toastBanner.IsVisible=false;
+        }
+        async Task HideSaveToastAfterDelay(int generation)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(4)).ConfigureAwait(false);
+            Dispatcher.UIThread.Post(()=>{
+                if(isSaveToast&&toastGeneration==generation)HideToast();
+            });
+        }
+        DetachedFromVisualTree+=(_,_)=>HideToast();
         void ShowToast(string message, bool canUndo, string kind)
         {
+            var generation=++toastGeneration;
+            isSaveToast=kind=="ok"&&!canUndo&&(message.StartsWith("已保存",StringComparison.Ordinal)||message.StartsWith("已另存为",StringComparison.Ordinal));
             toastText.Text = message;
             toastUndoBtn.IsVisible = canUndo;
             if (kind == "ok")
@@ -109,10 +157,14 @@ internal sealed class PacerCenterLayout : Grid
                 toastBanner.Background = new SolidColorBrush(Color.FromArgb(16, 100, 116, 139));
             }
             toastBanner.IsVisible = true;
+            if(isSaveToast)_=HideSaveToastAfterDelay(generation);
         }
-        toastUndoBtn.Click += (_, _) => { toastBanner.IsVisible = false; libView?.UndoPurifyDraft(); };
-        toastCloseBtn.Click += (_, _) => toastBanner.IsVisible = false;
-        if (libView != null) libView.ToastRequested += ShowToast;
+        toastUndoBtn.Click += (_, _) => { HideToast(); libView?.UndoPurifyDraft(); };
+        toastCloseBtn.Click += (_, _) => HideToast();
+        if (libView != null) {
+            libView.ToastRequested += ShowToast;
+            libView.PolishDirtyChanged+=()=>{if(isSaveToast&&libView.HasPolishUnsavedChanges)HideToast();};
+        }
 
         var content = new ContentControl
         {
@@ -139,29 +191,40 @@ internal sealed class PacerCenterLayout : Grid
         var (configHub, selectConfigTab) = BuildSubHub(
             "PacerConfigurationHub",
             "PacerConfigTabBar",
-            ("PacerConfigTabDeck", "① 马娘与卡组", configDeckPage, null, null),
-            ("PacerConfigTabStrategy", "② 策略与五维目标", configStrategyPage, null, null),
-            ("PacerConfigTabCycle", "③ 育成模式与条件", configCyclePage, null, null),
-            ("PacerConfigTabRacesEvents", "④ 赛程 / 技能 / 事件", eventEditors, null, null)
+            ("PacerConfigTabDeck", "配卡与目标", configDeckPage, null, null),
+            ("PacerConfigTabStrategy", "策略与五维目标", configStrategyPage, null, null),
+            ("PacerConfigTabCycle", "育成模式与条件", configCyclePage, null, null),
+            ("PacerConfigTabRacesEvents", "赛程 / 技能与事件", eventEditors, null, null)
         );
+        var configLabels=new[]{"配卡与目标","策略与五维目标","育成模式与条件","赛程 / 技能与事件"};
+        var configTabNames=new[]{"PacerConfigTabDeck","PacerConfigTabStrategy","PacerConfigTabCycle","PacerConfigTabRacesEvents"};
+        void UpdateConfigBadges()
+        {
+            if(libView==null)return;
+            var configTabButtons=configTabNames.Select(name=>configHub.GetLogicalDescendants().OfType<Button>().FirstOrDefault(b=>b.Name==name)).ToArray();
+            for(var i=0;i<configTabButtons.Length;i++)if(configTabButtons[i] is Button btn)
+            {
+                var count=libView.PolishChangesInSection(i);
+                var row=new StackPanel {Orientation=Orientation.Horizontal,Spacing=6,VerticalAlignment=VerticalAlignment.Center};
+                row.Children.Add(new TextBlock {Text=configLabels[i],FontSize=15,VerticalAlignment=VerticalAlignment.Center});
+                if(count>0)
+                {
+                    var badge=new Border {CornerRadius=new CornerRadius(9),Padding=new Thickness(6,1),VerticalAlignment=VerticalAlignment.Center,Child=PacerPolishTheme.TextBlock($"{count} 处修改",12,PacerPolishTheme.Warn)};
+                    PacerPolishTheme.Bind(badge,Border.BackgroundProperty,PacerPolishTheme.WarnSoft);row.Children.Add(badge);
+                }
+                btn.Content=row;
+            }
+            var subCounts=libView.PolishChangesInRacesEventsSubTabs();
+            eventEditors.UpdateSubTabBadges(subCounts.Events,subCounts.Skills,subCounts.Races);
+        }
+        if(libView!=null)libView.PolishDirtyChanged+=UpdateConfigBadges;
+        configHub.Loaded+=(_,_)=>UpdateConfigBadges();
 
         // Build Advanced Settings Hub (1% 极客与炼丹): 评分权重与基础倍率 | 分年阶段策略 | 流程编排 | AI 决策 | 权重交换站
         var workflowSettings = Settings(settings.Weights);
         var aiSettings = Settings(settings.AI);
-        Control? exchangeCard = exchange == null
-            ? null
-            : new GlassCard
-            {
-                Content = exchange,
-                Margin = new Thickness(18),
-                Padding = new Thickness(8),
-                MaxWidth = 1120,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                VerticalAlignment = VerticalAlignment.Stretch,
-                IsAnimated = false,
-                IsOpaque = true,
-                CornerRadius = new CornerRadius(14)
-            };
+        // Exchange already owns its two responsive cards; avoid a narrow duplicate outer card.
+        Control? exchangeCard = exchange;
         var strategyTabs = new List<(string Name, string Label, Control Page, Control? Visibility, Action? OnActivate)>
         {
             ("PacerStrategyTabWeights", "评分权重与基础倍率", workflowSettings, settings.Weights, () => runtime.SetCustomWeightsPage(true)),
@@ -203,7 +266,7 @@ internal sealed class PacerCenterLayout : Grid
         var configItem = MakeCompatItem("育成配置", "☷", configHub);
         var reviewItem = MakeCompatItem("复盘与反馈", "▤", review);
         var parentLibraryItem = parentLibrary != null ? MakeCompatItem("种马库", "▦", parentLibrary) : null;
-        var strategyItem = MakeCompatItem("高级设置", "◇", strategyHub);
+        var strategyItem = MakeCompatItem("策略与权重", "◇", strategyHub);
         Pages = pages;
         Navigation = new SukiSideMenu
         {
@@ -239,7 +302,8 @@ internal sealed class PacerCenterLayout : Grid
         Button MakeNavButton(SukiSideMenuItem item, string icon, string label, Border? badge = null)
         {
             var iconTxt = new TextBlock { Text = icon, FontSize = 15, Width = 22, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            var labelTxt = new TextBlock { Text = label, FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
+            var labelTxt = new TextBlock { Text = label, FontSize = 15, VerticalAlignment = VerticalAlignment.Center };
+            PacerPolishTheme.Bind(labelTxt,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
             var row = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 8 };
             row.Children.Add(iconTxt);
             Grid.SetColumn(labelTxt, 1); row.Children.Add(labelTxt);
@@ -265,7 +329,7 @@ internal sealed class PacerCenterLayout : Grid
         var btnConfig = MakeNavButton(configItem, "☷", "育成配置");
         var btnReview = MakeNavButton(reviewItem, "▤", "复盘与反馈");
         Button? btnParentLib = parentLibraryItem != null ? MakeNavButton(parentLibraryItem, "▦", "种马库") : null;
-        var btnAdvanced = MakeNavButton(strategyItem, "◇", "高级设置", advMiniBadgeBorder);
+        var btnAdvanced = MakeNavButton(strategyItem, "◇", "策略与权重", advMiniBadgeBorder);
 
         var commonHeader = new TextBlock { Text = "常用（99% 日常路径）", FontSize = 11, FontWeight = FontWeight.SemiBold, Margin = new Thickness(8, 2, 0, 4) };
         commonHeader.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
@@ -274,7 +338,8 @@ internal sealed class PacerCenterLayout : Grid
         var divider = new Border { Height = 1, Margin = new Thickness(4, 6) };
         divider.Bind(Border.BackgroundProperty, new DynamicResourceExtension("SukiControlBorderBrush"));
 
-        var headerTitle = new TextBlock { Text = "MaaUma", FontSize = 21, FontWeight = FontWeight.Bold };
+        var headerTitle = new TextBlock { Text = "MaaUma", FontSize = 26, FontWeight = FontWeight.Bold };
+        PacerPolishTheme.Bind(headerTitle,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
         var headerSub = new TextBlock { Text = "育成中心", FontSize = 12 };
         headerSub.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
         var collapseBtn = new Button
@@ -298,14 +363,13 @@ internal sealed class PacerCenterLayout : Grid
 
         var navStack = new StackPanel { Spacing = 4 };
         navStack.Children.Add(topHead);
-        navStack.Children.Add(commonHeader);
+
         navStack.Children.Add(btnOverview);
         navStack.Children.Add(btnConfig);
         navStack.Children.Add(btnReview);
         if (btnParentLib != null) navStack.Children.Add(btnParentLib);
-        navStack.Children.Add(divider);
-        navStack.Children.Add(advHeader);
         navStack.Children.Add(btnAdvanced);
+        navStack.Children.Remove(btnReview);navStack.Children.Add(btnReview);
 
         var sidebarEquipment = new TextBlock { Name = "SidebarEquipmentSummary", FontSize = 11, TextWrapping = TextWrapping.Wrap, MaxLines = 3 };
         sidebarEquipment.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
@@ -340,7 +404,7 @@ internal sealed class PacerCenterLayout : Grid
         var footerStack = new StackPanel
         {
             Spacing = 8,
-            Children = { footerSep, sidebarEquipment, sidebarRunBtn, gettingStartedBtn }
+            Children = { gettingStartedBtn }
         };
 
         var sidebarGrid = new Grid { RowDefinitions = new("*,Auto") };
@@ -362,7 +426,9 @@ internal sealed class PacerCenterLayout : Grid
             Padding = new Thickness(10, 14, 10, 12),
             Child = sidebarGrid
         };
-        sidebarContainer.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiControlBorderBrush"));
+        PacerPolishTheme.Bind(sidebarContainer,Border.BorderBrushProperty,PacerPolishTheme.Line);
+        PacerPolishTheme.Bind(sidebarContainer,Border.BackgroundProperty,PacerPolishTheme.Side);
+        sidebarRunBtn.IsVisible=false;sidebarEquipment.IsVisible=false;
         Children.Add(sidebarContainer);
 
         void ApplySidebarCollapsed(bool expanded)
@@ -373,7 +439,7 @@ internal sealed class PacerCenterLayout : Grid
             titleBlock.IsVisible = expanded;
             commonHeader.IsVisible = expanded;
             advHeader.IsVisible = expanded;
-            sidebarEquipment.IsVisible = expanded;
+            sidebarEquipment.IsVisible = false;
             advMiniBadgeBorder.IsVisible = expanded && advMiniBadgeText.Text?.Length > 0;
             collapseBtn.Content = expanded ? "◀" : "▶";
             sidebarRunBtn.Content = expanded ? (sidebarRunBtn.Tag as string ?? "▶ 开始运行") : "▶";
@@ -386,23 +452,27 @@ internal sealed class PacerCenterLayout : Grid
         var showingGettingStarted = false;
         MaaUmaPacerGettingStartedView? gettingStartedView = null;
 
+        var sidebarBackgroundBindings=new Dictionary<Button,IDisposable>();
         void UpdateSidebarVisuals()
         {
             var sel = Navigation.SelectedItem as SukiSideMenuItem;
             foreach (var (item, pair) in navButtons)
             {
                 var active = !showingGettingStarted && ReferenceEquals(item, sel);
+                if(sidebarBackgroundBindings.Remove(pair.Btn,out var oldBackgroundBinding))oldBackgroundBinding.Dispose();
+                pair.Btn.ClearValue(Button.BackgroundProperty);
                 if (active)
                 {
-                    if (!pair.Btn.Classes.Contains("Accent")) pair.Btn.Classes.Add("Accent");
                     pair.Label.FontWeight = FontWeight.SemiBold;
-                    pair.Btn.ClearValue(Button.BackgroundProperty);
+                    sidebarBackgroundBindings[pair.Btn]=pair.Btn.Bind(Button.BackgroundProperty,new DynamicResourceExtension(PacerPolishTheme.AccentSoft));
+                    PacerPolishTheme.Bind(pair.Label,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
                 }
                 else
                 {
                     pair.Btn.Classes.Remove("Accent");
                     pair.Label.FontWeight = FontWeight.Normal;
                     pair.Btn.Background = Brushes.Transparent;
+                    PacerPolishTheme.Bind(pair.Label,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
                 }
             }
         }
@@ -483,12 +553,11 @@ internal sealed class PacerCenterLayout : Grid
                 Select();
                 return;
             }
-            gettingStartedView ??= new MaaUmaPacerGettingStartedView(() =>
-            {
-                showingGettingStarted = false;
-                Navigation.SelectedItem = overviewItem;
-                Select();
-            });
+            gettingStartedView ??= new MaaUmaPacerGettingStartedView(
+                openOverview: () => { Navigation.SelectedItem = overviewItem; Select(); },
+                openConfig: () => { Navigation.SelectedItem = configItem; selectConfigTab(0); Select(); },
+                openStrategy: () => { Navigation.SelectedItem = strategyItem; selectStrategyTab(0); Select(); },
+                openPlanning: () => MaaUmaSettingsNavigation.OpenParentWorkspace(this));
             showingGettingStarted = true;
             content.Content = gettingStartedView;
             UpdateTopBarState();
@@ -519,6 +588,7 @@ internal sealed class PacerCenterLayout : Grid
 
         runtime.OverviewSettingsRequested += () => { Navigation.SelectedItem = overviewItem; Select(); };
         runtime.GettingStartedRequested += OpenGettingStarted;
+        runtime.ConnectionSettingsRequested += () => { if(showConnectionBar){connectionExpander.IsExpanded=true;connectionCard.BringIntoView();} else MaaUmaSettingsNavigation.Open(this); };
         runtime.WorkflowConfigurationRequested += () => { Navigation.SelectedItem = configItem; selectConfigTab(0); Select(); };
         runtime.ConfigStrategyRequested += () => { Navigation.SelectedItem = configItem; selectConfigTab(1); Select(); };
         runtime.RaceScheduleSettingsRequested += () =>
@@ -578,7 +648,7 @@ internal sealed class PacerCenterLayout : Grid
         {
             if (updatingScroll || Bounds.Height <= 0) return;
             var topH = (connectionCard.IsVisible ? connectionCard.DesiredSize.Height : 0) + (selectorBar.IsVisible ? selectorBar.DesiredSize.Height : 0);
-            var avail = Bounds.Height - topH;
+            var avail = Bounds.Height - topH - (libView?.PolishSaveBar.IsVisible==true?libView.PolishSaveBar.DesiredSize.Height+12:0);
             var needsScroll = PacerLayoutGuard.NeedsCompactHeight(avail, compact, 410, 470);
             if (needsScroll == compact) return;
             updatingScroll = true;
@@ -599,9 +669,23 @@ internal sealed class PacerCenterLayout : Grid
             }
             finally { updatingScroll = false; }
         }
-        Grid.SetColumn(workspaceHost, 1);
+        var workspaceFrame = new Grid { RowDefinitions=new("*,Auto") };
+        workspaceFrame.Children.Add(workspaceHost);
+        if(libView!=null)
+        {
+            libView.PolishSaveBar.Margin = new Thickness(16,8,16,14);
+            Grid.SetRow(libView.PolishSaveBar,1);workspaceFrame.Children.Add(libView.PolishSaveBar);
+            libView.PolishSaveBar.SizeChanged+=(_,_)=>Dispatcher.UIThread.Post(UpdateWorkspaceScrolling,DispatcherPriority.Loaded);
+            AddHandler(KeyDownEvent,async (_,e)=>{
+                if(e.Key!=Key.S||!e.KeyModifiers.HasFlag(KeyModifiers.Control)||!libView.HasPolishUnsavedChanges)return;
+                e.Handled=true;
+                // Same single save operation, whether clicked or invoked by shortcut.
+                try{await libView.SaveFromPolishBarAsync();}catch(Exception error){ShowToast(error.Message,false,"warn");}
+            },Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        }
+        Grid.SetColumn(workspaceFrame, 1);
         Children.Add(Navigation);
-        Children.Add(workspaceHost);
+        Children.Add(workspaceFrame);
         Children.Add(purityDrawer);
 
         Navigation.PropertyChanged += (_, args) =>
@@ -611,7 +695,7 @@ internal sealed class PacerCenterLayout : Grid
         };
         connectionCard.SizeChanged += (_, _) => Dispatcher.UIThread.Post(UpdateWorkspaceScrolling, DispatcherPriority.Loaded);
         selectorBar.SizeChanged += (_, _) => Dispatcher.UIThread.Post(UpdateWorkspaceScrolling, DispatcherPriority.Loaded);
-        Loaded += (_, _) => runtime.SetSettingsHostVisible(true);
+        Loaded += (_, _) => { runtime.SetSettingsHostVisible(true); if(TopLevel.GetTopLevel(this) is Window owner) {var guard=closeGuards.GetValue(owner,_=>new CloseGuard());if(!guard.Layouts.Contains(this))guard.Layouts.Add(this);} };
         Unloaded += (_, _) => runtime.SetSettingsHostVisible(false);
         bool? lastWide = null;
         SizeChanged += (_, _) =>
@@ -635,21 +719,25 @@ internal sealed class PacerCenterLayout : Grid
         string barName,
         params (string Name, string Label, Control Page, Control? Visibility, Action? OnActivate)[] specs)
     {
-        var hub = new Grid { Name = hubName, RowDefinitions = new("Auto,*"), RowSpacing = 0 };
+        var config=hubName=="PacerConfigurationHub";
+        var strategyStyle = hubName=="PacerStrategyHub";
+        var strategyTabBindings=new Dictionary<Button,IDisposable[]>();
+        var hub = new Grid { Name = hubName, RowDefinitions = new(config?"Auto,Auto,*":"Auto,*"), RowSpacing = 0 };
+        if(config) { var title=PacerPolishTheme.TextBlock("育成配置",PacerPolishTheme.TitleSize);title.FontWeight=FontWeight.SemiBold;var hint=PacerPolishTheme.TextBlock("保存后从下一轮开局生效",PacerPolishTheme.HintSize,PacerPolishTheme.Mute);hint.VerticalAlignment=VerticalAlignment.Center;var row=new WrapPanel{Margin=new Thickness(20,16,20,0),Children={title,hint}};title.Margin=new Thickness(0,0,12,0);hub.Children.Add(row); }
         var pills = new WrapPanel { Orientation = Orientation.Horizontal };
         var barCard = new GlassCard
         {
             Name = barName,
             Margin = new Thickness(18, 10, 18, 0),
             Padding = new Thickness(8, 6),
-            MaxWidth = 1120,
+            MaxWidth = config||strategyStyle?double.PositiveInfinity:1120,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             IsAnimated = false,
             IsOpaque = true,
             CornerRadius = new CornerRadius(12),
             Content = pills
         };
-        hub.Children.Add(barCard);
+        if(config)Grid.SetRow(barCard,1);hub.Children.Add(barCard);
 
         var bodyHost = new ContentControl
         {
@@ -657,7 +745,7 @@ internal sealed class PacerCenterLayout : Grid
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch
         };
-        Grid.SetRow(bodyHost, 1);
+        Grid.SetRow(bodyHost, config?2:1);
         hub.Children.Add(bodyHost);
 
         var buttons = new List<Button>();
@@ -681,6 +769,16 @@ internal sealed class PacerCenterLayout : Grid
                 {
                     btn.Classes.Remove("Accent");
                     btn.FontWeight = FontWeight.Normal;
+                }
+                if(config){btn.Classes.Remove("Accent");if(active)PacerPolishTheme.Bind(btn,Button.BackgroundProperty,PacerPolishTheme.AccentSoft);else btn.Background=Brushes.Transparent;PacerPolishTheme.Bind(btn,Button.BorderBrushProperty,active?PacerPolishTheme.Accent:PacerPolishTheme.Line);}
+                else if(strategyStyle) {
+                    if(strategyTabBindings.TryGetValue(btn,out var oldBindings))foreach(var binding in oldBindings)binding.Dispose();
+                    btn.Classes.Remove("Accent");btn.ClearValue(Button.BackgroundProperty);btn.ClearValue(Button.BorderBrushProperty);btn.ClearValue(Button.ForegroundProperty);
+                    if(!active)btn.Background=Brushes.Transparent;
+                    var bindings=new List<IDisposable>{btn.Bind(Button.BorderBrushProperty,new DynamicResourceExtension(active?PacerPolishTheme.Accent:PacerPolishTheme.Line)),
+                        btn.Bind(Button.ForegroundProperty,new DynamicResourceExtension(active?PacerPolishTheme.Text:PacerPolishTheme.Sub))};
+                    if(active)bindings.Add(btn.Bind(Button.BackgroundProperty,new DynamicResourceExtension(PacerPolishTheme.AccentSoft)));
+                    strategyTabBindings[btn]=bindings.ToArray();
                 }
             }
             var spec = specs[index];
@@ -729,6 +827,13 @@ internal sealed class PacerCenterLayout : Grid
 
     private static Control Settings(Control editor, string? name = null)
     {
+        if(name is "PacerDeckScroll" or "PacerStrategyTargetsScroll" or "PacerCycleScroll")
+        {
+            var frame=new Border{Padding=new Thickness(18,12),Child=editor,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Top};
+            var viewport=new ScrollViewer{Name=name,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalContentAlignment=HorizontalAlignment.Stretch,Content=frame};
+            viewport.SizeChanged+=(_,args)=>{if(args.NewSize.Width>0)frame.Padding=new Thickness(args.NewSize.Width<620?8:18,12);};
+            return viewport;
+        }
         var card = new GlassCard
         {
             Content = editor,

@@ -63,6 +63,9 @@ class TestStrategyExtensionSPI(unittest.TestCase):
 
         status = strategy_pack_status()
         self.assertFalse(status["has_external_pack"])
+        self.assertEqual(status["load_errors"], [])
+        self.assertEqual(status["build_preset_count"], 0)
+        self.assertEqual(status["build_presets"], [])
         self.assertEqual(status["current_revision"], "2.3")
         self.assertEqual(status["unlocked_workflow_modes"], ["direct_career"])
         self.assertFalse(status["allow_custom_workflows"])

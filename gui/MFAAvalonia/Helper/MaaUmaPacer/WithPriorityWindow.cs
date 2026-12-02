@@ -16,7 +16,7 @@ public sealed class WithPriorityWindow : Window
     };
     private readonly List<string> priority = new();
     private readonly ListBox list = new() { Name = "WithPriorityList", MinHeight = 140, MaxHeight = 290 };
-    private readonly TextBlock status = Note("保存后对后续 With 事件生效，不会立即操作游戏。");
+    private readonly TextBlock status = Note("保存后对后续同行角色事件生效，不会立即操作游戏。");
 
     private static List<string> SavedPriority(JObject? preferences)
     {
@@ -24,7 +24,7 @@ public sealed class WithPriorityWindow : Window
         {
             if (preferences["with_priority"] is not JArray values ||
                 values.Any(value => value.Type != JTokenType.String || string.IsNullOrWhiteSpace((string?)value)))
-                throw new InvalidOperationException("已保存的 With 优先级格式无效，请重新选择角色后保存。");
+                throw new InvalidOperationException("已保存的同行角色优先级格式无效，请重新选择角色后保存。");
             return values.Select(value => ((string)value!).Trim()).Distinct().ToList();
         }
         var legacy = (string?)preferences?["with_target"];
@@ -43,13 +43,13 @@ public sealed class WithPriorityWindow : Window
 
     public WithPriorityWindow(JObject? preferences, Func<JArray, Task> save)
     {
-        Title = "With · 角色选择优先级";
+        Title = "同行角色优先级";
         Width = 760; Height = 650; MinWidth = 560; MinHeight = 440;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var root = new Grid { Margin = new Avalonia.Thickness(20),
             RowDefinitions = new("Auto,*,Auto"), RowSpacing = 12 };
         var header = new StackPanel { Spacing = 8 };
-        header.Children.Add(new TextBlock { Text = "With 角色优先级", FontSize = 24 });
+        header.Children.Add(new TextBlock { Text = "同行角色优先级", FontSize = 24 });
         header.Children.Add(Note("从上到下选择第一个在游戏里出现的角色。每局人选和位置可能不同，按角色名字选择，不固定第几项。"));
         root.Children.Add(header);
         var body = new StackPanel { Spacing = 10, Margin = new Avalonia.Thickness(0, 0, 12, 8) };
@@ -94,7 +94,7 @@ public sealed class WithPriorityWindow : Window
         var footer = new StackPanel { Spacing = 8 }; status.Name = "WithPriorityStatus"; footer.Children.Add(status);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10,
             HorizontalAlignment = HorizontalAlignment.Right };
-        var saveButton = new Button { Name = "WithPrioritySave", Content = "保存 With 优先级" };
+        var saveButton = new Button { Name = "WithPrioritySave", Content = "保存同行角色优先级" };
         var cancel = new Button { Name = "WithPriorityCancel", Content = "取消" };
         buttons.Children.Add(saveButton); buttons.Children.Add(cancel); footer.Children.Add(buttons);
         Grid.SetRow(footer, 2); root.Children.Add(footer); Content = root;

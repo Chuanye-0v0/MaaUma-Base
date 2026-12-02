@@ -64,6 +64,7 @@ public sealed partial class UmaPacerView
         boundEventEditor = editor;
         provenanceStore ??= new PacerUiProvenanceStore(editor.PacerRoot);
         if(workflowLibrary==null)return;
+        workflowLibrary.AttachPacerRoot(editor.PacerRoot);
         workflowLibrary.AttachProvenance(provenanceStore);
         editor.BindWorkflowProfile(
             ()=>workflowLibrary.ReadPrimaryEventPreferences(),

@@ -6,35 +6,28 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
 public sealed partial class UmaPacerView
 {
-    private static readonly IBrush CaptureFastBgBrush = new SolidColorBrush(Color.Parse("#1A22C55E"));
-    private static readonly IBrush CaptureFastBorderBrush = new SolidColorBrush(Color.Parse("#4022C55E"));
-    private static readonly IBrush CaptureFastDotBrush = new SolidColorBrush(Color.Parse("#16A34A"));
-    private static readonly IBrush CaptureSlowBgBrush = new SolidColorBrush(Color.Parse("#1AF59E0B"));
-    private static readonly IBrush CaptureSlowBorderBrush = new SolidColorBrush(Color.Parse("#40F59E0B"));
-    private static readonly IBrush CaptureSlowDotBrush = new SolidColorBrush(Color.Parse("#F59E0B"));
-    private static readonly IBrush CaptureNeutralBgBrush = new SolidColorBrush(Color.Parse("#14888888"));
-    private static readonly IBrush CaptureNeutralBorderBrush = new SolidColorBrush(Color.Parse("#33888888"));
-
     private readonly Border captureStatusDot = new()
     {
         Width = 8,
         Height = 8,
         CornerRadius = new CornerRadius(4),
         VerticalAlignment = VerticalAlignment.Center,
-        Background = NeutralScoreBrush,
     };
 
     private readonly TextBlock captureStatusText = new()
     {
         Name = "PacerCaptureStatusText",
-        Text = "截图通道：尚未检测（可点击右侧测速，不启动育成）",
-        FontSize = 12,
-        TextWrapping = TextWrapping.Wrap,
+        Text = "截图通道：尚未检测",
+        FontSize = 13,
+        TextWrapping = TextWrapping.NoWrap,
+        MaxLines = 1,
+        TextTrimming = TextTrimming.CharacterEllipsis,
         VerticalAlignment = VerticalAlignment.Center,
     };
 
@@ -50,6 +43,7 @@ public sealed partial class UmaPacerView
     };
 
     private Border? captureStatusBadge;
+    private (string Bg,string Border,string Dot)? captureTone;
     private bool probeCaptureBusy;
     private bool preferManualProbeDisplay;
     private JObject? probeCaptureResult;
@@ -59,6 +53,9 @@ public sealed partial class UmaPacerView
     private Control BuildCaptureLatencyBar()
     {
         probeCaptureButton.Click += async (_, _) => await ProbeCaptureAsync();
+        PacerPolishTheme.Secondary(probeCaptureButton);probeCaptureButton.Padding=new Thickness(10,3);
+        PacerPolishTheme.Bind(captureStatusText,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+        PacerPolishTheme.Bind(captureStatusDot,Border.BackgroundProperty,PacerPolishTheme.Mute);
         var row = new Grid
         {
             ColumnDefinitions = new("Auto,*,Auto"),
@@ -76,10 +73,10 @@ public sealed partial class UmaPacerView
             CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
             Padding = new Thickness(10, 6),
-            Background = CaptureNeutralBgBrush,
-            BorderBrush = CaptureNeutralBorderBrush,
             Child = row,
         };
+        PacerPolishTheme.Bind(captureStatusBadge,Border.BackgroundProperty,PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(captureStatusBadge,Border.BorderBrushProperty,PacerPolishTheme.Line);
         return captureStatusBadge;
     }
 
@@ -141,11 +138,11 @@ public sealed partial class UmaPacerView
         if (probeCaptureBusy)
         {
             SetCaptureBadge(
-                "正在检测模拟器截图通道与延迟……",
-                null,
-                CaptureNeutralBgBrush,
-                CaptureNeutralBorderBrush,
-                NeutralScoreBrush);
+                "截图通道：检测中…",
+                "正在检测模拟器截图通道与延迟，不启动育成。",
+                PacerPolishTheme.Panel2,
+                PacerPolishTheme.Line,
+                PacerPolishTheme.Mute);
             return;
         }
 
@@ -201,9 +198,9 @@ public sealed partial class UmaPacerView
             SetCaptureBadge(
                 msg,
                 string.IsNullOrWhiteSpace(tip) ? null : tip,
-                slowOrWarn ? CaptureSlowBgBrush : CaptureFastBgBrush,
-                slowOrWarn ? CaptureSlowBorderBrush : CaptureFastBorderBrush,
-                slowOrWarn ? CaptureSlowDotBrush : CaptureFastDotBrush);
+                slowOrWarn ? PacerPolishTheme.WarnSoft : PacerPolishTheme.OkSoft,
+                slowOrWarn ? PacerPolishTheme.Warn : PacerPolishTheme.Ok,
+                slowOrWarn ? PacerPolishTheme.Warn : PacerPolishTheme.Ok);
             return;
         }
 
@@ -212,29 +209,35 @@ public sealed partial class UmaPacerView
             SetCaptureBadge(
                 "截图检测失败：" + probeCaptureError,
                 null,
-                CaptureSlowBgBrush,
-                CaptureSlowBorderBrush,
-                CaptureSlowDotBrush);
+                PacerPolishTheme.WarnSoft,
+                PacerPolishTheme.Warn,
+                PacerPolishTheme.Warn);
             return;
         }
 
         SetCaptureBadge(
-            "截图通道：尚未检测（可点击右侧测速，不启动育成）",
-            null,
-            CaptureNeutralBgBrush,
-            CaptureNeutralBorderBrush,
-            NeutralScoreBrush);
+            "截图通道：尚未检测",
+            "可点击右侧测速，不启动育成。",
+            PacerPolishTheme.Panel2,
+            PacerPolishTheme.Line,
+            PacerPolishTheme.Mute);
     }
 
-    private void SetCaptureBadge(string text, string? tip, IBrush bg, IBrush border, IBrush dot)
+    private void SetCaptureBadge(string text, string? tip, string bg, string border, string dot)
     {
         captureStatusText.Text = text;
-        captureStatusDot.Background = dot;
         if (captureStatusBadge != null)
         {
-            captureStatusBadge.Background = bg;
-            captureStatusBadge.BorderBrush = border;
-            ToolTip.SetTip(captureStatusBadge, tip);
+            if(captureTone!=(bg,border,dot)) {
+                captureTone=(bg,border,dot);
+                PacerPolishTheme.Bind(captureStatusDot,Border.BackgroundProperty,dot);
+                PacerPolishTheme.Bind(captureStatusBadge,Border.BackgroundProperty,bg);
+                PacerPolishTheme.Bind(captureStatusBadge,Border.BorderBrushProperty,border);
+            }
+            // Keep the visible row compact while retaining the full message and diagnostics on hover.
+            var fullTip=string.IsNullOrWhiteSpace(tip)?text:text+"\n"+tip;
+            ToolTip.SetTip(captureStatusBadge,fullTip);
+            ToolTip.SetTip(captureStatusText,fullTip);
         }
     }
 }

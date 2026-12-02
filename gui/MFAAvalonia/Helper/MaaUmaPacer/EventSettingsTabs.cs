@@ -18,9 +18,12 @@ public sealed class EventSettingsTabs : UserControl
 {
     private readonly TextBlock scope = new() { Name = "EventSettingsScope", FontSize = 13, TextWrapping = TextWrapping.Wrap };
     private readonly Control sharedSave;
-    private readonly Button? clearChoices;
+    private readonly EventPreferenceEditor preferences;
     private readonly bool hasMidSkills;
     private readonly bool hasCustomRaces;
+    private readonly TabItem eventsTab;
+    private readonly TabItem? skillsTab;
+    private readonly TabItem? racesTab;
     public TabControl Tabs { get; }
 
     public EventSettingsTabs(EventPreferenceEditor preferences, Control? midSkills = null)
@@ -29,6 +32,7 @@ public sealed class EventSettingsTabs : UserControl
     public EventSettingsTabs(EventPreferenceEditor preferences, Control? midSkills, Control? customRaces)
     {
         Name = "PacerEventSettingsTabs";
+        this.preferences = preferences;
         this.Bind(TextElement.ForegroundProperty, new DynamicResourceExtension("SukiText"));
         var sections = preferences.SeparateSections();
         // The tab replaces the old expander shell. Keep the runtime owner's
@@ -43,63 +47,34 @@ public sealed class EventSettingsTabs : UserControl
         hasMidSkills = midEditor != null;
         hasCustomRaces = customRaces != null;
         sharedSave = sections.Actions;
-        clearChoices = sharedSave.GetLogicalDescendants().OfType<Button>().FirstOrDefault(button => button.Name == "ClearEventOverrides");
-        sharedSave.Margin = new Thickness(0, 12, 0, 0);
 
-        var choicesCard = new Border
-        {
-            Padding = new Thickness(14),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Child = new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    new TextBlock { Text = "手动事件指定与高频规则 · With / 针灸 / 黄帽", FontSize = 15, FontWeight = FontWeight.SemiBold },
-                    sections.Choices
-                }
-            }
-        };
-        choicesCard.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiControlBorderBrush"));
-
-        var autoCard = new Border
-        {
-            Name = "EventAutomaticScroll",
-            Padding = new Thickness(14),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Child = new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    new TextBlock { Text = "未指定事件 · 自动技能偏好（#1 → #N 顺位优先）", FontSize = 15, FontWeight = FontWeight.SemiBold },
-                    sections.Automatic
-                }
-            }
-        };
-        autoCard.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiControlBorderBrush"));
+        // The event workbench itself owns its two cards. Do not nest it inside
+        // another framed card: that wastes the width available to the inline options.
+        var choicesCard = sections.Choices;
 
         var pages = new System.Collections.Generic.List<TabItem>();
         if (hasMidSkills)
         {
-            pages.Add(Page("⚡ 事件偏好与手动指定", choicesCard, "EventChoicesScroll"));
+            eventsTab = Page("事件偏好 · 全局共享", choicesCard, "EventChoicesScroll");
+            pages.Add(eventsTab);
             var skillStack = new StackPanel
             {
                 Spacing = 14,
-                Children = { autoCard, midEditor! }
+                Children = { midEditor!, sections.Automatic }
             };
-            pages.Add(Page("🎯 自动取舍与技能路线", skillStack, "EventMidSkillsScroll"));
+            skillsTab = Page("技能路线", skillStack, "EventMidSkillsScroll");
+            pages.Add(skillsTab);
         }
         else
         {
-            var singleStack = new StackPanel { Spacing = 12, Children = { choicesCard, autoCard } };
-            pages.Add(Page("⚡ 事件偏好与手动指定", singleStack, "EventChoicesScroll"));
+            var singleStack = new StackPanel { Spacing = 14, Children = { choicesCard, sections.Automatic } };
+            eventsTab = Page("事件偏好 · 全局共享", singleStack, "EventChoicesScroll");
+            pages.Add(eventsTab);
         }
         if (hasCustomRaces)
         {
-            pages.Add(Page("🏁 自定义赛程与跑法", customRaces!, "EventCustomRacesScroll"));
+            racesTab = Page("自定义赛程与跑法", customRaces!, "EventCustomRacesScroll");
+            pages.Add(racesTab);
         }
 
         Tabs = new TabControl
@@ -111,25 +86,25 @@ public sealed class EventSettingsTabs : UserControl
             ItemsPanel = new FuncTemplate<Panel?>(() => new WrapPanel()),
             ItemsSource = pages
         };
-        var grid = new Grid { RowDefinitions = new("Auto,*,Auto"), RowSpacing = 10 };
+        var grid = new Grid { RowDefinitions = new("Auto,*,Auto"), RowSpacing = 8, Margin=new Thickness(8,4) };
         grid.Children.Add(scope);
         Grid.SetRow(Tabs, 1);
         grid.Children.Add(Tabs);
         Grid.SetRow(sharedSave, 2);
         grid.Children.Add(sharedSave);
-        Content = new GlassCard
-        {
-            Content = grid,
-            Margin = new Thickness(18),
-            Padding = new Thickness(20),
-            MaxWidth = 1220,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Stretch,
-            IsAnimated = false,
-            IsOpaque = true,
-            CornerRadius = new CornerRadius(14)
-        };
+        PacerPolishTheme.Install(this);
+        Content = grid;
+        // Suki's selected-content host is inset by TabControl.Padding. Use
+        // the actual themed horizontal inset for the description above all
+        // three tabs and for the (normally empty) feedback area below them.
+        void AlignDescription() {
+            scope.Margin=sharedSave.Margin=new Thickness(Tabs.Padding.Left,0,Tabs.Padding.Right,0);
+        }
+        AlignDescription();
+        Tabs.PropertyChanged+=(_,change)=>{if(change.Property==TemplatedControl.PaddingProperty)AlignDescription();};
+        scope.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
         Tabs.SelectionChanged += (_, _) => UpdateScope();
+        preferences.PreferencesChanged += UpdateFeedbackVisibility;
         UpdateScope();
     }
 
@@ -141,6 +116,7 @@ public sealed class EventSettingsTabs : UserControl
             Name = name,
             Content = editor,
             Margin = new Thickness(0, 8, 0, 0),
+            Padding = name == "EventMidSkillsScroll" ? new Thickness(0, 0, 14, 12) : new Thickness(0),
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -153,14 +129,48 @@ public sealed class EventSettingsTabs : UserControl
         var idx = Tabs.SelectedIndex;
         var isRacesTab = hasCustomRaces && idx == Tabs.ItemCount - 1;
         var isSkillsTab = hasMidSkills && idx == 1;
-        sharedSave.IsVisible = !isRacesTab && !isSkillsTab;
-        if (clearChoices != null) clearChoices.IsVisible = idx == 0;
+        UpdateFeedbackVisibility();
         scope.Text = isRacesTab
             ? "自定义赛程与跑法按当前命名配置独立保存，切换策略版本或恢复官方纯净均不会改动赛程。"
             : isSkillsTab
-                ? "自动技能顺位、CM 大赛选技与中途学技能均仅对当前运行配置生效，点顶栏「保存配置」提交。"
-                : "当前配置的事件偏好、With 与针灸独立随配置保存；修改即时写入草稿，可直接点顶栏「保存配置」。";
-        scope.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
+                ? "技能设置只对当前配置生效，用底部保存条提交。"
+                : "全局共享事件设置；当前配置的独立覆盖优先。";
+    }
+
+    public void UpdateSubTabBadges(int eventsCount, int skillsCount, int racesCount)
+    {
+        SetTabHeader(eventsTab, "事件偏好 · 全局共享", eventsCount);
+        if (skillsTab != null) SetTabHeader(skillsTab, "技能路线", skillsCount);
+        if (racesTab != null) SetTabHeader(racesTab, "自定义赛程与跑法", racesCount);
+    }
+
+    private static void SetTabHeader(TabItem tab, string title, int count)
+    {
+        if (count <= 0)
+        {
+            tab.Header = title;
+            return;
+        }
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        row.Children.Add(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center });
+        var badge = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(6, 1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = PacerPolishTheme.TextBlock($"{count} 处修改", 11.5, PacerPolishTheme.Warn)
+        };
+        PacerPolishTheme.Bind(badge, Border.BackgroundProperty, PacerPolishTheme.WarnSoft);
+        row.Children.Add(badge);
+        tab.Header = row;
+    }
+
+    private void UpdateFeedbackVisibility()
+    {
+        var idx=Tabs.SelectedIndex;
+        var isRacesTab=hasCustomRaces&&idx==Tabs.ItemCount-1;
+        var isSkillsTab=hasMidSkills&&idx==1;
+        sharedSave.IsVisible=!isRacesTab&&(!isSkillsTab||preferences.HasSaveFeedbackError);
     }
 
     public void ShowEvents() { if (Tabs.ItemCount > 0) Tabs.SelectedIndex = 0; }

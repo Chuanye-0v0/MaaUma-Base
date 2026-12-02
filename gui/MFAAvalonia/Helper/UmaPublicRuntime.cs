@@ -25,7 +25,9 @@ public static class UmaPublicRuntime
             try {
                 stream=new FileStream(lockPath,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.Read);
                 if(stream.Length==0){stream.WriteByte(0);stream.Flush();}
+#pragma warning disable CA1416 // Startup must fail if the platform cannot acquire this byte-range lock.
                 stream.Lock(0,1);
+#pragma warning restore CA1416
                 applicationLock=stream;
                 AppDomain.CurrentDomain.ProcessExit+=(_,_)=>{applicationLock?.Dispose();applicationLock=null;};
                 return;

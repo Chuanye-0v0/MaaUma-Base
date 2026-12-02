@@ -6,9 +6,11 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -35,18 +37,43 @@ public sealed class UmaAiOptions:StackPanel
 
     public UmaAiOptions()
     {
-        Name="PacerAiOptions";Spacing=10;
-        Children.Add(Labelled("决策方式",mode));Children.Add(description);Children.Add(provider);
-        var connection=new StackPanel {Spacing=8};connection.Children.Add(Labelled("接口地址（OpenAI 兼容）",baseUrl));
-        connection.Children.Add(Labelled("模型名称",model));connection.Children.Add(Labelled("API Key",key));
+        Name="PacerAiOptions";Spacing=12;
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
+        foreach(var input in new TemplatedControl[]{mode,timeout,gap,fallback,baseUrl,model,key})
+        {
+            input.FontSize=PacerPolishTheme.BodySize;
+            input.MinHeight=34;
+            PacerPolishTheme.Bind(input,TemplatedControl.BackgroundProperty,PacerPolishTheme.Panel2);
+            PacerPolishTheme.Bind(input,TemplatedControl.ForegroundProperty,PacerPolishTheme.Text);
+            PacerPolishTheme.Bind(input,TemplatedControl.BorderBrushProperty,PacerPolishTheme.Line);
+        }
+        description.FontSize=PacerPolishTheme.HintSize;
+        PacerPolishTheme.Bind(description,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+        provider.FontSize=PacerPolishTheme.BodySize;
+        PacerPolishTheme.Bind(provider,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
+        var decisionHeading=PacerPolishTheme.TextBlock("AI 决策",PacerPolishTheme.SectionSize);
+        decisionHeading.FontWeight=FontWeight.SemiBold;
+        advanced.Children.Add(SettingRow("AI 最长等待（秒）",timeout));
+        advanced.Children.Add(SettingRow("候选分差不超过多少时，请 AI 比较",gap));
+        advanced.Children.Add(SettingRow("AI 超时或暂不可用时",fallback));
+        Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=10,Children={decisionHeading,SettingRow("决策方式",mode),description,advanced}}));
+        var connection=new StackPanel {Spacing=10};
+        connection.Children.Add(SettingRow("接口地址（OpenAI 兼容）",baseUrl));
+        connection.Children.Add(SettingRow("模型名称",model));connection.Children.Add(SettingRow("API Key",key));
+        PacerPolishTheme.Primary(saveConnection);
+        PacerPolishTheme.Secondary(clearConnection);
+        PacerPolishTheme.Secondary(refresh);
         var buttons=new WrapPanel {Orientation=Orientation.Horizontal};
         foreach(var button in new[]{saveConnection,clearConnection,refresh}){button.Margin=new Avalonia.Thickness(0,0,8,6);buttons.Children.Add(button);}connection.Children.Add(buttons);
-        connection.Children.Add(new TextBlock {Text="接口为本机全局配置，三组配置共用。原地址和模型未变时，密钥留空表示保留；更换地址或模型需重新填写。保存只检查格式，不发起付费请求。",TextWrapping=TextWrapping.Wrap,FontSize=12});
-        Children.Add(new Expander {Header="AI 接口设置（本机共用）",Content=connection,IsExpanded=true});
-        advanced.Children.Add(Labelled("AI 最长等待（秒）",timeout));
-        advanced.Children.Add(Labelled("候选分差不超过多少时，请 AI 比较",gap));
-        advanced.Children.Add(Labelled("AI 超时或暂不可用时",fallback));Children.Add(advanced);
-        Children.Add(new TextBlock {Text="模式随配置1～3分别保存，新一轮生效；暂停后继续沿用本局设置。只发送当前局的结构化状态和候选，不发送截图、账号、ADB 或本地文件路径。密钥仅保存在本机，不写入权重、育成记录或复盘。",TextWrapping=TextWrapping.Wrap,FontSize=12});
+        connection.Children.Add(PacerPolishTheme.TextBlock("接口为本机全局配置，三组配置共用。原地址和模型未变时，密钥留空表示保留；更换地址或模型需重新填写。保存只检查格式，不发起付费请求。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
+        var section=new Expander {Header="AI 接口设置（本机共用）",Content=connection,IsExpanded=true,
+            FontSize=PacerPolishTheme.BodySize,HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        PacerPolishTheme.Bind(section,Expander.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(section,Expander.BackgroundProperty,PacerPolishTheme.Panel);
+        PacerPolishTheme.Bind(section,Expander.BorderBrushProperty,PacerPolishTheme.Line);
+        Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=8,Children={provider,section}}));
+        Children.Add(PacerPolishTheme.Card(PacerPolishTheme.TextBlock("模式随配置1～3分别保存，新一轮生效；暂停后继续沿用本局设置。只发送当前局的结构化状态和候选，不发送截图、账号、ADB 或本地文件路径。密钥仅保存在本机，不写入权重、育成记录或复盘。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub)));
         mode.SelectionChanged+=(_,_)=>Updated();fallback.SelectionChanged+=(_,_)=>Updated();
         timeout.ValueChanged+=(_,_)=>Updated();gap.ValueChanged+=(_,_)=>Updated();
         refresh.Click+=async(_,_)=> {
@@ -59,9 +86,16 @@ public sealed class UmaAiOptions:StackPanel
         clearConnection.Click+=async(_,_)=>await SaveConnection(true);
         Updated();
     }
-    private static StackPanel Labelled(string text,Control value)
+    private static Control SettingRow(string text,Control value)
     {
-        var panel=new StackPanel {Spacing=4};panel.Children.Add(new TextBlock {Text=text,TextWrapping=TextWrapping.Wrap});panel.Children.Add(value);return panel;
+        var label=PacerPolishTheme.TextBlock(text);
+        label.FontWeight=FontWeight.SemiBold;
+        value.HorizontalAlignment=HorizontalAlignment.Stretch;
+        var row=new Grid {ColumnDefinitions=new("*,2*"),ColumnSpacing=12};
+        row.Children.Add(label);
+        Grid.SetColumn(value,1);
+        row.Children.Add(value);
+        return row;
     }
     private void Updated()
     {

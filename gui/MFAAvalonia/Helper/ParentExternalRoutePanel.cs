@@ -9,6 +9,8 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Newtonsoft.Json.Linq;
 
+using UmaCutPanel;
+
 namespace MFAAvalonia.Helper;
 
 /// <summary>Search instructions, cached 吗哩吗哩 candidate pool, and local review for one explicitly selected pedigree slot.</summary>
@@ -58,18 +60,24 @@ internal sealed class ParentExternalRoutePanel : Expander
         this.canFill = canFill;
         this.poolChanged = poolChanged;
         Name = "ParentExternalRoute";
+        PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this,ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Panel);
         IsVisible = false;
         var openMaliTool = new Button { Name = "ParentExternalOpenMaliTool", Content = "🌐 内嵌吗哩一键查马" };
         var open = new Button { Name = "ParentExternalOpen", Content = "打开吗哩吗哩 ↗" };
         var controls = new WrapPanel();
         foreach (var button in new[] { prepare, copy, openMaliTool, open, compare, savePool, comparePool })
         {
+            PacerPolishTheme.Secondary(button);
             button.Margin = new Thickness(0, 0, 8, 5);
             controls.Children.Add(button);
         }
+        PacerPolishTheme.Primary(prepare);PacerPolishTheme.Primary(compare);
         var poolActions = new WrapPanel();
         foreach (var button in new[] { refreshPool, clearPool })
         {
+            PacerPolishTheme.Secondary(button);
             button.Margin = new Thickness(0, 0, 8, 4);
             poolActions.Children.Add(button);
         }
@@ -294,17 +302,14 @@ internal sealed class ParentExternalRoutePanel : Expander
             if (selfSummary.Length > 0) info.Children.Add(Note("本体：" + selfSummary));
             if (totalSummary.Length > 0) info.Children.Add(Note("家系参考：" + totalSummary));
 
-            var removeBtn = new Button { Content = "移除", FontSize = 11, Padding = new Thickness(8, 3), VerticalAlignment = VerticalAlignment.Center };
+            var removeBtn = new Button { Content = "移除", VerticalAlignment = VerticalAlignment.Center };
+            PacerPolishTheme.Secondary(removeBtn);removeBtn.FontSize=13;removeBtn.Padding=new Thickness(8,4);
             removeBtn.Click += async (_, _) => await RemovePoolItem(entryId);
             var rowGrid = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 8 };
             rowGrid.Children.Add(info);
             Grid.SetColumn(removeBtn, 1);
             rowGrid.Children.Add(removeBtn);
-            poolList.Children.Add(new Border
-            {
-                Padding = new Thickness(7), BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(6), BorderBrush = Brushes.Gray, Child = rowGrid,
-            });
+            poolList.Children.Add(PacerPolishTheme.Card(rowGrid,10));
         }
     }
 
@@ -424,6 +429,7 @@ internal sealed class ParentExternalRoutePanel : Expander
                 .Where(x => x.Length > 0).Distinct();
             foreach (var issue in issues) body.Children.Add(Note(issue));
             var use = new Button { Name = "ParentExternalApply", Content = "应用到当前草稿", IsEnabled = route != null && review != null };
+            PacerPolishTheme.Primary(use);
             use.Click += (_, _) =>
             {
                 if (!IsCurrent(snapshot, version)) { status.Text = "草稿或账号已变化，请重新比较候选。"; return; }
@@ -432,8 +438,7 @@ internal sealed class ParentExternalRoutePanel : Expander
                 status.Text = "候选已填入草稿，可继续编辑或保存方案。";
             };
             body.Children.Add(use);
-            results.Children.Add(new Border { Padding = new Thickness(9), BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8), BorderBrush = Brushes.Gray, Child = body });
+            results.Children.Add(PacerPolishTheme.Card(body,12));
         }
     }
 
@@ -478,5 +483,5 @@ internal sealed class ParentExternalRoutePanel : Expander
 
     private static string Text(JToken? value) => value?.Type == JTokenType.String ? (string?)value ?? "" : "";
     private static int? Number(JToken? value) => value?.Type == JTokenType.Integer ? (int?)value : null;
-    private static TextBlock Note(string text) => new() { Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap };
+    private static TextBlock Note(string text) => PacerPolishTheme.TextBlock(text,PacerPolishTheme.HintSize,PacerPolishTheme.Sub);
 }

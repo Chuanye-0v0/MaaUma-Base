@@ -17,7 +17,8 @@ from scripts.career_workflow_runtime import DOCUMENT, STATE, WorkflowState, read
 ACTIONS = {'workflow_schema', 'validate_workflow', 'validate_workflow_start', 'save_workflow', 'load_workflow', 'start_workflow',
     'workflow_library', 'workflow_library/list', 'list_workflow_library', 'load_workflow_library',
     'save_workflow_library', 'resolve_workflow_configuration',
-    'workflow_library_v2', 'load_workflow_library_v2', 'save_workflow_library_v2', 'resolve_workflow_configuration_v2'}
+    'workflow_library_v2', 'load_workflow_library_v2', 'save_workflow_library_v2', 'resolve_workflow_configuration_v2',
+    'reload_strategy_packs'}
 PRESET = 'runs/standalone-panel/career-workflow.json'
 CURRENT = 'runs/standalone-panel/career-workflow-current.json'
 
@@ -133,6 +134,10 @@ def _start_sieve(host, payload, document):
 
 def dispatch(host, request, *, endpoint):
     action = request['action']
+    if action == 'reload_strategy_packs':
+        from core.auto_trainer.larc_strategy_extension import reload_extensions, strategy_pack_status
+        reload_extensions()
+        return {'ok': True, 'strategy_pack': strategy_pack_status()}
     if action == 'workflow_schema':
         return {
             **schema(),
@@ -145,7 +150,7 @@ def dispatch(host, request, *, endpoint):
     if action in {'workflow_library_v2', 'load_workflow_library_v2', 'save_workflow_library_v2', 'resolve_workflow_configuration_v2'}:
         store_v2 = BuildLibraryStore(host.root)
         if action == 'save_workflow_library_v2':
-            store_v2.save(request.get('library'))
+            store_v2.save(request.get('library'), backup_reason=request.get('backup_reason'))
         return store_v2.payload(
             request.get('mode_id'),
             build_id=request.get('build_id'),

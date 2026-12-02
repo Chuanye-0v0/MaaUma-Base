@@ -148,7 +148,7 @@ def _ordinary_attempt(session, endpoint):
 
 class SieveCycle:
     def __init__(self, session, control, *, runner=None, restart=None, opening=None,
-                 graduation_inspector=None, takeover_observer=None):
+                 graduation_inspector=None, takeover_observer=None, friendship_recovery=None):
         self.session = session
         self.control = control
         self.runner = runner
@@ -156,6 +156,7 @@ class SieveCycle:
         self.opening = opening
         self.graduation_inspector = graduation_inspector
         self.takeover_observer = takeover_observer
+        self.friendship_recovery = friendship_recovery
         self.cycle = session.data[CYCLE]
         self.port = session.config.device_port
         self.endpoint = f'127.0.0.1:{self.port}'
@@ -345,11 +346,17 @@ class SieveCycle:
         if data.get('pending_action') or data.get('tp_refill_pending'):
             return {'status': 'stopped', 'reason': 'ss_sieve_pending_transaction', 'session_root': str(self.session.root)}
         runner = self.runner or career.run
+        recovery_actions_left = None
+        recovery_history = []
+        automatic_resume_pending = False
         try:
             root = self.session.resume_attempt() if resume else None
             with bind(self.control, self.endpoint):
                 while True:
                     if root is None:
+                        recovery_actions_left = None
+                        recovery_history = []
+                        automatic_resume_pending = False
                         if len(data['attempts']) >= self.session.config.max_attempts:
                             return self._stop('limit_reached', 'ss_sieve_attempt_limit')
                         self.control.checkpoint('ss_sieve_attempt_start')
@@ -367,7 +374,11 @@ class SieveCycle:
                     else:
                         args = self._args(root)
                         args._player_live_takeover = True
-                        args._continuation_user_continue = True
+                        args._continuation_user_continue = not automatic_resume_pending
+                        automatic_resume_pending = False
+                        if recovery_actions_left is not None:
+                            args.max_actions = recovery_actions_left
+                            args._panel_player_resume_history = list(recovery_history)
                         self._publish_state()
                     with current_page_resume(self.control):
                         report, code = runner(args)
@@ -375,8 +386,54 @@ class SieveCycle:
                     store.record_segment(report)
                     reason = report.get('stop_reason') or 'career_stopped'
                     if reason == 'player_resume_current_page' and not self.control.stopping:
+                        if recovery_actions_left is not None:
+                            recovery_actions_left = max(0, recovery_actions_left - max(0, int(report.get('consumed_turns_this_run') or 0)))
+                            if recovery_actions_left == 0:
+                                return self._stop('stopped', 'batch_limit_reached')
                         continue
                     attempt = data['attempts'][-1]
+                    if (reason == 'career_transition_no_progress_timeout'
+                            and (report.get('friendship_freeze_candidate') or report.get('friendship_freeze_proof')) and code != 0
+                            and getattr(args, 'execute', False) and getattr(args, 'confirm_token', None) == career.CONFIRM_TOKEN
+                            and not self.control.stopping and not report.get('stopped_by_control')
+                            and self.cycle['phase'] == 'growing' and data.get('status') == 'running'
+                            and attempt.get('run_id') == root.name and Path(attempt['run_root']).resolve() == root.resolve()
+                            and not data.get('pending_action') and not data.get('tp_refill_pending')):
+                        from scripts.larc_career_freeze_recovery import recover_career_training_freeze
+                        from scripts.larc_panel_runner import _annotate_wait_recovery, _persist_wait_recovery
+                        remaining = max(0, args.max_actions - max(0, int(report.get('consumed_turns_this_run') or 0)))
+                        # This is a same-attempt transport recovery, never the
+                        # _abandon/new-career branch or another training input.
+                        try:
+                            recovered = (self.friendship_recovery or recover_career_training_freeze)(root, report,
+                                adb_port=self.port, authorized=True, ordinary_career_opening=True,
+                                control=self.control, friendship_cut_in_only=True)
+                        except RunStopped:
+                            raise
+                        except Exception as error:
+                            recovered = {'handled': False, 'ok': False,
+                                         'reason': 'friendship_freeze_recovery_error:' + type(error).__name__}
+                        if _annotate_wait_recovery(report, recovered):
+                            _persist_wait_recovery(report, root)
+                        entry = {'original_stop_reason': reason, 'previous_output': report.get('output'),
+                                 'recovery': recovered}
+                        attempt.setdefault('ordinary_training_recoveries', []).append(entry)
+                        self.session.save()
+                        if self.control.stopping:
+                            return self._stop('stopped', 'user_stop')
+                        if recovered.get('ok') is True and recovered.get('training_outcome') == 'applied':
+                            if remaining == 0:
+                                return self._stop('stopped', 'batch_limit_reached')
+                            recovery_actions_left = remaining
+                            automatic_resume_pending = True
+                            recovery_history.append({'previous_output': report.get('output'),
+                                'script_turns_consumed': report.get('consumed_turns_this_run'),
+                                'automatic_recovery': recovered.get('evidence'), 'training_outcome': 'applied',
+                                'technical_wait_stops': deepcopy(report.get('technical_wait_stops', []))})
+                            continue
+                        # Keep this exact original attempt resumable for its
+                        # owner. A failed recovery never authorizes abandon.
+                        return self._stop('route_failed', recovered.get('reason') or 'friendship_freeze_recovery_unverified')
                     if report.get('run_session_id') == root.name and report.get('career_complete') is True and code == 0:
                         ace_cfg = self.cycle.get('ace_config')
                         if ace_cfg is None:

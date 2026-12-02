@@ -28,6 +28,7 @@ public sealed class UmaParentPlannerBrowser : NativeControlHost, IDisposable
     private readonly bool maliMode;
     private CoreWebView2Environment? environment;
     private CoreWebView2Controller? controller;
+    private System.Drawing.Color? toolboxBackground;
     private IntPtr hostWindow;
     private IntPtr parkingWindow;
     private Window? ownerWindow;
@@ -97,6 +98,8 @@ public sealed class UmaParentPlannerBrowser : NativeControlHost, IDisposable
 
     internal string? LastInitError => lastInitError;
     public event Action<string>? StatusChanged;
+    internal enum BrowserReadyState { Loading, Ready, Error }
+    internal event Action<BrowserReadyState>? ReadyStateChanged;
 
     public string? CurrentUrl
     {
@@ -151,8 +154,37 @@ public sealed class UmaParentPlannerBrowser : NativeControlHost, IDisposable
         pendingUrl = url;
         documentReady = false;
         ++navigationVersion;
+        ReadyStateChanged?.Invoke(BrowserReadyState.Loading);
         if (controller != null) controller.CoreWebView2.Navigate(url);
         else if (hostWindow != IntPtr.Zero && !initializing) _ = InitializeAsync();
+    }
+
+    internal void SetToolboxBackground(System.Drawing.Color color)
+    {
+        toolboxBackground = color;
+        if (IsToolbox && controller != null)
+            try { controller.DefaultBackgroundColor = color; } catch { }
+    }
+
+    internal async Task TryApplyToolboxUiAsync(string? theme = null, string? page = null)
+    {
+        if (!IsToolbox || disposed || controller == null || !documentReady) return;
+        try
+        {
+            var current = controller;
+            if (!IsAllowedUrl(allowedOrigin, current.CoreWebView2.Source)) return;
+            var script = new StringBuilder();
+            if (theme is "dark" or "light")
+                script.Append("window.__maaumaSetTheme?.(").Append(JsonConvert.SerializeObject(theme)).Append(");");
+            if (page is "search" or "parents" or "sp" or "simulation" or "inventory" or "chat")
+                script.Append("window.__maaumaSetPage?.(").Append(JsonConvert.SerializeObject(page)).Append(");");
+            if (script.Length == 0) return;
+            // Check again in the document in case navigation races script execution.
+            await current.CoreWebView2.ExecuteScriptAsync("(() => { if (location.origin !== " +
+                JsonConvert.SerializeObject(allowedOrigin.GetLeftPart(UriPartial.Authority)) +
+                ") return; " + script + " })()");
+        }
+        catch { }
     }
 
     // The caller supplies a fixed, reviewed C# script, never website/user text.
@@ -413,6 +445,7 @@ public sealed class UmaParentPlannerBrowser : NativeControlHost, IDisposable
                 DropController();
                 lostPageState = true;
                 StatusChanged?.Invoke("网页显示恢复失败，需要重新加载；未保存的网页输入可能丢失。");
+                ReadyStateChanged?.Invoke(BrowserReadyState.Error);
             }
         }
         if (controller == null && !initializing)
@@ -527,6 +560,8 @@ public sealed class UmaParentPlannerBrowser : NativeControlHost, IDisposable
 
                         environment = env;
                         controller = created;
+                        if (IsToolbox && toolboxBackground.HasValue)
+                            try { controller.DefaultBackgroundColor = toolboxBackground.Value; } catch { }
                         created = null;
 
                         ResizeBrowser();
@@ -586,6 +621,7 @@ public sealed class UmaParentPlannerBrowser : NativeControlHost, IDisposable
                 var fallback = IsMali ? "可点上方“系统浏览器打开 ↗”，并在下方备选导入框粘贴结果。"
                     : IsToolbox ? "可重试连接，或用系统浏览器打开。" : "可打开作者原站；本地规划仍可使用。";
                 StatusChanged?.Invoke($"内嵌浏览器启动失败（{lastEx.GetType().Name}，0x{lastEx.HResult:X8}，步骤 {lastStep}）。{fallback}");
+                ReadyStateChanged?.Invoke(BrowserReadyState.Error);
             }
         }
         catch (Exception error)
@@ -602,6 +638,7 @@ public sealed class UmaParentPlannerBrowser : NativeControlHost, IDisposable
                 var fallback = IsMali ? "可点上方“系统浏览器打开 ↗”，并在下方备选导入框粘贴结果。"
                     : IsToolbox ? "可重试连接，或用系统浏览器打开。" : "可打开作者原站；本地规划仍可使用。";
                 StatusChanged?.Invoke($"内嵌浏览器启动失败（{error.GetType().Name}，0x{error.HResult:X8}，步骤 Outer）。{fallback}");
+                ReadyStateChanged?.Invoke(BrowserReadyState.Error);
             }
         }
         finally { if (version == lifetime) initializing = false; }
@@ -667,6 +704,7 @@ public sealed class UmaParentPlannerBrowser : NativeControlHost, IDisposable
             documentReady = false;
             ++navigationVersion;
             pendingUrl = e.Uri;
+            ReadyStateChanged?.Invoke(BrowserReadyState.Loading);
         };
         web.FrameNavigationStarting += (_, e) =>
         {
@@ -714,12 +752,17 @@ public sealed class UmaParentPlannerBrowser : NativeControlHost, IDisposable
                         : IsToolbox ? "资料工具箱已在面板内打开。" : "作者原站 · " + allowedOrigin.Host);
                 }
                 lostPageState = false;
+                ReadyStateChanged?.Invoke(BrowserReadyState.Ready);
             }
             else if (IsMali && !e.IsSuccess && e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled)
             {
                 StatusChanged?.Invoke("正在跳转页面，请稍候…");
             }
-            else StatusChanged?.Invoke(FormatNavigationFailure(e.WebErrorStatus.ToString(),e.HttpStatusCode,IsToolbox));
+            else
+            {
+                StatusChanged?.Invoke(FormatNavigationFailure(e.WebErrorStatus.ToString(),e.HttpStatusCode,IsToolbox));
+                ReadyStateChanged?.Invoke(BrowserReadyState.Error);
+            }
         };
         web.ProcessFailed += (_, _) =>
         {
@@ -727,6 +770,7 @@ public sealed class UmaParentPlannerBrowser : NativeControlHost, IDisposable
             ++navigationVersion;
             StatusChanged?.Invoke(IsToolbox ? "工具箱内嵌页异常。请重试连接，或用系统浏览器打开。"
                 : "网页进程异常，请重新打开作者原站；未保存的输入可能丢失。");
+            ReadyStateChanged?.Invoke(BrowserReadyState.Error);
         };
     }
 
@@ -753,6 +797,7 @@ public sealed class UmaParentPlannerBrowser : NativeControlHost, IDisposable
             documentReady = false;
             StatusChanged?.Invoke(IsToolbox ? "内嵌显示暂不可用，可重试连接或用系统浏览器打开。"
                 : "网页显示暂不可用，请重新打开作者原站。");
+            ReadyStateChanged?.Invoke(BrowserReadyState.Error);
         }
     }
 
@@ -776,6 +821,7 @@ public sealed class UmaParentPlannerBrowser : NativeControlHost, IDisposable
                 DropController();
                 lostPageState = true;
                 StatusChanged?.Invoke("网页未能保留当前输入，下次进入时会重新加载。");
+                ReadyStateChanged?.Invoke(BrowserReadyState.Error);
             }
         }
         DestroyWindow(hostWindow);

@@ -9,6 +9,11 @@ import unittest
 from unittest.mock import patch
 
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("pacer_desktop")
+
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACER_BACKEND = Path(os.environ.get("MAAUMA_PACER_BACKEND_DIR") or (REPO_ROOT / "pacer" / "backend"))
 if str(PACER_BACKEND.resolve()) not in sys.path:
@@ -552,11 +557,17 @@ class Test068EventChainBreakAndCnTitles(unittest.TestCase):
             (batch_root / DOCUMENT).write_text(json.dumps(doc), encoding="utf-8")
             (run_root / DOCUMENT).write_text(json.dumps(doc), encoding="utf-8")
             store = WorkflowState(batch_root, endpoint="127.0.0.1:16448")
-            store.data.update(run_id="att1", attempt_root=str(run_root.resolve()))
-            store.save()
-
             self._write_mei_failure_receipt(run_root, "att1", unlocked=False)
+            # Bind the canonical normalized document and progress identity just
+            # as a real attempt does; raw pre-normalization JSON is not a receipt.
+            store.bind(run_root)
             report = {"stop_reason": "mei_unlock_failed", "run_session_id": "att1"}
+            self.assertTrue(authorized_mei_unlock_restart(store, run_root, report))
+            # The verified outing receipt alone is insufficient if the bound
+            # workflow document no longer matches the normalized owner.
+            (run_root / DOCUMENT).write_text(json.dumps(doc), encoding="utf-8")
+            self.assertFalse(authorized_mei_unlock_restart(store, run_root, report))
+            store.bind(run_root)
             self.assertTrue(authorized_mei_unlock_restart(store, run_root, report))
             self.assertFalse(authorized_mei_unlock_restart(store, run_root, {"stop_reason": "other", "run_session_id": "att1"}))
 

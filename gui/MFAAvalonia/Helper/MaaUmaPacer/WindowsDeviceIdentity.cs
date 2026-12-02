@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32;
@@ -84,6 +85,7 @@ internal static class WindowsDeviceIdentity
         return text.Trim().TrimStart('\uFEFF').Trim();
     }
 
+    [SupportedOSPlatform("windows")]
     private static JObject Dispatch(JObject request)
     {
         var action=(string?)request["action"];
@@ -120,6 +122,7 @@ internal static class WindowsDeviceIdentity
         finally {CryptographicOperations.ZeroMemory(plaintext);}
     }
 
+    [SupportedOSPlatform("windows")]
     private static string MachineDigest() => ComputeDigestFromSources(ReadRegistrySource);
 
     internal static string ComputeDigestFromSources(Func<string,string?> reader)
@@ -169,6 +172,7 @@ internal static class WindowsDeviceIdentity
         return trimmed;
     }
 
+    [SupportedOSPlatform("windows")]
     private static string? ReadRegistryValue(RegistryView view,string subKey,string valueName)
     {
         try {
@@ -181,6 +185,7 @@ internal static class WindowsDeviceIdentity
         }
     }
 
+    [SupportedOSPlatform("windows")]
     private static string? ReadRegistrySource(string sourceKey) => sourceKey switch {
         "machine_guid_64" => ReadRegistryValue(RegistryView.Registry64,@"SOFTWARE\Microsoft\Cryptography","MachineGuid"),
         "machine_guid_32" => ReadRegistryValue(RegistryView.Registry32,@"SOFTWARE\Microsoft\Cryptography","MachineGuid"),
