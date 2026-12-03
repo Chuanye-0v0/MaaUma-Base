@@ -356,7 +356,13 @@ def observe(raw, tokens):
         for token, match in matches('月光奖', (20, 600, 265, 1030)):
             a, b, c, d = token['bbox']
             if _control_state(image, (max(20, a - 20), max(600, b - 20), min(260, c + 20), min(1040, d + 40))) is True:
-                labels = [t['text'] for t in good if t['text'] in ('简单', '普通', '困难') and inside(t, (20, d, 265, min(1100, d + 60)))]
+                # A scrolled card can lose its track header. Its reward heading
+                # stays beside the title and corroborates a faint badge below it.
+                rewards = matches(r'主要奖励|初获第1名奖励', (250, b - 12, 650, d + 8))
+                labels = [t['text'] for t in tokens if t['text'] in ('简单', '普通', '困难')
+                          and inside(t, (20, d, 265, min(1100, d + 60)))
+                          and (t['confidence'] >= 0.9 or (rewards and t['confidence'] >= 0.8
+                               and a <= t['bbox'][0] < t['bbox'][2] <= c))]
                 if len(labels) == 1:
                     available.append((token, labels[0]))
         if available:

@@ -162,7 +162,10 @@ class DailyTasksRunner:
                             self._navigate_home()
                             return None
                         continue
-                    if getattr(error, 'reason', None) == 'stale_frame' and fresh.get('page') == self.current.get('page') and (fresh.get('endpoint') == self.current.get('endpoint')) and (action in fresh.get('actions', {})):
+                    if (getattr(error, 'reason', None) in {'stale_frame', 'daily_course_difficulty_changed'}
+                            and fresh.get('page') == self.current.get('page')
+                            and fresh.get('endpoint') == self.current.get('endpoint')
+                            and action in fresh.get('actions', {})):
                         self.current = replans.accept(error)
                         continue
                     if action not in NEUTRAL_REPLAN_ACTIONS or not pages or fresh.get('page') not in pages:

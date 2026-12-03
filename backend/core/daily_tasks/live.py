@@ -47,8 +47,18 @@ def authorize(action, current, expected, context):
     def same(*keys):
         return all((current.get(key) is not None and current.get(key) == expected.get(key) for key in keys))
     if action == 'open_daily_details' or action.startswith('course_'):
-        prior = expected.get('actions', {}).get(action, {})
-        if not same('tickets') or type(current['tickets']) is not int or current['tickets'] <= 0 or (candidate.get('course') != '月光奖') or (candidate.get('difficulty') not in ('简单', '普通', '困难')) or any((candidate.get(k) != prior.get(k) for k in ('course', 'difficulty'))):
+        prior = (expected.get('actions') or {}).get(action) or {}
+        difficulties = ('简单', '普通', '困难')
+        if (not same('tickets') or type(expected['tickets']) is not int
+                or type(current['tickets']) is not int or current['tickets'] <= 0
+                or candidate.get('course') != '月光奖' or prior.get('course') != '月光奖'
+                or candidate.get('difficulty') not in difficulties or prior.get('difficulty') not in difficulties):
+            raise RuntimeError('daily_course_not_bound')
+        if candidate['difficulty'] != prior['difficulty']:
+            error = ReobserveRequired(action, current)
+            error.reason = 'daily_course_difficulty_changed'
+            raise error
+        if action.startswith('course_') and action != 'course_' + candidate['difficulty']:
             raise RuntimeError('daily_course_not_bound')
     if action in {'enable_multi', 'open_selection', 'confirm_selected', 'continue_lineup', 'resume_race'}:
         if current.get('course') != context.get('course') or context.get('course') != '月光奖':

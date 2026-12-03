@@ -1,6 +1,6 @@
 {
   "project": "MaaUma Base",
-  "base_version": "0.7.1",
+  "base_version": "0.7.2",
   "exported_on": "2026-12-03",
   "upstream_gui": "Public generic Pacer & unified workspace UI overhaul; see docs/PROVENANCE.md",
   "upstream_gui_version": "v2.16.1",
@@ -3569,6 +3569,6 @@
       "private_strategy_packs_included": false
     }
   ],
-  "latest_ordinary_source_update": "0.7.1",
+  "latest_ordinary_source_update": "0.7.2",
   "latest_ordinary_source_revision": "preview"
 }
