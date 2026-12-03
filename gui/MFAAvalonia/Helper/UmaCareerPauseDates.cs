@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -40,7 +41,7 @@ public sealed class UmaCareerPauseDates : UserControl
     public void Load(JArray? dates)
     {
         loading=true;
-        try {values.Clear();rows.Children.Clear();foreach(var date in dates??new JArray())
+        try {values.Clear();rows.Children.Clear();foreach(var date in (dates??new JArray()).OfType<JObject>())
             Add((string?)date["id"],(int?)date["year_index"]??0,(int?)date["month"]??0,
                 (string?)date["half"]??"",(bool?)date["enabled"]!=false);}
         finally {loading=false;}

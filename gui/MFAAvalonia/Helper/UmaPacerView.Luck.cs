@@ -201,7 +201,7 @@ public sealed partial class UmaPacerView
 
     private void RenderRealtimeLuck(JObject? snapshot)
     {
-        var state = (string?)snapshot?["control"]?["state"];
+        var state = snapshot.Obj("control").Str("state");
         var isLive = Active.Contains(state ?? "idle");
         var luck = snapshot?["realtime_luck"] as JObject;
 

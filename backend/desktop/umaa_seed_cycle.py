@@ -3,6 +3,7 @@
 No login, account switching, resource refill, or blind game inputs. A stopped
 attempt is kept and explicitly resumed; a completed run never restarts itself.
 """
+import logging
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -10,6 +11,8 @@ import sys
 import time
 from core.factor_goals import seed_policy, targets_met, validate_targets
 from core.harvest_presets import catalog, validate_snapshot
+
+_logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1]
 SETTINGS = ROOT / 'runs/seed-cycle-settings.json'
 DEFAULTS = dict(max_cycles=1, targets=[], total_tp_budget=0, total_jewel_budget=0, resume=False, adopt_existing=False, integrated=False)
@@ -786,8 +789,8 @@ class SeedCycle:
             _save(source / 'adapter_result.json', result)
             try:
                 screenshots.finish(result, complete=not stop.is_set() and self._verified(task, result))
-            except Exception:
-                pass
+            except Exception as diagnostic_error:
+                _logger.debug("Screenshot retention could not finalize the attempt (%s)", type(diagnostic_error).__name__)
         if scenario_origin is not None and _scenario_child_readonly(source, result):
             # Keep the unverified child output for diagnosis, but do not turn
             # an unsuccessful observation into authority for a new setup.
@@ -901,8 +904,8 @@ class SeedCycle:
             marker['status'] = 'failed'
         try:
             _save(Path(directory) / 'state.json', state)
-        except Exception:
-            pass
+        except Exception as diagnostic_error:
+            _logger.debug("Could not save the factor notification status (%s)", type(diagnostic_error).__name__)
 
     @staticmethod
     def _summary(state, directory):

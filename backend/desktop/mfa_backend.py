@@ -1,3 +1,4 @@
+import logging
 from desktop.umaa_public_context import endpoint as _public_endpoint
 from desktop.umaa_public_context import lock_root as _public_lock_root
 'Current-account MFA routes. No account switching or automatic task replay.'
@@ -6,6 +7,8 @@ import time
 from pathlib import Path
 from desktop.mfa_preflight import check_device_idle
 from core.action_recovery import failure_details
+
+_logger = logging.getLogger(__name__)
 
 def _wait_training_home(device, stop, observed, endpoint):
     """Read a cancelled training status without repeating its navigation input."""
@@ -600,8 +603,8 @@ class CurrentAccountBackend:
             result = dict(base, **diagnostic, reason='task_assets_invalid' if validation_stage == 'asset_validation' else 'task_options_invalid', failure_stage=validation_stage, configuration_message=message, device_actions=0, device_action_count_complete=True)
             try:
                 emit(dict(type='error', message=message, reason=result['reason']))
-            except Exception:
-                pass
+            except Exception as diagnostic_error:
+                _logger.debug("Could not emit the task configuration error (%s)", type(diagnostic_error).__name__)
             return result
         if stop.is_set():
             return {**base, 'reason': 'operator_stop', 'device_actions': 0}
@@ -749,8 +752,8 @@ class CurrentAccountBackend:
             if not entry_failure:
                 try:
                     emit(dict(type='error', message=f"{task}: {result['error_type']}: {result['error']}", reason=result['reason'], error_type=result['error_type'], phase=(result.get('action_outcome') or {}).get('source_page')))
-                except Exception:
-                    pass
+                except Exception as diagnostic_error:
+                    _logger.debug("Could not emit the task failure event (%s)", type(diagnostic_error).__name__)
         if isinstance(popup_scope, PassivePopupSession):
             popup_scope.annotate(result)
             if popup_scope.failure:

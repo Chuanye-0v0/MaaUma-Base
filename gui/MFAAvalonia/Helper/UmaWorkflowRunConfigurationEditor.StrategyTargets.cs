@@ -138,7 +138,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
     private Control AttributeGoals(JObject options,JObject settings,string kind,string prefix,bool compactCards=false)
     {
         var baselinePolicyId=((options.Parent as JProperty)?.Parent?.Parent as JProperty)?.Name;
-        var baselineTargets=baselinePolicyId==null?null:visualBaseline["policies"]?[baselinePolicyId]?[kind=="cut"?"cut_options":"career_options"]?["targets"] as JObject;
+        var baselineTargets=baselinePolicyId==null?null:visualBaseline.Obj("policies").Obj(baselinePolicyId).Obj(kind=="cut"?"cut_options":"career_options").Obj("targets");
         var editor=new UmaAttributeGoalEditor(()=>options["targets"] as JObject,()=>options["larc_policy"] as JObject,(targets,weights)=> {
             var policyForWeights=weights.Count>0?PolicyForAttributeEdit(options):null;
             if(targets.Count>0) {
@@ -224,7 +224,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         purifyOnSwitch.Click+=(_,_)=> {
             PacerPurity.PurifyStep(options,kind,PurityLayer.DecisionPreferences|PurityLayer.L1Attribute);
             guard.IsVisible=false;
-            note.Text=$"已切至 {switchedTo ?? (string?)options["larc_policy"]?["revision"] ?? "所选版本"}，并清除先前步骤覆盖，恢复官方纯净；请点底部“保存”。";
+            note.Text=$"已切至 {switchedTo ?? options.Obj("larc_policy").Str("revision") ?? "所选版本"}，并清除先前步骤覆盖，恢复官方纯净；请点底部“保存”。";
             RevisionSwitchPurified?.Invoke(kind);
             Emit();
         };

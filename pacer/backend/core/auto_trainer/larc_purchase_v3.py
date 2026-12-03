@@ -14,6 +14,16 @@ from core.auto_trainer.rejection_policy import is_hard_rejected
 from core.auto_trainer.larc_adaptation_strategy import _best_purchase, _improves_purchase_deadline, _purchase_beats_wait
 from core.auto_trainer.thresholds import SCORE_TIE_EPSILON
 
+from core.auto_trainer._split_hooks import ModuleHooks as _ModuleHooks
+from core.auto_trainer.larc_purchase_v3_parts import (
+    opportunity as _opportunity,
+    routes as _route_search,
+    procurement as _procurement,
+)
+from core.auto_trainer.larc_purchase_v3_parts.comparison import PurchaseComparison as _PurchaseComparison
+
+_hooks = _ModuleHooks(globals())
+
 VERSION = 'larc_purchase_plan.v3'
 PHASES = {slot: phase for phase, slot in GROWTH_PHASE_SLOTS.items()}
 BEAM = 12
@@ -149,20 +159,7 @@ def _diagnostic(state, period, levels, points, *, balance_resources=False, goal=
 
 
 def _deck_upgrade_context(state, goal, period, support_profile):
-    from core.auto_trainer.larc_strategy_params import params_for_goal, unified_larc_enabled
-    if not unified_larc_enabled(goal):
-        return None
-    params = params_for_goal(goal)
-    value = period.get('value', {})
-    if value.get('year_index') != 2 or value.get('month') not in {7, 8, 9}:
-        return None
-    from core.auto_trainer.larc_adaptation_strategy import deck_training_coverage
-    coverage = deck_training_coverage(state, support_profile)
-    enough_known = coverage['complete'] or coverage.get('known_slots', 0) >= params.deck_upgrade_min_known_slots
-    return {**coverage, 'active': enough_known and sum(coverage['counts'].values()) > 0,
-            'observed_weight': 1.0 - params.deck_prior_weight, 'deck_weight': params.deck_prior_weight,
-            'scope': 'future first-expedition facility uplift only',
-            'basis': coverage['basis'] + '; bounded deck prior, not measured attendance probability'}
+    return _opportunity._deck_upgrade_context(state, goal, period, support_profile)
 
 
 def _facility_value(global_values, upgraded_values, tabs, counts):
@@ -171,14 +168,7 @@ def _facility_value(global_values, upgraded_values, tabs, counts):
     Permanent Pt/friendship utility remains in the global maximum. Current
     gains, cash and all non-facility preferences are evaluated elsewhere.
     """
-    weight = sum(counts.get(tab, 0) for tab in tabs)
-    if weight <= 0:
-        return max(upgraded_values)
-    baseline = max(global_values)
-    observed = max(upgraded_values) - baseline
-    deck = sum(counts.get(tab, 0) * max(0., after - before)
-               for tab, before, after in zip(tabs, global_values, upgraded_values)) / weight
-    return baseline + .5 * observed + .5 * deck
+    return _opportunity._facility_value(global_values, upgraded_values, tabs, counts)
 
 
 def _main_pt_exception(row, levels, revised, deck_prior):
@@ -187,82 +177,11 @@ def _main_pt_exception(row, levels, revised, deck_prior):
     This does not reject off-axis purchases: they still use the existing cash
     and permanent-goal comparison, and may win when they do not worsen it.
     """
-    allowed = ('expedition_skill_pt' in row['purchase_phases']
-        and (not revised or 'french_two' not in row['purchase_phases'])
-        and not any(level == 3 for level in levels[:5]))
-    if not allowed or not deck_prior or not deck_prior['active']:
-        return allowed
-    counts = deck_prior['counts']
-    from core.auto_trainer.larc_adaptation import TRAINING_UPGRADES
-    upgraded = [tab for tab, (phase, _) in TRAINING_UPGRADES.items()
-                if phase in row['purchase_phases']]
-    return not upgraded or any(counts.get(tab, 0) == max(counts.values()) for tab in upgraded)
+    return _opportunity._main_pt_exception(row, levels, revised, deck_prior)
 
 
 def _utility_model(state, goal, levels, days, *, deck_prior=None):
-    from core.auto_trainer.larc_training_value import _future_numeric_values
-    from core.auto_trainer.larc_training_forecast import training_scenarios, project_gains, numeric_at_period
-    from core.auto_trainer.larc_recovery import estimated_training_cost
-    from core.auto_trainer.larc_attribute_plan import attribute_plan
-    reference = _future_numeric_values(state, goal)
-    window = {'steps': len(days), 'future_trainings': len(days), 'kind': 'purchase_full_career',
-              'action_calendar': [{'period': period_at(day), 'kind': 'overseas' if is_overseas(day) else 'domestic'} for day in days]}
-    cost, _ = estimated_training_cost(state)
-    forecast = training_scenarios(state, goal, reference, window, cost,
-        cases=[{'name': 'owned', 'levels': levels, 'cost': 0, 'weight': 1.}])
-    scenarios = forecast.get('scenarios') or [{}]
-    layouts = scenarios[0].get('calendar_layouts', [])
-    context = attribute_plan(state, goal)
-    @lru_cache(maxsize=16384)
-    def projected(index, sample, position, training_level, pt_level, friend_level):
-        row = layouts[index][sample][position]
-        source = {**row.get('destination_metadata', {}), 'period': period_at(days[index]),
-                  'levels': levels, 'purchase_v3': True}
-        target_levels = list(levels)
-        from core.auto_trainer.larc_expedition_forecast import TRAINING_SLOTS
-        target_levels[TRAINING_SLOTS[row['tab']]] = training_level
-        target_levels[5], target_levels[7] = pt_level, friend_level
-        gains, _ = project_gains(state.current_stats, row['gains'], row['tab'], source,
-                                 {**source, 'levels': target_levels})
-        return (numeric_at_period(state, goal, gains, period_at(days[index]), attribute_context=context)
-                * row.get('forecast_discount', 1.))
-    @lru_cache(maxsize=16384)
-    def _utility_8(index, owned):
-        if index >= len(layouts):
-            return 0.
-        values = []
-        from core.auto_trainer.larc_expedition_forecast import TRAINING_SLOTS
-        for sample, layout in enumerate(layouts[index]):
-            before, after = [], []
-            globals_, tabs = [], []
-            for position, row in enumerate(layout):
-                before.append(row['numeric'])
-                after.append(projected(index, sample, position, owned[TRAINING_SLOTS[row['tab']]], owned[5], owned[7]))
-                if deck_prior and deck_prior['active']:
-                    globals_.append(projected(index, sample, position,
-                        levels[TRAINING_SLOTS[row['tab']]], owned[5], owned[7]))
-                    tabs.append(row['tab'])
-            if before:
-                # Keep absolute future utility so an unfunded mandatory race
-                # loses ordinary future training too, not only upgrade deltas.
-                # Complete routes cancel their common utility on comparison.
-                destination = period_at(days[index])
-                if (deck_prior and deck_prior['active'] and destination['year_index'] == 2
-                        and is_overseas(days[index])):
-                    values.append(_facility_value(globals_, after, tabs, deck_prior['counts']))
-                else:
-                    values.append(max(after))
-        result = mean(values) if values else 0.
-        # Cost reduction has no domestic value. It can save only a fraction of
-        # a recovery action; it never creates a guaranteed extra rainbow.
-        if is_overseas(days[index]) and owned[6] == 3 and levels[6] != 3:
-            baseline = [max(row['numeric'] for row in layout) for layout in layouts[index] if layout]
-            result += (mean(baseline) if baseline else 0.) * min(.2, max(0., cost) * .2 / 50.)
-        return result
-
-    def utility(index, owned):
-        return _utility_8(index, owned[:8])
-    return utility, forecast.get('unknown_fields', [])
+    return _opportunity._utility_model(_hooks, state, goal, levels, days, deck_prior=deck_prior)
 
 
 def _same_day_upgrades(owned, cash, day, *, multiple=False):
@@ -272,28 +191,7 @@ def _same_day_upgrades(owned, cash, day, *, multiple=False):
     expanding this monotone closure; each slot can change toLv3 only once.
     The caller applies its one training opportunity/income after purchases.
     """
-    from core.auto_trainer.larc_strategy_rules import banned_on_day, first_arc_basket_allowed
-    candidates=[]
-    for slot in range(8):
-        price=_cost(slot,owned[slot])
-        if price is not None and price<=cash and(slot in(5,7)or is_overseas(day)) and not banned_on_day(slot, day):
-            candidates.append((slot,price))
-    if not multiple:
-        options = [((),0)]+[((slot,),price)for slot,price in candidates]
-    else:
-        options=[((),0)]
-        for slot,price in candidates:
-            options += [(slots+(slot,),cost+price)for slots,cost in options if cost+price<=cash]
-    if 36 <= day <= 41:
-        filtered = [((), 0)]
-        for slots, cost in options[1:]:
-            after = list(owned)
-            for s in slots:
-                after[s] = 3
-            if first_arc_basket_allowed(after, owned, cash, cost, day):
-                filtered.append((slots, cost))
-        return filtered
-    return options
+    return _route_search._same_day_upgrades(_hooks, owned, cash, day, multiple=multiple)
 
 
 def _imminent_training_income_credit(candidate, income):
@@ -304,223 +202,47 @@ def _imminent_training_income_credit(candidate, income):
     no simulator label is accepted as a real-game observation here.
     This credit funds the next preparation, never today's purchase price.
     """
-    if candidate is None or getattr(candidate, 'failure_rate', None) != 0:
-        return 0
-    from core.auto_trainer.larc_adaptation_strategy import training_income
-    amount, basis = training_income(candidate)
-    if basis == 'observed_training_preview':
-        return income
-    if basis == 'participant_headcount_floor' and type(amount) is int and amount > 0:
-        return min(income, amount)
-    return 0
+    return _route_search._imminent_training_income_credit(candidate, income)
 
 
 def _route(now, points, original, days, utility, *, initial, initial_cost, current_income, share, branch, phases,
            allow_language_deferral=False, balance_resources=False, focused_first_cycle=False,
            same_day_purchases=False, allow_power_deferral=False, keep_first_arc_cash_route=False):
-    owned = tuple(initial)
-    actions = ([{'ordinal': now, 'phases': list(phases), 'cost': initial_cost,
-                 'points_before': points, 'points_after': points - initial_cost}] if phases else [])
-    # cash is never negative. Unfunded obligations stay unpaid, not invented.
-    friendship_deadline = not balance_resources or 36 <= now <= 43
-    deadline_gap = (None if now < 43 or not friendship_deadline else
-                    (_cost(7, owned[7]) or (500 if owned[7] == 0 else 0)))
-    states = [(points - initial_cost + current_income, owned, 0., 0., actions, deadline_gap)]
-    halted = []
-    indices = {day: i for i, day in enumerate(days)}
-    option_count=option_max=expanded_states=pruned_owned=pruned_beam=0
-
-    @lru_cache(maxsize=4096)
-    def _min_cash_to_survive(ow_t, cur_day, end_day):
-        bal = 0.0
-        worst = 0.0
-        ow = list(ow_t)
-        for d in range(cur_day + 1, end_day + 1):
-            for slot, unlock in UNLOCK_DAYS.items():
-                if ow[slot] == 0 and now < unlock <= d:
-                    ow[slot] = 1
-            due = [
-                slot for slot, lv in enumerate(ow)
-                if slot != 9 and lv == 1
-                and mandatory_due(slot, now, defer_niel_power=allow_power_deferral) <= d
-            ]
-            if allow_language_deferral and now <= 42 and d < 64:
-                due = [slot for slot in due if slot != 4]
-            for slot in due:
-                bal -= LEVEL_TWO_COSTS[slot]
-                ow[slot] = 2
-            if bal < worst:
-                worst = bal
-            if d in indices:
-                bal += _route_income_at(d, branch, share)
-            elif d in _ROUTE_FORCED_RACE_AP:
-                bal += _ROUTE_FORCED_RACE_AP[d]
-        return -worst
-
-    for day in range(now + 1, 67):
-        updated = []
-        for cash, owned, value, gap, actions, deadline_gap in states:
-            owned = list(owned)
-            for slot, unlock in UNLOCK_DAYS.items():
-                if owned[slot] == 0 and now < unlock <= day:
-                    owned[slot] = 1
-            due = [slot for slot, level in enumerate(owned) if slot != 9 and level == 1
-                   and mandatory_due(slot, now, defer_niel_power=allow_power_deferral) <= day]
-            # Language may wait for the two permanent upgrades only on the
-            # first expedition. It becomes ordinary preparation afterwards.
-            if allow_language_deferral and now <= 42 and day < 64:
-                due = [slot for slot in due if slot != 4]
-            shortage = max(0., sum(LEVEL_TWO_COSTS[slot] for slot in due) - cash)
-            for slot in due:
-                price = LEVEL_TWO_COSTS[slot]
-                if cash >= price:
-                    cash -= price
-                    owned[slot] = 2
-            gap = max(gap, shortage)
-            if shortage > 0:
-                halted.append(((cash, tuple(owned), value, gap, actions, deadline_gap),
-                    {'ordinal': day, 'unpaid_slots': [slot for slot in due if owned[slot] == 1],
-                     'shortfall': round(shortage, 3)}))
-                continue
-            if day not in indices:
-                extra = _ROUTE_FORCED_RACE_AP.get(day, 0.0)
-                updated.append((cash + extra, tuple(owned), value, gap, actions, deadline_gap))
-                continue
-            options = _same_day_upgrades(owned,cash,day,multiple=same_day_purchases)
-            if same_day_purchases:
-                option_count+=len(options);option_max=max(option_max,len(options));expanded_states+=1
-            for slots, price in options:
-                target = list(owned)
-                log = actions
-                balance = cash
-                for slot in slots:
-                    atomic_price = _cost(slot,target[slot])
-                    target[slot] = 3
-                    log = log + [{'ordinal': day, 'phases': [PHASES[slot]], 'cost': atomic_price,
-                                  'points_before': round(balance, 3), 'points_after': round(balance - atomic_price, 3)}]
-                    balance -= atomic_price
-                amount = utility(indices[day], tuple(target)) * share
-                goal_gap = ((_cost(7, target[7]) or (500 if target[7] == 0 else 0))
-                            if day == 43 and friendship_deadline else deadline_gap)
-                updated.append((cash - price + _route_income_at(day, branch, share), tuple(target), value + amount, gap, log, goal_gap))
-        # Merge states with the same owned levels, keeping solvent/value tradeoffs.
-        if not updated:
-            states = []
-            break
-        if friendship_deadline and not focused_first_cycle and day >= 43 and any(row[5] == 0 for row in updated):
-            updated = [row for row in updated if row[5] == 0]
-        def _beam_sort_key(row):
-            c, ow = row[0], row[1]
-            s_full = 1 if c + 1e-9 >= _min_cash_to_survive(ow, day, 66) else 0
-            s_arc1 = (1 if c + 1e-9 >= _min_cash_to_survive(ow, day, 42) else 0) if day < 42 else s_full
-            return (s_full, s_arc1, row[2] - row[3] * .35)
-        updated.sort(key=_beam_sort_key, reverse=True)
-        selected = [];counts = {}
-        for position,row in enumerate(updated):
-            key = row[1]
-            if counts.get(key, 0) >= 2:
-                if same_day_purchases:pruned_owned+=1
-                continue
-            counts[key] = counts.get(key, 0) + 1
-            selected.append(row)
-            if len(selected) >= BEAM:
-                if same_day_purchases:pruned_beam+=len(updated)-position-1
-                break
-        if keep_first_arc_cash_route and day < 42:
-            # Keep a cash-heavy route until first Arc preparation is paid.
-            cash_route = max(updated, key=lambda row: row[0])
-            if cash_route not in selected:
-                if len(selected) < BEAM and counts.get(cash_route[1], 0) < 2:
-                    selected.append(cash_route)
-                else:
-                    replace_at = next((i for i in range(len(selected) - 1, -1, -1)
-                                       if selected[i][1] == cash_route[1]), len(selected) - 1)
-                    selected[replace_at] = cash_route
-        states = selected
-    finished = [(row, None) for row in states] + halted
-    best, stopped = max(finished, key=lambda pair: pair[0][2] - pair[0][3] * .35)
-    result = {'actions': best[4], 'future_value': round(best[2], 4), 'unfunded_estimate': round(best[3], 3),
-            'friendship_goal_shortfall': best[5] or 0, 'points_at_end_estimate': round(best[0], 3),
-            'final_levels': list(best[1]), 'income_branch': branch, 'forecast_only': True,
-            'current_income': current_income, 'conditional_on_continuing': True,
-            **({'friendship_deadline_active': friendship_deadline} if balance_resources else {}),
-            'continuation_feasible': stopped is None, 'halted_at': stopped}
-    if focused_first_cycle:
-        friend_day = next((a['ordinal'] for a in best[4] if 'willpower_three' in a['phases']), None)
-        result.update(friendship_deadline_mode='soft_timing_comparison',
-            friendship_purchase_ordinal=friend_day,
-            friendship_already_owned=original[7] == 3,
-            friendship_met_reference_day=original[7] == 3 or friend_day is not None and friend_day <= 43,
-            friendship_unacquired_at_route_end=best[1][7] < 3,
-            permanent_goal_timing_is_conditional=True)
-    if same_day_purchases:
-        result['future_purchase_action_space']={
-            'mode':'same_date_affordable_monotone_subset_closure','optional_slot_limit':8,
-            'max_subset_count_per_state':256,'maximum_observed_options':option_max,
-            'enumerated_options':option_count,'expanded_date_states':expanded_states,
-            'global_beam_limit':BEAM,'per_owned_state_limit':2,
-            'same_day_options_prepruned':False,'same_rule_for_wait_and_after_purchase':True,
-            'pruned_same_owned_states':pruned_owned,'pruned_at_global_beam':pruned_beam,
-            'purchases_use_main_actions':False,'training_utility_once_per_free_date':True,
-            'income_once_after_that_dates_purchases':True,'future_income_pays_same_date_purchase':False}
-    return result
+    return _route_search._route(
+        _hooks, now, points, original, days, utility, initial=initial, initial_cost=initial_cost,
+        current_income=current_income, share=share, branch=branch, phases=phases,
+        allow_language_deferral=allow_language_deferral, balance_resources=balance_resources,
+        focused_first_cycle=focused_first_cycle, same_day_purchases=same_day_purchases,
+        allow_power_deferral=allow_power_deferral, keep_first_arc_cash_route=keep_first_arc_cash_route,
+    )
 
 
 def _routes(now, points, levels, days, utility, *, initial, initial_cost, current_income,
             failure, share, phases, allow_language_deferral=False, balance_resources=False,
             focused_first_cycle=False,same_day_purchases=False,allow_power_deferral=False):
-    probability = max(0., min(1., (failure or 0) / 100.))
-    routes = []
-    for branch in ('conservative', 'ordinary'):
-        for success, chance in ((True, 1 - probability), (False, probability)):
-            if chance <= 0:
-                continue
-            row = _route(now, points, levels, days, utility, initial=initial, initial_cost=initial_cost,
-                         current_income=current_income if success else 0, share=share, branch=branch, phases=phases,
-                         allow_language_deferral=allow_language_deferral, balance_resources=balance_resources,
-                         focused_first_cycle=focused_first_cycle,same_day_purchases=same_day_purchases,
-                         allow_power_deferral=allow_power_deferral)
-            row.update(current_training_success=success, weight=.5 * chance)
-            routes.append(row)
-    return routes
+    return _route_search._routes(
+        _hooks, now, points, levels, days, utility, initial=initial, initial_cost=initial_cost,
+        current_income=current_income, failure=failure, share=share, phases=phases,
+        allow_language_deferral=allow_language_deferral, balance_resources=balance_resources,
+        focused_first_cycle=focused_first_cycle, same_day_purchases=same_day_purchases,
+        allow_power_deferral=allow_power_deferral,
+    )
 
 
 def _value(routes):
-    return sum(row['weight'] * (row['future_value'] - row['unfunded_estimate'] * .35) for row in routes)
+    return _route_search._value(routes)
 
 
 def _representative(routes):
-    return next((row for row in routes if row['income_branch'] == 'ordinary'
-                 and row['current_training_success']), routes[-1])
+    return _route_search._representative(routes)
 
 
 def _route_deadline_shortfalls(routes, *, friendship_due):
-    totals = {}
-    friendship = 0.
-    known_friendship = friendship_due
-    for route in routes:
-        halted = route.get('halted_at')
-        if halted:
-            key = (halted['ordinal'], 'mandatory')
-            totals[key] = totals.get(key, 0.) + route['weight'] * halted['shortfall']
-            known_friendship = False
-        elif route.get('continuation_feasible') is not True:
-            return None, None
-        gap = route.get('friendship_goal_shortfall')
-        if gap is None:
-            known_friendship = False
-        elif known_friendship:
-            friendship += route['weight'] * gap
-    return totals, friendship if known_friendship else None
+    return _route_search._route_deadline_shortfalls(routes, friendship_due=friendship_due)
 
 
 def _route_deadline_benefit(waiting, after, *, friendship_due):
-    before, before_friendship = waiting
-    after, after_friendship = _route_deadline_shortfalls(after, friendship_due=friendship_due)
-    if before_friendship is not None and after_friendship is not None:
-        before = {**before, (43, 'friendship'): before_friendship}
-        after[(43, 'friendship')] = after_friendship
-    return _improves_purchase_deadline(before, after)
+    return _route_search._route_deadline_benefit(_hooks, waiting, after, friendship_due=friendship_due)
 
 
 def _targeted_language_rows(rows, observation, now, base_rows):
@@ -530,121 +252,23 @@ def _targeted_language_rows(rows, observation, now, base_rows):
     training gains. All cash, future utility and deadlines are then evaluated
     by the ordinary shared route comparison below.
     """
-    if not is_overseas(now) or observation['levels'][4] != 1:
-        return []
-    additions = []
-    try:
-        solo = build_adaptation_plan(observation, phase='french_two')
-    except ValueError:
-        return []
-    for action, base in base_rows.items():
-        training = base.get('training_type')
-        additions.append({'phase': 'french_two', 'cost': solo['cost'], 'training': training,
-            'after_action_id': action, 'purchase_phases': ['french_two'],
-            'score': base['score'], 'training_score_after_purchase': base['score'] if training else None,
-            'action_score_after_purchase': base['score'], 'estimated_gains': {},
-            'level_targets': solo['targets'],
-            'assumptions': ['language Lv2 removes race debuff only; no invented training or victory bonus']})
-    try:
-        combo = build_adaptation_plan(observation, phase='bundle_french_two_pt')
-    except ValueError:
-        return additions
-    for row in rows:
-        if row.get('purchase_phases') != ['expedition_skill_pt']:
-            continue
-        additions.append({**row, 'phase': 'bundle_french_two_pt', 'cost': combo['cost'],
-            'purchase_phases': ['french_two', 'expedition_skill_pt'], 'level_targets': combo['targets'],
-            'assumptions': [*row.get('assumptions', []),
-                'language Lv2 + Pt Lv3; no extra overseas training multiplier from language']})
-    return additions
+    return _procurement._targeted_language_rows(_hooks, rows, observation, now, base_rows)
 
 
 def _early_pt_candidates(eligible):
     """The Pt goal is not a free preference for an extra language purchase."""
-    pt = [row for row in eligible if 'expedition_skill_pt' in row['purchase_phases']
-          and 'french_two' not in row['purchase_phases']]
-    for row in eligible:
-        if not {'french_two', 'expedition_skill_pt'} <= set(row['purchase_phases']):
-            continue
-        # Compare the same subsequent action. A real marginal route benefit
-        # may justify the added Lv2 cost; the Pt basket's own gain may not.
-        action = row.get('after_action_id') or 'train:' + str(row.get('training'))
-        standalone = [other for other in pt if other['purchase_phases'] == ['expedition_skill_pt']
-                      and (other.get('after_action_id') or 'train:' + str(other.get('training'))) == action]
-        if standalone and row['score'] > max(other['score'] for other in standalone):
-            pt.append(row)
-    return pt
+    return _procurement._early_pt_candidates(eligible)
 
 
 def _friendship_timing(routes, already_owned=False):
-    rows = []
-    for route in routes:
-        day = next((a['ordinal'] for a in route.get('actions', [])
-                    if 'willpower_three' in a.get('phases', [])), None)
-        rows.append({'scenario_weight': route.get('weight', 0),
-            'income_branch': route.get('income_branch'),
-            'current_training_success': route.get('current_training_success'),
-            'already_owned': already_owned, 'purchase_ordinal': day,
-            'met_reference_43': already_owned or day is not None and day <= 43,
-            'unacquired': not already_owned and day is None,
-            'missed_free_actions_after_43': (sum(43 <= d < day for d in free_action_days(43, day))
-                                           if day is not None and day > 43 else None if day is None and not already_owned else 0),
-            'continuation_feasible': route.get('continuation_feasible'),
-            'halted_at': route.get('halted_at'), 'forecast_only': True})
-    return rows
+    return _procurement._friendship_timing(_hooks, routes, already_owned)
 
 
 def _focused_trace(considered, plan, now, points, levels, days, waits, selected):
     """Bounded exporter-facing data, without embedding every forecast layout."""
-    first_days = [d for d in free_action_days(now, 43) if 36 <= d <= 41]
-    selected_key = (selected or {}).get('phase'), (selected or {}).get('after_action_id')
-    ordered = sorted(enumerate(considered), key=lambda pair:
-        (0 if (pair[1].get('phase'), pair[1].get('after_action_id')) == selected_key else 1, pair[0]))
-    trace = []
-    for _, row in ordered[:128]:
-        budget = row.get('budget', {})
-        trace.append({'phase': row.get('phase'), 'purchase_phases': row.get('purchase_phases', []),
-            'after_action_id': row.get('after_action_id'), 'training': row.get('training'),
-            'considered': True, 'selected': row is selected,
-            'rejected': bool(row.get('rejected')), 'rejection_reason': row.get('v3_rejection_reason'),
-            'value_improved': row.get('score', float('-inf')) > plan.get('baseline_score', float('inf')),
-            'score': row.get('score'), 'current_score_after': row.get('training_score_after_purchase', row.get('action_score_after_purchase')),
-            'future_utility_difference': row.get('future_utility_difference'),
-            'funding_risk_difference': row.get('funding_risk_difference'),
-            'current_payment': row.get('current_payment', {}),
-            **({'level_targets_after': list(row['level_targets']),
-                'level_targets_after_basis': 'planned_not_actual_receipt'}
-               if isinstance(row.get('level_targets'), list) else {}),
-            'conditional_current_action_income': row.get('conditional_current_action_income'),
-            'budget': {k: budget.get(k) for k in ('deadline_total', 'affordable_at_deadline',
-                'protected_goal_blocked', 'unfunded_estimate', 'penalty')},
-            'imminent_preparation_required': row.get('imminent_required'),
-            'permanent_goal_comparison': row.get('permanent_budget_comparison'),
-            'friendship_timing_after': _friendship_timing(row.get('purchase_routes_v3', []), levels[7] == 3),
-            **({'current_training_purchase_coupling': row['current_training_purchase_coupling']}
-               if 'current_training_purchase_coupling' in row else {}),
-            'training_windows': {'current_action_id': row.get('after_action_id'),
-                'first_expedition_free_ordinals': first_days, 'remaining_full_career_action_count': len(days),
-                'actual_future_training_or_rainbow_count_unknown': True}})
-    action_space=None
-    if 'future_purchase_action_space' in plan:
-        action_space={**plan['future_purchase_action_space']}
-        for label,routes in (('waiting_route_counts',waits),('selected_route_counts',(selected or{}).get('purchase_routes_v3',[]))):
-            action_space[label]=[{'income_branch':r.get('income_branch'),
-                'current_training_success':r.get('current_training_success'),
-                **r['future_purchase_action_space']}for r in routes[:4]if isinstance(r.get('future_purchase_action_space'),dict)]
-    return {'schema_version': 'larc_procurement_focus.v1', 'revision': plan.get('focused_purchase_revision','1.7.1'),
-        'through_ordinal': now, 'cash_current': points, 'levels_current': list(levels), 'current_payment_only': True,
-        'future_income_can_pay_current_purchase': False,
-        'candidate_count': len(considered), 'included_count': len(trace), 'omitted_count': max(0, len(considered)-len(trace)),
-        'limit': 128, 'baseline_score': plan.get('baseline_score'),
-        'friendship_timing_before': _friendship_timing(waits, levels[7] == 3),
-        'deck_upgrade_prior': plan.get('deck_upgrade_prior'),
-        'income_assumptions': {'future_training': 'existing conservative/ordinary conditional priors; not actual cash',
-            'future_SS_and_Mei': 'unknown; no new guaranteed income or retrospective receipts inserted',
-            'scenario_weights_are_not_empirically_calibrated_probabilities': True},
-        'considered': trace, 'forecast_only': True,
-        **({'future_purchase_action_space': action_space}if action_space is not None else {})}
+    return _procurement._focused_trace(
+        _hooks, considered, plan, now, points, levels, days, waits, selected,
+    )
 
 
 def recommend(observation, period, state, goal, legacy, *, support_profile=None, race_day=False):
@@ -676,7 +300,6 @@ def _recommend_before_joint192_low(observation, period, state, goal, legacy, *, 
     from core.auto_trainer.larc_strategy_params import params_for_goal, unified_larc_enabled
     unified = unified_larc_enabled(goal)
     params = params_for_goal(goal)
-    revised = unified
     balanced = unified
     focused = unified
     followup = unified
@@ -785,248 +408,26 @@ def _recommend_before_joint192_low(observation, period, state, goal, legacy, *, 
         cost_fn=_cost,
         stage_funding_fn=_stage_funding,
     )
-    waits = routes_for(now, points, levels, days, utility, initial=levels, initial_cost=0,
-                    current_income=baseline_income, failure=base_failure if base_failure is not None else 100,
-                    share=share, phases=[],
-                    allow_language_deferral=plan['language_debuff_deferred'], balance_resources=balanced,
-                    focused_first_cycle=focused_first_cycle,same_day_purchases=followup,**power_route_kwargs)
-    wait_value = value_of(waits)
-    from core.auto_trainer.larc_strategy_rules import first_arc_basket_allowed
-    considered = []
-    for row in rows:
-        try:
-            purchase = build_adaptation_plan(observation, phase=row['phase'])
-        except ValueError as error:
-            if focused:
-                considered.append({'phase': row.get('phase'), 'purchase_phases': row.get('purchase_phases', []),
-                    'after_action_id': row.get('after_action_id'), 'training': row.get('training'),
-                    'rejected': True, 'v3_rejection_reason': 'current_purchase_plan_unavailable',
-                    'v3_rejection_message': str(error),
-                    'current_payment': {'cash': points, 'cost': None, 'payable_now': False,
-                        'unverified_legacy_quote': row.get('cost'), 'future_income_credited_for_current_payment': 0},
-                    'budget': {'model': VERSION, 'affordable_at_deadline': False,
-                        'protected_goal_blocked': False}})
-            continue
-        if not first_arc_basket_allowed(purchase['targets'], levels, points, purchase['cost'], now):
-            continue
-        action = row.get('after_action_id') or 'train:' + str(row.get('training'))
-        item = candidates.get(action)
-        failure = _known_failure_rate(item, base_rows.get(action, {})) if item else 0
-        income = training_income(item)[0] if item and failure is not None and is_overseas(now) else 0
-        routes = routes_for(now, points, levels, days, utility, initial=purchase['targets'], initial_cost=purchase['cost'],
-                  current_income=income, failure=failure if failure is not None else 100, share=share,
-                  phases=row['purchase_phases'], allow_language_deferral=plan['language_debuff_deferred'],
-                  balance_resources=balanced, focused_first_cycle=focused_first_cycle,same_day_purchases=followup,
-                  **power_route_kwargs)
-        future = value_of(routes) - wait_value
-        current = row.get('training_score_after_purchase')
-        if current is None:
-            current = row.get('action_score_after_purchase', baseline_score)
-        # Old v2 rejection can include its limited-window forecast. Recompute
-        # only the imminent cash condition; neither model may spend tomorrow's cash today.
-        due = [i for i in range(9) if purchase['targets'][i] == 1
-               and mandatory_due(i, now, defer_niel_power=power_deferred) <= now + 1]
-        if plan['language_debuff_deferred']:
-            due = [i for i in due if i != 4]
-        required = sum(LEVEL_TWO_COSTS[i] for i in due)
-        known_income = _imminent_training_income_credit(item,income)
-        currently_payable = 0 <= purchase['cost'] <= points
-        future = future + provider.purchase_high_cash_bonus(
-            params=params,
-            now=now,
-            currently_payable=currently_payable,
-            points=points,
-            cost=purchase['cost'],
-            levels=levels,
-            purchase_phases=row['purchase_phases'],
-            training_phase_slots=TRAINING_PHASE_SLOTS,
-            future=future,
-            days_count=len(days),
+
+    def quote_routes(targets, cost, income, failure, phases):
+        return routes_for(
+            now, points, levels, days, utility, initial=targets, initial_cost=cost,
+            current_income=income, failure=failure if failure is not None else 100,
+            share=share, phases=phases, allow_language_deferral=plan['language_debuff_deferred'],
+            balance_resources=unified, focused_first_cycle=focused_first_cycle,
+            same_day_purchases=unified, **power_route_kwargs,
         )
-        rejected = (focused and not currently_payable) or points - purchase['cost'] + known_income < required
-        after_funding = _stage_funding(now, points - purchase['cost'], purchase['targets'], income * (1 - (failure or 0) / 100.),
-                                       share, focused=focused_first_cycle)
-        # In 1.7 even the primary facility must not delay the first-Arc
-        # permanent goals. The exception remains frozen for older revisions.
-        first_main_with_pt = (False if balanced else _main_pt_exception(row, levels, revised, deck_prior))
-        protected = bool(stage_funding and after_funding and not first_main_with_pt
-            and any((phase in GROWTH_PHASE_SLOTS or (revised and phase == 'french_two'))
-                    and phase not in {'expedition_skill_pt', 'willpower_three'}
-                    for phase in row['purchase_phases'])
-            and after_funding['shortfall_estimate'] > stage_funding['shortfall_estimate'] + 1e-6)
-        permanent_shortfall_increased = protected
-        if focused_first_cycle:
-            # Same finite route utility already prices later friendship and
-            # funding shortfalls. A permanent-goal forecast is not locked cash.
-            protected = False
-        courage_deferred = provider.purchase_courage_deferred(
-            params=params,
-            now=now,
-            purchase_phases=row['purchase_phases'],
-            action=action,
-        )
-        projection = {}
-        if item is not None and failure is not None:
-            from core.auto_trainer.larc_expedition_forecast import forecast_metadata
-            from core.auto_trainer.larc_training_forecast import project_gains
-            source = {**forecast_metadata(item, state), 'levels': levels, 'purchase_v3': True}
-            _, projection = project_gains(state.current_stats, item.stats_gain, item.training_type,
-                                          source, {**source, 'levels': purchase['targets']})
-        w_gate = (
-            provider.purchase_wisdom_gate_check(
-                wisdom_gate_ctx,
-                state=state,
-                goal=goal,
-                levels=levels,
-                targets=purchase['targets'],
-                points=points,
-                cost=purchase['cost'],
-                now=now,
-                item=item,
-                projection=projection,
-                failure=failure,
-                after_funding=after_funding,
-            )
-            if wisdom_gate_ctx is not None
-            else {'active': False, 'in_band': False, 'allowed': True, 'reason': 'not_applicable'}
-        )
-        w_blocked = bool(w_gate.get('active') and not w_gate.get('allowed'))
-        pre_w_rejected = bool(rejected or protected or courage_deferred)
-        rejected = pre_w_rejected or w_blocked
-        # Do not attach v2's limited-window budget/timing fields to a v3 score.
-        clean = {key: value for key, value in row.items() if key not in {
-            'purchase_schedule', 'purchase_timing_difference', 'future_delay_value',
-            'future_delay_values_by_period', 'deck_opportunity_prior', 'budget'}}
-        after_gap = sum(route['weight'] * route['unfunded_estimate'] for route in routes)
-        before_gap = sum(route['weight'] * route['unfunded_estimate'] for route in waits)
-        considered.append({**clean,
-            **({'cost': purchase['cost'], 'level_targets': purchase['targets']} if focused else {}),
-            'score': round(current + future, 4), 'rejected': rejected,
-            'w_pre_rejected': pre_w_rejected, 'w_blocked': w_blocked,
-            **({'w_entry_wisdom_gate': w_gate} if w_gate.get('active') else {}),
-            'future_value_change': round(future, 4), 'purchase_routes_v3': routes,
-            'future_utility_difference': round(sum(route['weight'] * route['future_value'] for route in routes)
-                - sum(route['weight'] * route['future_value'] for route in waits), 4),
-            'funding_risk_difference': round((after_gap - before_gap) * .35, 4),
-            'current_cash_after': points - purchase['cost'], 'imminent_required': required,
-            'stage_funding_after': after_funding,
-            'gain_projection_v3': projection,
-            'budget': {'model': VERSION, 'penalty': round(max(0., after_gap - before_gap) * .35, 4),
-                       'unfunded_estimate': round(after_gap, 3), 'deadline_total': required,
-                       'affordable_at_deadline': (not focused or currently_payable) and points - purchase['cost'] + known_income >= required,
-                       'protected_goal_blocked': protected},
-            **({'current_payment': {'cash': points, 'cost': purchase['cost'], 'payable_now': currently_payable,
-                    'future_income_credited_for_current_payment': 0},
-                'conditional_current_action_income': {'action_id': action,
-                    'model_credit_after_action': income,
-                    'basis': ('non_training_income_unmodeled_not_assumed' if item is None else
-                              'current_failure_rate_unreadable_no_income_credit' if failure is None else
-                              training_income(item)[1]),
-                    'failure_rate_percent': failure if item else None,
-                    'conditional_not_received_cash': True, 'usable_for_current_payment': False},
-                'permanent_budget_comparison': {'mode': 'soft_timing_and_conditional_funding',
-                    'old_aggregate_shortfall_increased': permanent_shortfall_increased,
-                    'before': stage_funding, 'after': after_funding}} if focused else {}),
-            'v3_rejection_reason': 'unaffordable_current_cash' if focused and not currently_payable else 'protected_first_arc_friendship_budget' if protected else
-                'courage_deferred_on_zero_stamina_action' if courage_deferred else w_gate['reason'] if w_blocked else 'imminent_preparation_shortfall' if rejected else None,
-            'v3_rejection_message': '当前代币不足，未来收入不能支付本次购买。' if focused and not currently_payable else '为首凯后的20%友情保留代币，暂缓第二项限时升级。' if protected else
-                '当前行动不消耗体力，暂缓勇气Lv3升级。' if courage_deferred else '700档智力条件购未满足，先买Pt下一手重算。' if w_blocked else '购买后不足以支付临近比赛的必要费用。' if rejected else None})
-    if unified:
-        from core.auto_trainer.larc_purchase_training_coupling import couple_purchase_rows
-        considered = couple_purchase_rows(considered, purchase_rows=rows, current_rows=base_rows, goal=goal)
-        if _joint is not None:
-            considered = _joint.bind_current(considered, purchase_rows=rows, current_rows=base_rows, goal=goal)
-        plan['current_training_purchase_coupling'] = {
-            'enabled': True, 'specific_facility_use_before_payment': True,
-            'global_upgrades_exempt': True, 'normal_post_purchase_reobservation_unchanged': True,
-            'deferred_candidate_count': sum(r['current_training_purchase_coupling']['active']
-                and not r['current_training_purchase_coupling']['allowed'] for r in considered)}
-    funded = [row for row in considered if not row['rejected']]
-    eligible = []
-    friendship_due = 41 <= now <= 43 and levels[7] in (1, 2)
-    waiting_deadlines = _route_deadline_shortfalls(waits, friendship_due=friendship_due)
-    for row in funded:
-        row['deadline_benefit'] = _route_deadline_benefit(
-            waiting_deadlines, row['purchase_routes_v3'], friendship_due=friendship_due)
-        if _purchase_beats_wait(row, baseline_score):
-            eligible.append(row)
-    # Early permanent Pt is an explicit purchase goal, not a fabricated score
-    # bonus. Protect it from another temporary facility when currently payable
-    # and the ordinary remaining-career comparison has positive utility.
-    if 36 <= now <= 39 and levels[5] in (1, 2):
-        route_priority = unified and not params_for_goal(goal).protect_early_pt50_on_fallback
-        pt = (eligible if route_priority else
-              _early_pt_candidates(eligible) if revised else
-              [row for row in eligible if 'expedition_skill_pt' in row['purchase_phases']])
-        if pt:
-            eligible = pt
-            plan['goals']['skill_pt']['selection_priority'] = (
-                'finite_career_route_comparison_no_hard_early_Pt3_filter' if route_priority
-                else 'first_expedition_permanent_upgrade')
-        elif points < _cost(5, levels[5]):
-            eligible = [row for row in eligible if 'expedition_skill_pt' in row['purchase_phases']]
-            plan['goals']['skill_pt']['status'] = 'unfunded'
-    # Once unlocked after the prep race, compare early friendship first. At
-    # the first domestic action it is the user's required budget milestone.
-    # For post-Arc1 domestic turns (44 <= now < 60), buy affordable funded
-    # willpower_three immediately rather than tying wait indefinitely.
-    if 41 <= now <= 43 and levels[7] in (1, 2):
-        due_friend = [row for row in funded if 'willpower_three' in row['purchase_phases']
-                      and (_purchase_beats_wait(row, baseline_score)
-                           or abs(row['score'] - baseline_score) <= SCORE_TIE_EPSILON
-                           or ((balanced or now >= 43) and row['score'] < baseline_score - SCORE_TIE_EPSILON))]
-        if due_friend:
-            eligible = due_friend
-    elif 44 <= now < 60 and levels[7] in (1, 2):
-        due_friend = [row for row in funded if 'willpower_three' in row['purchase_phases']
-                      and (provider.purchase_bugfix_tie_enabled(params) or row['score'] >= baseline_score - SCORE_TIE_EPSILON)
-                      and float((row.get('budget') or {}).get('unfunded_estimate') or 0.0) <= 1e-6]
-        if due_friend:
-            eligible = due_friend
-    result['considered'] = considered
-    plan['unknown_fields'] = unknown + ['future_income', 'future_attendance', 'future_race_results']
-    plan['waiting_routes'] = waits
-    best = _best_purchase(eligible) if eligible else None
-    if wisdom_gate_ctx is not None:
-        provider.purchase_wisdom_gate_finalize(
-            wisdom_gate_ctx,
-            considered=considered,
-            best=best,
-            plan=plan,
-            result=result,
-            unified=unified,
-            params=params,
-            now=now,
-            levels=levels,
-            points=points,
-            baseline_score=baseline_score,
-            revised=revised,
-            cost_fn=_cost,
-            purchase_beats_wait_fn=_purchase_beats_wait,
-            early_pt_candidates_fn=_early_pt_candidates,
-            best_purchase_fn=_best_purchase,
-        )
-    if not eligible:
-        result.update(phase=None, cost=0, training=None, purchase_phases=[], points_after_purchase=points,
-                      reason='v3_no_funded_purchase_improvement', budget={'model': VERSION, 'purchase_selected': False})
-        plan['selected_route'] = _representative(waits)
-        if focused:
-            result['procurement_trace'] = _focused_trace(considered, plan, now, points, levels, days, waits, None)
-        return result
-    if 'french_two' in best['purchase_phases']:
-        plan['language_debuff_deferred'] = False
-        result['language_debuff_deferred'] = False
-        result['language_deferral_basis'] = None
-    result.update(phase=best['phase'], cost=best['cost'], training=best.get('training'),
-                  purchase_phases=best['purchase_phases'], points_after_purchase=points-best['cost'],
-                  score=best['score'], reason='v3_full_career_route_preferred',
-                  after_action_id=best.get('after_action_id') or 'train:' + str(best.get('training')),
-                  budget=best['budget'], reserved_race_points=best['imminent_required'])
-    plan['selected_route'] = _representative(best['purchase_routes_v3'])
-    if 'current_training_purchase_coupling' in best:
-        result['current_training_purchase_coupling'] = best['current_training_purchase_coupling']
-    if 'willpower_three' in best['purchase_phases']:
-        plan['goals']['friendship']['status'] = 'planned'
-    if focused:
-        result['procurement_trace'] = _focused_trace(considered, plan, now, points, levels, days, waits, best)
-    return result
+
+    waits = quote_routes(levels, 0, baseline_income, base_failure, [])
+    comparison = _PurchaseComparison(
+        now=now, points=points, levels=levels, days=days, plan=plan, waits=waits,
+        baseline_score=baseline_score, params=params, unified=unified, provider=provider,
+        wisdom_gate=wisdom_gate_ctx, goal=goal, base_rows=base_rows,
+    )
+    considered = comparison.quote_rows(
+        _hooks, observation, rows, state, candidates, quote_routes=quote_routes,
+        value_of=value_of, wait_value=value_of(waits), share=share, deck_prior=deck_prior,
+        stage_funding=stage_funding, power_deferred=power_deferred,
+        focused_first_cycle=focused_first_cycle,
+    )
+    return comparison.select(_hooks, considered, rows, result, unknown, _joint)

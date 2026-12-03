@@ -2,12 +2,79 @@
 import re
 import cv2
 import numpy as np
-from core.legend_selection.observer import observe as observe_selection, read_tokens as read_selection_tokens
+from core.legend_selection.observer import observe as observe_selection, read_tokens as read_selection_tokens, radio_choice
 from core.legend_race.observer import selected_horse
+from core.jjc.formation import _control_state
 TABS = ('日常', '主要', '称号', '限定')
 
+def deduplicate_tokens(tokens):
+    """Merge repeated readings of one physical label, never different values."""
+    result = []
+    for original in tokens:
+        token = dict(original, text=original['text'].replace(' ', ''))
+        a, b, c, d = token['bbox']
+        duplicate = None
+        for index, prior in enumerate(result):
+            if prior['text'] != token['text']:
+                continue
+            x, y, right, bottom = prior['bbox']
+            overlap = max(0, min(c, right) - max(a, x)) * max(0, min(d, bottom) - max(b, y))
+            smaller = min((c - a) * (d - b), (right - x) * (bottom - y))
+            if smaller > 0 and overlap / smaller >= 0.8 and (abs(a + c - (x + right)) / 2 <= max(4, min(c - a, right - x) * 0.3)) and (abs(b + d - (y + bottom)) / 2 <= max(4, min(d - b, bottom - y) * 0.3)):
+                duplicate = index
+                break
+        if duplicate is None:
+            result.append(token)
+        else:
+            prior = result[duplicate]
+            chosen, other = (token, prior) if token.get('confidence', 0) > prior.get('confidence', 0) else (prior, token)
+            if not chosen.get('source') and other.get('source'):
+                chosen = dict(chosen, source=other['source'])
+            result[duplicate] = chosen
+    return result
+
+def supplement_missing_fields(image, tokens, observed, ocr):
+    """One same-frame enlarged read, only for absent fields on known pages.
+
+    A conflicting candidate is not an absent field. This never captures a new
+    frame or changes its capture timestamp; callers rebuild observation/actions.
+    """
+    page = observed.get('page')
+    specs = {'daily_races': [('tickets', (580, 0, 720, 65), '\\d+/\\d+')], 'multi_confirm': [('count', (270, 590, 460, 690), '\\d+/\\d+'), ('tickets', (350, 690, 655, 750), '\\d+/\\d+(?:/\\d+)?')], 'items': [('tickets', (300, 800, 610, 870), '\\d+/\\d+(?:/\\d+)?')], 'daily_details': [('multi_enabled', (270, 1030, 480, 1130), '多次参赛[:：][开关]')]}
+    result = list(tokens)
+    for field, box, pattern in specs.get(page, []):
+        if observed.get(field) is not None:
+            continue
+        a, b, c, d = box
+        candidates = [t for t in result if a <= t['bbox'][0] < t['bbox'][2] <= c and b <= t['bbox'][1] < t['bbox'][3] <= d and re.fullmatch(pattern, t['text'].replace(' ', ''))]
+        if candidates:
+            continue
+        rows, _ = ocr(cv2.resize(image[b:d, a:c], None, fx=3, fy=3))
+        for points, text, confidence in rows or []:
+            text = text.replace(' ', '')
+            if confidence >= 0.9 and re.fullmatch(pattern, text):
+                bounds = [min((p[0] for p in points)), min((p[1] for p in points)), max((p[0] for p in points)), max((p[1] for p in points))]
+                target = [int(bounds[0] / 3) + a, int(bounds[1] / 3) + b, int(bounds[2] / 3) + a, int(bounds[3] / 3) + b]
+                if a <= target[0] < target[2] <= c and b <= target[1] < target[3] <= d:
+                    result.append(dict(text=text, confidence=float(confidence), bbox=target, source='daily_same_frame_' + field))
+    return deduplicate_tokens(result)
+
+def _selected_tab(image, token):
+    """Selected tabs show light label ink on their filled surface, in any hue."""
+    a, b, c, d = token['bbox']
+    if not (10 <= a < c <= image.shape[1] - 10 and 0 <= b < d <= image.shape[0]):
+        return None
+    sides = np.concatenate((image[b:d, a - 10:a - 3], image[b:d, c + 3:c + 10]), axis=1)
+    background = float(np.median(sides.max(axis=2)))
+    label = image[b:d, a:c].max(axis=2).astype(float)
+    light = float((label > background + 8).mean())
+    dark = float((label < background - 20).mean())
+    if light >= 0.15 and dark < 0.1 and (float(label.max()) >= 170):
+        return True
+    return False if dark >= 0.15 else None
+
 def read_tokens(image, ocr):
-    tokens = read_selection_tokens(image, ocr)
+    tokens = deduplicate_tokens(read_selection_tokens(image, ocr))
     if image.shape[:2] != (1280, 720):
         return tokens
 
@@ -42,7 +109,7 @@ def read_tokens(image, ocr):
         refine((330, 1230, 394, 1268), '主页')
         if not any((t['text'] == '主页' and t['confidence'] >= 0.9 for t in tokens)):
             refine((320, 1240, 393, 1270), '主页')
-    return tokens
+    return deduplicate_tokens(tokens)
 
 def observe_claim_fast(raw, image, ocr):
     """Full-height claim receipt: title and close button, not every reward item."""
@@ -64,6 +131,9 @@ def ticket_pair(tokens, box):
     texts = [t for t in tokens if a <= t['bbox'][0] < t['bbox'][2] <= c and b <= t['bbox'][1] < t['bbox'][3] <= d and ('/' in t['text'])]
     texts.sort(key=lambda t: t['bbox'][0])
     if len(texts) == 2:
+        first, second = (t['bbox'] for t in texts)
+        if min(first[2], second[2]) > max(first[0], second[0]) and min(first[3], second[3]) > max(first[1], second[1]):
+            return None
         pairs = [re.fullmatch('(\\d+)/(\\d+)', t['text']) for t in texts]
         if all(pairs) and pairs[0][2] == pairs[1][2]:
             before, after, maximum = (int(pairs[0][1]), int(pairs[1][1]), int(pairs[0][2]))
@@ -76,6 +146,7 @@ def ticket_pair(tokens, box):
     return None
 
 def observe(raw, tokens):
+    tokens = deduplicate_tokens(tokens)
     result = observe_selection(raw, tokens)
     if result['page'] in {'loading', 'blocked', 'connection_interrupted', 'connection_conflict'}:
         return result
@@ -110,11 +181,6 @@ def observe(raw, tokens):
             a, b, c, d = token['bbox']
             result['actions'][name] = dict(point=[(a + c) // 2, (b + d) // 2])
 
-    def green(box):
-        a, b, c, d = box
-        hsv = cv2.cvtColor(image[b:d, a:c], cv2.COLOR_BGR2HSV)
-        return float(((hsv[:, :, 0] >= 25) & (hsv[:, :, 0] <= 85) & (hsv[:, :, 1] > 100) & (hsv[:, :, 2] > 100)).mean())
-
     def pink(box):
         a, b, c, d = box
         hsv = cv2.cvtColor(image[b:d, a:c], cv2.COLOR_BGR2HSV)
@@ -126,6 +192,12 @@ def observe(raw, tokens):
 
     def button(name, text, box=(0, 1000, 720, 1260)):
         action(name, find(text, box))
+
+    def claim_button(name, box):
+        from core.autonomous_training.harvest_observer import _control_enabled
+        token = find('一键领取', box)
+        if token and _control_enabled(image, token):
+            action(name, token)
 
     def home():
         button('return_home', '主页', (280, 1200, 440, 1280))
@@ -146,7 +218,10 @@ def observe(raw, tokens):
     if has('秋川理事长', (20, 890, 330, 1010)):
         result['page'] = 'mission_dialog'
         region = image[1170:1255, 615:705]
-        if (region.min(axis=2) > 225).mean() > 0.3:
+        skip = find('跳过', (580, 1130, 720, 1280)) or find('快进', (580, 1130, 720, 1280))
+        if skip:
+            action('skip_mission_dialog', skip)
+        elif (region.min(axis=2) > 225).mean() > 0.3:
             result['actions']['skip_mission_dialog'] = dict(point=[658, 1213])
     elif find('领取成功', (220, 350, 530, 470)) and (find('已获得以上奖励', (220, 650, 510, 760)) or find('已领取指定礼物', (220, 650, 510, 760))):
         result['page'] = 'claim_success'
@@ -157,8 +232,8 @@ def observe(raw, tokens):
     elif find('礼物箱', (220, 20, 510, 100)):
         result['page'] = 'gifts'
         result['gifts_empty'] = has('没有可领取') or has('没有礼物') or has('无可领取的礼物')
-        if not result['gifts_empty'] and green((380, 1140, 660, 1225)) > 0.3:
-            button('claim_gifts', '一键领取', (385, 1130, 665, 1240))
+        if not result['gifts_empty']:
+            claim_button('claim_gifts', (385, 1130, 665, 1240))
         button('close_gifts', '关闭', (90, 1130, 345, 1240))
     elif find('兑换确认', (200, 20, 540, 100)) or find('兑换成功', (200, 20, 540, 100)):
         success = find('兑换成功', (200, 20, 540, 100)) is not None
@@ -173,7 +248,8 @@ def observe(raw, tokens):
                 button('exchange_shop', '兑换', (400, 1130, 670, 1235))
     elif find('比赛播放确认', (200, 395, 550, 460)):
         result['page'] = 'orientation'
-        result['portrait_selected'] = green((390, 515, 431, 570)) > 0.2
+        portrait = radio_choice(image, ((69, 543), (407, 543)), radius=12, extent=28)
+        result['portrait_selected'] = None if portrait is None else portrait == 1
         action('select_portrait', find('竖屏', (475, 490, 610, 580)))
         if result['portrait_selected']:
             button('confirm_portrait', '确定', (410, 775, 655, 885))
@@ -216,7 +292,7 @@ def observe(raw, tokens):
         result['shop_empty'] = has('似乎没货了')
         result['shop_exchanged_rows'] = len(matches('已兑换', (20, 450, 690, 920)))
         result.update(coin_cost=number((175, 975, 365, 1025)), coins=number((495, 975, 705, 1025)))
-        if result['coin_cost'] is None and (image[1055:1105, 245:470].max(axis=2) > 185).mean() < 0.1 and any((t.get('source') == 'zero_shop_cost' for t in tokens)):
+        if result['coin_cost'] is None and any((t.get('source') == 'zero_shop_cost' for t in tokens)):
             result['coin_cost'] = 0
         if has('请选择要兑换的道具'):
             button('select_all_shop', '全部选择', (560, 910, 715, 980))
@@ -237,11 +313,11 @@ def observe(raw, tokens):
             if pink((max(0, c - 3), 440, min(720, c + 58), 480)):
                 claimable.append(tab)
                 action('tab_' + tab, token)
-            if green((index * 172 + 25, 466, min(710, index * 172 + 145), 496)) > 0.3:
+            if _selected_tab(image, token) is True:
                 selected.append(tab)
         result.update(claimable_tabs=claimable, selected_tab=selected[0] if len(selected) == 1 else None)
-        if result['selected_tab'] in claimable and green((230, 1040, 505, 1117)) > 0.4:
-            button('claim_missions', '一键领取', (230, 1030, 520, 1130))
+        if result['selected_tab'] in claimable:
+            claim_button('claim_missions', (230, 1030, 520, 1130))
         home()
     elif has('挑战日常赛事') and has('金币') and has('协助积分') and find('关闭', (270, 1150, 475, 1240)):
         result['page'] = 'race_help'
@@ -250,9 +326,14 @@ def observe(raw, tokens):
         result['page'] = 'daily_details'
         off = find('多次参赛:关') or find('多次参赛：关')
         on = find('多次参赛:开') or find('多次参赛：开')
-        result['multi_enabled'] = on is not None
-        result['multi_available'] = bool(on or (off and (image[1070:1110, 280:450].min(axis=2) > 220).mean() > 0.35))
-        if result['multi_available'] and off:
+        toggle = on or off
+        toggle_state = None
+        if toggle and (not (on and off)):
+            a, b, c, d = toggle['bbox']
+            toggle_state = _control_state(image, (a - 20, b - 8, c + 20, d + 8))
+        result['multi_enabled'] = True if on and (not off) else False if off and (not on) else None
+        result['multi_available'] = toggle_state
+        if toggle_state is True and off and (not on):
             action('enable_multi', off)
         button('open_selection', '参赛！', (385, 1130, 670, 1240))
         button('close_details', '取消', (75, 1130, 350, 1240))
@@ -274,7 +355,7 @@ def observe(raw, tokens):
         available = []
         for token, match in matches('月光奖', (20, 600, 265, 1030)):
             a, b, c, d = token['bbox']
-            if green((max(20, a - 20), max(600, b - 20), min(260, c + 20), min(1040, d + 40))) > 0.3:
+            if _control_state(image, (max(20, a - 20), max(600, b - 20), min(260, c + 20), min(1040, d + 40))) is True:
                 labels = [t['text'] for t in good if t['text'] in ('简单', '普通', '困难') and inside(t, (20, d, 265, min(1100, d + 60)))]
                 if len(labels) == 1:
                     available.append((token, labels[0]))
@@ -315,13 +396,16 @@ def observe(raw, tokens):
         result['page'] = 'race_result'
         result['won'] = has('第1名', (0, 130, 190, 430))
         button('next_result', '下一页', (235, 1120, 510, 1250))
-    elif result.get('course') == '月光奖' and has('排名奖励') and (green((405, 1200, 650, 1235)) > 0.3) and (find('下一步', (400, 1110, 670, 1250)) or find('下步', (474, 1190, 644, 1238))):
+    elif result.get('course') == '月光奖' and has('排名奖励') and (find('下一步', (400, 1110, 670, 1250)) or find('下步', (474, 1190, 644, 1238))):
         result['page'] = 'race_rewards'
         action('next_rewards', find('下一步', (400, 1110, 670, 1250)) or find('下步', (474, 1190, 644, 1238)))
     elif find('拍摄', (425, 1210, 525, 1270)):
         result['page'] = 'animation'
         circles = image[1180:1250, 540:592]
-        if (circles.min(axis=2) > 225).mean() > 0.3:
+        skip = find('跳过', (530, 1150, 650, 1280)) or find('快进', (530, 1150, 650, 1280))
+        if skip:
+            action('skip_race', skip)
+        elif (circles.min(axis=2) > 225).mean() > 0.3:
             result['actions']['skip_race'] = dict(point=[567, 1220])
     elif has('日常安排', (200, 725, 550, 830)) and has('日常赛事', (70, 900, 330, 1070)):
         result['page'] = 'schedule'

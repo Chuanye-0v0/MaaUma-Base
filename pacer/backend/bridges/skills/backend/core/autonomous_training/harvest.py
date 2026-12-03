@@ -466,11 +466,15 @@ def choose_harvest_action(observed, context):
             raise RuntimeError('history_rewards_not_verified')
     elif page == 'finish_ready':
         if context.get('harvest_learn_skills') is False:
+            returned = context.get('harvest_disabled_skill_return') or {}
+            before_points = returned.get('source_current_skill_points')
+            if type(before_points) is int and observed.get('current_skill_points') != before_points:
+                raise RuntimeError('skip_skills_return_points_changed')
             return 'finish_without_skills'
         action = 'open_skills'
     elif page == 'skills':
         if context.get('harvest_learn_skills') is False:
-            raise RuntimeError('skip_skills_requires_finish_ready')
+            return 'return_harvest_skills'
         return 'learn_harvest_skills'
     elif page == 'training_complete' and context.get('harvest_update_team') is False:
         action = 'close_completed_training'
@@ -539,6 +543,9 @@ def authorize_harvest_action(action, observed, context):
 def mark_harvest_dispatch(action, observed, context, receipt_path):
     """Consume irreversible intents before transport, including uncertain sends."""
     from core.harvest_factors import FACTOR_ACTIONS, mark_factor_dispatch
+    if action == 'open_skills':
+        from core.screenshot_retention import retain_transaction_proof
+        retain_transaction_proof('harvest_skill_entry', observed)
     if action in FACTOR_ACTIONS:
         mark_factor_dispatch(action, observed, context)
     flags = {'complete_training': 'completion_submitted', 'confirm_factors': 'factors_requested', 'confirm_factor_choice': 'factor_choice_submitted', 'open_completed_formation': 'formation_requested', 'open_team_formation': 'formation_requested', 'formation_home': 'formation_home_submitted', 'close_completed_training': 'harvest_home_submitted'}
@@ -676,6 +683,9 @@ class HarvestRunner:
             if result.get('reason') == 'no_harvest_eligible_skills_return_required' and result.get('ok') is False:
                 break
             if result.get('ok') is not True:
+                failure = result.get('prepare_failure')
+                if result.get('reason') == 'skill_prepare_not_ready' and isinstance(failure, dict) and failure.get('reason'):
+                    self.emit(dict(type='progress', phase='skills', message='技能列表准备失败：' + str(failure['reason'])))
                 raise RuntimeError(result.get('reason') or 'skill_learning_not_verified')
             if not purchase_allowed:
                 raise RuntimeError('harvest_skill_purchase_limit_not_enforced')

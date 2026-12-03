@@ -340,8 +340,9 @@ public static class StrategyPackCatalog
                 if (File.Exists(full) && seen.Add(full))
                     result.Add(full);
             }
-            catch
+            catch (Exception failure)
             {
+                LoggerHelper.Warning($"Could not resolve the strategy manifest path {path}: {failure.Message}");
             }
         }
 
@@ -354,8 +355,9 @@ public static class StrategyPackCatalog
                 foreach (var child in Directory.GetDirectories(dir).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
                     TryAddManifest(Path.Combine(child, "manifest.json"));
             }
-            catch
+            catch (Exception failure)
             {
+                LoggerHelper.Warning($"Could not enumerate strategy manifests in {dir}: {failure.Message}");
             }
         }
 
@@ -659,8 +661,9 @@ public static class StrategyPackCatalog
                     }
                 }
             }
-            catch
+            catch (Exception failure)
             {
+                LoggerHelper.Warning($"Could not load strategy catalog manifest {manifestPath}: {failure.Message}");
             }
         }
 

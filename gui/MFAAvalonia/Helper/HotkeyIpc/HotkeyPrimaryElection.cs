@@ -206,7 +206,10 @@ public class HotkeyPrimaryElection : IDisposable
             if (File.Exists(statePath))
                 File.Delete(statePath);
         }
-        catch { }
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not remove the hotkey primary election state file: {failure.Message}");
+        }
     }
 
     private static string GetStatePath()

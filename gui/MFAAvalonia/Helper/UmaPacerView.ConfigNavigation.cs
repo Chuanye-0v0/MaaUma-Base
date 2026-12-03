@@ -137,7 +137,7 @@ public sealed partial class UmaPacerView
     }
     public string CurrentPresetLabel=>workflowLibrary?.LibraryReady==true ? workflowLibrary.SelectedConfigurationLabel : (pacerCenter?(IsCut?"刷切":"育成"):"")+$"配置{presetId}";
     public bool CanApplySharedWeights=>standaloneCutProfiles&&decisionPreferencesAvailable&&!submitting&&!presetBusy&&!pushBusy
-        &&snapshot!=null&&(string?)snapshot["control"]?["state"] is "idle" or "stopped";
+        &&snapshot!=null&&snapshot.Obj("control").Str("state") is "idle" or "stopped";
     public async Task<bool> PreviewSharedWeights(Window owner,JObject profile,string title)
     {
         if(workflowLibrary?.LibraryReady==true)return await PreviewLibraryWeights(owner,profile,title);
@@ -336,7 +336,7 @@ public sealed partial class UmaPacerView
             if(snapshot!=null)Render(context());
             return;
         }
-        foreach (var pair in targets) pair.Value.Text = value["targets"]?[pair.Key]?.ToString() ?? pair.Value.Text;
+        foreach (var pair in targets) pair.Value.Text = value.Obj("targets").Val(pair.Key)?.ToString() ?? pair.Value.Text;
         risk.Text = value["failure_limit"]?.ToString() ?? "25";
         mei.Text = value["mei_breaks"]?.ToString() ?? "";
         limit.Text = value["max_actions"]?.ToString() ?? "72";
@@ -509,7 +509,7 @@ public sealed partial class UmaPacerView
     private async Task SwitchPreset(int selectedId)
     {
         if(!standaloneCutProfiles || presetBusy || submitting || pushBusy)return;
-        if(Active.Contains((string?)snapshot?["control"]?["state"]??"idle")) {
+        if(Active.Contains(snapshot.Obj("control").Str("state")??"idle")) {
             applying=true;presetSlots.SelectedIndex=presetId-1;applying=false;return;
         }
         presetBusy=true;if(snapshot!=null)Render(context());
@@ -529,7 +529,7 @@ public sealed partial class UmaPacerView
         var previous=displayedModeIndex;
         applying=true;mode.SelectedIndex=previous;applying=false;
         if(selectedIndex==previous||selectedIndex is <0 or >1)return;
-        if(presetBusy||submitting||pushBusy||snapshot==null||Active.Contains((string?)snapshot["control"]?["state"]??"idle")) {
+        if(presetBusy||submitting||pushBusy||snapshot==null||Active.Contains(snapshot.Obj("control").Str("state")??"idle")) {
             hint.Text="请先停止当前任务，再切换运行模式；暂停后继续仍沿用原局。";return;
         }
         var oldSlot=presetId;var oldSnapshot=snapshot;var oldRecord=currentRecord;
@@ -550,7 +550,7 @@ public sealed partial class UmaPacerView
                 ["action"]=$"{PresetKind}_presets",["mode"]=targetMode,["endpoint"]=endpoint});
             var nextSnapshot=result["snapshot"] as JObject??throw new InvalidOperationException("模式状态未读完整，尚未开始任务。");
             if(context().Endpoint!=endpoint)throw new InvalidOperationException("连接已变化，模式尚未切换，请重新操作。");
-            if(Active.Contains((string?)nextSnapshot["control"]?["state"]??"idle"))
+            if(Active.Contains(nextSnapshot.Obj("control").Str("state")??"idle"))
                 throw new InvalidOperationException("后台任务尚未停止，模式未切换。");
             applying=true;
             try {

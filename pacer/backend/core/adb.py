@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import subprocess
@@ -18,6 +19,8 @@ from config.settings import ADB_HOST, ADB_PATH, ADB_PORT, SWIPE_DELAY, TAP_DELAY
 from core.coordinates import CoordinateConfig, CoordinateScaler, DEFAULT_REFERENCE_SIZE
 from core.frame_io import io_path, read_image_compat
 from core.auto_trainer.runtime_control import capture_checkpoint, guarded_input, controlled_sleep, for_device
+
+_logger = logging.getLogger(__name__)
 
 
 CAPTURE_FAILURE_SCHEMA = 'uma.capture_failure.v1'
@@ -140,8 +143,8 @@ def _capture_exceptions(function):
                 try:
                     if depth == 0:
                         listener(self, function.__name__, image)
-                except Exception:
-                    pass  # Optional telemetry cannot fail or repeat a game read.
+                except Exception as diagnostic_error:
+                    _logger.debug("Optional capture listener failed (%s)", type(diagnostic_error).__name__)
                 finally:
                     _capture_listener_depth.reset(token)
     return wrapped
@@ -752,8 +755,8 @@ class ADB:
                     time.sleep(retry_delay)
                 try:
                     self.connect()
-                except Exception:
-                    pass
+                except Exception as diagnostic_error:
+                    _logger.debug("Reconnect failed while retrying screen size (%s)", type(diagnostic_error).__name__)
         return None, None
 
     def _current_screen_size(self):
@@ -868,8 +871,8 @@ def resolve_screen_size(
                 time.sleep(retry_delay)
             try:
                 adb.connect()
-            except Exception:
-                pass
+            except Exception as diagnostic_error:
+                _logger.debug("Reconnect failed while retrying screen size (%s)", type(diagnostic_error).__name__)
     return size
 
 

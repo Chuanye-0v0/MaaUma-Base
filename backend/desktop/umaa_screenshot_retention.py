@@ -1,9 +1,12 @@
 """Explicit public-tasks and seed-cycles lifecycle adapters; no Pacer run sweep."""
+import logging
 import json
 import os
 from pathlib import Path
 import time
 from desktop.screenshot_archive import DAY, REF_KEYS, Policy, io_path, _read, _token, _reparse, _inside, _pending, apply
+
+_logger = logging.getLogger(__name__)
 
 class Archive:
 
@@ -43,8 +46,8 @@ class Archive:
         except (OSError, ValueError, TypeError):
             try:
                 self.tokens[path] = _token(path)
-            except OSError:
-                pass
+            except OSError as diagnostic_error:
+                _logger.debug("Could not refresh the metadata token for the protected scope (%s)", type(diagnostic_error).__name__)
             self.protect(scope, 'metadata_unreadable:' + path.name)
             self.report['errors'].append(dict(path=str(path), reason='metadata_unreadable'))
             return {}
@@ -262,8 +265,8 @@ def maintain(workspace, *, policy=None, now=None, stop=None):
             saved = _read(state)
             if now < saved.get('retry_after', 0):
                 return dict(skipped='recent_sweep')
-        except (OSError, ValueError, TypeError):
-            pass
+        except (OSError, ValueError, TypeError) as diagnostic_error:
+            _logger.debug("Sweep state unreadable, continuing with retention planning (%s)", type(diagnostic_error).__name__)
     reports = plan(root, policy=policy, now=now, stop=stop)
     for report in reports:
         apply(report, stop=stop)
@@ -274,8 +277,8 @@ def maintain(workspace, *, policy=None, now=None, stop=None):
         temporary = state.with_suffix('.%s.tmp' % os.getpid())
         io_path(temporary).write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf8')
         io_path(temporary).replace(io_path(state))
-    except OSError:
-        pass
+    except OSError as diagnostic_error:
+        _logger.debug("Could not persist the screenshot sweep summary (%s)", type(diagnostic_error).__name__)
     return summary
 
 def worker_maintenance(workspace, execute, emit, stop=None):
@@ -290,5 +293,5 @@ def worker_maintenance(workspace, execute, emit, stop=None):
     except Exception:
         try:
             emit(dict(type='maintenance', message='历史截图清理未完成；任务照常继续。'))
-        except Exception:
-            pass
+        except Exception as diagnostic_error:
+            _logger.debug("Could not emit the maintenance failure event (%s)", type(diagnostic_error).__name__)

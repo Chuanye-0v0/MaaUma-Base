@@ -3,6 +3,7 @@
 This file is mirrored byte-for-byte into the optional Pacer backend. Importing
 it never contacts a provider, decrypts a credential, or requires an emulator.
 """
+import logging
 from contextlib import contextmanager
 from copy import deepcopy
 import hashlib
@@ -12,6 +13,8 @@ from pathlib import Path
 import time
 import urllib.request
 import uuid
+
+_logger = logging.getLogger(__name__)
 
 SCHEMA = 'maauma.notifications.v1'
 CONFIG = 'config/notifications.json'
@@ -62,8 +65,8 @@ def installation_root(root=None):
             try:
                 if _read_json(marker).get('schema_version') == 'maauma.suite.v1':
                     return value.parent
-            except NotificationError:
-                pass
+            except NotificationError as diagnostic_error:
+                _logger.debug("Suite marker unreadable, using the local notification root (%s)", type(diagnostic_error).__name__)
     return value
 
 
@@ -245,8 +248,8 @@ def _change(root, change, *, recover_unreadable=False):
                     if isinstance(previous, dict):
                         value['events'].update({key: item for key, item in previous.items()
                                                 if key in EVENTS and type(item) is bool})
-                except NotificationError:
-                    pass
+                except NotificationError as diagnostic_error:
+                    _logger.debug("Could not recover previous event preferences, using defaults (%s)", type(diagnostic_error).__name__)
                 recovered = True
             change(value)
             _write_json(root / CONFIG, value)
@@ -400,8 +403,8 @@ def send_event(root=None, *, event_id, title, content, dedupe_key=None,
             try:
                 _write_json(record, {'event_id': event_id, 'status': result['status'],
                                      'at': time.time()})
-            except OSError:
-                pass  # The pre-I/O marker still prevents an automatic retry.
+            except OSError as diagnostic_error:
+                _logger.debug("Could not persist delivery status, retaining the pre-send deduplication marker (%s)", type(diagnostic_error).__name__)
         return result
     except NotificationError as error:
         code = str(error)

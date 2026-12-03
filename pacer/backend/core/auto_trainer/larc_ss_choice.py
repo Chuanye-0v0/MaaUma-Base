@@ -1,10 +1,11 @@
 """Local SS opportunity-cost comparison; this module cannot execute actions."""
 from core.auto_trainer.rejection_policy import is_hard_rejected
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from core.auto_trainer.larc_opening import LarcOpeningStrategy
 from core.auto_trainer.larc_supporter_goal import deadline_larc_supporter_goal
-from core.auto_trainer.state import STAT_KEYS
+from core.auto_trainer.grand_masters import StrategyResult
+from core.auto_trainer.state import STAT_KEYS, TrainingTurnState
 from core.auto_trainer.larc_recovery import POLICY_VERSION, points_to_percent, recovery_value, ss_recovery
 from core.auto_trainer.larc_cycle_value import ss_cycle_value
 from core.auto_trainer.larc_charming_value import charming_value
@@ -90,7 +91,7 @@ def _local_identity(row):
 def choose_larc_ss(state, goal, preview, *, ss_executions, preflight_only=False):
     from core.auto_trainer.larc_year1_engine import enabled as b197_enabled, choose as choose_b197, decorate_rows as decorate_b197_rows
     if b197_enabled(goal) and not preflight_only:
-        from dataclasses import replace
+        from dataclasses import dataclass, replace
         context = dict(state.scenario_state)
         context.pop('larc_ss_preview', None)
         local = LarcOpeningStrategy(goal).evaluate_baseline(replace(state, scenario_state=context))
@@ -172,10 +173,70 @@ def _choose_larc_ss_original(state, goal, preview, *, ss_executions, preflight_o
     return {**result, 'ss_deadline': deadline}
 
 
+@dataclass(frozen=True)
+class _LocalComparison:
+    state: TrainingTurnState
+    decision: StrategyResult
+    selected: dict
+    model_candidates: list
+    mei_priority_empty: bool
+    refined: bool
+    post_full: bool
+    year1_full: bool
+
+
+def _supporter_deadline_choice(goal, preview, supporter_goal, unknown, full_group_only):
+    count, points = preview.get("ready_count"), preview.get("supporter_points_if_all_win")
+    sufficient = (preview.get("status") == "accepted" and preview.get("stage") == "preview"
+                  and preview.get("kind") in {"SS", "SSS"}
+                  and type(count) is int and 1 <= count <= 5
+                  and type(points) is int and points >= supporter_goal["remaining_points"])
+    available = (preview.get("status") == "accepted" and preview.get("stage") == "preview"
+                 and preview.get("kind") in {"SS", "SSS"} and type(count) is int and 1 <= count <= 5)
+    if full_group_only and available and (count < 5 or not sufficient):
+        # These rewards remain in a full group. A deadline is not a reason
+        # to spend a small SS or an already-insufficient full SS as rescue.
+        known_shortfall = count < 5 or type(points) is int and points < supporter_goal["remaining_points"]
+        resolution = {"status": "unreachable" if known_shortfall else "unknown",
+            "reason": "no_full_group" if count < 5 else "full_ss_points_insufficient" if known_shortfall else "ss_points_unknown",
+            "ready_count": count, "points_if_all_win": points}
+        return {"selected": False, "deadline_ss_only": True,
+            "reason": "goal_deadline_unresolved", "deadline_resolution": resolution,
+            "local_action": "stop", "local_target": None,
+            "local_reason": "No verified sufficient full-group SS at the supporter deadline",
+            "local_risk_flags": ["goal_deadline_unresolved"], "goal_completion_claimed": False,
+            "training_candidates": [], "training_score": None, "score": None, "components": {},
+            "unknown_fields": unknown + ([] if type(points) is int else ["supporter_points_if_all_win"]),
+            "policy_version": policy_version(goal), "supporter_goal": supporter_goal}
+    victory=ss_victory_evidence(preview)
+    if available and not victory['guaranteed']:
+        rates=(preview.get('participants_observation') or {}).get('win_rates') or []
+        known_risk=(full_group_only and count==5
+            and (preview.get('participants_observation') or {}).get('win_rates_status')=='accepted'
+            and len(rates)==5 and [row.get('slot') for row in rates]==list(range(5))
+            and all(row.get('band') in {'blue','green'} for row in rates)
+            and any(row.get('band')=='green' for row in rates))
+        return {'selected':False,'reason':'ss_victory_unverified','deadline_ss_only':True,
+            'local_action':'stop','local_target':None,'local_reason':'Ordinary SS lacks a guaranteed win at the goal deadline',
+            'local_risk_flags':['ss_victory_unverified'],'training_candidates':[],
+            'training_score':None,'score':None,'components':{},'unknown_fields':unknown+['ss_win_guarantee'],
+            **({'deadline_resolution':{'status':'unreachable','reason':'no_safe_full_group',
+                'ready_count':count,'points_if_all_win':points,'win_rates':rates}} if known_risk else {}),
+            'planning':{'ss_victory':victory},'goal_completion_claimed':False}
+    return {"selected": available, "deadline_ss_only": True,
+            "reason": "deadline_ss_covers_gap" if sufficient else "deadline_ss_best_effort" if available else "goal_deadline_unresolved",
+            "local_action": "stop", "local_target": None,
+            "local_reason": "Ordinary training/rest forbidden at supporter deadline",
+            "local_risk_flags": ([] if sufficient else ["goal_deadline_projected_shortfall"] if available else ["goal_deadline_unresolved"]),
+            "goal_completion_claimed": False, "training_candidates": [],
+            "training_score": None, "score": None, "components": {}, "unknown_fields": unknown,
+            "supporter_goal": {"remaining_turns": 1, "remaining_points": supporter_goal["remaining_points"],
+                               "points_if_all_win": points, "guaranteed_future_points": None}}
+
+
 def _choose_larc_ss_scored(state, goal, preview, *, ss_executions, preflight_only=False):
     from core.auto_trainer.larc_ss_opportunity import with_planning_horizon
     state=with_planning_horizon(state,goal)
-    from core.auto_trainer.larc_training_value import energy_continuity, gain_value, support_bond_units
     from core.auto_trainer.larc_policy import strategy_refinement_enabled, training_balance_v2_enabled
     refined = strategy_refinement_enabled(goal)
     full_group_only = training_balance_v2_enabled(goal)
@@ -186,7 +247,6 @@ def _choose_larc_ss_scored(state, goal, preview, *, ss_executions, preflight_onl
     supporter_goal = _bound_supporter_goal(state)
     unknown = ["ss_support_bond_value", "ss_battery_release_value"]
     if preview.get("stage") == "preview":
-        observation = preview.get("participants_observation", {})
         participants = visible_ss_participants(preview)
         if not participants:
             unknown.extend(("ss_participants", "ss_current_rewards"))
@@ -194,52 +254,7 @@ def _choose_larc_ss_scored(state, goal, preview, *, ss_executions, preflight_onl
             unknown.append("ss_current_rewards")
     if (goal.scenario == "larc" and state.scenario_state.get("scenario") == "larc"
             and state.screen == "training_menu" and deadline_larc_supporter_goal(supporter_goal)):
-        count, points = preview.get("ready_count"), preview.get("supporter_points_if_all_win")
-        sufficient = (preview.get("status") == "accepted" and preview.get("stage") == "preview"
-                      and preview.get("kind") in {"SS", "SSS"}
-                      and type(count) is int and 1 <= count <= 5
-                      and type(points) is int and points >= supporter_goal["remaining_points"])
-        available = (preview.get("status") == "accepted" and preview.get("stage") == "preview"
-                     and preview.get("kind") in {"SS", "SSS"} and type(count) is int and 1 <= count <= 5)
-        if full_group_only and available and (count < 5 or not sufficient):
-            # These rewards remain in a full group. A deadline is not a reason
-            # to spend a small SS or an already-insufficient full SS as rescue.
-            known_shortfall = count < 5 or type(points) is int and points < supporter_goal["remaining_points"]
-            resolution = {"status": "unreachable" if known_shortfall else "unknown",
-                "reason": "no_full_group" if count < 5 else "full_ss_points_insufficient" if known_shortfall else "ss_points_unknown",
-                "ready_count": count, "points_if_all_win": points}
-            return {"selected": False, "deadline_ss_only": True,
-                "reason": "goal_deadline_unresolved", "deadline_resolution": resolution,
-                "local_action": "stop", "local_target": None,
-                "local_reason": "No verified sufficient full-group SS at the supporter deadline",
-                "local_risk_flags": ["goal_deadline_unresolved"], "goal_completion_claimed": False,
-                "training_candidates": [], "training_score": None, "score": None, "components": {},
-                "unknown_fields": unknown + ([] if type(points) is int else ["supporter_points_if_all_win"]),
-                "policy_version": policy_version(goal), "supporter_goal": supporter_goal}
-        victory=ss_victory_evidence(preview)
-        if available and not victory['guaranteed']:
-            rates=(preview.get('participants_observation') or {}).get('win_rates') or []
-            known_risk=(full_group_only and count==5
-                and (preview.get('participants_observation') or {}).get('win_rates_status')=='accepted'
-                and len(rates)==5 and [row.get('slot') for row in rates]==list(range(5))
-                and all(row.get('band') in {'blue','green'} for row in rates)
-                and any(row.get('band')=='green' for row in rates))
-            return {'selected':False,'reason':'ss_victory_unverified','deadline_ss_only':True,
-                'local_action':'stop','local_target':None,'local_reason':'Ordinary SS lacks a guaranteed win at the goal deadline',
-                'local_risk_flags':['ss_victory_unverified'],'training_candidates':[],
-                'training_score':None,'score':None,'components':{},'unknown_fields':unknown+['ss_win_guarantee'],
-                **({'deadline_resolution':{'status':'unreachable','reason':'no_safe_full_group',
-                    'ready_count':count,'points_if_all_win':points,'win_rates':rates}} if known_risk else {}),
-                'planning':{'ss_victory':victory},'goal_completion_claimed':False}
-        return {"selected": available, "deadline_ss_only": True,
-                "reason": "deadline_ss_covers_gap" if sufficient else "deadline_ss_best_effort" if available else "goal_deadline_unresolved",
-                "local_action": "stop", "local_target": None,
-                "local_reason": "Ordinary training/rest forbidden at supporter deadline",
-                "local_risk_flags": ([] if sufficient else ["goal_deadline_projected_shortfall"] if available else ["goal_deadline_unresolved"]),
-                "goal_completion_claimed": False, "training_candidates": [],
-                "training_score": None, "score": None, "components": {}, "unknown_fields": unknown,
-                "supporter_goal": {"remaining_turns": 1, "remaining_points": supporter_goal["remaining_points"],
-                                   "points_if_all_win": points, "guaranteed_future_points": None}}
+        return _supporter_deadline_choice(goal, preview, supporter_goal, unknown, full_group_only)
     # The deadline blocks ordinary actions, not an independently sufficient SS.
     context = dict(state.scenario_state)
     if isinstance(ss_executions, (list, tuple)) or type(ss_executions) is int:
@@ -271,7 +286,7 @@ def _choose_larc_ss_scored(state, goal, preview, *, ss_executions, preflight_onl
     from core.auto_trainer.larc_recovery_policy import NO_LOCAL_ACTION_REASON
     mei_priority_empty = (unified_larc_enabled(goal) and local.action == 'stop'
         and set(local.risk_flags) == {NO_LOCAL_ACTION_REASON})
-    from core.auto_trainer.larc_score_tuning import apply as tune_scores, original_rows, without_tuning
+    from core.auto_trainer.larc_score_tuning import original_rows, without_tuning
     fallback=next((r['score_tuning'] for r in local.scored_candidates
                    if (r.get('score_tuning') or {}).get('status')=='fallback'),None)
     if fallback:
@@ -309,6 +324,20 @@ def _choose_larc_ss_scored(state, goal, preview, *, ss_executions, preflight_onl
     if not victory['guaranteed']:
         return dict(result,reason='ss_victory_unverified',planning={'ss_victory':victory},
                     unknown_fields=unknown+['ss_win_guarantee'])
+    comparison = _LocalComparison(
+        local_state, local, selected, model_candidates, mei_priority_empty=mei_priority_empty,
+        refined=refined, post_full=post_full, year1_full=year1_full,
+    )
+    return _score_visible_group(state, goal, preview, comparison, result, victory, period,
+                               supporter_goal, full_group_only, ss_executions, preflight_only)
+
+
+def _score_visible_group(state, goal, preview, comparison, result, victory, period,
+                         supporter_goal, full_group_only, ss_executions, preflight_only):
+    from core.auto_trainer.larc_training_value import energy_continuity, gain_value, support_bond_units
+
+    count = preview["ready_count"]
+    local, local_state = comparison.decision, comparison.state
     gains = preview.get("stats_gain", {})
     value = gain_value(state, gains, goal)
     missing = [key for key in STAT_KEYS if type(gains.get(key)) is not int or gains[key] < 0]
@@ -321,7 +350,7 @@ def _choose_larc_ss_scored(state, goal, preview, *, ss_executions, preflight_onl
             # This bar exists only for our support cards. NPC portraits and
             # inferred identities do not acquire a support-bond preference.
             units = support_bond_units(row.get("bond")) if row.get("win_guaranteed") is True else None
-            if refined and row.get("win_guaranteed") is True:
+            if comparison.refined and row.get("win_guaranteed") is True:
                 from core.auto_trainer.larc_ss_refinement import ss_bond_units
                 units = ss_bond_units(row.get("bond"), count)
             if units is not None:
@@ -357,7 +386,7 @@ def _choose_larc_ss_scored(state, goal, preview, *, ss_executions, preflight_onl
     preference = ((params.full_sss_base_preference if preview["kind"] == "SSS" else params.full_ss_base_preference)
                   * min(1., value["weights"].get('unscaled_net_charge',value["weights"]["net_charge"]) / 6)
                   * value['weights'].get('charge_preference',1.)) if count == params.full_group_min_count else 0
-    if post_full:
+    if comparison.post_full:
         preference = float(active_provider().post_full_ss_preference(params, preview, count, value))
     # Prior SS executions may have contained no charming reward. A currently
     # offered, unearned charming reward still deserves the startup preference.
@@ -368,7 +397,7 @@ def _choose_larc_ss_scored(state, goal, preview, *, ss_executions, preflight_onl
     held_route = continuity.get("future_route_before", [])
     hold_actions = 1 + next((i for i, action in enumerate(held_route) if action.startswith("held_ss")),
                             len(held_route))
-    wait=visible_full_group_wait(preview,model_candidates,hold_actions)
+    wait=visible_full_group_wait(preview,comparison.model_candidates,hold_actions)
     hold_actions=wait['hold_actions']
     # A small visible gap need not be rescued several turns early when this
     # layout can charge a full group before the last ordinary action. Failure
@@ -389,9 +418,9 @@ def _choose_larc_ss_scored(state, goal, preview, *, ss_executions, preflight_onl
     adaptation = adaptation_timing_value(local_state, goal, preview, continuity)
     phase_preference = None
     phase_opportunity = 0.
-    if refined and not post_full:
+    if comparison.refined and not comparison.post_full:
         from core.auto_trainer.larc_ss_refinement import phase_comparison, best_executable_training, NUMERIC_COMPONENTS
-        phase_training = best_executable_training(model_candidates,
+        phase_training = best_executable_training(comparison.model_candidates,
             ss_numeric=(sum(value["components"].get(k, 0.) for k in NUMERIC_COMPONENTS)
                         if period.get("year_index") == 1 else None))
         phase_preference = phase_comparison(state, preview, value, phase_training,
@@ -407,7 +436,7 @@ def _choose_larc_ss_scored(state, goal, preview, *, ss_executions, preflight_onl
         from core.auto_trainer.larc_strategy_rules import conserve_full_ss
         from core.auto_trainer.larc_timeline_workflow import selection_key as _sel_key
         eligible_local = [r for r in local.scored_candidates if not is_hard_rejected(r)]
-        incumbent_local = min(eligible_local, key=_sel_key) if eligible_local else selected
+        incumbent_local = min(eligible_local, key=_sel_key) if eligible_local else comparison.selected
         incumbent_cand = next((c for c in local_state.training_options if c.action_id == (incumbent_local or {}).get('action_id')), None)
         ss_cont_fix, ss_conserve_bonus, ss_conserve_detail = conserve_full_ss(
             incumbent_local, incumbent_cand, local_state,
@@ -423,7 +452,7 @@ def _choose_larc_ss_scored(state, goal, preview, *, ss_executions, preflight_onl
                               "energy_continuity": continuity["score"],
                               **({"full_ss_continuity_correction": ss_cont_fix} if ss_cont_fix else {}),
                               **({"full_ss_vitality_conservation": ss_conserve_bonus} if ss_conserve_bonus else {}),
-                              **({"phase_strong_training_opportunity": phase_opportunity} if refined and not post_full else {}),
+                              **({"phase_strong_training_opportunity": phase_opportunity} if comparison.refined and not comparison.post_full else {}),
                               **({"known_recovery" if not recovery["rule_points"] else "rule_recovery":
                                   round(recovery_score, 4)} if recovery_score > 0 else {}),
                               "supporter_deadline_preference": round(goal_preference, 4),
@@ -440,7 +469,7 @@ def _choose_larc_ss_scored(state, goal, preview, *, ss_executions, preflight_onl
                   supporter_goal={"remaining_turns": turns, "remaining_points": gap,
                                   "deadline_relief_from_visible_charge":round(relief,4),
                                   "points_if_all_win": points, "guaranteed_future_points": None})
-    if refined and not post_full:
+    if comparison.refined and not comparison.post_full:
         result["planning"]["phase_comparison"] = phase_preference
         result["planning"]["support_bond"]["basis"] = "visible_support_bars_with_partial_group_policy_discount_not_bond_points"
         result["planning"]["support_bond"]["partial_group_policy_factor"] = count / 5. if count < 5 else 1.
@@ -471,6 +500,19 @@ def _choose_larc_ss_scored(state, goal, preview, *, ss_executions, preflight_onl
         return dict(result, reason="ss_numeric_gain_unknown")
     score = (value["score"] + preference + goal_preference + charming_score + recovery_score
              + continuity["score"] + ss_cont_fix + ss_conserve_bonus + cycle["score"] + bond_score + release["score"] + expectation["score"] + fan["score"] + adaptation["score"] + phase_opportunity)
+    return _select_scored_ss(state, goal, preview, comparison, result, score,
+                             ss_executions, preflight_only)
+
+
+def _select_scored_ss(state, goal, preview, comparison, result, score, ss_executions, preflight_only):
+    from core.auto_trainer.larc_score_tuning import apply as tune_scores, without_tuning
+
+    local, local_state = comparison.decision, comparison.state
+    selected = comparison.selected
+    mei_priority_empty = comparison.mei_priority_empty
+    refined, post_full, year1_full = comparison.refined, comparison.post_full, comparison.year1_full
+    training_score = result["training_score"]
+    preference = result["components"]["full_group_preference"]
     ss_row={**result,'action_id':'ss','action':'ss','score':round(score,4),'rejected':False}
     tuning=tune_scores(state,goal,[ss_row],preview)
     if tuning.get('status')=='fallback':
@@ -491,9 +533,9 @@ def _choose_larc_ss_scored(state, goal, preview, *, ss_executions, preflight_onl
                   reason="ss_value_preferred" if ss_preferred else "training_value_preferred")
     if not mei_priority_empty and (ss_row.get('score_workflow') or {}).get('priority_rank',0)!=(selected.get('score_workflow') or {}).get('priority_rank',0):
         result.update(reason='workflow_action_priority',selection_basis='calendar_workflow_action_tier_then_score')
-    if refined and not post_full and not year1_full and not customized and phase_preference.get("selection_preference") == "full_ss_first":
+    if refined and not post_full and not year1_full and not customized and result["planning"]["phase_comparison"].get("selection_preference") == "full_ss_first":
         result.update(selected=True, reason="junior_full_group_tempo_preferred",
-                      selection_basis=phase_preference["selection_basis"])
+                      selection_basis=result["planning"]["phase_comparison"]["selection_basis"])
     if post_full or year1_full:
         # This is one final score/tier comparison, not a second hidden
         # phase/rainbow rule. SS retains its existing numeric-score tie break.

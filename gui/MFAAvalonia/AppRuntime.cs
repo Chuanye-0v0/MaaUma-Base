@@ -199,8 +199,10 @@ MFAAvalonia 命令行参数
                 }
             }
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException)
         {
+            // Process environment setup runs before application logging is initialized.
+            Trace.TraceWarning($"设置进程临时目录失败：{ex.Message}");
         }
     }
 
@@ -377,8 +379,9 @@ MFAAvalonia 命令行参数
                 Path.GetFullPath(_executablePath));
             File.WriteAllText(_instanceRecordPath, JsonSerializer.Serialize(record));
         }
-        catch
+        catch (Exception ex)
         {
+            LoggerHelper.Warning($"写入应用实例记录失败：{ex.Message}");
         }
     }
 
@@ -442,8 +445,9 @@ MFAAvalonia 命令行参数
                 {
                     LoggerHelper.Warning($"启动命令管道异常：{e.Message}");
                 }
-                catch
+                catch (Exception logError)
                 {
+                    Trace.TraceWarning($"启动命令管道异常：{e.Message}，日志写入失败：{logError.Message}");
                 }
             }
         }
@@ -471,8 +475,9 @@ MFAAvalonia 命令行参数
                     _mutex = null;
                     _mutexReleased = true;
                 }
-                catch
+                catch (ObjectDisposedException ex)
                 {
+                    LoggerHelper.Debug($"应用互斥锁已关闭：{ex.Message}");
                 }
             }
             return;
@@ -503,8 +508,9 @@ MFAAvalonia 命令行参数
                     {
                         File.Delete(_instanceRecordPath);
                     }
-                    catch
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
                     {
+                        LoggerHelper.Debug($"清理应用实例记录失败：{ex.Message}");
                     }
                 }
                 _ownsMutex = false;
@@ -517,8 +523,9 @@ MFAAvalonia 命令行参数
                     _mutex = null;
                     _mutexReleased = true;
                 }
-                catch (Exception)
+                catch (ObjectDisposedException ex)
                 {
+                    LoggerHelper.Debug($"应用互斥锁已关闭：{ex.Message}");
                 }
             }
             catch (Exception e)

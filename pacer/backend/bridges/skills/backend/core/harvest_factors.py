@@ -179,10 +179,15 @@ def next_factor_action(observed, context):
     result = score_factors(rows, profile)
     score = result['score']
     original = state.get('retained')
+    from core.factor_goals import targets_met
+    goals = context.get('factor_goal')
     if state.get('needs_comparison'):
         if not {'select_original_factors', 'select_new_factors'} <= set(observed['actions']):
             raise RuntimeError('factor_comparison_controls_unverified')
-        selected = 'select_new_factors' if score > original['score'] else 'select_original_factors'
+        old_hit = bool(goals and targets_met(original['rows'], goals))
+        new_hit = bool(goals and targets_met(rows, goals))
+        use_new = new_hit and (not old_hit) or (new_hit == old_hit and score > original['score'])
+        selected = 'select_new_factors' if use_new else 'select_original_factors'
         state['comparison_decision'] = dict(action=selected, original_score=original['score'], new_score=score)
         if selected == 'select_new_factors':
             state['retained'] = dict(rows=rows, score=score, screenshot_path=observed.get('screenshot_path'), frame_sha256=observed.get('frame_sha256'))
@@ -197,6 +202,9 @@ def next_factor_action(observed, context):
         state['retained'] = dict(rows=rows, score=score, screenshot_path=observed.get('screenshot_path'), frame_sha256=observed.get('frame_sha256'))
     if not state['history'] or state['history'][-1]['roll'] != state['rolls']:
         state['history'].append(dict(roll=state['rolls'], **result, rows=rows, screenshot_path=observed.get('screenshot_path'), frame_sha256=observed.get('frame_sha256')))
+    if goals and targets_met(state['retained']['rows'], goals):
+        state.update(done=True, target_met=True, limit_reason='target_factors_met')
+        return None
     if state['rolls'] >= preset.get('rerolls', 0):
         state.update(done=True, limit_reason='configured_reroll_limit')
         return None
@@ -207,7 +215,8 @@ def next_factor_action(observed, context):
     return 'factor_reroll'
 
 def authorize_factor_action(action, observed, context):
-    if context.get('mode') != 'harvest' or not context.get('harvest_active') or (not context.get('completion_submitted')) or context.get('factor_choice_submitted') or (observed.get('endpoint') != _public_endpoint()) or (action not in observed.get('actions', {})):
+    from core.autonomous_training.harvest_direct_settlement import completion_is_bound
+    if context.get('mode') != 'harvest' or not context.get('harvest_active') or (not completion_is_bound(context, observed.get('endpoint'))) or context.get('factor_choice_submitted') or (observed.get('endpoint') != _public_endpoint()) or (action not in observed.get('actions', {})):
         raise RuntimeError('factor_action_owner_unverified')
     state = context.get('factor_selection') or {}
     preset = context.get('harvest_preset') or {}

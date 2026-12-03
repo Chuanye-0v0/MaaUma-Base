@@ -384,13 +384,30 @@ class DailyLegendRunner(LegendRaceRunner):
             self._wait({'home', 'races', 'events', 'legend', 'daily_legend_list', 'daily_legend_complete'}, 'page_unverified')
             self._navigate()
 
+    def _return_home(self):
+        if self.current.get('page') == 'daily_legend_complete' and self.remaining == 0 and (not self.pending) and ('return_home' not in self.current.get('actions', {})):
+            for _ in range(6):
+                if self.stop.wait(0.3):
+                    raise RuntimeError('operator_stop')
+                self._capture()
+                page = self.current.get('page')
+                if page == 'home':
+                    return
+                if page == 'daily_legend_complete' and 'return_home' in self.current.get('actions', {}):
+                    break
+                if page not in {'daily_legend_complete', 'events', 'unknown', 'loading'}:
+                    raise RuntimeError('unexpected_page:' + str(page))
+            if self.current.get('page') != 'daily_legend_complete':
+                raise RuntimeError('action_unavailable:return_home')
+        self._act('return_home')
+
     def _run(self):
         try:
             self._prepare_run()
         except _RaceReconciled:
             pass
         if self.remaining == 0:
-            self._act('return_home')
+            self._return_home()
             self._wait({'home'}, 'home_not_observed')
             return 'all_remaining_finished' if self.races else 'no_remaining_tickets'
         while self.remaining:
@@ -407,7 +424,7 @@ class DailyLegendRunner(LegendRaceRunner):
             except _RaceReconciled:
                 pass
             self.emit(dict(type='progress', message=f"{self.device.target['label']}：已结算 {len(self.races)} 场，剩余 {self.remaining} 次"))
-        self._act('return_home')
+        self._return_home()
         self._wait({'home'}, 'home_not_observed')
         return 'all_remaining_finished'
 

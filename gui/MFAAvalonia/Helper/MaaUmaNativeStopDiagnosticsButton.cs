@@ -91,12 +91,27 @@ public sealed class MaaUmaNativeStopDiagnosticsButton : Button
         var location=new TextBox {Name="PacerDiagnosticsZipPath",IsReadOnly=true,Text=localZip?path:"",TextWrapping=TextWrapping.Wrap};
         var message=Text(response,"message")??(ok?"诊断ZIP已生成。":"暂时无法导出诊断，请稍后重试。");
         var copy=new Button {Name="PacerCopyDiagnosticsZipPath",Content="复制压缩包位置",IsEnabled=localZip};
-        copy.Click+=async(_,_)=> {try {if(window.Clipboard is { } clipboard&&localZip)await clipboard.SetTextAsync(path!);}catch { }};
+        copy.Click += async (_, _) =>
+        {
+            try
+            {
+                if (window.Clipboard is { } clipboard && localZip)
+                    await clipboard.SetTextAsync(path!);
+            }
+            catch (Exception failure)
+            {
+                LoggerHelper.Warning($"Could not copy the diagnostics archive path to the clipboard: {failure.Message}");
+            }
+        };
         var open=new Button {Name="PacerOpenDiagnosticsFolder",Content="打开所在文件夹",IsEnabled=localZip};
         open.Click+=(_,_)=> {
             try {var folder=localZip?Path.GetDirectoryName(path):null;
                 if(folder!=null&&Directory.Exists(folder))Process.Start(new ProcessStartInfo(folder) {UseShellExecute=true});
-            }catch { }
+            }
+            catch (Exception failure)
+            {
+                LoggerHelper.Warning($"Could not open the diagnostics archive folder: {failure.Message}");
+            }
         };
         var close=new Button {Content="关闭"};close.Click+=(_,_)=>window.Close();
         window.Content=new StackPanel {Margin=new Thickness(24),Spacing=14,Children={

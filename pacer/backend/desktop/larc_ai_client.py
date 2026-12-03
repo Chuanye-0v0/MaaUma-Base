@@ -4,6 +4,7 @@ config/larc-ai.json and config/larc-ai-auth.json are installation-local data,
 never release-package or feedback contents. The latter uses the existing Windows
 DPAPI helper. Saving/status/clearing a connection never contacts its provider.
 """
+import logging
 import ipaddress
 import hashlib
 from http.client import HTTPException
@@ -20,6 +21,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 
 from desktop import device_identity
+
+_logger = logging.getLogger(__name__)
 
 
 CONFIG = 'config/larc-ai.json'
@@ -86,7 +89,7 @@ def _base(value):
         try:
             loopback = loopback or ipaddress.ip_address(part.hostname).is_loopback
         except ValueError:
-            pass
+            loopback = False  # A DNS name other than localhost needs HTTPS.
         if part.scheme == 'http' and not loopback:
             raise ValueError()
         path = part.path.rstrip('/')
@@ -184,8 +187,8 @@ def _write(path, value):
     finally:
         try:
             temp.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not remove the temporary AI settings file (%s)", type(diagnostic_error).__name__)
 
 
 def provider_status(root):

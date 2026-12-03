@@ -89,9 +89,8 @@ def self_test():
         try:
             validate_options(rejected, {})
         except ValueError:
-            pass
-        else:
-            raise AssertionError('Private task was accepted: ' + rejected)
+            continue  # Rejection is the expected result for private tasks.
+        raise AssertionError('Private task was accepted: ' + rejected)
     import cv2
     import numpy
     import rapidocr_onnxruntime

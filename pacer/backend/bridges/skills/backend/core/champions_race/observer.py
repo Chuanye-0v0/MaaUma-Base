@@ -7,6 +7,15 @@ import numpy as np
 from core.champions_registration.observer import observe as registration_observe, DIVISIONS
 from core.legend_selection.observer import _green
 
+def _control_enabled(image, token):
+    """Check the control surface, without treating its hue as identity."""
+    x, y, r, b = token['bbox']
+    area = image[max(0, y - 6):min(1280, b + 6), max(0, x - 30):min(720, r + 30)]
+    hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
+    colored = (hsv[:, :, 1] > 70) & (hsv[:, :, 2] > 100)
+    white = (hsv[:, :, 1] < 65) & (hsv[:, :, 2] > 220)
+    return bool(colored.mean() > 0.3 or white.mean() > 0.65)
+
 def observe(raw, image, tokens, *, outcome_expected=False):
     result = dict(page='unknown', actions={}, tokens=tokens, frame_sha256=hashlib.sha256(raw).hexdigest())
     if image is None or image.shape[:2] != (1280, 720):
@@ -31,10 +40,10 @@ def observe(raw, image, tokens, *, outcome_expected=False):
     def has(text, box):
         return any((text in t['text'] for t in rows(box)))
 
-    def add(action, token, green=False):
+    def add(action, token, enabled=False):
         if token:
             x, y, r, b = token['bbox']
-            if not green or _green(image[max(0, y - 6):min(1280, b + 6), max(0, x - 30):min(720, r + 30)]).mean() > 0.3:
+            if not enabled or _control_enabled(image, token):
                 result['actions'][action] = dict(point=[(x + r) // 2, (y + b) // 2])
 
     def control(action, box, orange=False):
@@ -176,9 +185,9 @@ def observe(raw, image, tokens, *, outcome_expected=False):
         statuses.append(found[0] if len(found) == 1 else None)
     unmatched = has('尚未匹配', (180, 525, 570, 590))
     header_count = sum((has(f'第{i}场比', (15 + (i - 1) * 138, 480, min(720, 155 + (i - 1) * 138), 535)) for i in range(1, 6)))
-    header_green = all((_green(image[490:525, 25 + i * 138:min(720, 145 + i * 138)]).mean() > 0.55 for i in range(5)))
+    semantic_table = all(statuses) and has('群英联赛', header) and (phase is not None or has('比赛结果', (550, 570, 720, 640)))
     finished_table = all(statuses) and phase is not None and has('比赛结果', (550, 570, 720, 640))
-    if (header_count == 5 or (header_green and all(statuses)) or finished_table) and (has('获得奖励', (0, 630, 230, 685)) or finished_table):
+    if (header_count == 5 or semantic_table or finished_table) and (has('获得奖励', (0, 630, 230, 685)) or finished_table):
         result.update(page='champions_board', table_verified=True, match_states=statuses, unmatched=unmatched, completed_matches=sum((s in {'失败', '胜利', '平局'} for s in statuses)))
         active = [i + 1 for i, s in enumerate(statuses) if s == '正在参赛']
         completed = result['completed_matches']

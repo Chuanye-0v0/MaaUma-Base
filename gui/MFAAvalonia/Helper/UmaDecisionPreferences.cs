@@ -393,7 +393,7 @@ public sealed class UmaDecisionPreferences : StackPanel
                 ? $" 当前有 {nonDefaultCount} 项高级细调。"
                 : "（存在空细调壳，未改变分数）";
         }
-        var wfNote = basis["workflow"]?["enabled"]?.Type == JTokenType.Boolean && (bool)basis["workflow"]!["enabled"]!
+        var wfNote = basis.Obj("workflow")?["enabled"] is JValue {Value: true}
             ? " 当前启用了分年阶段表。"
             : "";
         var scope = UsesBFamilyPreferences(strategyRevision)
@@ -409,7 +409,7 @@ public sealed class UmaDecisionPreferences : StackPanel
         var workflowDraft = preferencesForAdvanced["workflow"]?.DeepClone(); preferencesForAdvanced.Remove("workflow");
         async Task<JObject> ValidateAdvanced(JObject profile)
         {
-            var preferences = (JObject?)profile["preferences"] ?? throw new InvalidOperationException("配置缺少偏好内容。");
+            var preferences = profile.Obj("preferences") ?? throw new InvalidOperationException("配置缺少偏好内容。");
             if (preferences["workflow"] is JObject) throw new InvalidOperationException("请在高级策略编辑中读取完整策略方案；此入口只读取公式与独立评分。");
             return await validator(Profile(tuningSchema, preferences));
         }
@@ -422,7 +422,7 @@ public sealed class UmaDecisionPreferences : StackPanel
         if (text.Length > 8388608) throw new InvalidOperationException("配置文件过大。");
         if (validator == null || tuningSchema == null) throw new InvalidOperationException("评分校验服务尚未连接。");
         var result = await validator(JObject.Parse(text));
-        Load((JObject?)result["preferences"] ?? throw new InvalidOperationException("后台没有返回有效配置。"));
+        Load(result.Obj("preferences") ?? throw new InvalidOperationException("后台没有返回有效配置。"));
         status.Text = "已读取并校验策略方案。保存当前配置后用于新一轮。"; Changed?.Invoke();
     }
     public string ExportJson() => ReadProfile().ToString(Formatting.Indented);
@@ -449,7 +449,7 @@ public sealed class UmaDecisionPreferences : StackPanel
         if (busy || validator == null || tuningSchema == null || TopLevel.GetTopLevel(this) is not TopLevel top) return; Busy(true);
         try
         {
-            var result = await validator(ReadProfile()); Load((JObject?)result["preferences"] ?? throw new InvalidOperationException("后台没有返回有效配置。"));
+            var result = await validator(ReadProfile()); Load(result.Obj("preferences") ?? throw new InvalidOperationException("后台没有返回有效配置。"));
             var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions { Title = "保存育成策略方案", SuggestedFileName = "MaaUma-育成策略.json", DefaultExtension = "json", FileTypeChoices = new[] { new FilePickerFileType("JSON 策略方案") { Patterns = new[] { "*.json" } } } });
             if (file == null) return; await using var stream = await file.OpenWriteAsync(); stream.SetLength(0); await using var writer = new StreamWriter(stream, new UTF8Encoding(false)); await writer.WriteAsync(ExportJson()); status.Text = "已导出画布与权重。";
         }

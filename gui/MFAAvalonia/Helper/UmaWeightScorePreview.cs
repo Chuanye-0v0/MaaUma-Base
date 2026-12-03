@@ -79,8 +79,8 @@ public sealed class UmaWeightScorePreview : Border
         var workflow = value["workflow"] as JObject ?? new JObject();
         var enabled = (bool?)workflow["enabled"] == true; var matched = (bool?)workflow["matched"] == true;
         status.Text = (string?)value["sample_note"] ?? "合成示例，使用真实评分器。";
-        trace.Text = $"{value["scenario"]?["label"]} · 体力 {value["scenario"]?["vitality"]} · " + (!enabled ? "节点方案关闭，当前未应用积木" : matched ? $"命中：{workflow["stage_label"]} / {workflow["rule_label"]}" : "节点方案开启，当前示例未命中安排") + ((bool?)workflow["advanced_suspended"] == true ? "；旧高级权重暂存" : "");
-        var selected = (string?)value["selection"]?["modified_id"];
+        trace.Text = $"{value.Obj("scenario").Val("label")} · 体力 {value.Obj("scenario").Val("vitality")} · " + (!enabled ? "节点方案关闭，当前未应用积木" : matched ? $"命中：{workflow["stage_label"]} / {workflow["rule_label"]}" : "节点方案开启，当前示例未命中安排") + ((bool?)workflow["advanced_suspended"] == true ? "；旧高级权重暂存" : "");
+        var selected = value.Obj("selection").Str("modified_id");
         foreach (var row in (value["candidates"] as JArray ?? new JArray()).OfType<JObject>())
         {
             var candidate = row;
@@ -115,7 +115,7 @@ public sealed class UmaWeightScorePreview : Border
         foreach (var part in parts.Where(p => Math.Abs((double?)p["base"] ?? 0) > .0001 || Math.Abs((double?)p["effective"] ?? 0) > .0001 || (double?)p["factor"] is double factor && factor != 1))
             rows.Children.Add(Note($"{part["label"]}：原 {Score(part["base"])} → 属性层后 {Score(part["raw"])} ×{part["factor"]} → 生效 {Score(part["effective"])}"));
         detail.Children.Add(new Expander { Name = "WeightPreviewBreakdown", Header = "逐项展开计算过程", Content = rows, IsExpanded = true, HorizontalContentAlignment = HorizontalAlignment.Stretch });
-        if (result?["phase"]?["coefficients"] is JObject coefficients)
+        if (result.Obj("phase").Obj("coefficients") is JObject coefficients)
             detail.Children.Add(Note("阶段原系数：" + string.Join("；", coefficients.Properties().Select(p => $"{CoefficientLabel(p.Name)} {p.Value}")) + "。这是基础系数，实际贡献还取决于候选收益与当前状态。"));
     }
     private static string CoefficientLabel(string key) => key switch { "stats" => "属性", "skill_pt" => "技能点", "effective_bond" => "羁绊", "net_charge" => "充电", "newly_full" => "新满电", "ss_preparation" => "SS准备", _ => key };

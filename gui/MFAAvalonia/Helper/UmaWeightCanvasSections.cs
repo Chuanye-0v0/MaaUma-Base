@@ -19,7 +19,7 @@ public static class UmaWeightCanvasSections
     public static Stage[] Stages(JObject graph)
     {
         var result=new List<Stage>();var seen=new HashSet<string>();var id=Next(graph,(string?)graph["entry"]??"","next");
-        void Add(JObject node){var window=node["data"]?["window"];result.Add(new Stage((string)node["id"]!,(string?)node["label"]??"未命名时间段",WindowText(window),Year(window)));}
+        void Add(JObject node){var window=node.Obj("data").Val("window");result.Add(new Stage((string)node["id"]!,(string?)node["label"]??"未命名时间段",WindowText(window),Year(window)));}
         while(id!=null&&seen.Add(id)&&Node(graph,id) is JObject stage&&(string?)stage["type"]=="stage") {Add(stage);id=Next(graph,id,"next");}
         foreach(var extra in Nodes(graph).Where(n=>(string?)n["type"]=="stage"&&!seen.Contains((string)n["id"]!)))Add(extra);
         return result.ToArray();
@@ -30,7 +30,7 @@ public static class UmaWeightCanvasSections
         var result=new List<Arrangement>();var seen=new HashSet<string>();var id=Next(graph,stageId,"rules");
         while(id!=null&&seen.Add(id)&&Node(graph,id) is JObject rule&&(string?)rule["type"]=="rule") {
             var edge=Edges(graph).FirstOrDefault(e=>(string?)e["to"]==id&&(string?)e["input"]=="condition");
-            result.Add(new Arrangement(id,(string?)rule["label"]??"未命名安排",ConditionText(Node(graph,(string?)edge?["from"])?["data"]?["when"]),result.Count+1));
+            result.Add(new Arrangement(id,(string?)rule["label"]??"未命名安排",ConditionText(Node(graph,(string?)edge?["from"]).Obj("data").Val("when")),result.Count+1));
             id=Next(graph,id,"next");
         }
         return result.ToArray();

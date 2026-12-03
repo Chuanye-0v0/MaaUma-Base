@@ -146,7 +146,19 @@ public sealed class MaaUmaErrorFeedbackPanel : StackPanel
             process.StandardInput.Close();
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(60));
             try { await process.WaitForExitAsync(timeout.Token); }
-            catch(OperationCanceledException){try{process.Kill(true);}catch{}throw new IOException();}
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    process.Kill(true);
+                }
+                catch (Exception failure)
+                {
+                    LoggerHelper.Warning($"Could not terminate the timed-out feedback service: {failure.Message}");
+                }
+
+                throw new IOException();
+            }
             var text=await output;_=await error;
             if(text.Length>131072)throw new IOException();
             return JObject.Parse(text);

@@ -4,6 +4,7 @@ Online feeds require HTTPS and released full packages. Explicit --feed-file is
 for local candidate rehearsal only. Installation runs from an isolated helper
 after the GUI exits, preserves user data, and journals rollback operations.
 """
+import logging
 from contextlib import contextmanager
 import argparse
 import ctypes
@@ -21,6 +22,8 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 import uuid
 from zipfile import ZipFile
+
+_logger = logging.getLogger(__name__)
 PRODUCTS = {'umaa-public', 'uma-cut', 'uma-career'}
 MANIFESTS = ('public-package-manifest.json', 'product-package-manifest.json')
 CHANNELS = {'stable', 'preview'}
@@ -53,8 +56,8 @@ def write_json(path, value):
             raise
         try:
             os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not clear the read-only attribute before writing JSON (%s)", type(diagnostic_error).__name__)
         with path.open('r+b') as stream:
             stream.write(raw)
             stream.truncate()
@@ -64,8 +67,8 @@ def write_json(path, value):
             raise
         try:
             temporary.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Verified JSON write completed but temporary file cleanup failed (%s)", type(diagnostic_error).__name__)
 
 def relative_path(value):
     if not isinstance(value, str) or not value or '\\' in value or (':' in value):

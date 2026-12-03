@@ -7,13 +7,15 @@ import threading
 import time
 import cv2
 import numpy as np
+from core.image_io import read_image
 from core.skill_scroll import MAX_SKILL_OVERLAP_TRAVEL_PX, skill_overlap_profile_for_points, skill_overlap_shell, skill_rewind_shell, skill_list_frames_match
 from core.support_library.live import SupportDevice
 from core.observation_timing import observation_age, observation_is_stale
-from core.action_recovery import action_boundary, await_candidate
+from core.action_recovery import ReobserveRequired, action_boundary, await_candidate
+from core.autonomous_training.runner import EVENT_BOOST_FINAL_PAGES, event_boost_change_required
 from core.autonomous_training.finish import finish_control_visible
 from core.autonomous_training.harvest import HARVEST_ACTION_PAGES, REPEATABLE_RESULT_ACTIONS, authorize_harvest_action, mark_harvest_dispatch, NEXT_PAGES, RESULT_ACTIONS
-ACTION_PAGES = {'leave_empty_scenario': 'scenario', 'open_training': 'home', 'close_notice': 'new_scenario', 'forward_harvest': 'training_status', 'cancel_training_status': 'training_status', 'confirm_history': 'history', 'open_skills': 'finish_ready', 'finish_training': 'finish_ready', 'scroll_skill_list': 'skills', 'scroll_skill_reveal_bottom': 'skills', 'scroll_skill_up': 'skills', 'scroll_skill_overlap': 'skills', 'reset_skill_selection': 'skills', 'open_skill_confirmation': 'skills', 'cancel_skill_confirmation': 'skill_confirmation', 'scroll_skill_confirmation': 'skill_confirmation', 'rewind_skill_confirmation': 'skill_confirmation', 'return_harvest_skills': 'skills', 'continue_scenario': 'scenario', 'scenario_next': 'scenario', 'change_exam': 'exam_mode', 'confirm_mode': 'exam_mode', 'scroll_exams': 'exam_list', 'close_exam_detail': 'exam_detail', 'close_exams': 'exam_list', 'confirm_exam': 'exam_detail', 'continue_trainee': 'trainee', 'select_bakushin': 'trainee', 'select_scarlet': 'trainee', 'scroll_trainees': 'trainee', 'select_gold_ship': 'trainee', 'select_vodka': 'trainee', 'select_urara': 'trainee', 'scroll_trainees_up': 'trainee', 'auto_inheritance': 'inheritance', 'continue_inheritance': 'inheritance', 'toggle_borrow': 'inherit_confirm', 'confirm_inheritance': 'inherit_confirm', 'auto_support': 'support_deck', 'continue_support': 'support_deck', 'confirm_auto_support': 'auto_support_confirm', 'select_autonomous': 'final_confirm', 'continue_autonomous_tutorial': 'autonomous_tutorial', 'start_autonomous': 'final_autonomous', 'open_training_menu': 'autonomous_running', 'confirm_autonomous_start': 'autonomous_start_notice', 'return_home': 'training_menu', 'return_title_after_disconnect': 'connection_interrupted'}
+ACTION_PAGES = {'leave_empty_scenario': 'scenario', 'open_training': 'home', 'close_notice': 'new_scenario', 'forward_harvest': 'training_status', 'cancel_training_status': 'training_status', 'confirm_history': 'history', 'open_skills': 'finish_ready', 'finish_training': 'finish_ready', 'scroll_skill_list': 'skills', 'scroll_skill_reveal_bottom': 'skills', 'scroll_skill_up': 'skills', 'scroll_skill_overlap': 'skills', 'reset_skill_selection': 'skills', 'open_skill_confirmation': 'skills', 'cancel_skill_confirmation': 'skill_confirmation', 'scroll_skill_confirmation': 'skill_confirmation', 'rewind_skill_confirmation': 'skill_confirmation', 'return_harvest_skills': 'skills', 'continue_scenario': 'scenario', 'scenario_next': 'scenario', 'change_exam': 'exam_mode', 'confirm_mode': 'exam_mode', 'scroll_exams': 'exam_list', 'close_exam_detail': 'exam_detail', 'close_exams': 'exam_list', 'confirm_exam': 'exam_detail', 'continue_trainee': 'trainee', 'select_bakushin': 'trainee', 'select_scarlet': 'trainee', 'scroll_trainees': 'trainee', 'select_gold_ship': 'trainee', 'select_vodka': 'trainee', 'select_urara': 'trainee', 'scroll_trainees_up': 'trainee', 'auto_inheritance': 'inheritance', 'continue_inheritance': 'inheritance', 'toggle_borrow': 'inherit_confirm', 'confirm_inheritance': 'inherit_confirm', 'auto_support': 'support_deck', 'continue_support': 'support_deck', 'confirm_auto_support': 'auto_support_confirm', 'select_autonomous': 'final_confirm', 'toggle_event_boost': EVENT_BOOST_FINAL_PAGES, 'continue_autonomous_tutorial': 'autonomous_tutorial', 'start_autonomous': 'final_autonomous', 'open_training_menu': 'autonomous_running', 'confirm_autonomous_start': 'autonomous_start_notice', 'cancel_autonomous_start': 'autonomous_start_notice', 'return_home': 'training_menu', 'return_title_after_disconnect': 'connection_interrupted'}
 HARVEST_ACTIONS = {'open_training', 'forward_harvest', 'confirm_history', 'open_skills', 'finish_training', 'scroll_skill_list', 'scroll_skill_reveal_bottom', 'scroll_skill_up', 'reset_skill_selection', 'open_skill_confirmation', 'cancel_skill_confirmation', 'return_title_after_disconnect'}
 HARVEST_ACTIONS.add('return_harvest_skills')
 HARVEST_ACTIONS.add('scroll_skill_overlap')
@@ -25,6 +27,7 @@ ACTION_PAGES.update(HARVEST_ACTION_PAGES)
 from core.autonomous_training.plant_plan import ACTION_PAGES as PLAN_ACTION_PAGES
 ACTION_PAGES.update(PLAN_ACTION_PAGES)
 from core.autonomous_training import plant_support
+from core.autonomous_training import plant_inheritance
 ACTION_PAGES.update(plant_support.ACTION_PAGES)
 ACTION_PAGES.update({'inspect_trainee_' + str(i): 'trainee' for i in range(15)})
 HARVEST_ACTIONS.update(HARVEST_ACTION_PAGES)
@@ -44,6 +47,9 @@ SETTLEMENT_FAST_WAIT = frozenset({
 SKILL_SCROLL_BOUNDARIES = {'scroll_skill_up': 'skill_list_at_top', 'scroll_skill_list': 'skill_list_at_bottom', 'scroll_skill_reveal_bottom': 'skill_list_at_bottom', 'scroll_skill_overlap': 'skill_list_at_bottom'}
 MAX_UNKNOWN_SKILL_SCROLLS = 2
 
+def _resume_start_allowed(context):
+    return context.get('resume_start_confirmation') is True and context.get('resume_start_cancelled') is True and (context.get('start_submitted') is True) and (not context.get('start_confirmed')) and (not context.get('resume_start_open_attempted'))
+
 def _authorize_skill_scroll(action, observed, context):
     boundary = SKILL_SCROLL_BOUNDARIES.get(action)
     if boundary is None:
@@ -62,6 +68,13 @@ def _authorize_skill_scroll(action, observed, context):
 def transition_pending(action, before, after):
     if action == 'open_training' and after['page'] == 'home':
         return True
+    if action == 'confirm_inheritance' and after['page'] == 'inheritance' and (after.get('inheritance_full') is not True):
+        return True
+    if action == 'toggle_borrow' and after['page'] == 'inherit_confirm':
+        value = before.get('borrow_checked')
+        return type(value) is not bool or after.get('borrow_checked') is not (not value)
+    if action == 'toggle_event_boost' and after['page'] in EVENT_BOOST_FINAL_PAGES:
+        return after.get('event_boost_available') is True and type(after.get('event_boost_enabled')) is bool and (after['event_boost_enabled'] is before.get('event_boost_enabled'))
     if action in plant_support.ACTION_PAGES:
         if after['page'] in ('unknown', 'loading'):
             return True
@@ -123,6 +136,9 @@ def authorize_action(action, observed, context):
     from core.autonomous_training.harvest_direct_settlement import ensure_settlement_scope
     ensure_settlement_scope(observed, context, action)
     plant_support.authorize(action, observed, context)
+    if action in ('auto_support', 'confirm_auto_support'):
+        raise RuntimeError('support_auto_compose_not_requested')
+    plant_inheritance.authorize(action, observed, context)
     if action == 'leave_empty_scenario' and (context.get('empty_harvest') is not True or context.get('start_submitted')):
         raise RuntimeError('empty_harvest_return_not_bound')
     if action in PLAN_ACTION_PAGES:
@@ -165,13 +181,17 @@ def authorize_action(action, observed, context):
         authorize_harvest_action(action, observed, context)
         return
     expected = 'exam_list' if action.startswith('course_') else ACTION_PAGES.get(action)
-    if not expected or observed['page'] != expected:
+    if not expected or observed['page'] not in (expected if isinstance(expected, tuple) else (expected,)):
         raise RuntimeError('autonomous_action_forbidden')
     mode = context.get('mode')
     if mode not in ('start', 'harvest') or (mode == 'harvest' and action not in HARVEST_ACTIONS):
         raise RuntimeError('action_mode_forbidden')
     if mode == 'start' and action not in START_ACTIONS and (not action.startswith('course_')):
         raise RuntimeError('action_mode_forbidden')
+    if action == 'toggle_event_boost' and (not event_boost_change_required(observed, context)):
+        raise RuntimeError('event_boost_adjustment_not_required')
+    if action in ('select_autonomous', 'start_autonomous') and event_boost_change_required(observed, context):
+        raise RuntimeError('event_boost_adjustment_required')
     if action == 'forward_harvest' and (mode != 'harvest' or observed.get('remaining_seconds') != 0):
         raise RuntimeError('training_not_finished')
     if action == 'return_harvest_skills':
@@ -181,6 +201,16 @@ def authorize_action(action, observed, context):
         if context.get('harvest_low_pt_return'):
             from core.autonomous_training.low_pt_resume import authorize_low_pt_return
             authorize_low_pt_return(observed, context)
+        elif context.get('harvest_learn_skills') is False and not context.get('harvest_no_purchase_return'):
+            from core.autonomous_training.harvest_skills import _observed_fresh_frame
+            if (context.get('harvest_disabled_skill_return') or context.get('harvest_skill_attempted')
+                    or context.get('finish_submitted') or context.get('completion_submitted')
+                    or observed.get('page') != 'skills' or observed.get('endpoint') != _public_endpoint()
+                    or observed.get('skill_list_navigation_verified') is not True
+                    or 'return_harvest_skills' not in observed.get('actions', {})
+                    or 'open_skill_confirmation' in observed.get('actions', {})
+                    or not _observed_fresh_frame(observed)):
+                raise RuntimeError('skip_skills_return_unverified')
         else:
             authorize_no_purchase_return(observed, context)
     _authorize_skill_scroll(action, observed, context)
@@ -198,14 +228,6 @@ def authorize_action(action, observed, context):
         raise RuntimeError('inheritance_not_full')
     if action == 'continue_support' and observed.get('support_full') is not True:
         raise RuntimeError('support_not_full')
-    if action == 'auto_inheritance' and observed.get('inheritance_full') is not False:
-        raise RuntimeError('inheritance_not_confirmed_incomplete')
-    if action == 'auto_support' and observed.get('support_full') is not False:
-        raise RuntimeError('support_not_confirmed_incomplete')
-    if action == 'confirm_inheritance' and (not (context.get('inheritance_requested') and observed.get('borrow_checked') is True)):
-        raise RuntimeError('inheritance_confirmation_not_bound')
-    if action == 'confirm_auto_support' and (not context.get('support_requested')):
-        raise RuntimeError('support_confirmation_not_bound')
     if action == 'close_exam_detail' and (not (observed.get('exam_selection_applied') is True and observed.get('selected_course_status') == '未挑战')):
         raise RuntimeError('selected_exam_not_verified')
     if action == 'close_exams' and (not context.get('exam_selected')):
@@ -223,8 +245,11 @@ def authorize_action(action, observed, context):
         if context.get('required_trainee') and context.get('verified_trainee') != context['required_trainee']:
             raise RuntimeError('required_trainee_chain_unverified')
         before, after, cost = (observed.get(k) for k in ('tp_before', 'tp_after', 'tp_cost'))
-        if context.get('start_submitted') or mode != 'start' or observed.get('autonomous_selected') is not True or any((type(n) is not int for n in (before, after, cost))) or (not 0 < cost <= before) or (after < 0) or (before - after != cost):
+        if context.get('start_submitted') and (not _resume_start_allowed(context)) or mode != 'start' or observed.get('autonomous_selected') is not True or any((type(n) is not int for n in (before, after, cost))) or (not 0 < cost <= before) or (after < 0) or (before - after != cost):
             raise RuntimeError('start_mode_or_tp_invalid_or_already_submitted')
+    if action == 'cancel_autonomous_start':
+        if context.get('resume_start_confirmation') is not True or context.get('start_submitted') is not True or context.get('start_confirmed'):
+            raise RuntimeError('start_notice_cancel_not_bound')
     if action == 'confirm_autonomous_start':
         budget = context.get('start_cost') or {}
         before, after, cost = (budget.get(k) for k in ('before', 'after', 'cost'))
@@ -272,8 +297,8 @@ class AutonomousDevice(SupportDevice):
         self._last_scroll_observation = None
         super().__init__(endpoint, adb_path, output_dir)
 
-    def capture(self, *, skill_scroll_only=False):
-        from core.autonomous_training.observer import observe, read_tokens, read_skill_scroll_tokens
+    def capture(self, *, skill_scroll_only=False, start_notice_only=False):
+        from core.autonomous_training.observer import observe, read_tokens, read_skill_scroll_tokens, read_start_notice_tokens
         for _ in range(2):
             raw = self.command('-s', self.endpoint, 'exec-out', 'screencap', '-p')
             captured = time.monotonic()
@@ -283,10 +308,13 @@ class AutonomousDevice(SupportDevice):
                 break
         else:
             raise RuntimeError('screenshot_invalid')
-        reader = read_skill_scroll_tokens if skill_scroll_only else read_tokens
+        reader = read_start_notice_tokens if start_notice_only else read_skill_scroll_tokens if skill_scroll_only else read_tokens
         tokens = reader(image, self.ocr)
         required_variant = getattr(self, 'context', {}).get('required_variant')
         observed = observe(raw, tokens, required_variant, image=image) if required_variant else observe(raw, tokens, image=image)
+        if start_notice_only and (observed['page'] != 'autonomous_start_notice' or not {'confirm_autonomous_start', 'cancel_autonomous_start'}.intersection(observed['actions'])):
+            tokens = read_tokens(image, self.ocr)
+            observed = observe(raw, tokens, required_variant, image=image) if required_variant else observe(raw, tokens, image=image)
         if not (skill_scroll_only and observed.get('page') == 'skills'):
             from core.autonomous_training.plant_plan import enrich
             enrich(observed, image, tokens, getattr(self, 'context', {}))
@@ -319,6 +347,9 @@ class AutonomousDevice(SupportDevice):
     def capture_skill_scroll(self):
         return self.capture(skill_scroll_only=True)
 
+    def capture_start_notice(self):
+        return self.capture(start_notice_only=True)
+
     @action_boundary
     def step(self, action_id, stop_event=None):
         stop = stop_event or threading.Event()
@@ -326,11 +357,13 @@ class AutonomousDevice(SupportDevice):
             raise RuntimeError('operator_stop')
         if action_id in ('open_training_menu', 'return_home') and (not self.context.get('start_submitted')):
             raise RuntimeError('autonomous_return_not_bound')
-        if action_id == 'start_autonomous' and self.context.get('start_submitted'):
+        if action_id == 'start_autonomous' and self.context.get('start_submitted') and (not _resume_start_allowed(self.context)):
             raise RuntimeError('start_mode_or_tp_invalid_or_already_submitted')
+        if action_id == 'toggle_event_boost' and (self.context.get('start_submitted') or self.context.get('start_confirmed')):
+            raise RuntimeError('event_boost_start_already_submitted')
         from core.skill_ocr_performance import active_harvest_ocr
         scroll_only = active_harvest_ocr() is not None and action_id in ('scroll_skill_list', 'scroll_skill_reveal_bottom', 'scroll_skill_up', 'scroll_skill_overlap')
-        capture = self.capture_skill_scroll if scroll_only else self.capture
+        capture = self.capture_start_notice if action_id in ('confirm_autonomous_start', 'cancel_autonomous_start') else self.capture_skill_scroll if scroll_only else self.capture
         cached_before = getattr(self, '_last_scroll_observation', None) if scroll_only else None
         if (
             isinstance(cached_before, dict)
@@ -385,10 +418,14 @@ class AutonomousDevice(SupportDevice):
             return dict(action_id=action_id, performed=False, status='target_identified', endpoint=self.endpoint, source_frame_sha256=before['frame_sha256'], observation=before)
         if action_id in ('support_scroll', 'support_refresh') and before.get('page') == 'support_friend' and self.context.get('support_options') and (plant_support.choose(before, self.context) != action_id):
             return dict(action_id=action_id, performed=False, status='support_search_changed', endpoint=self.endpoint, source_frame_sha256=before['frame_sha256'], observation=before)
-        if action_id == 'auto_inheritance' and before.get('page') == 'inheritance' and (before.get('inheritance_full') is True) and ('continue_inheritance' in before['actions']):
-            return dict(action_id=action_id, performed=False, status='inheritance_ready', endpoint=self.endpoint, source_frame_sha256=before['frame_sha256'], observation=before)
+        if action_id == 'toggle_borrow' and before.get('page') == 'inherit_confirm' and (plant_inheritance.choose(before, self.context) == 'confirm_inheritance'):
+            return dict(action_id=action_id, performed=False, status='inheritance_borrow_ready', endpoint=self.endpoint, source_frame_sha256=before['frame_sha256'], observation=before)
+        if action_id == 'toggle_event_boost' and before.get('page') in EVENT_BOOST_FINAL_PAGES and (not event_boost_change_required(before, self.context)):
+            raise ReobserveRequired(action_id, before)
+        if action_id in ('select_autonomous', 'start_autonomous') and event_boost_change_required(before, self.context):
+            raise ReobserveRequired(action_id, before)
         if action_id not in before['actions']:
-            before = await_candidate(capture, stop, action_id, before, 'exam_list' if action_id.startswith('course_') else ACTION_PAGES.get(action_id), reason='action_not_allowed:' + action_id)
+            before = await_candidate(capture, stop, action_id, before, 'exam_list' if action_id.startswith('course_') else before['page'] if action_id == 'toggle_event_boost' else ACTION_PAGES.get(action_id), reason='action_not_allowed:' + action_id)
         candidate = before['actions'].get(action_id)
         if candidate is None:
             raise RuntimeError('action_not_allowed:' + action_id)
@@ -402,7 +439,9 @@ class AutonomousDevice(SupportDevice):
         if action_id == 'auto_support':
             self.context['support_requested'] = True
         if action_id == 'confirm_inheritance':
-            self.context.pop('inheritance_requested', None)
+            self.context['inheritance_confirmation_submitted'] = True
+        if action_id == 'toggle_borrow':
+            plant_inheritance.mark_borrow_toggle(before, self.context)
         if action_id == 'confirm_auto_support':
             self.context.pop('support_requested', None)
         if self.context.get('support_options'):
@@ -414,6 +453,10 @@ class AutonomousDevice(SupportDevice):
                 for key in ('support_selected', 'support_filters_applied', 'support_filter_reset', 'support_filter_open', 'support_origin_deck', 'support_scrolls', 'support_refreshes', 'verified_support'):
                     self.context.pop(key, None)
         if action_id == 'start_autonomous':
+            resumed_start = _resume_start_allowed(self.context)
+            rebuilding_start = self.context.get('resume_unsubmitted_setup') is True
+            if resumed_start or rebuilding_start:
+                self.context['resume_start_open_attempted'] = True
             self.context['start_submitted'] = True
             self.context.update(start_cost=dict(before=before['tp_before'], after=before['tp_after'], cost=before['tp_cost']), start_cost_at=before.get('captured_at_unix_ms'))
         if action_id == 'finish_training':
@@ -421,6 +464,8 @@ class AutonomousDevice(SupportDevice):
         if action_id == 'confirm_autonomous_start':
             self.context['start_confirmed'] = True
         receipt = dict(action_id=action_id, source_frame_sha256=before['frame_sha256'], endpoint=self.endpoint, performed=None, status='dispatch_intent')
+        if action_id == 'toggle_event_boost':
+            receipt['event_boost'] = dict(before=before['event_boost_enabled'], requested=self.context.get('event_boost') is True)
         if action_id == 'scroll_skill_overlap':
             profile = skill_overlap_profile_for_points(candidate.get('point'), candidate.get('end'))
             if profile is None:
@@ -430,11 +475,15 @@ class AutonomousDevice(SupportDevice):
         receipt['receipt_path'] = str(path)
         mark_harvest_dispatch(action_id, before, self.context, path)
         if action_id == 'return_harvest_skills':
-            request = self.context.get('harvest_low_pt_return') or self.context['harvest_no_purchase_return']
+            request = self.context.get('harvest_low_pt_return') or self.context.get('harvest_no_purchase_return')
+            if request is None and self.context.get('harvest_learn_skills') is False:
+                request = self.context['harvest_disabled_skill_return'] = {
+                    'kind': 'explicit_skip', 'source_current_skill_points': before.get('current_skill_points')}
             request['submitted'] = True
             receipt.update(source_screenshot_path=before.get('screenshot_path'), source_current_skill_points=before.get('current_skill_points'), source_captured_at_unix_ms=before.get('captured_at_unix_ms'), source_expires_at_unix_ms=before.get('expires_at_unix_ms'), no_purchase_evidence_sha256=request.get('evidence_sha256'), low_pt_purchase_sha256=request.get('child_sha256'))
         if action_id == 'start_autonomous':
-            self.context['request_id'] = str(path.resolve())
+            if not resumed_start and (not rebuilding_start):
+                self.context['request_id'] = str(path.resolve())
             receipt.update(start_cost=self.context['start_cost'], start_cost_at=self.context['start_cost_at'])
         if action_id in ('start_autonomous', 'confirm_autonomous_start'):
             receipt['request_id'] = self.context.get('request_id')
@@ -462,6 +511,8 @@ class AutonomousDevice(SupportDevice):
             self.command('-s', self.endpoint, 'shell', 'input', 'swipe', str(x), str(y), str(end_x), str(end_y), duration)
         else:
             self.command('-s', self.endpoint, 'shell', 'input', 'tap', str(x), str(y))
+        if action_id in ('confirm_autonomous_start', 'cancel_autonomous_start'):
+            capture = self.capture
         initial_wait = (
             0.08 if action_id == 'scroll_skill_overlap'
             else 0.2 if action_id in FAST_NAVIGATION
@@ -492,7 +543,7 @@ class AutonomousDevice(SupportDevice):
                 if settled.get('skill_list_at_bottom') is not True:
                     after = settled
                     continue
-                stable = after.get('skill_list_at_bottom') is True and skill_list_frames_match(cv2.imread(str(after.get('screenshot_path', ''))), cv2.imread(str(settled.get('screenshot_path', ''))))
+                stable = after.get('skill_list_at_bottom') is True and skill_list_frames_match(read_image(str(after.get('screenshot_path', ''))), read_image(str(settled.get('screenshot_path', ''))))
                 after = settled
                 if stable:
                     break
@@ -519,10 +570,15 @@ class AutonomousDevice(SupportDevice):
                     break
             receipt['history_arrival_reobservations'] = reads
         receipt.update(performed=True, status='observed', observation=after)
+        if action_id == 'toggle_event_boost':
+            receipt['event_boost'].update(available=after.get('event_boost_available') is True, after=after.get('event_boost_enabled'))
         if action_id == 'forward_harvest' and transition_pending(action_id, before, after):
             receipt['reason'] = 'history_load_timeout'
         path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding='utf-8')
         plant_support.after_action(action_id, before, after, self.context)
+        if plant_inheritance.after_action(action_id, before, after, self.context, receipt):
+            receipt['inheritance_confirmation'] = dict(status='confirmed', selection='auto', borrow_friend=self.context.get('inheritance_options', {}).get('inheritance_borrow_friend', True))
+            path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding='utf-8')
         if action_id == 'continue_support' and self.context.get('verified_support'):
             receipt['verified_support'] = self.context['verified_support']
             path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding='utf-8')

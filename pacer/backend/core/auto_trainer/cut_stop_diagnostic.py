@@ -1,4 +1,5 @@
 """One bounded game-frame diagnostic per stopped career; never desktop capture."""
+import logging
 import base64
 from datetime import datetime, timezone
 import json
@@ -11,6 +12,9 @@ import time
 
 import cv2
 import numpy as np
+
+_logger = logging.getLogger(__name__)
+
 
 MAX_IMAGE_BYTES=512*1024
 FOLDER='session/stop_diagnostic'
@@ -248,7 +252,8 @@ def save_stop_diagnostic(run,port,reason,*,capture=None,now=None,saved_frame=Non
         # A later stop needs a newly observed frame; never reuse this stop's
         # cache, even if the user resumes the same attempt immediately.
         try:_consume_recent(folder)
-        except OSError:pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not clear recent stop frame after diagnostic (%s)", type(diagnostic_error).__name__)
     temporary=folder/'manifest.json.tmp'
     temporary.write_text(json.dumps(metadata,ensure_ascii=False,indent=2),encoding='utf8')
     temporary.replace(folder/'manifest.json')
@@ -359,7 +364,8 @@ def _ordinary_saved_frame(run,segment,summary,memory,now):
                                 choices.append((info.st_mtime,source))
                         if choices:
                             best,best_time=_pick_newer_saved_frame(run,segment,choices,best,best_time,now)
-                except (OSError,ValueError,TypeError):pass
+                except (OSError,ValueError,TypeError) as diagnostic_error:
+                    _logger.debug("Could not inspect saved frame for stop diagnostic (%s)", type(diagnostic_error).__name__)
     best=_skill_worker_saved_frame(run,segment,summary,best,best_time,now)
     return best,report
 
@@ -435,7 +441,8 @@ def save_outing_failure_diagnostic(run,port,reason,summary,*,now=None,app_root=N
         metadata['capture_error']=type(error).__name__
     finally:
         try:_consume_recent(folder)
-        except OSError:pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not clear recent stop frame after diagnostic (%s)", type(diagnostic_error).__name__)
     temporary=folder/'manifest.json.tmp'
     temporary.write_text(json.dumps(metadata,ensure_ascii=False,indent=2),encoding='utf8')
     temporary.replace(folder/'manifest.json')

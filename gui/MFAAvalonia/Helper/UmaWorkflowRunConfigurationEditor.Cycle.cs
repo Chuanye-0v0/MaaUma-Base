@@ -262,7 +262,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         var ssReady=new CheckBox{Name=prefix+"SsAllowReadyFive",Content="年末恰少一次且五人SS已满员也通过",HorizontalAlignment=HorizontalAlignment.Left,IsChecked=(bool?)existingSs?["allow_ready_five"]==true};
         var ssStatus=Note("");
         bool changingSs=false, ssCountDirty=false;
-        polishPendingReaders.Add(()=>ssCountDirty&&ssEnabled.IsChecked==true&&(!int.TryParse(ssMin.Text,out var number)||number<1||number>24||!JToken.DeepEquals(ace["ss_sieve"]?["year1_min"],new JValue(number)))?new[]{"ace_cycle.ss_sieve.year1_min"}:Array.Empty<string>());
+        polishPendingReaders.Add(()=>ssCountDirty&&ssEnabled.IsChecked==true&&(!int.TryParse(ssMin.Text,out var number)||number<1||number>24||!JToken.DeepEquals(ace.Obj("ss_sieve").Val("year1_min"),new JValue(number)))?new[]{"ace_cycle.ss_sieve.year1_min"}:Array.Empty<string>());
         JObject EnsureAceSs()=>ace["ss_sieve"] as JObject ?? (JObject)(ace["ss_sieve"]=new JObject{["pre_debut"]=ssDebut.IsChecked==true,["year1_min"]=int.TryParse(ssMin.Text,out var v)&&v>=1&&v<=24?v:4,["allow_ready_five"]=ssReady.IsChecked==true});
         bool CommitSsCount() {
             if(!ssCountDirty||ssEnabled.IsChecked!=true)return true;
@@ -354,7 +354,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             budgetCard,ssCard,tfCard,gradCard,status}};
         return CommonGroup(prefix+"Group","筛选后养",()=> {
             var targetNum=ace["target_graduates"]?.ToString()??"1";
-            var gEnabled=(bool?)ace["graduation"]?["enabled"]==true;
+            var gEnabled=ace.Obj("graduation").Bool("enabled")==true;
             var parts=new List<string>{"目标 "+targetNum+" 只"};
             if(ace["ss_sieve"] is JObject sObj)parts.Add("SS前筛"+(sObj["year1_min"]?.ToString()??"4")+"次");
             if((bool?)ace["restart_after_training_failure"]==true)parts.Add("失败重开");
@@ -413,7 +413,21 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         if(bridge!=null) {
             ai.RefreshStatus=()=>bridge(new JObject{["action"]="ai_schema"});
             ai.ConfigureConnection=connection=>bridge((JObject)connection.DeepClone());
-            var queried=false;ai.Loaded+=async(_,_)=> {if(queried)return;queried=true;try{ai.SetProvider((await ai.RefreshStatus())["provider"] as JObject);}catch(Exception){}};
+            var queried=false;
+            ai.Loaded += async (_, _) =>
+            {
+                if (queried)
+                    return;
+                queried = true;
+                try
+                {
+                    ai.SetProvider((await ai.RefreshStatus())["provider"] as JObject);
+                }
+                catch (Exception failure)
+                {
+                    LoggerHelper.Warning($"Could not read the AI provider status for the cycle editor: {failure.GetType().Name}");
+                }
+            };
         }
         SetNamedScope(ai,"决策方式随当前命名配置保存；AI 接口由本机全部配置共用，密钥不写入配置库。",text=>text.Contains("三组配置共用")||text.Contains("模式随配置1～3"));
         body.Children.Add(Section(prefix+"Ai","当前配置 · AI 决策",ai));
@@ -557,7 +571,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             if(applyScreeningTrainingFailure!=null) {
                 applyScreeningTrainingFailure(tf);
             } else if(aceCycle&&tf!=null) {
-                var aceNode=(document["run_graph"]?["nodes"] as JArray)?.OfType<JObject>().FirstOrDefault(n=>n["ace_cycle"] is JObject)?["ace_cycle"] as JObject;
+                var aceNode=document.Obj("run_graph").Arr("nodes")?.OfType<JObject>().FirstOrDefault(n=>n["ace_cycle"] is JObject)?["ace_cycle"] as JObject;
                 if(aceNode!=null) {
                     aceNode["restart_after_training_failure"]=(bool?)tf["enabled"]==true;
                     aceNode["training_failure_ignore_wisdom"]=(bool?)tf["ignore_wisdom"]!=false;

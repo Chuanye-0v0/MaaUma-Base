@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import hashlib
 import json
 import os
@@ -19,6 +20,8 @@ from core.auto_trainer.structured_advisor import (
     build_structured_advisor_request,
     resolve_structured_advisor_response,
 )
+
+_logger = logging.getLogger(__name__)
 
 
 _SHA_PATTERN = re.compile(r"^[0-9a-f]{64}$")
@@ -289,16 +292,16 @@ def _read_bounded_pipe(
                 overflow.set()
                 try:
                     process.kill()
-                except OSError:
-                    pass
+                except OSError as diagnostic_error:
+                    _logger.debug("Could not terminate advisor after output limit (%s)", type(diagnostic_error).__name__)
                 return
             chunks.append(chunk)
     except OSError:
         overflow.set()
         try:
             process.kill()
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not terminate advisor after stream read failure (%s)", type(diagnostic_error).__name__)
 
 
 def _run_bounded_command(
@@ -334,8 +337,8 @@ def _run_bounded_command(
     if process.stdin is None or process.stdout is None or process.stderr is None:
         try:
             process.kill()
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not terminate advisor with missing pipes (%s)", type(diagnostic_error).__name__)
         raise StructuredAdvisorError("advisor_command_failed")
 
     overflow = threading.Event()
@@ -377,24 +380,24 @@ def _run_bounded_command(
         write_failed = True
         try:
             process.stdin.close()
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not close advisor stdin after write failure (%s)", type(diagnostic_error).__name__)
         try:
             process.kill()
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not terminate advisor after write failure (%s)", type(diagnostic_error).__name__)
     try:
         process.wait(timeout=timeout_seconds)
     except subprocess.TimeoutExpired:
         timed_out = True
         try:
             process.kill()
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not terminate timed-out advisor (%s)", type(diagnostic_error).__name__)
         try:
             process.wait(timeout=2)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
+        except (subprocess.TimeoutExpired, OSError) as diagnostic_error:
+            _logger.debug("Could not confirm timed-out advisor exit (%s)", type(diagnostic_error).__name__)
     for reader in readers:
         reader.join(timeout=2)
     readers_stuck = any(reader.is_alive() for reader in readers)
@@ -403,8 +406,8 @@ def _run_bounded_command(
     for stream in (process.stdout, process.stderr):
         try:
             stream.close()
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not close advisor output stream (%s)", type(diagnostic_error).__name__)
     if overflow.is_set() or readers_stuck:
         raise StructuredAdvisorError("advisor_command_output_invalid")
     if timed_out or write_failed:

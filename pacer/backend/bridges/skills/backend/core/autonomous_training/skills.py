@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping, MutableMapping
 import cv2
+from core.image_io import read_image
 from core.skill_acquisition_parser import SkillAcquisitionOcrRuntimeError, parse_single_skill_page, resolve_ocr_backend
 from core.skill_ocr_performance import active_harvest_ocr, harvest_lock, harvest_skill_ocr, use_harvest_ocr
 from core.skill_scroll import SKILL_OVERLAP_SWIPE, skill_overlap_profile_for_points, measure_skill_overlap, skill_list_frames_match
@@ -38,6 +39,30 @@ def _blocked(output_dir: Path, reason: str, *, capture_manifest: dict[str, Any] 
     result['report_path'] = str(_write_json(output_dir / 'skill_prepare.report.json', result))
     return result
 
+# Only documented planner codes, never arbitrary exception messages/paths.
+_PLANNER_ERROR_CODES = frozenset({
+    'planner_observation_available_skills_invalid',
+    'harvest_planner_allowed_skill_ids_invalid',
+    'harvest_style_candidates_invalid',
+    'harvest_style_comparison_incomplete',
+    'prior_owned_skill_ids_invalid',
+    'source_report_output_conflict',
+    'source_report_schema_invalid',
+    'source_report_observation_invalid',
+    'source_report_capture_binding_invalid',
+    'build_context_invalid',
+    'harvest_reverse_overlap_unverified',
+})
+
+def _planner_failure(output_dir, error, manifest, manifest_path):
+    result = _blocked(output_dir, 'skill_planner_failed', capture_manifest=manifest, detail=type(error).__name__)
+    if isinstance(error, ValueError):
+        arg = error.args[0] if len(error.args) == 1 else None
+        result['error_code'] = arg if isinstance(arg, str) and arg in _PLANNER_ERROR_CODES else 'planner_value_error_unclassified'
+    result['capture_manifest_path'] = str(manifest_path)
+    _write_json(Path(result['report_path']), result)
+    return result
+
 def _capture_page(observation: Any, *, output_dir: Path, page_index: int) -> tuple[Path, dict[str, Any], str | None]:
     if not isinstance(observation, Mapping):
         return (Path(), {}, 'skill_capture_observation_invalid')
@@ -58,6 +83,8 @@ def _capture_page(observation: Any, *, output_dir: Path, page_index: int) -> tup
     local_path = output_dir / 'capture' / f'page_{page_index:02d}.png'
     local_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, local_path)
+    from core.screenshot_retention import register_working_file
+    register_working_file(local_path, source=source, sha=raw_sha)
     if hashlib.sha256(local_path.read_bytes()).hexdigest() != raw_sha:
         return (Path(), {}, 'skill_evidence_copy_unverified')
     return (local_path, {'page_index': page_index, 'path': str(local_path), 'source_screenshot_path': str(source), 'raw_sha256': raw_sha, 'frame_sha256': frame_sha}, None)
@@ -336,8 +363,8 @@ def prepare_skills(device: Any, output_dir: Path, build_context: dict[str, Any] 
                 return _blocked(destination, 'skill_scroll_fresh_observation_missing', capture_manifest={'page_evidence': page_evidence})
             next_observation = response['observation']
             if forward_action == 'scroll_skill_overlap':
-                before_img = cv2.imread(str(local_page))
-                after_img = cv2.imread(str(next_observation.get('screenshot_path', '')))
+                before_img = read_image(str(local_page))
+                after_img = read_image(str(next_observation.get('screenshot_path', '')))
                 coverage = measure_skill_overlap(before_img, after_img)
                 coverage['page_index'] = len(pages)
                 if coverage.get('verified') is not True:
@@ -350,7 +377,7 @@ def prepare_skills(device: Any, output_dir: Path, build_context: dict[str, Any] 
                     check_cov = coverage
                     check_after_img = after_img
                     if isinstance(settled_after, Mapping) and settled_after.get('page') == 'skills' and (not _skill_points_changed(observation, settled_after)):
-                        check_after_img = cv2.imread(str(settled_after.get('screenshot_path', '')))
+                        check_after_img = read_image(str(settled_after.get('screenshot_path', '')))
                         check_cov = measure_skill_overlap(before_img, check_after_img)
                         check_cov['page_index'] = len(pages)
                         check_cov['retried_after_settle'] = True
@@ -424,10 +451,7 @@ def prepare_skills(device: Any, output_dir: Path, build_context: dict[str, Any] 
             _write_json(Path(result['report_path']), result)
             return result
         except Exception as error:
-            result = _blocked(destination, 'skill_planner_failed', capture_manifest=manifest, detail=type(error).__name__)
-            result['capture_manifest_path'] = str(manifest_path)
-            _write_json(Path(result['report_path']), result)
-            return result
+            return _planner_failure(destination, error, manifest, manifest_path)
         return publish_skill_plan(destination, planner_report, manifest)
     finally:
         if executor is not None:

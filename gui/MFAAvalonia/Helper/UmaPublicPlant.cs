@@ -31,7 +31,7 @@ public static class UmaPublicPlant
     public static void ClearSetupOptions(MaaProcessor.NodeAndParam node) {
         var value=JToken.Parse(node.Param ?? "[]");
         IEnumerable<JToken> rows=value is JArray array ? array.Children() : new[]{value};
-        foreach(var part in rows)if(part["UmaPlant"]?["custom_action_param"] is JObject old)
+        foreach(var part in rows)if(part.Obj("UmaPlant").Obj("custom_action_param") is JObject old)
             foreach(var key in SetupKeys)old.Remove(key);
         node.Param=value.ToString(Formatting.None);
     }
@@ -88,8 +88,8 @@ public static class UmaPublicPlant
         root.AttachedToVisualTree+=async(_,_)=> {
             try {
                 var response=await UmaPublicRuntime.Request(new JObject { ["action"]="load" },"desktop.umaa_public_plant");
-                var data=response[0]!;var values=data["settings"]!;
-                cards=new[]{new Card(0,"沿用卡组当前好友卡")}.Concat(((JArray)data["cards"]!).Select(row=>new Card((int)row["id"]!,(string)row["label"]!))).ToArray();
+                var data=response.FirstOrDefault();var values=data.RequireObj("settings");
+                cards=new[]{new Card(0,"沿用卡组当前好友卡")}.Concat(data.RequireArr("cards").OfType<JObject>().Select(row=>new Card((int)row["id"]!,(string)row["label"]!))).ToArray();
                 var id=(int?)values["borrow_card_id"] ?? 0;
                 chosen=cards.FirstOrDefault(c=>c.Id==id) ?? throw new InvalidOperationException("原指定借卡已不在图鉴中，请重新选择；不会替换旧设置。");
                 deck.SelectedIndex=(int?)values["support_deck"] ?? 0;

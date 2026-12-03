@@ -25,9 +25,9 @@ public static class UmaHarvestPresets
     public static void Apply(List<MaaProcessor.NodeAndParam> nodes)
     {
         if(!File.Exists(StorePath))return;
-        var store=JObject.Parse(File.ReadAllText(StorePath));var selected=store["selection"]!;
-        var skill=((JArray)store["skills"]!).FirstOrDefault(r=>(string?)r["id"]==(string?)selected["skill_list_id"]);
-        var factor=((JArray)store["factors"]!).FirstOrDefault(r=>(string?)r["id"]==(string?)selected["factor_profile_id"]);
+        var store=JObject.Parse(File.ReadAllText(StorePath));var selected=store.RequireObj("selection");
+        var skill=store.RequireArr("skills").OfType<JObject>().FirstOrDefault(r=>(string?)r["id"]==(string?)selected["skill_list_id"]);
+        var factor=store.RequireArr("factors").OfType<JObject>().FirstOrDefault(r=>(string?)r["id"]==(string?)selected["factor_profile_id"]);
         if(skill==null && factor==null && (int?)selected["rerolls"]==0)return;
         var snapshot=new JObject { ["version"]=1,["skill_list"]=skill?.DeepClone(),["factor_profile"]=factor?.DeepClone(),
             ["rerolls"]=selected["rerolls"]!.DeepClone(),["tp_budget"]=selected["tp_budget"]!.DeepClone(),
@@ -35,7 +35,7 @@ public static class UmaHarvestPresets
         foreach(var node in nodes.Where(n=>n.Entry=="UmaHarvest")) {
             var value=JToken.Parse(node.Param ?? "[]");IEnumerable<JToken> entries=value is JArray a ? a.Children() : new[]{value};
             JObject? target=null;
-            foreach(var entry in entries)if(entry["UmaHarvest"] is JObject harvest) {
+            foreach(var entry in entries)if(entry.Obj("UmaHarvest") is JObject harvest) {
                 target=harvest;
                 // A preset is one atomic snapshot. Injecting it into every
                 // override makes Newtonsoft's merge concatenate its arrays.
@@ -67,24 +67,26 @@ public static class UmaHarvestPresets
         var status=Text("读取清单…");var manage=new Button { Content="管理技能清单 / 因子方案…",HorizontalAlignment=HorizontalAlignment.Stretch };
         JObject? store=null;bool applying=false;
         void Render(JObject data) {
+            var selection=data.RequireObj("selection");
             applying=true;store=data;
-            skill.ItemsSource=new[]{new Choice("","通用策略（不使用清单）")}.Concat(((JArray)data["skills"]!).Select(r=>new Choice((string)r["id"]!,(string)r["name"]!))).ToArray();
-            factor.ItemsSource=new[]{new Choice("","保留初次因子（不使用方案）")}.Concat(((JArray)data["factors"]!).Select(r=>new Choice((string)r["id"]!,(string)r["name"]!))).ToArray();
-            skill.SelectedItem=((IEnumerable<Choice>)skill.ItemsSource!).First(c=>c.Id==(string?)data["selection"]!["skill_list_id"]);
-            factor.SelectedItem=((IEnumerable<Choice>)factor.ItemsSource!).First(c=>c.Id==(string?)data["selection"]!["factor_profile_id"]);
+            skill.ItemsSource=new[]{new Choice("","通用策略（不使用清单）")}.Concat(data.RequireArr("skills").OfType<JObject>().Select(r=>new Choice((string)r["id"]!,(string)r["name"]!))).ToArray();
+            factor.ItemsSource=new[]{new Choice("","保留初次因子（不使用方案）")}.Concat(data.RequireArr("factors").OfType<JObject>().Select(r=>new Choice((string)r["id"]!,(string)r["name"]!))).ToArray();
+            skill.SelectedItem=((IEnumerable<Choice>)skill.ItemsSource!).FirstOrDefault(c=>c.Id==selection.Str("skill_list_id"));
+            factor.SelectedItem=((IEnumerable<Choice>)factor.ItemsSource!).FirstOrDefault(c=>c.Id==selection.Str("factor_profile_id"));
             applying=false;status.Text=continuous ? "清单优先，剩余PT通用补学；每轮学完后结算因子。这里的重抽TP和萝卜上限为每轮上限，连续任务另有本次总上限。" : "清单优先，剩余PT通用补学。请将下面的技能学习设为“学习技能后结束”。设置在启动时固定。";
         }
         async Task Refresh() {
-            try { var data=await UmaPublicRuntime.Request(new JObject { ["action"]="load" },"desktop.umaa_public_presets");Render((JObject)data[0]!["store"]!); }
+            try { var data=await UmaPublicRuntime.Request(new JObject { ["action"]="load" },"desktop.umaa_public_presets");Render(data.FirstOrDefault().RequireObj("store")); }
             catch(Exception error) { status.Text="清单读取失败："+error.Message; }
         }
         async Task Select() {
             if(applying || store==null)return;
             if(running()) {status.Text="任务正在运行，清单切换将在停止后操作。";return;}
-            var draft=(JObject)store.DeepClone();draft["selection"]!["skill_list_id"]=Selected(skill)?.Id ?? "";
-            draft["selection"]!["factor_profile_id"]=Selected(factor)?.Id ?? "";
+            var draft=(JObject)store.DeepClone();var selection=draft.RequireObj("selection");
+            selection["skill_list_id"]=Selected(skill)?.Id ?? "";
+            selection["factor_profile_id"]=Selected(factor)?.Id ?? "";
             skill.IsEnabled=factor.IsEnabled=manage.IsEnabled=false;
-            try { var data=await UmaPublicRuntime.Request(new JObject { ["action"]="save",["store"]=draft },"desktop.umaa_public_presets");Render((JObject)data[0]!["store"]!); }
+            try { var data=await UmaPublicRuntime.Request(new JObject { ["action"]="save",["store"]=draft },"desktop.umaa_public_presets");Render(data.FirstOrDefault().RequireObj("store")); }
             catch(Exception error) {Render(store);status.Text="清单未保存："+error.Message;}
             finally {skill.IsEnabled=factor.IsEnabled=manage.IsEnabled=true;}
         }
@@ -105,8 +107,10 @@ public static class UmaHarvestPresets
     public static async Task ShowEditor(Window owner)
     {
         var data=await UmaPublicRuntime.Request(new JObject { ["action"]="load" },"desktop.umaa_public_presets");
-        var store=(JObject)data[0]!["store"]!.DeepClone();var catalog=(JObject)data[0]!["catalog"]!;
-        var skills=((JArray)catalog["skills"]!).Cast<JObject>().ToArray();var factors=((JArray)catalog["factors"]!).Cast<JObject>().ToArray();
+        var payload=data.FirstOrDefault();
+        var store=(JObject)payload.RequireObj("store").DeepClone();var catalog=payload.RequireObj("catalog");
+        var selection=store.RequireObj("selection");
+        var skills=catalog.RequireArr("skills").OfType<JObject>().ToArray();var factors=catalog.RequireArr("factors").OfType<JObject>().ToArray();
         var bySkill=skills.ToDictionary(r=>(string)r["id"]!);var byFactor=factors.ToDictionary(r=>(string)r["key"]!);
         var window=new Window { Title="收菜清单管理 · 技能与因子",Width=1100,Height=800,MinWidth=850,MinHeight=620,
             WindowStartupLocation=WindowStartupLocation.CenterOwner };
@@ -153,18 +157,18 @@ public static class UmaHarvestPresets
         void FilterSkills() {
             var text=(search.Text ?? "").Trim();var key=filter.SelectedIndex switch {1=>"mile",2=>"middle",3=>"short",4=>"long",5=>"any",_=>""};
             available.ItemsSource=skills.Where(r=> ((string)r["name"]!+" "+(string?)r["description"]+" "+(string?)r["db_id"]).Contains(text,StringComparison.OrdinalIgnoreCase)
-                && (key=="" || ((JArray)r["distances"]!).Values<string>().Contains(key))
+                && (key=="" || r.RequireArr("distances").Values<string>().Contains(key))
                 && (filter.SelectedIndex!=6 || (string?)r["rarity"]=="gold") && (filter.SelectedIndex!=7 || (bool?)r["supported"]==true)).ToArray();
         }
         search.TextChanged+=(_,_)=>FilterSkills();filter.SelectionChanged+=(_,_)=>FilterSkills();
         addSkills.Click+=(_,_)=> {
             if(currentSkill==null){hint.Text="请先新建一个技能清单。";return;}
-            var ids=(JArray)currentSkill["skill_ids"]!;
-            foreach(var row in available.SelectedItems?.Cast<JObject>() ?? Array.Empty<JObject>())if(!ids.Values<string>().Contains((string)row["id"]!))ids.Add((string)row["id"]!);
+            var ids=currentSkill.RequireArr("skill_ids");
+            foreach(var row in available.SelectedItems?.OfType<JObject>() ?? Array.Empty<JObject>())if(!ids.Values<string>().Contains((string)row["id"]!))ids.Add((string)row["id"]!);
             SkillRows();
         };
-        removeSkill.Click+=(_,_)=> {if(selected.SelectedItem is Choice choice && currentSkill!=null){var ids=(JArray)currentSkill["skill_ids"]!;ids.Remove(ids.First(t=>(string)t==choice.Id));SkillRows();}};
-        void Move(int delta) {if(currentSkill==null)return;var index=selected.SelectedIndex;var ids=(JArray)currentSkill["skill_ids"]!;
+        removeSkill.Click+=(_,_)=> {if(selected.SelectedItem is Choice choice && currentSkill!=null){var ids=currentSkill.RequireArr("skill_ids");ids.Remove(ids.First(t=>(string)t==choice.Id));SkillRows();}};
+        void Move(int delta) {if(currentSkill==null)return;var index=selected.SelectedIndex;var ids=currentSkill.RequireArr("skill_ids");
             if(index<0 || index+delta<0 || index+delta>=ids.Count)return;var row=ids[index];ids.RemoveAt(index);ids.Insert(index+delta,row);SkillRows();selected.SelectedIndex=index+delta;}
         up.Click+=(_,_)=>Move(-1);down.Click+=(_,_)=>Move(1);
 
@@ -183,46 +187,46 @@ public static class UmaHarvestPresets
         var weighted=new StackPanel { Spacing=7 };right.Children.Add(new ScrollViewer { Content=weighted });
         factorBody.Children.Add(left);Grid.SetColumn(right,1);factorBody.Children.Add(right);factorPanel.Children.Add(factorBody);
         var budget=new StackPanel { Spacing=6,Margin=new Thickness(0,10,0,0) };var budgetLine=new StackPanel { Orientation=Orientation.Horizontal,Spacing=10 };
-        var rerolls=Number((decimal)store["selection"]!["rerolls"]!,3);var tp=Number((decimal)store["selection"]!["tp_budget"]!,9999);var jewels=Number((decimal)store["selection"]!["jewel_budget"]!,9999);
+        var rerolls=Number((decimal)selection["rerolls"]!,3);var tp=Number((decimal)selection["tp_budget"]!,9999);var jewels=Number((decimal)selection["jewel_budget"]!,9999);
         foreach(var c in new Control[]{Text("额外重抽次数"),rerolls,Text("TP总上限"),tp,Text("萝卜总上限"),jewels})budgetLine.Children.Add(c);
         budget.Children.Add(budgetLine);budget.Children.Add(Text("0表示不额外消耗。月卡的免费机会也计入重抽次数；费用以实际弹窗为准。不自动补TP，不买资源。未识别的重抽/比较页面不会盲点。"));
         DockPanel.SetDock(budget,Dock.Bottom);factorPanel.Children.Insert(0,budget);
         void WeightRows() {
             weighted.Children.Clear();if(currentFactor==null)return;
-            foreach(var rule in ((JArray)currentFactor["weights"]!).Cast<JObject>().ToArray()) {
+            foreach(var rule in currentFactor.RequireArr("weights").OfType<JObject>().ToArray()) {
                 var key=(string)rule["key"]!;var line=new StackPanel { Orientation=Orientation.Horizontal,Spacing=8 };
                 var label=Text((string?)byFactor.GetValueOrDefault(key)?["name"] ?? key.Replace("custom:",""));label.Width=130;line.Children.Add(label);
                 var weight=Number((decimal)rule["weight"]!,1000000);weight.Width=90;
                 var minimum=Number((decimal)rule["min_stars"]!,3);minimum.Minimum=1;minimum.Width=60;
                 var remove=new Button { Content="移除" };line.Children.Add(weight);line.Children.Add(Text("至少"));line.Children.Add(minimum);line.Children.Add(Text("星"));line.Children.Add(remove);
                 weight.ValueChanged+=(_,_)=>rule["weight"]=weight.Value ?? 0;minimum.ValueChanged+=(_,_)=>rule["min_stars"]=(int)(minimum.Value ?? 1);
-                remove.Click+=(_,_)=> {((JArray)currentFactor["weights"]!).Remove(rule);WeightRows();};weighted.Children.Add(line);
+                remove.Click+=(_,_)=> {currentFactor.RequireArr("weights").Remove(rule);WeightRows();};weighted.Children.Add(line);
             }
         }
-        void AddFactor(string key) {if(currentFactor==null){hint.Text="请先新建因子方案。";return;}var weights=(JArray)currentFactor["weights"]!;
-            if(!weights.Any(r=>(string?)r["key"]==key))weights.Add(new JObject { ["key"]=key,["weight"]=10,["min_stars"]=1 });}
-        addFactors.Click+=(_,_)=> {foreach(var row in factorList.SelectedItems?.Cast<JObject>() ?? Array.Empty<JObject>())AddFactor((string)row["key"]!);WeightRows();};
+        void AddFactor(string key) {if(currentFactor==null){hint.Text="请先新建因子方案。";return;}var weights=currentFactor.RequireArr("weights");
+            if(!weights.Any(r=>r.Str("key")==key))weights.Add(new JObject { ["key"]=key,["weight"]=10,["min_stars"]=1 });}
+        addFactors.Click+=(_,_)=> {foreach(var row in factorList.SelectedItems?.OfType<JObject>() ?? Array.Empty<JObject>())AddFactor((string)row["key"]!);WeightRows();};
         addCustom.Click+=(_,_)=> {if(!string.IsNullOrWhiteSpace(custom.Text)){AddFactor("custom:"+custom.Text.Trim());custom.Text="";WeightRows();}};
         import.Click+=(_,_)=> {
-            var source=((JArray)store["skills"]!).FirstOrDefault(r=>(string?)r["id"]==Selected(importSkill)?.Id);
-            if(source!=null)foreach(var id in ((JArray)source["skill_ids"]!).Values<string>())if((string?)bySkill.GetValueOrDefault(id!)?["factor_key"] is string key)AddFactor(key);
+            var source=store.RequireArr("skills").OfType<JObject>().FirstOrDefault(r=>(string?)r["id"]==Selected(importSkill)?.Id);
+            if(source!=null)foreach(var id in source.RequireArr("skill_ids").Values<string>())if((string?)bySkill.GetValueOrDefault(id!)?["factor_key"] is string key)AddFactor(key);
             WeightRows();
         };
         factorSearch.TextChanged+=(_,_)=>factorList.ItemsSource=factors.Where(r=>((string)r["name"]!+" "+(string)r["kind"]!).Contains(factorSearch.Text ?? "",StringComparison.OrdinalIgnoreCase)).ToArray();
         void PresetChoices(ComboBox box,string kind,JObject? selectedRow) {
-            box.ItemsSource=((JArray)store[kind]!).Select(r=>new Choice((string)r["id"]!,(string)r["name"]!)).ToArray();
+            box.ItemsSource=store.RequireArr(kind).OfType<JObject>().Select(r=>new Choice((string)r["id"]!,(string)r["name"]!)).ToArray();
             box.SelectedItem=((IEnumerable<Choice>)box.ItemsSource!).FirstOrDefault(r=>r.Id==(string?)selectedRow?["id"]);
-            importSkill.ItemsSource=((JArray)store["skills"]!).Select(r=>new Choice((string)r["id"]!,(string)r["name"]!)).ToArray();
+            importSkill.ItemsSource=store.RequireArr("skills").OfType<JObject>().Select(r=>new Choice((string)r["id"]!,(string)r["name"]!)).ToArray();
         }
-        void ChooseSkill() {currentSkill=((JArray)store["skills"]!).Cast<JObject>().FirstOrDefault(r=>(string?)r["id"]==Selected(skillPresets)?.Id);choosing=true;skillName.Text=(string?)currentSkill?["name"];choosing=false;SkillRows();}
-        void ChooseFactor() {currentFactor=((JArray)store["factors"]!).Cast<JObject>().FirstOrDefault(r=>(string?)r["id"]==Selected(factorPresets)?.Id);choosing=true;factorName.Text=(string?)currentFactor?["name"];
-            for(var i=0;i<3;i++)starFields[i].Value=(decimal?)currentFactor?["star_weights"]?[i] ?? i+1;choosing=false;WeightRows();}
+        void ChooseSkill() {currentSkill=store.RequireArr("skills").OfType<JObject>().FirstOrDefault(r=>(string?)r["id"]==Selected(skillPresets)?.Id);choosing=true;skillName.Text=(string?)currentSkill?["name"];choosing=false;SkillRows();}
+        void ChooseFactor() {currentFactor=store.RequireArr("factors").OfType<JObject>().FirstOrDefault(r=>(string?)r["id"]==Selected(factorPresets)?.Id);choosing=true;factorName.Text=(string?)currentFactor?["name"];
+            for(var i=0;i<3;i++)starFields[i].Value=(decimal?)currentFactor.Arr("star_weights")?.ElementAtOrDefault(i) ?? i+1;choosing=false;WeightRows();}
         skillPresets.SelectionChanged+=(_,_)=>ChooseSkill();factorPresets.SelectionChanged+=(_,_)=>ChooseFactor();
         skillName.TextChanged+=(_,_)=>{if(!choosing && currentSkill!=null)currentSkill["name"]=skillName.Text ?? "";};
         factorName.TextChanged+=(_,_)=>{if(!choosing && currentFactor!=null)currentFactor["name"]=factorName.Text ?? "";};
-        for(var i=0;i<3;i++){var index=i;starFields[i].ValueChanged+=(_,_)=>{if(!choosing && currentFactor!=null)currentFactor["star_weights"]![index]=starFields[index].Value ?? 0;};}
+        for(var i=0;i<3;i++){var index=i;starFields[i].ValueChanged+=(_,_)=>{if(!choosing && currentFactor.Arr("star_weights") is {Count: >= 3} weights)weights[index]=starFields[index].Value ?? 0;};}
         void New(string kind,bool copy) {
-            var previous=kind=="skills" ? currentSkill : currentFactor;var rows=(JArray)store[kind]!;
+            var previous=kind=="skills" ? currentSkill : currentFactor;var rows=store.RequireArr(kind);
             var row=copy && previous!=null ? (JObject)previous.DeepClone() : kind=="skills" ?
                 new JObject { ["skill_ids"]=new JArray() } : new JObject { ["weights"]=new JArray(),["star_weights"]=new JArray(1,2,3) };
             row["id"]=Guid.NewGuid().ToString("N");row["name"]=copy && previous!=null ? (string?)previous["name"]+" 副本" : (kind=="skills" ? "技能清单" : "因子方案")+(rows.Count+1);rows.Add(row);
@@ -230,15 +234,15 @@ public static class UmaHarvestPresets
         }
         newSkill.Click+=(_,_)=>New("skills",false);copySkill.Click+=(_,_)=>New("skills",true);newFactor.Click+=(_,_)=>New("factors",false);copyFactor.Click+=(_,_)=>New("factors",true);
         save.Click+=async(_,_)=> {
-            store["selection"]!["rerolls"]=(int)(rerolls.Value ?? 0);store["selection"]!["tp_budget"]=(int)(tp.Value ?? 0);store["selection"]!["jewel_budget"]=(int)(jewels.Value ?? 0);
+            selection["rerolls"]=(int)(rerolls.Value ?? 0);selection["tp_budget"]=(int)(tp.Value ?? 0);selection["jewel_budget"]=(int)(jewels.Value ?? 0);
             save.IsEnabled=false;
             try {await UmaPublicRuntime.Request(new JObject { ["action"]="save",["store"]=store },"desktop.umaa_public_presets");hint.Text="已保存；回到收菜二级菜单选择要使用的清单。";}
             catch(Exception error) {hint.Text="未保存："+error.Message;}
             finally {save.IsEnabled=true;}
         };
         close.Click+=(_,_)=>window.Close();
-        PresetChoices(skillPresets,"skills",((JArray)store["skills"]!).FirstOrDefault() as JObject);
-        PresetChoices(factorPresets,"factors",((JArray)store["factors"]!).FirstOrDefault() as JObject);
+        PresetChoices(skillPresets,"skills",store.RequireArr("skills").FirstOrDefault() as JObject);
+        PresetChoices(factorPresets,"factors",store.RequireArr("factors").FirstOrDefault() as JObject);
         FilterSkills();factorList.ItemsSource=factors;await window.ShowDialog(owner);
     }
 }

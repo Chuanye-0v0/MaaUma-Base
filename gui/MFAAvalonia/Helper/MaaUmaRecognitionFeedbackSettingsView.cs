@@ -97,7 +97,15 @@ public sealed class MaaUmaRecognitionFeedbackSettingsView : UserControl
             SetChecked(savedEnabled);
             status.Text="未能保存，当前仍为"+(savedEnabled?"开启":"关闭")+"；可重试，不影响育成运行。";
         } finally {
-            if(temporary!=null)try { File.Delete(temporary); } catch { }
+            if (temporary != null)
+                try
+                {
+                    File.Delete(temporary);
+                }
+                catch (Exception failure)
+                {
+                    LoggerHelper.Warning($"Could not remove the temporary recognition feedback settings file: {failure.Message}");
+                }
         }
     }
 

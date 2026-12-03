@@ -1,5 +1,6 @@
 """Read-only ADB observation for the desktop controller."""
 from __future__ import annotations
+import logging
 from desktop.umaa_public_context import endpoint as _public_endpoint
 import hashlib
 import re
@@ -10,6 +11,9 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+_logger = logging.getLogger(__name__)
+
 DEFAULT_ADB_ENDPOINT = _public_endpoint()
 _PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
 _KNOWN_MUMU_ADB_PATH = Path('')
@@ -108,8 +112,8 @@ class AdbProbe:
         try:
             from config.settings import ADB_PATH
             candidates.append(Path(ADB_PATH))
-        except (ImportError, AttributeError):
-            pass
+        except (ImportError, AttributeError) as diagnostic_error:
+            _logger.debug("Optional ADB setting unavailable during executable lookup (%s)", type(diagnostic_error).__name__)
         for candidate in candidates:
             if candidate.is_file():
                 return str(candidate)

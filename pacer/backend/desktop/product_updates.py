@@ -4,6 +4,7 @@ Online feeds require HTTPS and released full packages. Explicit --feed-file is
 for local candidate rehearsal only. Installation runs from an isolated helper
 after the GUI exits, preserves user data, and journals rollback operations.
 """
+import logging
 from contextlib import contextmanager
 import argparse
 import ctypes
@@ -22,6 +23,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 import uuid
 from zipfile import ZipFile
+
+_logger = logging.getLogger(__name__)
 
 PRODUCTS = {'umaa-public', 'uma-cut', 'uma-career'}
 MANIFESTS = ('public-package-manifest.json', 'product-package-manifest.json')
@@ -102,8 +105,8 @@ def write_json(path, value):
             raise
         try:
             os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not clear the read-only attribute before writing JSON (%s)", type(diagnostic_error).__name__)
         with path.open('r+b') as stream:
             stream.write(raw)
             stream.truncate()
@@ -113,8 +116,8 @@ def write_json(path, value):
             raise
         try:
             temporary.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Verified JSON write completed but temporary file cleanup failed (%s)", type(diagnostic_error).__name__)
 
 
 def relative_path(value):
@@ -398,7 +401,8 @@ def download_package(feed, source, target, *, context=None, progress=None, timeo
     except Exception as error:
         if created:
             try:_native_path(target).unlink()
-            except OSError:pass
+            except OSError as diagnostic_error:
+                _logger.debug("Could not remove the partial package download (%s)", type(diagnostic_error).__name__)
         if isinstance(error,TimeoutError):raise UpdateError('download_stalled') from None
         raise
 
@@ -754,9 +758,8 @@ def cleanup_staged_updates(root):
                 outcome['removed_bytes'] += size
             if outcome['removed_stages'] or outcome['failed_stages']:
                 write_json(root / 'updates/cleanup-result.json', outcome)
-    except (OSError, ValueError, UpdateError):
-        # An unavailable lock or unreadable state is not a failed update.
-        pass
+    except (OSError, ValueError, UpdateError) as diagnostic_error:
+        _logger.debug("Staged update cleanup unavailable (%s)", type(diagnostic_error).__name__)
     return outcome
 
 
@@ -934,8 +937,8 @@ def main(argv=None):
                 environment=os.environ.copy();environment['DOTNET_ROOT']=str(root/'dotnet')
                 subprocess.Popen([str(contained(root,manifest['entrypoint']))],cwd=root,env=environment,
                                  creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-        except Exception:
-            pass # last-result.json remains available if Windows could not reopen the panel.
+        except Exception as diagnostic_error:
+            _logger.debug("Could not reopen the panel after applying the update (%s)", type(diagnostic_error).__name__)
     return 0 if response['ok'] else 2
 
 

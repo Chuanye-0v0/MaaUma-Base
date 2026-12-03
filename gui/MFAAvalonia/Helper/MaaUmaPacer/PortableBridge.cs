@@ -67,7 +67,7 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
     {
         if(process is not {HasExited:false})return;
         var result=await Request(new JObject {["action"]="snapshot"});
-        if((string?)result["control"]?["state"] is not ("idle" or "stopped"))
+        if(result.Obj("control").Str("state") is not ("idle" or "stopped"))
             throw new InvalidOperationException("请先停止当前批次，再修改模拟器连接。");
         await gate.WaitAsync();
         try { process!.StandardInput.Close();await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));process.Dispose();process=null; }
@@ -82,8 +82,15 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
             if (!proc.HasExited)
                 proc.Kill(entireProcessTree: true);
         }
-        catch { }
-        try { proc.WaitForExit(3000); } catch { }
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not terminate the pacer process tree: {failure.Message}");
+        }
+        try { proc.WaitForExit(3000); }
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not wait for the pacer process to exit: {failure.Message}");
+        }
     }
 
     private void EnsureProcess()
@@ -100,7 +107,11 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
             }
             if (!shouldKillBroken)
                 throw new InvalidOperationException("控制通信中断，原后台正在安全停止；不会自动重放指令。 " + protocolFailure);
-            try { LoggerHelper.Warning($"[PacerBridge] 原后台超过停机宽限期，清理并重建进程（pid={process.Id}）。"); } catch { }
+            try { LoggerHelper.Warning($"[PacerBridge] 原后台超过停机宽限期，清理并重建进程（pid={process.Id}）。"); }
+            catch (Exception)
+            {
+                // A diagnostic sink failure must not prevent cleanup of the broken process.
+            }
             KillProcessTreeSafe(process);
             process = null;
             lock (protocolSync)
@@ -165,7 +176,10 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
                         Directory.CreateDirectory(appLockRoot);
                         info.Environment["UMA_PUBLIC_LOCK_ROOT"] = appLockRoot;
                     }
-                    catch { }
+                    catch (Exception failure)
+                    {
+                        LoggerHelper.Warning($"Could not prepare the pacer lock directory: {failure.Message}");
+                    }
                 }
             }
         }
@@ -219,9 +233,18 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
                 // StreamWriter.Close can reject disposal during WriteAsync.
                 // Close the owned pipe itself to cancel that pending write.
                 try { failed.StandardInput.BaseStream.Close();stdinClosed=true; }
-                catch(IOException) { }
-                catch(ObjectDisposedException) { }
-                catch(InvalidOperationException) { }
+                catch (IOException failure)
+                {
+                    LoggerHelper.Warning($"Could not close the broken pacer input pipe: {failure.Message}");
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Another shutdown path already disposed the input pipe.
+                }
+                catch (InvalidOperationException)
+                {
+                    // An exited process may no longer expose its redirected input.
+                }
                 RecordProtocolFailure(pid,kind,stdinClosed);
             });
             stdoutDrain ??= Task.Run(()=>DrainFailedOutput(failed,read));
@@ -231,7 +254,11 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
     private void RecordProtocolFailure(int pid,string kind,bool stdinClosed)
     {
         protocolFailure=$"[{kind}; pid={pid}]";
-        try { LoggerHelper.Warning($"[PacerBridge] 协议中断：kind={kind}, child_pid={pid}, stdin_closed={stdinClosed}"); } catch { }
+        try { LoggerHelper.Warning($"[PacerBridge] 协议中断：kind={kind}, child_pid={pid}, stdin_closed={stdinClosed}"); }
+        catch (Exception)
+        {
+            // Continue recording the receipt on disk if the diagnostic sink fails.
+        }
         // Record categories only: never a raw response, command or credential.
         if(diagnosticRoot == null)return;
         try
@@ -242,8 +269,14 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
                 ["stdin_close_requested"]=true,["stdin_closed"]=stdinClosed,["stdout_drain_requested"]=true };
             File.WriteAllText(Path.Combine(directory,$"{pid}_{stamp:yyyyMMddTHHmmssfff}.json"),data.ToString(Formatting.None),new UTF8Encoding(false));
         }
-        catch(IOException) { }
-        catch(UnauthorizedAccessException) { }
+        catch (IOException failure)
+        {
+            LoggerHelper.Warning($"Could not write the pacer protocol failure receipt for process {pid}: {failure.Message}");
+        }
+        catch (UnauthorizedAccessException failure)
+        {
+            LoggerHelper.Warning($"Access denied writing the pacer protocol failure receipt for process {pid}: {failure.Message}");
+        }
     }
 
     private static async Task DrainFailedOutput(Process failed,Task<string?>? pendingRead)
@@ -256,8 +289,14 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
             var buffer = new char[4096];
             while(await failed.StandardOutput.ReadAsync(buffer,0,buffer.Length).ConfigureAwait(false)>0) { }
         }
-        catch(IOException) { }
-        catch(ObjectDisposedException) { }
+        catch (IOException)
+        {
+            // The failed pipe can break while its remaining output is being discarded.
+        }
+        catch (ObjectDisposedException)
+        {
+            // Disposing the failed process also closes its output reader.
+        }
     }
 
     private void ValidateSynchronizedReply(string? line, string expectedRequestId, string? actionName, out JObject response)
@@ -285,7 +324,11 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
     {
         BreakProtocol(failedRead, "snapshot_stalled_limit");
         var stalled = process;
-        try { LoggerHelper.Error($"[PacerBridge] 连续只读 snapshot 超时已达上限，重置卡死后台（pid={stalled?.Id}）。"); } catch { }
+        try { LoggerHelper.Error($"[PacerBridge] 连续只读 snapshot 超时已达上限，重置卡死后台（pid={stalled?.Id}）。"); }
+        catch (Exception)
+        {
+            // Reset must proceed even if its diagnostic cannot be emitted.
+        }
         lock (protocolSync)
         {
             process = null;
@@ -304,10 +347,10 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
         ValidateSynchronizedReply(line, expectedRequestId, actionName, out var response);
         if ((bool?)response["ok"] != true)
             throw new InvalidOperationException((string?)response["error"] ?? "控制请求被拒绝。");
-        var result = (JObject)response["result"]!;
+        var result = response.RequireObj("result");
         if (allowCareer && actionName != "export_stop_diagnostics")
         {
-            var actual = (string?)result["mode"] ?? (string?)result["snapshot"]?["mode"];
+            var actual = (string?)result["mode"] ?? result.Obj("snapshot").Str("mode");
             DefaultMode = actual is "cut" or "career" ? actual : requestMode ?? DefaultMode;
         }
         if (!detachedForExit && actionName != "export_stop_diagnostics") SnapshotReceived?.Invoke(result);
@@ -349,7 +392,11 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
                             ResetStalledHost(inFlight);
                             throw new InvalidOperationException("后台持续无响应，已自动重启控制通道；请稍候刷新状态。");
                         }
-                        try { LoggerHelper.Warning($"[PacerBridge] 只读 snapshot 仍在等待原回执返回（pid={process?.Id}，连续超时={count}/{MaxConsecutiveSnapshotTimeouts}），继续保活不中断后台。"); } catch { }
+                        try { LoggerHelper.Warning($"[PacerBridge] 只读 snapshot 仍在等待原回执返回（pid={process?.Id}，连续超时={count}/{MaxConsecutiveSnapshotTimeouts}），继续保活不中断后台。"); }
+                        catch (Exception)
+                        {
+                            // Logging must not interrupt the wait for the outstanding snapshot.
+                        }
                         throw new InvalidOperationException("后台高负载响应较慢，等待当前快照返回（不会中断运行中的育成）。");
                     }
                     lock (protocolSync)
@@ -407,7 +454,11 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
                         ResetStalledHost(pendingRead);
                         throw new InvalidOperationException("后台持续无响应，已自动重启控制通道；请稍候刷新状态。");
                     }
-                    try { LoggerHelper.Warning($"[PacerBridge] 只读 snapshot 超过 {SnapshotTimeout.TotalSeconds:0.#}s 未返回（pid={process?.Id}，连续超时={count}/{MaxConsecutiveSnapshotTimeouts}），保留后台连接等待回执，不中断任务。"); } catch { }
+                    try { LoggerHelper.Warning($"[PacerBridge] 只读 snapshot 超过 {SnapshotTimeout.TotalSeconds:0.#}s 未返回（pid={process?.Id}，连续超时={count}/{MaxConsecutiveSnapshotTimeouts}），保留后台连接等待回执，不中断任务。"); }
+                    catch (Exception)
+                    {
+                        // Keep the pending reply even if its timeout diagnostic cannot be emitted.
+                    }
                     throw new InvalidOperationException("后台高负载响应较慢，等待当前快照返回（不会中断运行中的育成）。");
                 }
                 if (actionName != "export_stop_diagnostics") BreakProtocol(pendingRead, "timeout");
@@ -440,7 +491,7 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
             try
             {
                 var snap = await bridge.Request(new JObject { ["action"] = "snapshot" }).WaitAsync(TimeSpan.FromSeconds(3));
-                if ((string?)snap["control"]?["state"] is not ("idle" or "stopped"))
+                if (snap.Obj("control").Str("state") is not ("idle" or "stopped"))
                     return false;
             }
             catch
@@ -458,16 +509,28 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
         if (active.Length == 0) return true;
         var closeAllTask = Task.WhenAll(active.Select(async bridge =>
         {
-            try { await bridge.CloseAsync(); } catch { }
+            try { await bridge.CloseAsync(); }
+            catch (Exception failure)
+            {
+                LoggerHelper.Warning($"Could not shut down a pacer bridge before updating: {failure.GetType().Name}");
+            }
         }));
-        try { await closeAllTask.WaitAsync(timeout); } catch { }
+        try { await closeAllTask.WaitAsync(timeout); }
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not finish waiting for pacer shutdown before updating: {failure.Message}");
+        }
         var allStopped = true;
         foreach (var bridge in active)
         {
             var proc = bridge.process;
             if (proc is { HasExited: false })
             {
-                try { proc.StandardInput.BaseStream.Close(); } catch { }
+                try { proc.StandardInput.BaseStream.Close(); }
+                catch (Exception failure)
+                {
+                    LoggerHelper.Warning($"Could not close the pacer input pipe before terminating the process: {failure.Message}");
+                }
                 KillProcessTreeSafe(proc);
             }
             if (proc is { HasExited: false })
@@ -539,7 +602,7 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
             while (true)
             {
                 var result = await Request(new JObject { ["action"] = "snapshot" });
-                if ((string?)result["control"]?["state"] is "idle" or "stopped") break;
+                if (result.Obj("control").Str("state") is "idle" or "stopped") break;
                 if (DateTime.UtcNow >= deadline)
                     throw new InvalidOperationException("正在等待育成后台收尾，未强制退出；稍后可再次关闭。");
                 await Task.Delay(200);

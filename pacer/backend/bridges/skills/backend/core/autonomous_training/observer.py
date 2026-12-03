@@ -124,6 +124,14 @@ def read_tokens(image, ocr):
         parsed = observe(raw, tokens)
     return tokens
 
+def read_start_notice_tokens(image, ocr):
+    """Read the start modal without detecting text across its dimmed background."""
+    if image.shape[:2] != (1280, 720):
+        return read_tokens(image, ocr)
+    x0, y0, x1, y1 = (100, 360, 700, 915)
+    rows, _ = ocr(image[y0:y1, x0:x1], use_cls=False)
+    return [dict(text=text, confidence=float(confidence), bbox=[int(min((point[0] for point in box)) + x0), int(min((point[1] for point in box)) + y0), int(max((point[0] for point in box)) + x0), int(max((point[1] for point in box)) + y0)]) for box, text, confidence in rows or []]
+
 def read_skill_scroll_tokens(image, ocr):
     """Read only page anchors for read-only skill scrolling, never purchase rows."""
     from core.skill_acquisition_parser import _rapidocr_ocr_data
@@ -221,7 +229,9 @@ def observe(raw, tokens, required_variant=None, *, image=None):
         slots = ((45, 610, 350, 920), (370, 610, 675, 920))
         if any((find('请选择', slot) for slot in slots)):
             return False
-        return all((cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)[:, :, 1].mean() > 20 for x0, y0, x1, y1 in slots))
+        if all((cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)[:, :, 1].mean() > 20 for x0, y0, x1, y1 in slots)):
+            return True
+        return None
 
     def checked(box):
         x0, y0, x1, y1 = box
@@ -282,8 +292,12 @@ def observe(raw, tokens, required_variant=None, *, image=None):
     elif find('自主训练养成开始确认', (120, 370, 620, 460)):
         result['page'] = 'autonomous_start_notice'
         confirm = find('确定', (350, 780, 700, 900))
-        if has('要开始自主训练养成吗', (120, 510, 620, 575)) and has('无法切换为手动养成', (100, 570, 650, 640)) and confirm and _control_enabled(image, confirm):
-            action('confirm_autonomous_start', confirm)
+        if has('要开始自主训练养成吗', (120, 510, 620, 575)) and has('无法切换为手动养成', (100, 570, 650, 640)):
+            if confirm and _control_enabled(image, confirm):
+                action('confirm_autonomous_start', confirm)
+            cancel = find('取消', (70, 780, 350, 900))
+            if cancel and _control_enabled(image, cancel):
+                action('cancel_autonomous_start', cancel)
     elif has('自动编成确认'):
         result['page'] = 'auto_support_confirm'
         action('confirm_auto_support', find('确定', (380, 760, 690, 980)))
@@ -294,8 +308,7 @@ def observe(raw, tokens, required_variant=None, *, image=None):
             left, top, _, bottom = borrow['bbox']
             center_y = (top + bottom) // 2
             result['borrow_checked'] = checked((left - 66, center_y - 31, left + 9, center_y + 39))
-            if not result['borrow_checked']:
-                result['actions']['toggle_borrow'] = dict(point=[left - 38, center_y])
+            result['actions']['toggle_borrow'] = dict(point=[left - 38, center_y])
             action('confirm_inheritance', find('确定', (380, 760, 690, 980)))
     elif has('新剧本'):
         result['page'] = 'new_scenario'
@@ -398,9 +411,8 @@ def observe(raw, tokens, required_variant=None, *, image=None):
             action('confirm_exam', find('确定', (350, 1100, 700, 1220)))
     elif has('选择继承优俊少女'):
         result.update(page='inheritance', inheritance_full=inheritance_full())
-        if not result['inheritance_full']:
-            action('auto_inheritance', find('自动选择', (300, 850, 700, 1050)))
-        else:
+        action('auto_inheritance', find('自动选择', (300, 850, 700, 1050)))
+        if result['inheritance_full'] is True:
             action('continue_inheritance', find('继续', (180, 950, 550, 1160)))
     elif has('协助卡编成'):
         result.update(page='support_deck', support_full=cards_full())
@@ -478,6 +490,12 @@ def observe(raw, tokens, required_variant=None, *, image=None):
             result['page'] = 'final_autonomous'
             if start and result['tp_before'] is not None and (result['tp_after'] is not None) and (result['tp_cost'] is not None) and (result['tp_after'] == result['tp_before'] - result['tp_cost']) and _control_enabled(image, start):
                 action('start_autonomous', start)
+        from core.autonomous_training.event_boost import read as read_event_boost
+        event_boost = read_event_boost(image, tokens)
+        toggle = event_boost.pop('toggle_event_boost', None)
+        result.update(event_boost)
+        if toggle is not None:
+            result['actions']['toggle_event_boost'] = toggle
     elif has('选择剧本'):
         result['page'] = 'loading' if has('连接中') else 'scenario'
         if result['page'] == 'scenario':

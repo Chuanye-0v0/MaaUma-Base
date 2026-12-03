@@ -9,19 +9,38 @@ TASKS = ('racing_carnival', 'harvest', 'jjc', 'story_event', 'plant', 'daily_leg
 def backend_root():
     return Path(__file__).resolve().parents[1]
 
+def normalize_endpoint(value):
+    """Map a selected local emulator console serial to its paired ADB port.
+
+    The GUI keeps the selected serial for Maa's controller. The worker and
+    shared device lock use the same canonical TCP alias, never a guessed device
+    index or the first device discovered. No ADB process is invoked here.
+    """
+    if not isinstance(value, str):
+        raise ValueError('public_connection_invalid')
+    local = re.fullmatch('127\\.0\\.0\\.1:([0-9]{1,5})', value)
+    if local and 1 <= int(local[1]) <= 65535:
+        return '127.0.0.1:' + str(int(local[1]))
+    emulator = re.fullmatch('emulator-([0-9]{1,5})', value)
+    if emulator:
+        console = int(emulator[1])
+        if 1 <= console < 65535 and console % 2 == 0:
+            return '127.0.0.1:' + str(console + 1)
+    raise ValueError('public_connection_invalid')
+
 def endpoint():
     value = os.environ.get('UMA_PUBLIC_ENDPOINT', '')
-    match = re.fullmatch('127\\.0\\.0\\.1:([0-9]{1,5})', value)
-    if not match or not 1 <= int(match[1]) <= 65535:
+    if not re.fullmatch('127\\.0\\.0\\.1:([0-9]{1,5})', value):
         raise ValueError('public_device_not_selected')
-    return value
+    try:
+        return normalize_endpoint(value)
+    except ValueError as error:
+        raise ValueError('public_device_not_selected') from error
 
 def bind(connection):
     if not isinstance(connection, dict) or set(connection) != {'endpoint', 'adb_path'}:
         raise ValueError('public_connection_invalid')
-    value = connection['endpoint']
-    if not isinstance(value, str) or not re.fullmatch('127\\.0\\.0\\.1:([0-9]{1,5})', value):
-        raise ValueError('public_connection_invalid')
+    value = normalize_endpoint(connection['endpoint'])
     port = int(value.rpartition(':')[2])
     adb = Path(connection['adb_path'])
     if not 1 <= port <= 65535 or not adb.is_file():

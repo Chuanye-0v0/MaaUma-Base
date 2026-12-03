@@ -53,14 +53,14 @@ public static class UmaStrategySheetModel
                     foreach (var key in TrainingKeys) effective[key] = map[key]?.DeepClone() ?? new JValue(1m);
                 }
                 var shared = weights != null && edges.Count(e => (string?)e["from"] == (string?)weights["id"]) > 1;
-                var changed = ((weights?["data"]?["training_multipliers"] as JObject)?.Properties() ?? Enumerable.Empty<JProperty>()).Select(p => p.Name).ToArray();
+                var changed = (weights.Obj("data").Obj("training_multipliers")?.Properties() ?? Enumerable.Empty<JProperty>()).Select(p => p.Name).ToArray();
                 var label = (string?)rule["label"] ?? "条件安排";
                 if (label == "其余时间 · 沿用策略") label = priority == 1 ? "全年安排" : "其余时间";
                 result.Add(new Row {
                     StageId = stageId, RuleId = ruleId, StageLabel = (string?)stage["label"] ?? stageId,
-                    Label = label, Window = WindowText(stage["data"]?["window"]), Priority = priority,
-                    ConditionSummary = DescribeCondition(Input(ruleId,"condition")?["data"]?["when"]),
-                    StageEnabled = EnabledFlag(stage["data"]?["enabled"]), RuleEnabled = EnabledFlag(rule["data"]?["enabled"]),
+                    Label = label, Window = WindowText(stage.Obj("data").Val("window")), Priority = priority,
+                    ConditionSummary = DescribeCondition(Input(ruleId,"condition").Obj("data").Val("when")),
+                    StageEnabled = EnabledFlag(stage.Obj("data").Val("enabled")), RuleEnabled = EnabledFlag(rule.Obj("data").Val("enabled")),
                     Effective = effective, Changed = changed, CanEdit = issue == null && !shared,
                     Notice = issue != null ? "高级图完整保留" : shared ? "共用权重 · 在高级编辑" : changed.Length > 0 ? $"本段覆盖 {changed.Length} 项" : "沿用基础倍率",
                 });

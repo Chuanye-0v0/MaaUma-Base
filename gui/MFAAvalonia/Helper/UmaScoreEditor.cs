@@ -82,7 +82,7 @@ public sealed class UmaScoreEditor : Window
         detail.Children.Add(Note("先看一个例子：原总分 60，其中羁绊 20 分；羁绊倍率改成 1.2 后，总分是 60 + 20×0.2 = 64，不是总分乘 1.2。"));
         detail.Children.Add(ExamplePicker("detailed_templates","ScoreEditorDetailedTemplates","ScoreEditorUseDetailedTemplate",
             "套用此细调示例","ScoreEditorDetailedExample",row=> {
-                foreach(var pair in factors)pair.Value.Value=(decimal?)row["factors"]?[pair.Key]??1;
+                foreach(var pair in factors)pair.Value.Value=(decimal?)row.Obj("factors").Val(pair.Key)??1;
                 mode.SelectedIndex=1;
                 status.Text="已填入细调示例，其他细项恢复为 1，基础设置保留。请检查后应用并保存。";
             }));
@@ -195,7 +195,7 @@ public sealed class UmaScoreEditor : Window
             basis=(JObject)value.DeepClone();var tuning=value["tuning"] as JObject??new();
             mode.SelectedIndex=(string?)tuning["mode"] switch {"detailed"=>1,"formula"=>2,_=>0};
             formula.Text=(string?)tuning["formula"]??"base_score";
-            foreach(var pair in factors)pair.Value.Value=(decimal?)tuning["factors"]?[pair.Key]??1;
+            foreach(var pair in factors)pair.Value.Value=(decimal?)tuning.Obj("factors").Val(pair.Key)??1;
         } finally {loadingPreferences=false;}
     }
     public JObject ReadPreferences()
@@ -220,7 +220,7 @@ public sealed class UmaScoreEditor : Window
         // Pass the whole profile to the backend: stripping metadata here would
         // turn an incompatible schema into apparently valid local preferences.
         var result=await validate(profile);
-        Load((JObject?)result["preferences"]??throw new InvalidOperationException("后台没有返回有效配置。"));
+        Load(result.Obj("preferences")??throw new InvalidOperationException("后台没有返回有效配置。"));
         status.Text="已导入并校验；点击应用后再保存面板配置。";
     }
     private void Busy(bool value){busy=value;apply.IsEnabled=check.IsEnabled=import.IsEnabled=export.IsEnabled=!value;}
@@ -246,7 +246,7 @@ public sealed class UmaScoreEditor : Window
     private async Task ExportFile()
     {
         if(busy)return;Busy(true);
-        try {var checkedValue=await validate(Profile(schema,ReadPreferences()));Load((JObject)checkedValue["preferences"]!);
+        try {var checkedValue=await validate(Profile(schema,ReadPreferences()));Load(checkedValue.RequireObj("preferences"));
             var file=await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions {Title="导出评分配置",SuggestedFileName="MaaUma-评分配置.json",DefaultExtension="json",
                 FileTypeChoices=new[]{new FilePickerFileType("JSON 配置"){Patterns=new[]{"*.json"}}}});
             if(file==null)return;await using var stream=await file.OpenWriteAsync();stream.SetLength(0);

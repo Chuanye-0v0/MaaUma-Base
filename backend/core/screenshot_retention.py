@@ -5,6 +5,7 @@ resource proof only; release it after acknowledgement/settlement. Named journals
 and receipts remain. Direct legacy stores still support archive maintenance.
 No Pacer capture, historical-tree sweep or device execution is installed here.
 """
+import logging
 from collections import deque
 from contextvars import ContextVar
 from functools import wraps
@@ -12,6 +13,8 @@ import json
 from pathlib import Path
 import time
 import weakref
+
+_logger = logging.getLogger(__name__)
 RECENT_FRAMES = 12
 PASSIVE_PAGES = {'unknown', 'loading', 'animation', 'history_loading'}
 EVIDENCE_ACTIONS = {'enter_race', 'enter_multi', 'start_autonomous', 'confirm_autonomous_start', 'finish_training', 'confirm_finish', 'exchange_shop', 'confirm_shop', 'confirm_purchase', 'confirm_upgrade', 'confirm_breakthrough', 'confirm_history', 'forward_harvest', 'next_training_rewards', 'confirm_factor_choice', 'confirm_save_team_formation'}
@@ -156,8 +159,8 @@ class CaptureStore:
                     self.proof_group.add(path)
                 for owner in row.get('transaction_owners', []):
                     self.transaction_proofs.setdefault(owner, set()).add(path)
-        except (OSError, ValueError, TypeError, KeyError):
-            pass
+        except (OSError, ValueError, TypeError, KeyError) as diagnostic_error:
+            _logger.debug("Could not restore all working captures from the retention index (%s)", type(diagnostic_error).__name__)
 
     def record(self, observation):
         if not isinstance(observation, dict):
@@ -210,8 +213,8 @@ class CaptureStore:
             if (stat.st_size, stat.st_mtime_ns) != original[:2]:
                 return
             path.unlink()
-        except FileNotFoundError:
-            pass
+        except FileNotFoundError as diagnostic_error:
+            _logger.debug("Tracked capture already removed (%s)", type(diagnostic_error).__name__)
         except OSError:
             self.remove_errors += 1
             return
@@ -230,8 +233,8 @@ class CaptureStore:
         for provider in self.context_providers:
             try:
                 documents.extend(provider())
-            except (OSError, ValueError, TypeError, AttributeError):
-                pass
+            except (OSError, ValueError, TypeError, AttributeError) as diagnostic_error:
+                _logger.debug("Could not read working evidence from a context provider (%s)", type(diagnostic_error).__name__)
         try:
             for path in self.root.glob('*.json'):
                 name = path.name
@@ -244,8 +247,8 @@ class CaptureStore:
                     cached = (token, set(references(json.loads(path.read_text(encoding='utf8')))))
                     self.document_refs[path] = cached
                 documents.append(list(cached[1]))
-        except (OSError, ValueError, TypeError):
-            pass
+        except (OSError, ValueError, TypeError) as diagnostic_error:
+            _logger.debug("Could not read all working evidence documents (%s)", type(diagnostic_error).__name__)
         if isinstance(result, dict):
             documents.append({key: result[key] for key in EVIDENCE_FIELDS if key in result})
         seen = set()
@@ -309,8 +312,8 @@ class CaptureStore:
             self.recent.extend(keep)
             try:
                 (self.root / 'screenshot-retention.json').write_text(json.dumps(dict(mode='no_archive', complete=complete, removed_frames=self.removed, retained_frames=len(self.frames), cleanup_errors=self.remove_errors, retained_reason='current_transaction_proof_only' if keep else None, working_frames=[dict(name=path.name, size=value[0], mtime_ns=value[1], sha=value[2], proof_group=path in self.proof_group, transaction_owners=[owner for owner, paths in self.transaction_proofs.items() if path in paths]) for path, value in self.frames.items()], journals_preserved=True, scope='exact_registered_captures', capture_directory=str(self.root)), indent=2), encoding='utf8')
-            except OSError:
-                pass
+            except OSError as diagnostic_error:
+                _logger.debug("Could not save the working capture index (%s)", type(diagnostic_error).__name__)
             return
         if self.full:
             return
@@ -332,8 +335,8 @@ class CaptureStore:
             self._remove(path)
         try:
             (self.root / 'screenshot-retention.json').write_text(json.dumps(dict(mode='compact', complete=complete, removed_frames=self.removed, retained_frames=len(self.frames), cleanup_errors=self.remove_errors, journals_preserved=True, scope='exact_capture_directory', capture_directory=str(self.root)), indent=2), encoding='utf8')
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not save the compact retention summary (%s)", type(diagnostic_error).__name__)
 
 class ScreenshotSession:
 
@@ -359,8 +362,8 @@ class ScreenshotSession:
                     child = (root / name).resolve()
                     if child != root and child.is_relative_to(root) and (not child.is_symlink()):
                         self.store(child)
-            except (OSError, ValueError, TypeError, RuntimeError):
-                pass
+            except (OSError, ValueError, TypeError, RuntimeError) as diagnostic_error:
+                _logger.debug("Could not restore all indexed capture directories (%s)", type(diagnostic_error).__name__)
         return store
 
     def __enter__(self):
@@ -387,8 +390,8 @@ class ScreenshotSession:
                     saved = json.loads(index.read_text(encoding='utf8'))
                     saved['working_substores'] = children
                     index.write_text(json.dumps(saved, indent=2), encoding='utf8')
-                except (OSError, ValueError, TypeError):
-                    pass
+                except (OSError, ValueError, TypeError) as diagnostic_error:
+                    _logger.debug("Could not update the index of working capture directories (%s)", type(diagnostic_error).__name__)
         stores = [dict(capture_directory=str(store.root), removed_frames=store.removed, retained_frames=len(store.frames), cleanup_errors=store.remove_errors) for store in self.stores.values()]
         return dict(scope='registered_stores_only', complete=complete, mode='archive' if self.archive else 'no_archive', registration_errors=self.registration_errors, store_count=len(stores), stores=stores, removed_frames=sum((row['removed_frames'] for row in stores)), retained_frames=sum((row['retained_frames'] for row in stores)), cleanup_errors=sum((row['cleanup_errors'] for row in stores)))
 
@@ -447,8 +450,8 @@ def install_capture_retention(device):
                         for path in selected.root.glob('*.png'):
                             if path.stem.isdigit() and started <= int(path.stem) <= ended:
                                 selected.record({'screenshot_path': str(path)})
-                    except OSError:
-                        pass
+                    except OSError as diagnostic_error:
+                        _logger.debug("Could not enumerate all captures from the observation window (%s)", type(diagnostic_error).__name__)
         selected = current_store()
         path = selected.record(observed) if selected is not None else None
         latest_capture = (selected, path) if path is not None else None

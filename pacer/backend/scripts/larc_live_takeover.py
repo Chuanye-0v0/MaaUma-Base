@@ -1,6 +1,7 @@
 """Attach to the live career, not to a previously recorded action plan."""
 from pathlib import Path
 import json
+import logging
 import time
 
 from core.auto_trainer.route_transition_session import RouteTransitionSession
@@ -215,14 +216,11 @@ def _capture_error(ctx, device, error, *, stage='capture'):
         except Exception:
             backend = 'unknown'
         diagnostic = capture_failure(backend, stage, 'connection_failed' if stage == 'connect' else 'capture_failed', error=error)
-    try:
-        ctx.capture_failure = diagnostic
-    except (AttributeError, TypeError):
-        pass
-    try:
-        error.capture_failure = diagnostic
-    except (AttributeError, TypeError):
-        pass
+    for target in (ctx, error):
+        try:
+            target.capture_failure = diagnostic
+        except (AttributeError, TypeError):
+            logging.getLogger(__name__).debug("Cannot attach capture failure to %s", type(target).__name__)
     return error
 
 
@@ -237,12 +235,12 @@ def _remember_game_frame(ctx, source, image):
         try:
             value['frame'] = image.copy()
         except Exception:
-            pass  # Keeping diagnostic pixels must not fail a successful capture.
+            logging.getLogger(__name__).debug("Could not copy diagnostic frame", exc_info=True)
     try:
         ctx.last_game_frame = value
         ctx.capture_failure = None
     except (AttributeError, TypeError):
-        pass
+        logging.getLogger(__name__).debug("Could not retain last game frame on context", exc_info=True)
 
 
 def observe_current(ctx, output, *, adb=None, persist_route=True):

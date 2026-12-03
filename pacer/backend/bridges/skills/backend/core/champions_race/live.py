@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 import cv2
 from core.legend_race.live import LegendRaceDevice
-from core.legend_selection.observer import read_tokens, _green
+from core.legend_selection.observer import read_tokens
 from core.ocr_regions import read_regions
 from core.champions_race.observer import observe
 from core.champions_race.policy import admission_resource
@@ -36,8 +36,12 @@ class ChampionsRaceDevice(LegendRaceDevice):
     def read_observation(self, raw, image, navigation):
         if image.shape[:2] != (1280, 720):
             raise RuntimeError('portrait_720_required')
-        modal = _green(image[390:435, 30:230]).mean() > 0.75 and _green(image[390:435, 500:690]).mean() > 0.75
-        tokens = read_regions(image, self.ocr, [(200, 370, 550, 455), (90, 450, 650, 795), (90, 795, 660, 915), (500, 35, 720, 110)]) if modal else read_tokens(image, self.ocr)
+        anchors = read_regions(image, self.ocr, [(200, 270, 550, 455)])
+        titles = [t for t in anchors if t.get('confidence', 0) >= 0.95 and re.sub('\\s+', '', t['text']) in {'确认联赛选择', '报名确认', '自动编成确认', '参赛登记确认', '领取成功'}]
+        if len(titles) > 1:
+            return observe(raw, image, [])
+        modal = len(titles) == 1
+        tokens = anchors + read_regions(image, self.ocr, [(30, 450, 690, 795), (60, 795, 670, 980), (500, 35, 720, 110)]) if modal else read_tokens(image, self.ocr)
         refined = [] if modal else read_regions(image, self.ocr, [(200, 1000, 550, 1240)])
         for token in refined:
             same = [t for t in tokens if t['text'].replace(' ', '') == token['text'].replace(' ', '') and abs(t['bbox'][1] - token['bbox'][1]) < 20]

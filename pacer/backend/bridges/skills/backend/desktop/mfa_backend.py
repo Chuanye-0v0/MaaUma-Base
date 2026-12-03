@@ -55,7 +55,15 @@ def retryable_failure(task, result, output, endpoint):
     except (OSError, ValueError, TypeError, AttributeError):
         return False
 
-def release_retryable_attempt(root, endpoint):
+def verified_checkpoint_yield(options, result, endpoint):
+    """Public tasks cannot certify private named-batch checkpoints."""
+    return False
+
+def failed_checkpoint_retry(options, result, endpoint):
+    """Public tasks cannot certify private named-batch checkpoints."""
+    return False
+
+def release_retryable_attempt(root, endpoint, *, request_task=None, request_options=None):
     """Archive a finished failed attempt's occupancy marker, preserving evidence.
 
     Caller must first exclude other worker processes. Missing/uncertain results
@@ -78,7 +86,15 @@ def release_retryable_attempt(root, endpoint):
             if len(relative.parts) != 2 or relative.parts[-1] != attempt.get('task') or attempt.get('endpoint') != endpoint:
                 return False
             result = json.loads((output / 'adapter_result.json').read_text(encoding='utf8'))
-            if attempt.get('task') in {'limited_legend', 'champions_registration', 'champions_race'} and result.get('pending') is not False:
+            if attempt.get('task') in {'loh', 'guild_daily', 'strongest_team'}:
+                return False
+            if attempt.get('task') == 'racing_carnival':
+                from desktop.mfa_racing_carnival import _source_has_pending_mutation
+                if _source_has_pending_mutation(output) or any(result.get(key) for key in ('pending_entry', 'pending_operation', 'entry_pending', 'operation_pending')):
+                    return False
+            if attempt.get('task') == 'batch' and attempt.get('options', {}).get('settle_current_checkpoint_then_yield') is True and (not verified_checkpoint_yield(attempt.get('options', {}), result, endpoint)) and (not (request_task == 'batch' and request_options == attempt.get('options') and failed_checkpoint_retry(request_options, result, endpoint))):
+                return False
+            if attempt.get('task') in {'limited_legend', 'champions_registration', 'champions_race', 'loh'} and result.get('pending') is not False:
                 return False
             if result.get('game_task_complete') is not False or result.get('ok') is not False or active.read_bytes() != original:
                 return False
@@ -101,6 +117,9 @@ def resolve_daily_legend_options(options, account_number=None):
 
 
 def validate_options(task, options):
+    if task == 'racing_carnival':
+        from desktop.mfa_racing_carnival import validate_options as validate_carnival
+        return validate_carnival(options)
     if task not in TASK_OPTIONS or not isinstance(options, dict):
         raise ValueError('mfa_task_invalid')
     defaults = TASK_OPTIONS[task]
@@ -112,18 +131,18 @@ def validate_options(task, options):
         if set(options) - {'division', 'preserve_existing'} or options.get('division') not in ('intermediate', 'advanced') or type(options.get('preserve_existing', False)) is not bool:
             raise ValueError('请先选择大赛报名组别：中级或高级')
         return dict(division=options['division'], **{'preserve_existing': True} if options.get('preserve_existing') else {})
-    if task == 'racing_carnival':
-        from core.racing_carnival.options import validate as validate_carnival
-        return validate_carnival(options)
     if task == 'plant':
-        from core.autonomous_training.plant_catalog import trainee_name
+        from core.autonomous_training.plant_catalog import resolve_trainee_key
         from core.autonomous_training.plant_plan import DEFAULTS, validate
         from core.autonomous_training.plant_support import OPTION_KEYS, validate as validate_support
-        if set(options) - set(defaults) - set(DEFAULTS) - OPTION_KEYS:
+        from core.autonomous_training.plant_inheritance import validate as validate_inheritance
+        if set(options) - set(defaults) - set(DEFAULTS) - OPTION_KEYS - {'inheritance_selection', 'inheritance_borrow_friend', 'event_boost'}:
             raise ValueError('mfa_task_options_invalid')
-        key = options.get('trainee', 'scarlet')
-        trainee_name(key)
-        return {'trainee': key, **validate(options), **validate_support(options)}
+        boost = options.get('event_boost', False)
+        if type(boost) is not bool:
+            raise ValueError('mfa_task_options_invalid')
+        key = resolve_trainee_key(options.get('trainee', 'scarlet'))
+        return {'trainee': key, **validate(options), **validate_support(options), **validate_inheritance(options), 'event_boost': boost}
     if task == 'daily_legend':
         import re
         from core.daily_legend.catalog import opponent
@@ -166,6 +185,12 @@ def validate_options(task, options):
     return {**defaults, **options}
 
 def execute_current(task, options, **kwargs):
+    if kwargs.get('resume_deferred_harvest'):
+        raise RuntimeError('public_private_deferred_harvest_not_supported')
+    if task == 'racing_carnival':
+        return _execute_current(task, options, **kwargs)
+    if any((kwargs.get(key) is not None for key in ('resume_factor_choice_proof', 'verify_factor_choice_owner', 'verify_factor_choice_account'))):
+        raise RuntimeError('public_private_resume_proof_not_supported')
     auto_restart = kwargs.get('auto_restart_game', True)
     if not auto_restart and kwargs.get('recover_connection') is None:
         return _execute_current(task, options, **kwargs)
@@ -209,7 +234,11 @@ def execute_current(task, options, **kwargs):
                 result['session_recovery'] = dict(ok=False, reason=str(error))
     return result
 
-def _execute_current(task, options, *, endpoint, adb_path, output, skill_database, emit, stop, resume_finish_result=None, resume_harvest_summary=None, resume_harvest_from=None, resume_activities_from=None, resume_plant_from=None, recovery_harvest_options=None, resume_jjc_from=None, resume_settlement_from=None, resume_legend_from=None, resume_registration_from=None, resume_limited_from=None, resume_champions_race_from=None, recover_connection=None, auto_restart_game=True, verify_limited_account=None, verify_restart_account=None, verify_resume_owner=None, restart_from=None, restart_account_verified=False, resume_racing_carnival_from=None):
+def _execute_current(task, options, *, endpoint, adb_path, output, skill_database, emit, stop, resume_finish_result=None, resume_harvest_summary=None, resume_harvest_from=None, resume_deferred_harvest=False, resume_activities_from=None, resume_plant_from=None, resume_plant_setup_from=None, recovery_harvest_options=None, resume_jjc_from=None, resume_story_event_from=None, resume_settlement_from=None, resume_legend_from=None, resume_registration_from=None, resume_limited_from=None, resume_champions_race_from=None, recover_connection=None, auto_restart_game=True, verify_limited_account=None, verify_restart_account=None, verify_resume_owner=None, restart_from=None, restart_account_verified=False, resume_factor_choice_proof=None, resume_racing_carnival_from=None):
+    if resume_deferred_harvest:
+        raise RuntimeError('public_private_deferred_harvest_not_supported')
+    if resume_factor_choice_proof is not None:
+        raise RuntimeError('public_private_resume_proof_not_supported')
     from core.task_entry import prepare_task_entry as prepare_entry
 
     def prepare_task_entry(*args, **values):
@@ -221,13 +250,16 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
         if restart_account_verified is not True:
             raise RuntimeError('restart_account_unverified')
         from desktop.mfa_restart_owners import resume_owner
-        return resume_owner(task, options, restart_from, endpoint=endpoint, adb_path=adb_path, output=output, skill_database=skill_database, emit=emit, stop=stop, verify_account=verify_restart_account, verify_resume_owner=verify_resume_owner, recovery_harvest_options=recovery_harvest_options, original_sources=dict(plant=resume_plant_from, daily_legend=resume_legend_from, limited_legend=resume_limited_from, champions_registration=resume_registration_from, champions_race=resume_champions_race_from, jjc=resume_jjc_from, activities=resume_activities_from))
+        return resume_owner(task, options, restart_from, endpoint=endpoint, adb_path=adb_path, output=output, skill_database=skill_database, emit=emit, stop=stop, account_verified=restart_account_verified, verify_account=verify_restart_account, verify_resume_owner=verify_resume_owner, recovery_harvest_options=recovery_harvest_options, original_sources=dict(plant=resume_plant_from, daily_legend=resume_legend_from, limited_legend=resume_limited_from, champions_registration=resume_registration_from, champions_race=resume_champions_race_from, jjc=resume_jjc_from, activities=resume_activities_from))
     if task == 'plant':
         from core.autonomous_training.live import AutonomousDevice
         from core.autonomous_training.runner import AutonomousRunner
         device = AutonomousDevice(endpoint, adb_path, output)
         from core.autonomous_training.plant_plan import validate
         device.context['plant_options'] = validate(options)
+        device.context['event_boost'] = options.get('event_boost') is True
+        from core.autonomous_training.plant_inheritance import validate as validate_inheritance
+        device.context['inheritance_options'] = validate_inheritance(options)
         from core.autonomous_training.plant_support import validate as validate_support
         support = validate_support(options)
         if support:
@@ -238,7 +270,10 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
         device.context['required_variant'] = INITIAL_VARIANTS.get(trainee, trainee)
         emit(dict(type='progress', message='开种目标：' + device.context['required_trainee']))
         device.connect()
-        if resume_plant_from is not None:
+        if resume_plant_setup_from is not None:
+            from desktop.umaa_plant_setup_resume import resume
+            result = resume(device, resume_plant_setup_from, options, emit, stop)
+        elif resume_plant_from is not None:
             from desktop.mfa_plant_resume import resume_submitted_plant
             result = resume_submitted_plant(device, resume_plant_from, recovery_harvest_options or {}, skill_database, emit, stop, verify_account=verify_restart_account, verify_owner=verify_resume_owner)
         else:
@@ -272,16 +307,24 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
             return observed
         device.capture = capture_latest
         prior_harvest = None
+        factor_handoff = None
         if resume_harvest_from is not None:
             source = Path(resume_harvest_from).resolve()
             prior_harvest = json.loads((source / 'adapter_result.json').read_text(encoding='utf8'))
-            context = json.loads((source / 'context.json').read_text(encoding='utf8'))
+            from desktop.mfa_harvest_restart import resume_context
+            context = resume_context(prior_harvest, source)
             owner = Path(prior_harvest.get('harvest_output_dir') or source).resolve()
+            from desktop.mfa_harvest_factor_handoff import inspect as inspect_factor_handoff
+            if prior_harvest.get('action_outcome', {}).get('execution_status') == 'uncertain':
+                factor_handoff = inspect_factor_handoff(source, endpoint)
             parts = source.parts
-            if len(parts) < 5 or source.name != 'harvest' or (not source.parent.name.isdigit()) or (source.parent.parent.name != 'tasks') or (not owner.is_relative_to(source.parents[3])) or (owner.name != 'harvest') or (source == Path(output).resolve()) or (prior_harvest.get('ok') is not False) or (prior_harvest.get('current_account_only') is not True) or (context.get('mode') != 'harvest') or (prior_harvest.get('last_observation', {}).get('endpoint') != endpoint) or (prior_harvest.get('action_outcome', {}).get('execution_status') == 'uncertain') or any((context.get(key) is not None and context[key] != options[value] for key, value in (('harvest_learn_skills', 'learn_skills'), ('harvest_update_team', 'update_team')))):
+            if len(parts) < 5 or source.name != 'harvest' or (not source.parent.name.isdigit()) or (source.parent.parent.name != 'tasks') or (not owner.is_relative_to(source.parents[3])) or (owner.name != 'harvest') or (source == Path(output).resolve()) or (prior_harvest.get('ok') is not False) or (prior_harvest.get('current_account_only') is not True) or (context.get('mode') != 'harvest') or (prior_harvest.get('last_observation', {}).get('endpoint') != endpoint) or (prior_harvest.get('action_outcome', {}).get('execution_status') == 'uncertain' and factor_handoff is None and True) or any((context.get(key) is not None and context[key] != options[value] for key, value in (('harvest_learn_skills', 'learn_skills'), ('harvest_update_team', 'update_team')))):
                 raise RuntimeError('harvest_resume_owner_unverified')
             for path in owner.rglob('last-action.json'):
                 if json.loads(path.read_text(encoding='utf8')).get('execution_status') == 'uncertain':
+                    admitted_handoff = None or factor_handoff
+                    if admitted_handoff is not None and path.resolve() == Path(admitted_handoff['unresolved_action_path']).resolve() and (json.loads(path.read_text(encoding='utf8')) == admitted_handoff['original_outcome']):
+                        continue
                     raise RuntimeError('harvest_pause_input_uncertain')
             device.context.update(context)
             device.output_dir = owner / ('pause-' + str(time.time_ns()))
@@ -303,7 +346,12 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
             if original_tutorial is not None:
                 emit(dict(type='progress', message='收菜：技能教程已完成；恢复角色元数据，按当前技能页继续，不重开育成或重放购买'))
         completed_at_home = False
-        if prior_harvest is not None:
+        restart_entry_operation_verified = False
+        if prior_harvest is not None and True:
+            if factor_handoff is not None:
+                from desktop.mfa_harvest_factor_handoff import verify_current
+                verify_current(factor_handoff, device, stop)
+                emit(dict(type='progress', message='原查看因子点击已承接：确认框与因子清单已重新核实，仅继续最终确认和收尾'))
             observed = device.capture()
             from core.training_continuation import OWNED_HARVEST_PAGES, continuation_phase
             allowed = OWNED_HARVEST_PAGES | {'home', 'training_status'}
@@ -311,13 +359,26 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
                 allowed = allowed | {observed.get('page')}
             if observed.get('endpoint') != endpoint or observed.get('page') not in allowed:
                 raise RuntimeError('harvest_pause_current_page_unverified')
+            from core.autonomous_training.harvest_direct_settlement import is_direct_candidate, restore_direct_settlement
+            direct_settlement = is_direct_candidate(prior_harvest) or bool(device.context.get('direct_settlement_entry'))
+            if direct_settlement:
+                observed = restore_direct_settlement(prior_harvest, source, device, stop)
+                emit(dict(type='progress', message='收菜：原前往养成已到评级结算，只承接评级、因子及收尾，不重放开种、结束育成或技能购买'))
             if device.context.get('completion_submitted'):
-                from desktop.mfa_harvest_restart import completion_receipt
-                completion_receipt(prior_harvest, owner, endpoint)
+                from desktop.mfa_harvest_restart import completion_receipt, completion_submission_receipt
+                try:
+                    completion_receipt(prior_harvest, owner, endpoint)
+                except RuntimeError:
+                    completion_submission_receipt(prior_harvest, owner, endpoint)
+                    if verify_resume_owner is None or verify_resume_owner() is not True or stop.is_set():
+                        raise RuntimeError('restart_training_entry_operation_unverified')
+                    restart_entry_operation_verified = True
+                    observed = device.capture()
+                    completed_at_home = True
                 if observed['page'] in {'skills', 'finish_ready', 'finish_confirm', 'history', 'history_summary', 'history_races', 'training_status'}:
                     raise RuntimeError('harvest_pause_training_changed')
-                completed_at_home = observed['page'] == 'home'
-            elif observed['page'] == 'home':
+                completed_at_home = completed_at_home or observed['page'] == 'home'
+            elif observed['page'] == 'home' and (not direct_settlement):
                 unstarted = prior_harvest.get('last_observation', {}).get('page') == 'home' and prior_harvest.get('records') == [] and (prior_harvest.get('device_actions') == 0) and (not any((device.context.get(key) for key in ('harvest_skill_attempted', 'finish_submitted', 'formation_requested'))))
                 if not unstarted:
                     raise RuntimeError('harvest_pause_original_training_unverified')
@@ -332,7 +393,11 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
         runner = HarvestRunner(device, emit, stop, external_skill_db_path=skill_database, resume_finish_result=resume_finish_result, preset=options.get('preset'), refine_skills=options.get('refine_skills', False), skill_recheck_min_pt=options.get('skill_recheck_min_pt', 60))
         if completed_at_home:
             from desktop.mfa_harvest_restart import resume_completed_training
-            result = resume_completed_training(device, prior_harvest, emit, stop, options)
+            if not restart_entry_operation_verified and verify_resume_owner is not None:
+                if verify_resume_owner() is not True or stop.is_set():
+                    raise RuntimeError('restart_training_entry_operation_unverified')
+                restart_entry_operation_verified = True
+            result = resume_completed_training(device, prior_harvest, emit, stop, options, operation_verified=restart_entry_operation_verified, skill_database=skill_database)
         else:
             result = runner.run(execute=True, learn_skills=options['learn_skills'], update_team=options['update_team'])
         if completed_purchase_return is not None:
@@ -348,6 +413,11 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
                 if key in prior_harvest:
                     result.setdefault(key, prior_harvest[key])
             result.update(harvest_output_dir=str(owner), harvest_resume_from=str(source))
+            continuation_context = Path(device.output_dir) / 'context.json'
+            continuation_context.write_text(json.dumps(device.context, ensure_ascii=False, indent=2), encoding='utf8')
+            result['harvest_continuation_context'] = str(continuation_context)
+            if factor_handoff is not None:
+                result['factor_handoff_path'] = str(device.output_dir / 'factor-handoff.json')
         if result.get('ok') is not True and isinstance(latest, dict):
             result['last_observation'] = latest
         if resume_settlement_from is not None:
@@ -395,11 +465,24 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
         prepare_task_entry(device, stop, emit)
         result = JjcRunner(device, emit, stop, prefer_rematch=options['prefer_rematch'], prefer_gift=options['prefer_gift'], verify_resume_account=verify_restart_account).run(resume_from=resume_jjc_from)
     elif task == 'story_event':
-        from core.story_event.runner import EventDevice, EventRunner
+        from core.story_event.runner import EventDevice, MultiEventRunner
+        from core.story_event.cycle import read_resume, pending
+        restored = read_resume(resume_story_event_from, endpoint) if resume_story_event_from is not None else {}
+        cycle = restored.get('event_cycle', {})
+        saved_owner = cycle.get('events', {}).get(cycle.get('active_event_id'), {}).get('context', {})
+        unsafe = restored if pending(restored) else saved_owner if pending(saved_owner) else None
+        if restored and unsafe is not None:
+            return dict(ok=False, reason='event_pending_requires_reconciliation', pending=True, activity_cycle_version=1, event_output_dir=str(Path(resume_story_event_from).parent), events=restored['event_cycle']['events'], pending_spin=bool(unsafe.get('pending_spin')), pending_setting=bool(unsafe.get('pending_setting')), action_outcome=unsafe.get('action_outcome', {}), resumed_from=str(resume_story_event_from), device_actions=0)
+        if restored and (verify_restart_account is None or verify_restart_account() is not True):
+            raise RuntimeError('event_resume_account_unverified')
         device = EventDevice(endpoint, adb_path, output)
+        device.context.update(restored)
         device.connect()
-        prepare_task_entry(device, stop, emit)
-        result = EventRunner(device, emit, stop).run()
+        if not restored:
+            prepare_task_entry(device, stop, emit)
+        result = MultiEventRunner(device, emit, stop).run()
+        if restored:
+            result['resumed_from'] = str(resume_story_event_from)
     elif task == 'champions_registration':
         from core.champions_registration.live import ChampionsRegistrationDevice
         from core.champions_registration.runner import ChampionsRegistrationRunner
@@ -415,6 +498,37 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
     elif task == 'racing_carnival':
         from desktop.mfa_racing_carnival import execute as execute_carnival
         return execute_carnival(options, endpoint=endpoint, adb_path=adb_path, output=output, emit=emit, stop=stop, resume_from=resume_racing_carnival_from)
+    elif task == 'limited_legend':
+        from core.limited_legend.live import LimitedLegendDevice
+        from core.limited_legend.runner import LimitedLegendRunner
+        device = LimitedLegendDevice(endpoint, adb_path, output)
+        device.connect()
+        result = LimitedLegendRunner(device, emit, stop, verify_resume_account=verify_limited_account, skip_when_unavailable=False, prepare_entry=lambda: prepare_task_entry(device, stop, emit)).run(resume_from=resume_limited_from)
+    elif task == 'daily_legend':
+        from core.daily_legend.live import DailyLegendDevice
+        from core.daily_legend.runner import DailyLegendRunner
+        device = DailyLegendDevice(endpoint, adb_path, output, options['opponent_number'])
+        device.connect()
+        runner = DailyLegendRunner(device, emit, stop, recover_connection=recover_connection, prepare_entry=lambda: prepare_task_entry(device, stop, emit))
+        result = runner.run(resume_from=resume_legend_from) if resume_legend_from is not None else runner.run()
+        device.context = dict(target=device.target, event=device.event, target_verified=device.target_verified)
+    elif task in {'activities', 'daily_rewards', 'cleanup'}:
+        from core.daily_tasks.live import DailyDevice
+        from core.daily_tasks.runner import DailyTasksRunner
+        daily_output = Path(resume_activities_from).parent / ('activities-resume-' + str(time.time_ns())) if resume_activities_from is not None else output
+        daily_output.mkdir(parents=True, exist_ok=True)
+        device = DailyDevice(endpoint, adb_path, daily_output)
+        device.connect()
+        if resume_activities_from is None:
+            prepare_task_entry(device, stop, emit)
+        runner = DailyTasksRunner(device, emit, stop)
+        reward_resume_kwargs = {'verify_resume_account': verify_restart_account} if task == 'daily_rewards' and resume_activities_from is not None and (verify_restart_account is not None) else {}
+        result = runner.cleanup() if task == 'cleanup' else runner.run(races=task != 'daily_rewards' and options['races'], rewards=task == 'daily_rewards', resume_from=resume_activities_from, **reward_resume_kwargs)
+        if resume_activities_from is not None:
+            (daily_output / 'context.json').write_text(json.dumps(device.context, ensure_ascii=False, indent=2), encoding='utf8')
+            result.setdefault('daily_output_dir', str(daily_output))
+    else:
+        raise ValueError('mfa_task_invalid')
     (output / 'context.json').write_text(json.dumps(device.context, ensure_ascii=False, indent=2), encoding='utf8')
     return result
 
@@ -448,8 +562,31 @@ class CurrentAccountBackend:
             return dict(kind=task, ok=False, game_task_complete=False, reason='device_busy', device_actions=0, device_owner=error.owner)
 
     def _run(self, task, options, emit, stop, *, execute=False):
-        options = validate_options(task, options)
         base = dict(kind=task, ok=False, game_task_complete=False, current_account_only=True)
+        validation_stage = 'options_validation'
+        try:
+            options = validate_options(task, options)
+            if task == 'daily_legend':
+                validation_stage = 'asset_validation'
+                from core.daily_legend.catalog import NAMES
+                from core.daily_legend.listing import template
+                for number in {options['opponent_number'], *range(1, len(NAMES) + 1, 3)}:
+                    template(number)
+        except (ValueError, RuntimeError) as error:
+            if validation_stage == 'options_validation' and (not isinstance(error, ValueError)) or (validation_stage == 'asset_validation' and str(error) != 'daily_legend_template_missing'):
+                raise
+            try:
+                from core.action_recovery import exception_details
+                diagnostic = exception_details(error)
+            except Exception:
+                diagnostic = dict(error_type=type(error).__name__, error='exception_details_unavailable', traceback='')
+            message = '传奇对手模板资源不可用，本项未执行' if validation_stage == 'asset_validation' else '请先选择每日传奇对手' if task == 'daily_legend' and diagnostic.get('error') == 'daily_legend_opponent_invalid' else '本项任务配置无效，请检查设置'
+            result = dict(base, **diagnostic, reason='task_assets_invalid' if validation_stage == 'asset_validation' else 'task_options_invalid', failure_stage=validation_stage, configuration_message=message, device_actions=0, device_action_count_complete=True)
+            try:
+                emit(dict(type='error', message=message, reason=result['reason']))
+            except Exception:
+                pass
+            return result
         if stop.is_set():
             return {**base, 'reason': 'operator_stop', 'device_actions': 0}
         if not execute:
@@ -466,21 +603,32 @@ class CurrentAccountBackend:
         except RuntimeError as error:
             return {**base, 'reason': str(error), 'device_actions': 0}
         self.root.mkdir(parents=True, exist_ok=True)
-        release_retryable_attempt(self.root, self.endpoint)
-        output = self.root / str(time.time_ns()) / task
-        active = self.root / 'active.json'
+        release_retryable_attempt(self.root, self.endpoint, request_task=task, request_options=options)
         try:
-            with active.open('x', encoding='utf8') as stream:
-                json.dump(dict(task=task, endpoint=self.endpoint, output=str(output), options=options), stream)
-        except FileExistsError:
-            return {**base, 'reason': 'mfa_active_attempt_requires_review', 'device_actions': 0}
-        output.mkdir(parents=True)
+            carnival_source = None
+            if task == 'racing_carnival':
+                from desktop.mfa_racing_carnival import active_source as carnival_active_source
+                carnival_source = carnival_active_source(self.root, options, self.endpoint)
+        except RuntimeError as error:
+            return {**base, 'reason': str(error), 'pending': True, 'device_actions': 0}
+        output = carnival_source or self.root / str(time.time_ns()) / task
+        active = self.root / 'active.json'
+        if carnival_source is None:
+            try:
+                with active.open('x', encoding='utf8') as stream:
+                    json.dump(dict(task=task, endpoint=self.endpoint, output=str(output), options=options), stream)
+            except FileExistsError:
+                return {**base, 'reason': 'mfa_active_attempt_requires_review', 'device_actions': 0}
+        elif (output / 'backend_result.json').is_file():
+            (output / ('previous-result-' + str(time.time_ns()) + '.json')).write_bytes((output / 'backend_result.json').read_bytes())
+        output.mkdir(parents=True, exist_ok=carnival_source is not None)
         from contextlib import nullcontext
         from core.passive_popup_runtime import PassivePopupSession
         popup_scope = PassivePopupSession(self.endpoint, stop) if task != 'batch' else nullcontext()
         try:
             with popup_scope as popups:
-                result = self.executor(task, options, endpoint=self.endpoint, adb_path=self.adb_path, output=output, skill_database=self.skill_database, emit=emit, stop=stop)
+                resume_options = {'resume_racing_carnival_from': carnival_source} if carnival_source is not None else {}
+                result = self.executor(task, options, endpoint=self.endpoint, adb_path=self.adb_path, output=output, skill_database=self.skill_database, emit=emit, stop=stop, **resume_options)
                 if popups is not None:
                     popups.annotate(result)
             (output / 'backend_result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf8')
@@ -498,6 +646,8 @@ class CurrentAccountBackend:
             elif task == 'story_event':
                 observed = result.get('last_observation', {})
                 complete = complete and (not result.get('skipped')) and (result.get('reason') == 'event_home_verified') and (observed.get('page') == 'home' and observed.get('endpoint') == self.endpoint)
+                if result.get('activity_cycle_version') == 1:
+                    complete = complete and result.get('carousel_scan', {}).get('complete') is True and (not result.get('carousel_scan', {}).get('unrecognized_slots') and bool(result.get('events')) and all((event.get('ok') is True for event in result['events'].values())) and (not result.get('pending')))
             elif task == 'daily_rewards':
                 observed = result.get('last_observation', {})
                 complete = complete and result.get('reason') == 'daily_rewards_home_verified' and (observed.get('page') == 'home' and observed.get('endpoint') == self.endpoint)
@@ -511,21 +661,23 @@ class CurrentAccountBackend:
             elif task == 'champions_race':
                 observed = result.get('last_observation', {})
                 complete = complete and result.get('reason') in {'champions_race_home_verified', 'champions_race_available_entries_finished'} and (result.get('pending') is False and result.get('pending_matches') == 0 and (type(result.get('completed_rounds')) is int) and (0 <= result['completed_rounds'] <= 4) and (result['completed_rounds'] >= options['rounds'] or (result.get('reason') == 'champions_race_available_entries_finished' and result.get('skipped') is True and (result.get('limit_reason') == 'free_tickets_exhausted'))) and (observed.get('page') == 'home') and (observed.get('endpoint') == self.endpoint))
-            elif task == 'limited_legend':
-                from core.limited_legend.completion import completion_verified
-                complete = complete and completion_verified(result, self.endpoint)
-            elif task == 'daily_legend':
-                observed = result.get('last_observation', {})
-                complete = complete and result.get('reason') in ('all_remaining_finished', 'no_remaining_tickets') and (result.get('tickets_after') == 0 and (not result.get('pending')) and (observed.get('page') == 'home') and (observed.get('endpoint') == self.endpoint))
             elif task == 'racing_carnival':
                 from desktop.mfa_racing_carnival import classify as classify_carnival
                 proof = classify_carnival(result, self.endpoint)
                 complete = complete and proof['game_task_complete']
                 accepted_skip = proof['skip_verified']
                 result.update(proof)
-            if task in {'limited_legend', 'champions_race', 'racing_carnival'} and (not stop.is_set()) and (not result.get('dry_run')):
+            elif task == 'limited_legend':
+                from core.limited_legend.completion import completion_verified
+                complete = complete and completion_verified(result, self.endpoint)
+            elif task == 'daily_legend':
+                observed = result.get('last_observation', {})
+                complete = complete and result.get('reason') in ('all_remaining_finished', 'no_remaining_tickets') and (result.get('tickets_after') == 0 and (not result.get('pending')) and (observed.get('page') == 'home') and (observed.get('endpoint') == self.endpoint))
+            if task in {'limited_legend', 'champions_race'} and (not stop.is_set()) and (not result.get('dry_run')):
                 from core.event_menu import skipped_result_verified
                 accepted_skip = skipped_result_verified(result, task, self.endpoint)
+                if task == 'limited_legend':
+                    accepted_skip = accepted_skip and False
             result = {**base, **result, 'ok': bool(complete or accepted_skip), 'game_task_complete': bool(complete), 'skip_verified': bool(accepted_skip), 'output_dir': str(output)}
             if stop.is_set():
                 result['reason'] = 'operator_stop'
@@ -535,7 +687,17 @@ class CurrentAccountBackend:
                 result['stop_queue'] = options['return_home']
         except Exception as error:
             entry_failure = isinstance(error, RuntimeError) and str(error).startswith(('task_entry_page_unverified:', 'return_home_'))
-            result = {**base, **failure_details(error), 'reason': str(error) if entry_failure else 'mfa_backend_exception', 'error_type': type(error).__name__, 'output_dir': str(output), 'device_action_count_complete': False}
+            try:
+                from core.action_recovery import exception_details
+                diagnostic = exception_details(error)
+            except Exception:
+                diagnostic = dict(error_type=type(error).__name__, error='exception_details_unavailable', traceback='')
+            result = {**base, **failure_details(error), **diagnostic, 'reason': str(error) if entry_failure else 'mfa_backend_exception', 'output_dir': str(output), 'device_action_count_complete': False}
+            if not entry_failure:
+                try:
+                    emit(dict(type='error', message=f"{task}: {result['error_type']}: {result['error']}", reason=result['reason'], error_type=result['error_type'], phase=(result.get('action_outcome') or {}).get('source_page')))
+                except Exception:
+                    pass
         if isinstance(popup_scope, PassivePopupSession):
             popup_scope.annotate(result)
             if popup_scope.failure:
@@ -551,6 +713,10 @@ class CurrentAccountBackend:
             result['pending'] = not result['pre_entry_verified']
         if task in {'champions_registration', 'champions_race'} and (not result.get('game_task_complete')):
             result.setdefault('pending', True)
+        if task == 'racing_carnival':
+            result.setdefault('pending', True)
+            if result.get('pending') or result.get('account_conflict') or stop.is_set():
+                result['queue_continue'] = False
         result['retry_allowed'] = retryable_failure(task, result, output, self.endpoint)
         if isinstance(popup_scope, PassivePopupSession) and popup_scope.failure:
             result['retry_allowed'] = False

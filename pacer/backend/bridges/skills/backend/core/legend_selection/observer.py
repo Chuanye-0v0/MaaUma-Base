@@ -64,6 +64,37 @@ def _green(image):
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     return (hsv[:, :, 0] >= 30) & (hsv[:, :, 0] <= 85) & (hsv[:, :, 1] > 110) & (hsv[:, :, 2] > 100)
 
+def radio_choice(image, centers, *, radius=9, extent=26):
+    """Read the unique filled radio, relative to its own background, in any hue.
+
+    Centers must belong to an already identified radio group. Missing or
+    conflicting marks stay unknown; a requested click never supplies the state.
+    """
+    contrasts = []
+    for index, (x, y) in enumerate(centers):
+        patch = image[y - extent:y + extent + 1, x - extent:x + extent + 1]
+        if patch.shape[:2] != (2 * extent + 1, 2 * extent + 1):
+            return None
+        corners = np.concatenate([patch[:4, :4], patch[:4, -4:], patch[-4:, :4], patch[-4:, -4:]], axis=0)
+        background = np.median(corners.reshape(-1, 3), axis=0)
+        center = np.median(image[y - radius:y + radius, x - radius:x + radius].reshape(-1, 3), axis=0)
+        contrasts.append(float(np.max(np.abs(center - background))))
+    if not contrasts or min(contrasts) > 60:
+        return None
+    selected = [index for index, value in enumerate(contrasts) if value > min(contrasts) + 35]
+    return selected[0] if len(selected) == 1 else None
+
+def _selection_brackets(image, x, y):
+    histograms = []
+    for side in (image[y - 143:y - 20, x - 70:x - 50], image[y - 143:y - 20, x + 50:x + 70]):
+        background = np.percentile(side.reshape(-1, 3), 90, axis=0)
+        ink = np.max(np.abs(side.astype(float) - background), axis=2) > 18
+        for band, foreground in ((side[:43], ink[:43]), (side[-43:], ink[-43:])):
+            colors = band.astype(np.uint16) // 32
+            code = colors[:, :, 0] * 64 + colors[:, :, 1] * 8 + colors[:, :, 2]
+            histograms.append(np.bincount(code[foreground], minlength=512))
+    return np.minimum.reduce(histograms).sum() >= 40
+
 def _grid(image, tokens):
     scores = [t for t in tokens if re.fullmatch('(?:\\d{2,6}|[1-9]\\d{0,2},\\d{3})', t['text']) and 640 < t['bbox'][1] < 969 and (t['bbox'][3] < 974) and (25 < (t['bbox'][0] + t['bbox'][2]) / 2 < 680)]
     ys = sorted(((t['bbox'][1] + t['bbox'][3]) / 2 for t in scores))
@@ -108,8 +139,7 @@ def _grid(image, tokens):
             candidate = dict(score=int(matches[0]['text'].replace(',', '')) if matches else None, point=[x, y - 75], column=col, row_y=y, portrait=fingerprint)
             index = len(candidates)
             candidates.append(candidate)
-            sides = [image[y - 143:y - 20, x - 70:x - 50], image[y - 143:y - 20, x + 50:x + 70]]
-            if all((_green(side).mean() > 0.06 for side in sides)):
+            if _selection_brackets(image, x, y):
                 selected.append(index)
     return (candidates, complete and bool(candidates), selected[0] if len(selected) == 1 else None, geometry and bool(candidates))
 
@@ -157,7 +187,8 @@ def observe(raw, tokens, *, daily=False):
     if find('显示设置', (200, 20, 540, 100)) and find('显示顺序', (30, 160, 260, 240)):
         result['page'] = 'sort'
         evaluation = find('评价', (80, 240, 240, 310))
-        result['evaluation_selected'] = bool(evaluation and _green(image[261:287, 60:86]).mean() > 0.6)
+        choice = radio_choice(image, [(73, 274), (363, 274), (73, 374), (73, 474), (363, 474), (73, 574), (363, 574)])
+        result['evaluation_selected'] = choice == 0 if evaluation and choice is not None else None
         action('sort_evaluation', evaluation)
         if result['evaluation_selected']:
             action('apply_sort', find('确定', (380, 1130, 670, 1230)))
@@ -168,7 +199,8 @@ def observe(raw, tokens, *, daily=False):
         field = next((value for value in ('评价', '登记日') if find(value, (400, 960, 560, 1020))), None)
         direction = next((value for value in ('升序', '降序') if any((t['text'].startswith(value) and inside(t, (590, 960, 700, 1020)) for t in good))), None)
         filter_labels = [t for t in good if inside(t, (250, 960, 400, 1020)) and re.fullmatch('筛选[：:]关(?:[，,]?\\d+)?', t['text'])]
-        result.update(sort_field=field, direction=direction, surface=None, distance=None, filter_off=len(filter_labels) == 1)
+        filter_on = any((inside(t, (250, 960, 400, 1020)) and re.fullmatch('筛选[：:]开(?:[，,]?\\d+)?', t['text']) for t in good))
+        result.update(sort_field=field, direction=direction, surface=None, distance=None, filter_off=len(filter_labels) == 1, filter_state='off' if len(filter_labels) == 1 else 'on' if filter_on else None)
         for key, label, box in [('surface', ('草地', '泥地'), (470, 190, 548, 239)), ('distance', ('短距离', '英里', '中距离', '长距离'), (463, 239, 548, 283))]:
             values = [t['text'] for t in good if t.get('source') == key + '_grade' and t['text'] in 'SABCDEFG' and (len(t['text']) == 1)]
             if any((find(value, box) for value in label)) and len(set(values)) == 1:

@@ -1,6 +1,7 @@
 """Dispatch restarted tasks through their existing progress/receipt owners."""
 from desktop.umaa_public_context import endpoint as _public_endpoint
 import json
+import time
 from pathlib import Path
 
 def read(path):
@@ -26,7 +27,7 @@ def navigation_only(prior, output, endpoint):
     outcome = prior.get('action_outcome') or {}
     return not outcome.get('input_attempts') or outcome.get('action_id') in allowed
 
-def resume_owner(task, options, source, *, endpoint, adb_path, output, skill_database, emit, stop, verify_account, original_sources, recovery_harvest_options=None, verify_resume_owner=None):
+def resume_owner(task, options, source, *, endpoint, adb_path, output, skill_database, emit, stop, verify_account, original_sources, recovery_harvest_options=None, verify_resume_owner=None, account_verified=False):
     source = Path(source).resolve()
     output = Path(output).resolve()
     if source.parent != output or endpoint != _public_endpoint():
@@ -34,7 +35,11 @@ def resume_owner(task, options, source, *, endpoint, adb_path, output, skill_dat
     prior = read(source)
     if prior.get('ok') is not False or stop.is_set():
         raise RuntimeError('restart_owner_not_failed')
-    context = read(output / 'context.json') if (output / 'context.json').exists() else {}
+    if task == 'harvest' and (output / 'context.json').exists():
+        from desktop.mfa_harvest_restart import resume_context
+        context = resume_context(prior, output)
+    else:
+        context = read(output / 'context.json') if (output / 'context.json').exists() else {}
     if task in {'plant', 'champions_registration', 'daily_legend', 'limited_legend'} and (not original_sources.get(task)) and navigation_only(prior, output, endpoint):
         from desktop.mfa_backend import _execute_current
         return _execute_current(task, options, endpoint=endpoint, adb_path=adb_path, output=output, skill_database=skill_database, emit=emit, stop=stop, auto_restart_game=False, verify_restart_account=verify_account, verify_limited_account=verify_account)
@@ -43,10 +48,11 @@ def resume_owner(task, options, source, *, endpoint, adb_path, output, skill_dat
         from desktop.mfa_plant_resume import finish_restarted_plant
         origin = original_sources.get('plant') or source
         if context.get('mode') == 'harvest':
-            from desktop.mfa_plant_resume import submission_source, _latest_continuation, resume_submitted_plant
+            from desktop.mfa_plant_resume import submission_source, resolve_continuation_owner, resume_submitted_plant
             origin = Path(original_sources.get('plant') or prior.get('prior_submission', '')).resolve()
-            if not origin.is_file() or context.get('prior_submission') != str(origin) or submission_source(prior, origin.parents[4], endpoint) != origin or (_latest_continuation(origin)[0] != output):
+            if not origin.is_file() or context.get('prior_submission') != str(origin) or submission_source(prior, origin.parents[4], endpoint) != origin:
                 raise RuntimeError('restart_plant_harvest_owner_unverified')
+            resolve_continuation_owner(origin, probe_output=output, probe_report=prior)
             device = AutonomousDevice(endpoint, adb_path, output / 'restart-harvest')
             device.connect()
             return resume_submitted_plant(device, origin, recovery_harvest_options or {}, skill_database, emit, stop, verify_owner=verify_resume_owner or (lambda: not stop.is_set()))
@@ -58,12 +64,13 @@ def resume_owner(task, options, source, *, endpoint, adb_path, output, skill_dat
         from core.autonomous_training.harvest import HarvestRunner
         if context.get('finish_submitted') and (not context.get('completion_submitted')) or (context.get('harvest_skill_attempted') and (not context.get('completion_submitted'))) or (prior.get('skill_result') and prior['skill_result'].get('ok') is not True):
             raise RuntimeError('restart_harvest_consumption_requires_reconciliation')
-        device = AutonomousDevice(endpoint, adb_path, output / 'restart-harvest')
+        harvest_owner = Path(prior.get('harvest_output_dir') or output).resolve()
+        device = AutonomousDevice(endpoint, adb_path, harvest_owner / ('restart-harvest-' + str(time.time_ns())))
         device.context.update(context)
         device.connect()
         if context.get('completion_submitted'):
             from desktop.mfa_harvest_restart import resume_completed_training
-            return resume_completed_training(device, prior, emit, stop, options)
+            return resume_completed_training(device, prior, emit, stop, options, operation_verified=account_verified, skill_database=skill_database)
         result = HarvestRunner(device, emit, stop, external_skill_db_path=skill_database, refine_skills=options.get('refine_skills', False), skill_recheck_min_pt=options.get('skill_recheck_min_pt', 60)).run(execute=True, learn_skills=options['learn_skills'], update_team=options['update_team'])
         if result.get('reason') in {'no_completed_training_at_entry', 'still_running'}:
             observed = result.get('last_observation') or {}
@@ -84,9 +91,18 @@ def resume_owner(task, options, source, *, endpoint, adb_path, output, skill_dat
         device.connect()
         return JjcRunner(device, emit, stop, prefer_rematch=options['prefer_rematch'], prefer_gift=options['prefer_gift']).run(resume_from=source, restart_verified=True)
     if task == 'story_event':
-        from core.story_event.runner import EventDevice, EventRunner
+        from core.story_event.runner import EventDevice, EventRunner, MultiEventRunner
         if context.get('pending_spin'):
             raise RuntimeError('restart_pending_spin_requires_reconciliation')
+        if context.get('event_cycle'):
+            from core.story_event.cycle import read_resume, pending
+            context = read_resume(source, endpoint)
+            if pending(context):
+                raise RuntimeError('event_pending_requires_reconciliation')
+            device = EventDevice(endpoint, adb_path, output)
+            device.context.update(context)
+            device.connect()
+            return MultiEventRunner(device, emit, stop).run()
         device = EventDevice(endpoint, adb_path, output)
         device.context.update(context)
         device.context.update(stage='restart_entry', entry_pending=False, event_verified=False)

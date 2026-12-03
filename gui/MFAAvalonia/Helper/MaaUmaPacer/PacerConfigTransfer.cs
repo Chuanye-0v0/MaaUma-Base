@@ -313,8 +313,9 @@ public static class PacerConfigTransfer
                         if (Directory.Exists(stagingDir))
                             Directory.Delete(stagingDir, recursive: true);
                     }
-                    catch
+                    catch (Exception failure)
                     {
+                        LoggerHelper.Warning($"Could not remove the configuration import staging directory: {failure.Message}");
                     }
                 }
             }
@@ -351,8 +352,9 @@ public static class PacerConfigTransfer
                 var baseName = Path.GetFileNameWithoutExtension(fileName);
                 fallbackBuilds.AddRange(ExtractBuildsFromJson(text, baseName));
             }
-            catch
+            catch (Exception failure)
             {
+                LoggerHelper.Warning($"Could not read configuration archive entry {fileName}: {failure.Message}");
             }
         }
 

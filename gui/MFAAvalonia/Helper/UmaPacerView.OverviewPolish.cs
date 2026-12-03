@@ -136,7 +136,7 @@ public sealed partial class UmaPacerView
 
     private void UpdateOverviewActionStyles()
     {
-        var running=(string?)snapshot?["control"]?["state"]=="running";
+        var running=snapshot.Obj("control").Str("state")=="running";
         SetOverviewActionStyle(start,!running);
         SetOverviewActionStyle(pause,running);
     }
@@ -195,15 +195,16 @@ public sealed partial class UmaPacerView
     private void UpdateOverviewStatus(UmaPacerContext current,string state,bool active,bool busy,bool pending,bool ready)
     {
         UpdateOverviewActionStyles();
-        var endpoint=(string?)snapshot?["endpoint"]??current.Endpoint;
+        var endpoint=snapshot.Str("endpoint")??current.Endpoint;
         var endpointKnown=!string.IsNullOrWhiteSpace(endpoint);
         var endpointValid=endpointKnown&&endpointAllowed(current.Endpoint);
         device.Text=$"模拟器 {(endpointKnown?endpoint:"未选择")} · {(current.Connected?"已连接":endpointKnown?"未连接":"未知")}";
         SetOverviewDot(overviewDeviceDot,!endpointKnown?PacerPolishTheme.Mute:
             endpointValid&&current.Connected?PacerPolishTheme.Ok:PacerPolishTheme.Bad);
 
-        var accountStatus=(string?)snapshot?["account"]?["status"];
-        var accountLabel=(string?)snapshot?["account"]?["label"];
+        var accountInfo=snapshot.Obj("account");
+        var accountStatus=accountInfo.Str("status");
+        var accountLabel=accountInfo.Str("label");
         if(accountLabel!=null) {
             foreach(var prefix in new[]{"账号：","账号:","账号 · ","账号·"})
                 if(accountLabel.StartsWith(prefix,StringComparison.Ordinal)){accountLabel=accountLabel[prefix.Length..].TrimStart();break;}
@@ -213,7 +214,7 @@ public sealed partial class UmaPacerView
             ?PacerPolishTheme.Ok:accountStatus is "error" or "blocked" or "conflict" or "failed"?PacerPolishTheme.Bad:PacerPolishTheme.Mute);
 
         if(snapshot==null)owner.Text="设备占用 · 未知";
-        else owner.Text="设备占用 · "+((string?)snapshot["device_owner"]?["owner"] switch {
+        else owner.Text="设备占用 · "+(snapshot.Obj("device_owner").Str("owner") switch {
             "pacer"=>"育成助手","umaa_daily"=>"日活任务",null=>"空闲",_=>"其他任务"});
         SetOverviewDot(overviewOwnerDot,snapshot==null?PacerPolishTheme.Mute:
             busy||pending||(current.DailyRunning&&!active)?PacerPolishTheme.Bad:PacerPolishTheme.Ok);
@@ -305,13 +306,13 @@ public sealed partial class UmaPacerView
         return int.TryParse(token.ToString(),out var result)&&result>=0?result:null;
     }
 
-    private void UpdateOverviewProgressBars(JToken? record,JObject? runtime,JObject? currentStats)
+    private void UpdateOverviewProgressBars(JObject? record,JObject? runtime,JObject? currentStats)
     {
         var options=SelectedOverviewOptions();
         var targetValues=(options?["target_stats"] as JObject)?? (options?["targets"] as JObject);
         // Goal.total_turns defaults to 72 in the current published L'Arc config;
         // max_actions is a separate script stop limit, not the scenario length.
-        var total=OverviewNumber(record?["goal"]?["total_turns"]??record?["total_turns"]??options?["total_turns"])??72;
+        var total=OverviewNumber(record.Obj("goal").Val("total_turns")??record?["total_turns"]??options?["total_turns"])??72;
         if(total<=0)total=72;
         int? turn=OverviewNumber(runtime?["turn"]??record?["next_turn"]);
         if(turn==null && string.IsNullOrEmpty(runRoot))turn=0;

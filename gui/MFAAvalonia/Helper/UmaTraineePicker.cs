@@ -45,9 +45,9 @@ public static class UmaTraineePicker
             var rosterPath=repoDirectory==null ? Path.Combine(appDirectory,"backend","core","autonomous_training","plant_roster.json") :
                 Path.Combine(repoDirectory,"core","autonomous_training","plant_roster.json");
             var roster=File.Exists(rosterPath) ?
-                (JArray?)JObject.Parse(File.ReadAllText(rosterPath))["records"] ?? new JArray() : new JArray();
+                JObject.Parse(File.ReadAllText(rosterPath)).Arr("records") ?? new JArray() : new JArray();
             var byId=roster.OfType<JObject>().ToDictionary(row=>(string)row["id"]!);
-            var cases=(JArray?)JObject.Parse(File.ReadAllText(file))["option"]?["育成马娘"]?["cases"] ?? new JArray();
+            var cases=JObject.Parse(File.ReadAllText(file)).Obj("option").Obj("育成马娘").Arr("cases") ?? new JArray();
             foreach(var item in cases.OfType<JObject>()) {
                 // The shared icon filename is the育成 card ID, not its costume ID.
                 var match=Regex.Match((string?)item["icon"] ?? "",@"(?:^|[/\\])(\d{6})\.png$");

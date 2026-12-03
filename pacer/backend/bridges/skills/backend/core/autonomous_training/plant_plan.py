@@ -23,6 +23,64 @@ def next_half(date):
     year, month, half = date
     return (year + (month == 12 and half == 1), 1 if month == 12 and half == 1 else month + half, 1 - half)
 
+def _save_control_enabled(image, token):
+    """Keep the disabled-state check without requiring a green button palette."""
+    if not token:
+        return False
+    import numpy as np
+    a, b, c, d = token['bbox']
+    fill = image[max(0, b - 15):min(image.shape[0], d + 2), max(0, a - 81):max(0, a - 16)]
+    return bool(fill.size and float(np.median(np.max(fill, axis=2))) >= 155)
+
+def _year_label_selected(image, token):
+    """Selection is light text on a darker tab, not the tab's exact hue.
+
+    All three year labels are simultaneously visible. Their presence alone is
+    not evidence of selection; ambiguous/flat text polarity remains unknown.
+    """
+    if not token:
+        return False
+    import cv2
+    import numpy as np
+    a, b, c, d = token['bbox']
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    strips = [gray[b:d, max(0, a - 12):max(0, a - 4)].flatten(), gray[b:d, min(gray.shape[1], c + 4):min(gray.shape[1], c + 12)].flatten()]
+    surrounding = np.concatenate(strips)
+    text = gray[b:d, a:c].astype(float)
+    if not surrounding.size or not text.size:
+        return False
+    background = float(np.median(surrounding))
+    return bool(float(np.mean(text > background + 25)) >= 0.15 and float(np.mean(text < background - 25)) < 0.1)
+
+def reobserve_once(observed, context, capture, action=None):
+    """Read missing plan evidence once; never retry a submitted save input.
+
+    Call before choosing an action or after an already recorded receipt and
+    before after_action. Explicit dates/count conflicts do not request a read.
+    """
+    if 'plant_options' not in context:
+        return observed
+    page = observed.get('page')
+    missing = False
+    if action and (action.startswith('plan_store_') or action == 'plan_accept_overwrite'):
+        if page == 'plan_slots':
+            slot = context['plant_options']['save_slot']
+            row = next((r for r in observed.get('plan_slots', []) if r['number'] == slot), None)
+            missing = row is None or row.get('count') is None
+    elif action is None and (not context.get('plan_restart')):
+        if page == 'plan_races':
+            missing = observed.get('plan_date') is None
+        elif page == 'plan_slots' and context.get('plan_phase') != 'slot_done':
+            options = context['plant_options']
+            storing = context.get('plan_phase') == 'storing_slot'
+            slot = options['save_slot'] if storing or context.get('plan_cached') else options['plan_slot']
+            row = next((r for r in observed.get('plan_slots', []) if r['number'] == slot), None)
+            if row is not None and (not row.get('bottom_clipped')):
+                control = ('plan_store_' if storing else 'plan_enable_') + str(slot)
+                if control in observed.get('actions', {}):
+                    missing = observed.get('plan_current_count') is None if storing else row.get('count') is None
+    return capture() if missing else observed
+
 def enrich(observed, image, tokens, context):
     """Derive controls only from a recognized preparation page and current OCR."""
     if 'plant_options' not in context:
@@ -116,8 +174,7 @@ def enrich(observed, image, tokens, context):
                     observed['plan_race_locked'] = bool(locked)
                     add('plan_select_race', target, race_index=index)
         save = find('保存', (360, 1110, 710, 1260), exact=True)
-        hsv = cv2.cvtColor(image[1150:1205, 400:465], cv2.COLOR_BGR2HSV)
-        observed['plan_save_enabled'] = bool(save) and float(np.mean((hsv[:, :, 0] > 25) & (hsv[:, :, 0] < 90) & (hsv[:, :, 1] > 100) & (hsv[:, :, 2] > 180))) > 0.6
+        observed['plan_save_enabled'] = _save_control_enabled(image, save)
         if observed['plan_save_enabled']:
             add('plan_save_races', save)
         if observed['plan_date']:
@@ -126,14 +183,14 @@ def enrich(observed, image, tokens, context):
         add('plan_races_down', point=[550, 950], gesture='swipe', end=[550, 370])
     elif find('参赛计划', (0, 0, 720, 120), exact=True):
         observed.update(page='plan_calendar', actions={})
-        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
         years = []
-        for year, x in enumerate((130, 360, 585)):
-            region = hsv[120:145, x - 30:x + 30]
-            if np.mean((region[:, :, 0] > 25) & (region[:, :, 0] < 90) & (region[:, :, 1] > 80)) > 0.4:
+        for year, word in enumerate(('初级', '经典级', '高级')):
+            label = find(word, (0, 90, 720, 170), exact=True)
+            if _year_label_selected(image, label):
                 years.append(year)
-            add('plan_year_' + str(year), find(('初级', '经典级', '高级')[year], (0, 90, 720, 170), exact=True))
+            add('plan_year_' + str(year), label)
         observed['plan_year'] = years[0] if len(years) == 1 else None
+        observed['plan_year_source'] = 'label_polarity' if len(years) == 1 else None
         index = context.get('plan_race_index', 0)
         if index < len(TEST_RACES):
             year, month, half, _ = TEST_RACES[index]
@@ -253,8 +310,10 @@ def choose(observed, context):
         if control + str(slot) not in observed['actions']:
             return 'plan_slots_down'
         if phase == 'storing_slot':
-            if type(observed.get('plan_current_count')) is not int or observed['plan_current_count'] <= 0:
+            if type(observed.get('plan_current_count')) is not int:
                 raise RuntimeError('plan_save_count_unreadable')
+            if observed['plan_current_count'] <= 0:
+                raise RuntimeError('plan_save_count_empty')
             context['plan_expected_count'] = observed['plan_current_count']
             return 'plan_store_' + str(slot)
         if row['count'] == 0:
@@ -290,8 +349,12 @@ def after_action(action, observed, context):
     if (action.startswith('plan_store_') or action == 'plan_accept_overwrite') and observed['page'] == 'plan_slots':
         slot = context['plant_options']['save_slot']
         row = next((r for r in observed['plan_slots'] if r['number'] == slot), None)
-        if row is None or row['count'] != context.get('plan_expected_count'):
-            raise RuntimeError('plan_saved_slot_not_verified')
+        if row is None:
+            raise RuntimeError('plan_saved_slot_unreadable')
+        if row.get('count') is None:
+            raise RuntimeError('plan_saved_slot_count_unreadable')
+        if row['count'] != context.get('plan_expected_count'):
+            raise RuntimeError('plan_saved_slot_count_mismatch')
         context.update(plan_phase='slot_done', plan_cached=True)
     if action == 'plan_cancel_overwrite' and observed['page'] == 'plan_slots':
         context.update(plan_phase='slot_done', plan_cached=False)

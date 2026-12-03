@@ -5,6 +5,8 @@ runner, preserving its patchable public and private attributes.
 """
 from __future__ import annotations
 
+import logging
+
 
 _PHASE_MIN_ORDINALS = {
     "first_exchange": 22,
@@ -85,7 +87,7 @@ def _clear_stale_adaptations_for_year1_takeover(hooks, ctx, summary, save_summar
                 if loaded_session.stage in {"submission_pending", "awaiting_result"}:
                     continue
             except (OSError, ValueError, KeyError, TypeError):
-                pass
+                logging.getLogger(__name__).warning("Archiving unreadable adaptation session %s", phase, exc_info=True)
             archive_dir.mkdir(parents=True, exist_ok=True)
             session_path.replace(archive_dir / session_path.name)
             archived_files = True
@@ -127,7 +129,7 @@ def _load_prior_career_fingerprint(hooks, ctx):
             if isinstance(loaded, dict) and loaded.get("run_session_id") == ctx.run_id:
                 return loaded
         except (OSError, ValueError, TypeError):
-            pass
+            logging.getLogger(__name__).debug("Could not read prior career fingerprint", exc_info=True)
 
     current_segment = getattr(ctx, "segment_root", None)
     max_ordinal = None
@@ -257,7 +259,7 @@ def _detect_career_discontinuity(hooks, ctx, provider, prior):
                 if any(hooks._phase_min_ordinal(phase) > obs_ord for phase in cached_phases):
                     reasons.append("cached_adaptation_ahead_of_date")
         except (OSError, ValueError, TypeError):
-            pass
+            logging.getLogger(__name__).debug("Could not check adaptation dates", exc_info=True)
 
     if obs_period.get("year_index") == 1 or obs_period.get("pre_debut") is True:
         reasons.append("year1_takeover")

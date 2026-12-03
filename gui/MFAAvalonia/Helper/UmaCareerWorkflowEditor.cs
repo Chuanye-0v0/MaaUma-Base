@@ -117,8 +117,8 @@ public sealed partial class UmaCareerWorkflowEditor : StackPanel
     }
     public void LoadDocument(JObject value)
     {
-        SavePolicy(); editingPolicy = editingPolicyMode = null; editingPreferencesBaseline = null; document = (JObject)value.DeepClone(); selected = (string?)document["run_graph"]?["entry"];
-        loading = true; title.Text = (string?)document["label"] ?? "育成工作流"; view.SelectedIndex = (string?)document["editor"]?["view"] == "advanced" ? 1 : 0; loading = false;
+        SavePolicy(); editingPolicy = editingPolicyMode = null; editingPreferencesBaseline = null; document = (JObject)value.DeepClone(); selected = document.Obj("run_graph").Str("entry");
+        loading = true; title.Text = (string?)document["label"] ?? "育成工作流"; view.SelectedIndex = document.Obj("editor").Str("view") == "advanced" ? 1 : 0; loading = false;
         surface.Advanced = view.SelectedIndex == 1; ClosePolicy(); nodeDetails.IsExpanded = false; nodeDetails.IsVisible = false; BuildInspector(); RefreshDiagram();
     }
     public void ConfigureSchema(JObject value) { schema = (JObject)value.DeepClone(); loaded = true; BuildInspector(); RefreshLanes(); }
@@ -143,13 +143,13 @@ public sealed partial class UmaCareerWorkflowEditor : StackPanel
         RefreshRuntimeHighlight();
     }
     private JObject Editor() { if(document["editor"] is not JObject)document["editor"] = new JObject(); return (JObject)document["editor"]!; }
-    private IEnumerable<JObject> Nodes => ((JArray?)document["run_graph"]?["nodes"] ?? new()).OfType<JObject>();
-    private IEnumerable<JObject> Edges => ((JArray?)document["run_graph"]?["edges"] ?? new()).OfType<JObject>();
+    private IEnumerable<JObject> Nodes => (document.Obj("run_graph").Arr("nodes") ?? new()).OfType<JObject>();
+    private IEnumerable<JObject> Edges => (document.Obj("run_graph").Arr("edges") ?? new()).OfType<JObject>();
     private JObject? Node(string? id) => Nodes.FirstOrDefault(n => (string?)n["id"] == id);
     private async Task UseTemplate()
     {
-        if(schema?["templates"] is not JArray choices || templates.SelectedIndex < 0)return;
-        var value = (JObject)choices[templates.SelectedIndex].DeepClone(); value["policies"] = await readPolicies(); LoadDocument(value); Notify("模板已填入当前运行配置；当前局不会因载入模板而改变。");
+        if(templates.SelectedIndex < 0 || schema.Arr("templates")?.OfType<JObject>().ElementAtOrDefault(templates.SelectedIndex) is not JObject template)return;
+        var value = (JObject)template.DeepClone(); value["policies"] = await readPolicies(); LoadDocument(value); Notify("模板已填入当前运行配置；当前局不会因载入模板而改变。");
     }
     private async Task Command(string action)
     {
@@ -184,7 +184,7 @@ public sealed partial class UmaCareerWorkflowEditor : StackPanel
     {
         if(Node(id) is not JObject node || (string?)node["kind"] is not ("career" or "cut"))return;
         SavePolicy(); editingFilter = null; editingPolicy = (string?)node["policy"] ?? "default"; editingPolicyMode = (string?)node["kind"] == "cut" ? "cut_options" : "career_options";
-        var options = document["policies"]?[editingPolicy]?[editingPolicyMode] as JObject;
+        var options = document.Obj("policies").Obj(editingPolicy).Obj(editingPolicyMode);
         var settings = editingPolicyMode == "cut_options" ? options?["cut"] as JObject : options;
         var strategyPolicy = (options?["larc_policy"] ?? settings?["larc_policy"]) as JObject;
         var preferences = settings?["decision_preferences"] as JObject ?? strategyPolicy?["decision_preferences"] as JObject;
@@ -236,7 +236,7 @@ public sealed partial class UmaCareerWorkflowEditor : StackPanel
             var references = Nodes.Count(n => ((string?)n["kind"] is "career" or "cut") && ((string?)n["policy"] ?? "default") == policyId);
             inspector.Children.Add(Note($"策略 {policyId} · 被 {references} 个执行块共用；修改会影响这些块。"));
             inspector.Children.Add(Button("CareerWorkflowOpenPolicy", "打开育成策略 ›", () => OpenPolicy(id)));
-            inspector.Children.Add(Button("CareerWorkflowCopyPolicy", "复制为本块独立策略", () => { var policy = document["policies"]?[policyId] as JObject ?? throw new InvalidOperationException("策略不存在。"); var copyId = "policy_" + Guid.NewGuid().ToString("N")[..8]; document["policies"]![copyId] = policy.DeepClone(); node["policy"] = copyId; Notify("本块已引用独立策略，其余执行块继续使用原策略。"); }));
+            inspector.Children.Add(Button("CareerWorkflowCopyPolicy", "复制为本块独立策略", () => { var policy = document.Obj("policies").Obj(policyId) ?? throw new InvalidOperationException("策略不存在。"); var copyId = "policy_" + Guid.NewGuid().ToString("N")[..8]; document.RequireObj("policies")[copyId] = policy.DeepClone(); node["policy"] = copyId; Notify("本块已引用独立策略，其余执行块继续使用原策略。"); }));
         }
         if(kind == "cut") {
             inspector.Children.Add(Note("满足＝确认有切；不满足＝到截止点确认无切；未取得有效结果走数据不足。"));
@@ -250,26 +250,27 @@ public sealed partial class UmaCareerWorkflowEditor : StackPanel
             var edge = Edges.FirstOrDefault(e => (string?)e["from"] == id && (string?)e["outcome"] == outcome);
             var options = targetNodes.Where(n => (string?)n["id"] != id && (outcome != "unknown" || (string?)n["kind"] == "hold")).ToArray();
             var list = new ComboBox { Name = "CareerWorkflowTarget_" + outcome, ItemsSource = new[] { "未连接（保存时检查）" }.Concat(options.Select(n => KindLabel((string?)n["kind"]) + " · " + n["id"])), SelectedIndex = Array.FindIndex(options, n => (string?)n["id"] == (string?)edge?["to"]) + 1 };
-            list.SelectionChanged += (_, _) => { if(list.SelectedIndex <= 0) { if(edge != null)edge.Remove(); } else { if(edge == null) { edge = new JObject { ["from"] = id, ["outcome"] = outcome }; ((JArray)document["run_graph"]!["edges"]!).Add(edge); } edge["to"] = options[list.SelectedIndex - 1]["id"]!.DeepClone(); } surface.InvalidateVisual(); RefreshLanes(); Changed?.Invoke(); };
+            list.SelectionChanged += (_, _) => { if(list.SelectedIndex <= 0) { if(edge != null)edge.Remove(); } else { if(edge == null) { edge = new JObject { ["from"] = id, ["outcome"] = outcome }; document.Obj("run_graph").RequireArr("edges").Add(edge); } edge["to"] = options[list.SelectedIndex - 1]["id"]!.DeepClone(); } surface.InvalidateVisual(); RefreshLanes(); Changed?.Invoke(); };
             inspector.Children.Add(list);
         }
         inspector.Children.Add(Note("数据不足不会自动重开。特殊高级图按原文档保留；执行前交给后端完整检查。"));
         if(!new[] { "entry", "career", "cut", "condition", "continue_current", "restart", "hold", "finish" }.Contains(kind))
             inspector.Children.Add(new TextBox { Name = "CareerWorkflowOriginalAdvancedNode", Text = node.ToString(), IsReadOnly = true, AcceptsReturn = true, MaxHeight = 240, TextWrapping = TextWrapping.Wrap });
-        if(kind != "entry")inspector.Children.Add(Button("CareerWorkflowDeleteNode", "删除此块并断开连线", () => { foreach(var edge in Edges.Where(e => (string?)e["from"] == id || (string?)e["to"] == id).ToArray())edge.Remove(); node.Remove(); selected = (string?)document["run_graph"]?["entry"]; Notify("已删除节点及关联连线；策略文档继续保留，可重新引用。"); }));
+        if(kind != "entry")inspector.Children.Add(Button("CareerWorkflowDeleteNode", "删除此块并断开连线", () => { foreach(var edge in Edges.Where(e => (string?)e["from"] == id || (string?)e["to"] == id).ToArray())edge.Remove(); node.Remove(); selected = document.Obj("run_graph").Str("entry"); Notify("已删除节点及关联连线；策略文档继续保留，可重新引用。"); }));
     }
     private void AddCondition()
     {
-        if(document["run_graph"]?["nodes"] is not JArray nodes) { status.Text = "请先载入模板。"; return; }
+        if(document.Obj("run_graph").Arr("nodes") is not JArray nodes) { status.Text = "请先载入模板。"; return; }
         var node = new JObject { ["id"] = "condition_" + Guid.NewGuid().ToString("N")[..8], ["kind"] = "condition", ["check_at"] = "home", ["when"] = new JObject { ["all"] = new JArray(new JObject { ["kind"] = "vitality", ["op"] = "lt", ["value"] = 40 }) } };
+        var edges = document.Obj("run_graph").RequireArr("edges");
         nodes.Add(node); var hold = Nodes.FirstOrDefault(n => (string?)n["kind"] == "hold");
         if(hold == null) { hold = new JObject { ["id"] = "hold_" + Guid.NewGuid().ToString("N")[..8], ["kind"] = "hold" }; nodes.Add(hold); }
-        ((JArray)document["run_graph"]!["edges"]!).Add(new JObject { ["from"] = node["id"]!.DeepClone(), ["outcome"] = "unknown", ["to"] = hold["id"]!.DeepClone() });
+        edges.Add(new JObject { ["from"] = node["id"]!.DeepClone(), ["outcome"] = "unknown", ["to"] = hold["id"]!.DeepClone() });
         selected = (string)node["id"]!; Notify("已添加判定；请选择条件、检查时机，并连接前后流程。未连接节点会在检查时提示。");
     }
     private void AddExecution(string kind)
     {
-        if(document["run_graph"]?["nodes"] is not JArray nodes) { status.Text = "请先载入模板。"; return; }
+        if(document.Obj("run_graph").Arr("nodes") is not JArray nodes) { status.Text = "请先载入模板。"; return; }
         var node = new JObject { ["id"] = kind + "_" + Guid.NewGuid().ToString("N")[..8], ["kind"] = kind };
         if(kind is "career" or "cut")node["policy"] = "default";
         if(kind == "cut")node["check_at"] = "cut_checkpoint";
@@ -352,10 +353,10 @@ public sealed partial class UmaCareerWorkflowEditor : StackPanel
             ActualThemeVariantChanged += (_, _) => InvalidateVisual();
             PointerPressed += Press; PointerMoved += Move; PointerReleased += (_, e) => { dragging = false; e.Pointer.Capture(null); };
         }
-        private IEnumerable<JObject> Nodes => ((JArray?)read()["run_graph"]?["nodes"] ?? new()).OfType<JObject>();
+        private IEnumerable<JObject> Nodes => (read().Obj("run_graph").Arr("nodes") ?? new()).OfType<JObject>();
         private Point Position(JObject node, int index)
         {
-            var id = (string)node["id"]!; if(Advanced && read()["editor"]?["positions"]?[id] is JObject p)return new Point((double?)p["x"] ?? 30, (double?)p["y"] ?? 30);
+            var id = (string)node["id"]!; if(Advanced && read().Obj("editor").Obj("positions").Obj(id) is JObject p)return new Point((double?)p["x"] ?? 30, (double?)p["y"] ?? 30);
             var columns = Math.Max(1, (int)Math.Max(300, Bounds.Width) / 300); return new Point(25 + index % columns * 300, 40 + index / columns * 210);
         }
         private Rect BoundsOf(string id) => positions.TryGetValue(id, out var p) ? new Rect(p, new Size(195, 100)) : default;
@@ -365,26 +366,26 @@ public sealed partial class UmaCareerWorkflowEditor : StackPanel
             var width = double.IsFinite(availableSize.Width) ? Math.Max(300, availableSize.Width) : 900;
             var columns = Math.Max(1, (int)width / 300);
             var height = Math.Max(550, (Math.Ceiling((double)Nodes.Count() / columns) + 1) * 210 + 40);
-            if(Advanced && read()["editor"]?["positions"] is JObject layout) {
-                height = Math.Max(height, layout.Properties().Select(p => (double?)p.Value["y"] ?? 0).DefaultIfEmpty(0).Max() + 165);
-                width = Math.Max(width, layout.Properties().Select(p => (double?)p.Value["x"] ?? 0).DefaultIfEmpty(0).Max() + 230);
+            if(Advanced && read().Obj("editor").Obj("positions") is JObject layout) {
+                height = Math.Max(height, layout.Properties().Select(p => (double?)p.Value.Val("y") ?? 0).DefaultIfEmpty(0).Max() + 165);
+                width = Math.Max(width, layout.Properties().Select(p => (double?)p.Value.Val("x") ?? 0).DefaultIfEmpty(0).Max() + 230);
             }
             return new Size(width, height);
         }
         public override void Render(DrawingContext context)
         {
             base.Render(context); var doc = read(); var nodes = Nodes.ToArray(); positions.Clear();
-            var ordered = new List<JObject>(); var visited = new HashSet<string>(); var cursor = (string?)doc["run_graph"]?["entry"];
+            var ordered = new List<JObject>(); var visited = new HashSet<string>(); var cursor = doc.Obj("run_graph").Str("entry");
             while(cursor != null && visited.Add(cursor)) {
                 var current = nodes.FirstOrDefault(n => (string?)n["id"] == cursor); if(current == null)break; ordered.Add(current);
                 var outlet = (string?)current["kind"] switch { "cut" or "condition" => "matched", "career" => "completed", _ => "next" };
-                cursor = (string?)(doc["run_graph"]?["edges"] as JArray)?.OfType<JObject>().FirstOrDefault(e => (string?)e["from"] == cursor && (string?)e["outcome"] == outlet)?["to"];
+                cursor = (string?)doc.Obj("run_graph").Arr("edges")?.OfType<JObject>().FirstOrDefault(e => (string?)e["from"] == cursor && (string?)e["outcome"] == outlet)?["to"];
             }
             var columns = Math.Max(1, (int)Math.Max(300, Bounds.Width) / 300); var branchStart = ((ordered.Count + columns - 1) / columns) * columns;
             for(var i = 0; i < ordered.Count; i++)positions[(string)ordered[i]["id"]!] = Position(ordered[i], i);
             var branchIndex = 0; foreach(var node in nodes.Where(n => !visited.Contains((string)n["id"]!)))positions[(string)node["id"]!] = Position(node, branchStart + branchIndex++);
             var ink = UmaWeightTheme.Color(this, "text"); var line = new Pen(new SolidColorBrush(UmaWeightTheme.Color(this, "muted")), 1.6);
-            foreach(var edge in (doc["run_graph"]?["edges"] as JArray ?? new()).OfType<JObject>()) {
+            foreach(var edge in (doc.Obj("run_graph").Arr("edges") ?? new()).OfType<JObject>()) {
                 var from = BoundsOf((string?)edge["from"] ?? ""); var to = BoundsOf((string?)edge["to"] ?? ""); if(from.Width == 0 || to.Width == 0)continue;
                 var outcome = (string?)edge["outcome"] ?? ""; var offset = outcome == "matched" ? -24 : outcome == "unknown" ? 24 : 0;
                 var a = new Point(from.Right - Math.Abs(offset) * 1.9, from.Center.Y + offset); var b = new Point(to.Left, to.Center.Y); var bend = Math.Max(a.X + 18, (a.X + b.X) / 2);

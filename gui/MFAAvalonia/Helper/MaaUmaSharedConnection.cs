@@ -138,7 +138,7 @@ public sealed class MaaUmaSharedConnectionBridge : IUmaPacerBridge
             try { observedEndpoint = UmaPublicRuntime.NormalizeAddress((string)snapshot["endpoint"]!); }
             catch (InvalidOperationException) { observedEndpoint = null; }
         }
-        state = (string?)snapshot["control"]?["state"] ?? "unknown";
+        state = snapshot.Obj("control").Str("state") ?? "unknown";
         observedRunRoot=(string?)snapshot["run_root"];
         SnapshotReceived?.Invoke(snapshot);
     }
@@ -203,7 +203,7 @@ public sealed class MaaUmaSharedConnectionBridge : IUmaPacerBridge
             var response = await inner.Request(request);
             var snapshot = response["snapshot"] as JObject ?? response;
             Observe(response);
-            var actualState = (string?)snapshot["control"]?["state"];
+            var actualState = snapshot.Obj("control").Str("state");
             if (actualState == null) state = "unknown";
             return actualState is "idle" or "stopped";
         }

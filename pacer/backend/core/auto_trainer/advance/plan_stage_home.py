@@ -16,6 +16,9 @@ if TYPE_CHECKING:
 
 from .plan_stage_checks import _support_deck_start_decision
 
+# A matched handler may itself return None. Only this sentinel continues the stage.
+_NO_MATCH = object()
+
 
 def _plan_stage_atomic_home_and_gm_mechanics(
     hooks,
@@ -74,6 +77,106 @@ def _plan_stage_atomic_home_and_gm_mechanics(
         and self._looks_like_training_home_controls(img)
         and not self._looks_like_blocking_bottom_dialogue(img)
     )
+    decision = _title_or_training_home(
+        hooks, self, img, screen_text, evidence, route_policy,
+        atomic_ready_main_menu=atomic_ready_main_menu,
+        atomic_main_menu_identified=atomic_main_menu_identified,
+    )
+    if decision is not _NO_MATCH:
+        return decision
+
+    decision = _grand_masters_tutorial(hooks, self, img, perception, screen_text, evidence)
+    if decision is not _NO_MATCH:
+        return decision
+
+    if training_check is None:
+        training_check = hooks.TrainingMenuPrechecker().check(path)
+    evidence["training_menu_precheck"] = {
+        "accepted": training_check.accepted,
+        "reason": training_check.reason,
+        "selected_tab": training_check.selected_tab,
+        "failures": list(training_check.failures),
+    }
+    if self._looks_like_post_action_connection_wait(
+        ready_surface=training_check.accepted,
+        screen_text=screen_text,
+        route_policy=route_policy,
+    ):
+        evidence = dict(evidence)
+        evidence["post_action_training_menu_connection_wait"] = True
+        return {
+            "action": "wait",
+            "reason": "loading",
+            "state": "connection_overlay_wait",
+            "route_state": "connection_overlay",
+            "evidence": evidence,
+        }
+    # A support-deck page can contain generic "continue"/rating text in
+    # its OCR stream.  Resolve its visual controls before text-only final
+    # rating branches below; the formal safety gate still evaluates the
+    # same frame packet before any live tap.
+    support_friend_slot = self._support_deck_empty_friend_slot_button(img)
+    if support_friend_slot is not None:
+        return self._configured_decision("support_deck_select_friend", img, evidence) or self._tap_decision(
+            "support_deck_select_friend",
+            "safe_advance.support_deck_friend_slot",
+            support_friend_slot,
+            evidence,
+        )
+    if self._looks_like_support_deck_page(img):
+        return _support_deck_start_decision(self, img, evidence)
+    grand_masters_effects_close = self._grand_masters_effects_close_button(
+        img,
+        screen_text,
+    )
+    if grand_masters_effects_close is not None:
+        evidence["grand_masters_effects_list"] = {
+            "present": True,
+            "source": "specific_text_and_layout",
+        }
+        return {
+            "action": "tap",
+            "reason": "close_grand_masters_effects",
+            "route_state": "scenario_effects_close",
+            "tap": {
+                "coordinate_name": "safe_advance.grand_masters_effects_close",
+                "x": grand_masters_effects_close[0],
+                "y": grand_masters_effects_close[1],
+                "scaled": False,
+            },
+            "evidence": evidence,
+        }
+    crystal_reward = hooks.detect_grand_masters_crystal_reward_overlay(
+        img,
+        visible_text=screen_text,
+    )
+    evidence["grand_masters_crystal_reward"] = crystal_reward
+    if crystal_reward["text_match"]:
+        return self._grand_masters_crystal_reward_decision(evidence, img)
+    if crystal_reward["present"]:
+        return {
+            "action": "wait",
+            "reason": "grand_masters_crystal_reward_unconfirmed",
+            "route_state": "loading",
+            "evidence": evidence,
+        }
+    decision = _wisdom_and_result_controls(
+        self, img, perception, screen_text, evidence, route_policy, prefer_scenario_hold,
+    )
+    if decision is not _NO_MATCH:
+        return decision
+    state.training_check = training_check
+    state.atomic_main_menu_identified = atomic_main_menu_identified
+    state.atomic_ready_main_menu = atomic_ready_main_menu
+    state.main_menu_idle_hud_ready = main_menu_idle_hud_ready
+    state.crystal_reward = crystal_reward
+    return None
+
+
+def _title_or_training_home(
+    hooks, self, img, screen_text, evidence, route_policy, *,
+    atomic_ready_main_menu, atomic_main_menu_identified,
+):
     title_start = (
         None
         if atomic_ready_main_menu
@@ -148,7 +251,10 @@ def _plan_stage_atomic_home_and_gm_mechanics(
         ):
             return hooks.handoff("ready_main_menu", evidence=evidence)
         return hooks.handoff("ready_training_menu", evidence=evidence)
+    return _NO_MATCH
 
+
+def _grand_masters_tutorial(hooks, self, img, perception, screen_text, evidence):
     tutorial_offer = self._grand_masters_tutorial_offer_evidence(img)
     evidence["grand_masters_tutorial_offer"] = tutorial_offer
     if tutorial_offer["candidate"]:
@@ -229,78 +335,12 @@ def _plan_stage_atomic_home_and_gm_mechanics(
             grand_masters_tutorial,
             evidence,
         )
+    return _NO_MATCH
 
-    if training_check is None:
-        training_check = hooks.TrainingMenuPrechecker().check(path)
-    evidence["training_menu_precheck"] = {
-        "accepted": training_check.accepted,
-        "reason": training_check.reason,
-        "selected_tab": training_check.selected_tab,
-        "failures": list(training_check.failures),
-    }
-    if self._looks_like_post_action_connection_wait(
-        ready_surface=training_check.accepted,
-        screen_text=screen_text,
-        route_policy=route_policy,
-    ):
-        evidence = dict(evidence)
-        evidence["post_action_training_menu_connection_wait"] = True
-        return {
-            "action": "wait",
-            "reason": "loading",
-            "state": "connection_overlay_wait",
-            "route_state": "connection_overlay",
-            "evidence": evidence,
-        }
-    # A support-deck page can contain generic "continue"/rating text in
-    # its OCR stream.  Resolve its visual controls before text-only final
-    # rating branches below; the formal safety gate still evaluates the
-    # same frame packet before any live tap.
-    support_friend_slot = self._support_deck_empty_friend_slot_button(img)
-    if support_friend_slot is not None:
-        return self._configured_decision("support_deck_select_friend", img, evidence) or self._tap_decision(
-            "support_deck_select_friend",
-            "safe_advance.support_deck_friend_slot",
-            support_friend_slot,
-            evidence,
-        )
-    if self._looks_like_support_deck_page(img):
-        return _support_deck_start_decision(self, img, evidence)
-    grand_masters_effects_close = self._grand_masters_effects_close_button(
-        img,
-        screen_text,
-    )
-    if grand_masters_effects_close is not None:
-        evidence["grand_masters_effects_list"] = {
-            "present": True,
-            "source": "specific_text_and_layout",
-        }
-        return {
-            "action": "tap",
-            "reason": "close_grand_masters_effects",
-            "route_state": "scenario_effects_close",
-            "tap": {
-                "coordinate_name": "safe_advance.grand_masters_effects_close",
-                "x": grand_masters_effects_close[0],
-                "y": grand_masters_effects_close[1],
-                "scaled": False,
-            },
-            "evidence": evidence,
-        }
-    crystal_reward = hooks.detect_grand_masters_crystal_reward_overlay(
-        img,
-        visible_text=screen_text,
-    )
-    evidence["grand_masters_crystal_reward"] = crystal_reward
-    if crystal_reward["text_match"]:
-        return self._grand_masters_crystal_reward_decision(evidence, img)
-    if crystal_reward["present"]:
-        return {
-            "action": "wait",
-            "reason": "grand_masters_crystal_reward_unconfirmed",
-            "route_state": "loading",
-            "evidence": evidence,
-        }
+
+def _wisdom_and_result_controls(
+    self, img, perception, screen_text, evidence, route_policy, prefer_scenario_hold,
+):
     skill_evolution = self._skill_evolution_action(img, screen_text)
     if skill_evolution is not None:
         action, point = skill_evolution
@@ -409,9 +449,4 @@ def _plan_stage_atomic_home_and_gm_mechanics(
             trainee_detail_close,
             evidence,
         )
-    state.training_check = training_check
-    state.atomic_main_menu_identified = atomic_main_menu_identified
-    state.atomic_ready_main_menu = atomic_ready_main_menu
-    state.main_menu_idle_hud_ready = main_menu_idle_hud_ready
-    state.crystal_reward = crystal_reward
-    return None
+    return _NO_MATCH

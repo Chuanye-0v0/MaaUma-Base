@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 
+# A detector can explicitly return None. Only this sentinel advances to the next group.
+_NO_DECISION = object()
+
+
 def _verified_continue_training_point(planner, screen_text, image_perception, img):
     if not planner._continue_training_modal_text_verified(screen_text):
         return None

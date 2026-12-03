@@ -248,7 +248,7 @@ public static partial class UmaWorkflowLibraryModel
                 }
                 recipe.Remove("decision_preferences");
             }
-            if (copy["mode_settings"] is JObject ms && ms["cut_then_career"]?["grow_overrides"] is JObject go)
+            if (copy["mode_settings"] is JObject ms && ms.Obj("cut_then_career").Obj("grow_overrides") is JObject go)
             {
                 if (go["larc_policy"] is JObject glp)
                 {

@@ -1,11 +1,14 @@
 """Best-effort, credential-free update telemetry; no update policy lives here."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 import json
 import threading
 import time
 import uuid
+
+_logger = logging.getLogger(__name__)
 
 SCHEMA = 'maauma.update_progress.v1'
 STAGES = {'checking', 'connecting', 'downloading', 'verifying', 'preparing',
@@ -233,9 +236,8 @@ class ProgressReporter:
             }
             try:
                 self._sink(value)
-            except Exception:
-                # A closed GUI progress pipe never changes an update transaction.
-                pass
+            except Exception as diagnostic_error:
+                _logger.debug("Update progress sink could not accept the event (%s)", type(diagnostic_error).__name__)
 
 
 def jsonl_sink(stream):

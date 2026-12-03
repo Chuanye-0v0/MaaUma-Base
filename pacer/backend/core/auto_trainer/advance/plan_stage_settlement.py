@@ -16,6 +16,9 @@ if TYPE_CHECKING:
 
 from .plan_stage_checks import _support_deck_start_decision, _verified_continue_training_point
 
+# A matched handler may itself return None. Only this sentinel continues the stage.
+_NO_MATCH = object()
+
 
 def _plan_stage_settlement_and_wisdom_checks(
     hooks,
@@ -33,180 +36,17 @@ def _plan_stage_settlement_and_wisdom_checks(
     allow_enter_training_from_global_home: bool,
     allow_career_end_finish_after_skill_handoff: bool,
 ) -> dict[str, Any] | None:
-    if self.is_post_career_global_home(img):
-        greeting_dialogue = self._global_home_greeting_dialogue_button(
-            screen_text,
-            img,
-        )
-        if greeting_dialogue is not None:
-            return self._tap_decision(
-                "dismiss_global_home_greeting",
-                "safe_advance.global_home_dialogue",
-                greeting_dialogue,
-                evidence,
-            )
-        if allow_enter_training_from_global_home:
-            home_training = self._game_home_training_button(perception, img)
-            if home_training is not None:
-                return self._tap_decision(
-                    "enter_training_from_home",
-                    "safe_advance.home_training",
-                    home_training,
-                    evidence,
-                )
-        return self._stop("global_home", evidence=evidence)
-
-    team_prompt_close = self._team_formation_completion_prompt_close_button(
-        screen_text,
-        img,
+    decision = _global_home_and_login_rewards(
+        self, img, perception, screen_text, evidence, allow_enter_training_from_global_home,
     )
-    if team_prompt_close is not None:
-        return self._tap_decision(
-            "close_team_formation_prompt",
-            "safe_advance.team_formation_prompt_close",
-            team_prompt_close,
-            evidence,
-        )
-
-    activity_story_close = self._activity_story_unlock_close_button(
-        screen_text,
-        img,
-    )
-    if activity_story_close is not None:
-        return self._tap_decision(
-            "close_activity_story_unlock",
-            "safe_advance.activity_story_unlock_close",
-            activity_story_close,
-            evidence,
-        )
-
-    login_walk_reward = self._login_walk_reward_continue_point(screen_text, img)
-    if login_walk_reward is not None:
-        return self._tap_decision(
-            "continue_login_walk_reward",
-            "safe_advance.login_walk_reward_continue",
-            login_walk_reward,
-            evidence,
-        )
-
-    if self._looks_like_final_support_reward(screen_text, img):
-        height, width = img.shape[:2]
-        decision = self._tap_decision(
-            "next_support_reward_page",
-            "safe_advance.support_reward_next_page",
-            (int(width * 0.50), int(height * 0.936)),
-            evidence,
-        )
-        decision["post_tap_confirmation"] = "career_complete_global_home"
+    if decision is not _NO_MATCH:
         return decision
 
-    if self._looks_like_factor_research_slot_upgrade(img):
-        point = self._fullscreen_continue_button(perception, img)
-        if point is None:
-            return self._stop(
-                "factor_research_slot_upgrade:no_continue_button",
-                evidence=evidence,
-            )
-        return self._tap_decision(
-            "continue_factor_research_slot_upgrade",
-            "safe_advance.factor_research_slot_upgrade_continue",
-            point,
-            evidence,
-        )
-
-    if self._looks_like_pending_training_result_log(
-        evidence, perception, img, route_policy=route_policy,
-    ):
-        return self._skip_bottom_dialogue(evidence, img)
-
-    training_result_summary = self._training_result_summary_continue_button(
-        evidence,
-        perception,
-        img,
+    decision = _result_and_race_screens(
+        hooks, self, img, perception, screen_text, evidence, route_policy,
     )
-    if training_result_summary is not None:
-        return self._tap_decision(
-            "continue_training_result_summary",
-            "safe_advance.training_result_continue",
-            training_result_summary,
-            evidence,
-        )
-
-    if (
-        (
-            self._looks_like_wbc_race_hub(img)
-            or self._looks_like_wbc_entry_splash(img)
-        )
-        and not self._looks_like_story_dialogue_with_record_controls(img)
-        and not self._looks_like_training_story_dialogue(img)
-    ):
-        return self._stop("wbc_race_hub", evidence=evidence)
-
-    if (
-        self._looks_like_gur_race_entry(img)
-        and not self._looks_like_story_dialogue_with_record_controls(img)
-        and not self._looks_like_training_story_dialogue(img)
-    ):
-        return hooks.handoff("race_list", evidence=evidence)
-
-    if self._looks_like_event_point_reward(screen_text):
-        point = self._fullscreen_continue_button(perception, img)
-        if point is None:
-            return self._stop(
-                "event_point_reward:no_continue_button",
-                evidence=evidence,
-            )
-        return self._tap_decision(
-            "continue_event_point_reward",
-            "safe_advance.event_point_reward_next_page",
-            point,
-            evidence,
-        )
-
-    if self._looks_like_event_reward_overlay(img):
-        point = self._fullscreen_continue_button(perception, img)
-        if point is None:
-            return self._stop(
-                "event_reward_overlay:no_continue_button",
-                evidence=evidence,
-            )
-        return self._tap_decision(
-            "continue_event_reward_overlay",
-            "safe_advance.event_reward_overlay_continue",
-            point,
-            evidence,
-        )
-
-    goal_failure_summary = self._goal_failure_summary_continue_button(
-        screen_text,
-        perception,
-        img,
-    )
-    if goal_failure_summary is not None:
-        evidence['career_outcome']={'goal_failed':True,'source':'visible_goal_failure_summary'}
-        return self._tap_decision(
-            "continue_goal_failure_summary",
-            "safe_advance.goal_failure_summary_continue",
-            goal_failure_summary,
-            evidence,
-        )
-
-    if self._looks_like_final_career_summary(screen_text, img):
-        point = self._fullscreen_continue_button(
-            perception,
-            img,
-        ) or self._final_settlement_bottom_green_button(img)
-        if point is None:
-            return self._stop(
-                "final_career_summary:no_continue_button",
-                evidence=evidence,
-            )
-        return self._tap_decision(
-            "continue_final_career_summary",
-            "safe_advance.final_career_summary_continue",
-            point,
-            evidence,
-        )
+    if decision is not _NO_MATCH:
+        return decision
 
     # The support-deck screen also contains generic continuation text.
     # Check its stronger visual/page evidence before the text-driven final
@@ -345,6 +185,197 @@ def _plan_stage_settlement_and_wisdom_checks(
     if final_loss_recovery is not None:
         return final_loss_recovery
 
+    decision = _wisdom_or_connection_dialog(hooks, self, img, screen_text, evidence)
+    if decision is not _NO_MATCH:
+        return decision
+    state.training_check = training_check
+    return None
+
+
+def _global_home_and_login_rewards(
+    self, img, perception, screen_text, evidence, allow_enter_training_from_global_home,
+):
+    if self.is_post_career_global_home(img):
+        greeting_dialogue = self._global_home_greeting_dialogue_button(
+            screen_text,
+            img,
+        )
+        if greeting_dialogue is not None:
+            return self._tap_decision(
+                "dismiss_global_home_greeting",
+                "safe_advance.global_home_dialogue",
+                greeting_dialogue,
+                evidence,
+            )
+        if allow_enter_training_from_global_home:
+            home_training = self._game_home_training_button(perception, img)
+            if home_training is not None:
+                return self._tap_decision(
+                    "enter_training_from_home",
+                    "safe_advance.home_training",
+                    home_training,
+                    evidence,
+                )
+        return self._stop("global_home", evidence=evidence)
+
+    team_prompt_close = self._team_formation_completion_prompt_close_button(
+        screen_text,
+        img,
+    )
+    if team_prompt_close is not None:
+        return self._tap_decision(
+            "close_team_formation_prompt",
+            "safe_advance.team_formation_prompt_close",
+            team_prompt_close,
+            evidence,
+        )
+
+    activity_story_close = self._activity_story_unlock_close_button(
+        screen_text,
+        img,
+    )
+    if activity_story_close is not None:
+        return self._tap_decision(
+            "close_activity_story_unlock",
+            "safe_advance.activity_story_unlock_close",
+            activity_story_close,
+            evidence,
+        )
+
+    login_walk_reward = self._login_walk_reward_continue_point(screen_text, img)
+    if login_walk_reward is not None:
+        return self._tap_decision(
+            "continue_login_walk_reward",
+            "safe_advance.login_walk_reward_continue",
+            login_walk_reward,
+            evidence,
+        )
+    return _NO_MATCH
+
+
+def _result_and_race_screens(hooks, self, img, perception, screen_text, evidence, route_policy):
+    if self._looks_like_final_support_reward(screen_text, img):
+        height, width = img.shape[:2]
+        decision = self._tap_decision(
+            "next_support_reward_page",
+            "safe_advance.support_reward_next_page",
+            (int(width * 0.50), int(height * 0.936)),
+            evidence,
+        )
+        decision["post_tap_confirmation"] = "career_complete_global_home"
+        return decision
+
+    if self._looks_like_factor_research_slot_upgrade(img):
+        point = self._fullscreen_continue_button(perception, img)
+        if point is None:
+            return self._stop(
+                "factor_research_slot_upgrade:no_continue_button",
+                evidence=evidence,
+            )
+        return self._tap_decision(
+            "continue_factor_research_slot_upgrade",
+            "safe_advance.factor_research_slot_upgrade_continue",
+            point,
+            evidence,
+        )
+
+    if self._looks_like_pending_training_result_log(
+        evidence, perception, img, route_policy=route_policy,
+    ):
+        return self._skip_bottom_dialogue(evidence, img)
+
+    training_result_summary = self._training_result_summary_continue_button(
+        evidence,
+        perception,
+        img,
+    )
+    if training_result_summary is not None:
+        return self._tap_decision(
+            "continue_training_result_summary",
+            "safe_advance.training_result_continue",
+            training_result_summary,
+            evidence,
+        )
+
+    if (
+        (
+            self._looks_like_wbc_race_hub(img)
+            or self._looks_like_wbc_entry_splash(img)
+        )
+        and not self._looks_like_story_dialogue_with_record_controls(img)
+        and not self._looks_like_training_story_dialogue(img)
+    ):
+        return self._stop("wbc_race_hub", evidence=evidence)
+
+    if (
+        self._looks_like_gur_race_entry(img)
+        and not self._looks_like_story_dialogue_with_record_controls(img)
+        and not self._looks_like_training_story_dialogue(img)
+    ):
+        return hooks.handoff("race_list", evidence=evidence)
+
+    if self._looks_like_event_point_reward(screen_text):
+        point = self._fullscreen_continue_button(perception, img)
+        if point is None:
+            return self._stop(
+                "event_point_reward:no_continue_button",
+                evidence=evidence,
+            )
+        return self._tap_decision(
+            "continue_event_point_reward",
+            "safe_advance.event_point_reward_next_page",
+            point,
+            evidence,
+        )
+
+    if self._looks_like_event_reward_overlay(img):
+        point = self._fullscreen_continue_button(perception, img)
+        if point is None:
+            return self._stop(
+                "event_reward_overlay:no_continue_button",
+                evidence=evidence,
+            )
+        return self._tap_decision(
+            "continue_event_reward_overlay",
+            "safe_advance.event_reward_overlay_continue",
+            point,
+            evidence,
+        )
+
+    goal_failure_summary = self._goal_failure_summary_continue_button(
+        screen_text,
+        perception,
+        img,
+    )
+    if goal_failure_summary is not None:
+        evidence['career_outcome']={'goal_failed':True,'source':'visible_goal_failure_summary'}
+        return self._tap_decision(
+            "continue_goal_failure_summary",
+            "safe_advance.goal_failure_summary_continue",
+            goal_failure_summary,
+            evidence,
+        )
+
+    if self._looks_like_final_career_summary(screen_text, img):
+        point = self._fullscreen_continue_button(
+            perception,
+            img,
+        ) or self._final_settlement_bottom_green_button(img)
+        if point is None:
+            return self._stop(
+                "final_career_summary:no_continue_button",
+                evidence=evidence,
+            )
+        return self._tap_decision(
+            "continue_final_career_summary",
+            "safe_advance.final_career_summary_continue",
+            point,
+            evidence,
+        )
+    return _NO_MATCH
+
+
+def _wisdom_or_connection_dialog(hooks, self, img, screen_text, evidence):
     wisdom_candidate = self._looks_like_wisdom_fragment_candidate(img)
     if wisdom_candidate and self._looks_like_forbidden_spend_modal(img):
         return self._stop("resource_prompt_unreadable", evidence=evidence)
@@ -397,5 +428,4 @@ def _plan_stage_settlement_and_wisdom_checks(
             },
             "evidence": evidence,
         }
-    state.training_check = training_check
-    return None
+    return _NO_MATCH

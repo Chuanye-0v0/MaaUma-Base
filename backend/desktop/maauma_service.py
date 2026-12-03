@@ -1,5 +1,6 @@
 """Small device-bound suite client. No Pacer strategy or game code is imported."""
 from __future__ import annotations
+import logging
 import base64
 import hashlib
 import json
@@ -16,6 +17,8 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHand
 from desktop.product_updates import contained, read_json, write_json, installation, UpdateError
 from desktop.update_connectivity import observed_request, observed_phase, transport_failure, diagnose
 from desktop import service_transport as transport
+
+_logger = logging.getLogger(__name__)
 
 CONFIG='config/private-service.json'
 AUTH='config/private-service-auth.json'
@@ -472,7 +475,8 @@ def pacer_storage_policy(root,retention_minutes=_POLICY_READ):
     finally:
         if temporary is not None:
             try:temporary.unlink(missing_ok=True)
-            except OSError:pass
+            except OSError as diagnostic_error:
+                _logger.debug("Could not remove the temporary storage policy file (%s)", type(diagnostic_error).__name__)
 
 
 def _pacer_storage_cleanup(root,components,*,force=False):
@@ -502,8 +506,8 @@ def _pacer_storage_cleanup(root,components,*,force=False):
             options.update(background_json=True,shared_backend=root/'backend')
         result=module.maintain(root/'pacer/backend',**options)
         if isinstance(result,dict):return result
-    except Exception:
-        pass
+    except Exception as diagnostic_error:
+        _logger.debug("Pacer storage maintenance unavailable (%s)", type(diagnostic_error).__name__)
     return {**empty,'skipped':'maintenance_unavailable','errors':1}
 
 

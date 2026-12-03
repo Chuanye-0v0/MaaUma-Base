@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import ctypes
 import hashlib
 import json
@@ -16,6 +17,8 @@ from typing import Any, Callable, Literal, Mapping, Protocol
 from core.auto_trainer.control_metadata_io import (
     metadata_target, note_metadata_failure, permission_retry, safe_metadata_failure,
 )
+
+_logger = logging.getLogger(__name__)
 
 
 ControlAction = Literal["start", "pause", "resume", "stop"]
@@ -253,10 +256,7 @@ class DashboardControlService:
         )
         if not (dead_pid or legacy_unresponsive):
             return
-        try:
-            lock_path.unlink()
-        except FileNotFoundError:
-            pass
+        lock_path.unlink(missing_ok=True)
         before = self._state["state_version"]
         self._state.update({
             "state": "stopped",
@@ -747,8 +747,8 @@ class DashboardControlService:
                 try:
                     self._runtime.request("stop")
                     stop_requested = True
-                except Exception:
-                    pass
+                except Exception as diagnostic_error:
+                    _logger.debug("Could not request runtime stop after heartbeat expired (%s)", type(diagnostic_error).__name__)
             try:
                 frames = sys._current_frames()
                 lines = [f"=== heartbeat_expired run_id={self._state.get('run_id')} ==="]
@@ -756,8 +756,8 @@ class DashboardControlService:
                     lines.append(f"\n--- Thread {tid} ---")
                     lines.extend(traceback.format_stack(frame))
                 (self.state_dir / "heartbeat_expired_stacks.txt").write_text("".join(lines), encoding="utf-8")
-            except Exception:
-                pass
+            except Exception as diagnostic_error:
+                _logger.debug("Could not write thread stacks after heartbeat expired (%s)", type(diagnostic_error).__name__)
             self._record_audit("heartbeat_expired", {
                 "before_state_version": before,
                 "after_state_version": before + 1,
@@ -783,10 +783,7 @@ class DashboardControlService:
             return
         if lock.get("run_id") != self._state.get("run_id") or lock.get("session_id") != self._state.get("session_id"):
             return
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
+        path.unlink(missing_ok=True)
 
     def _persist_state(self) -> None:
         self._write_json(self.state_dir / "control_state.json", self._state)
@@ -871,8 +868,8 @@ class DashboardControlService:
             permission_retry(operation, target, lambda: os.replace(temp, path))
             try:
                 os.chmod(path, 0o600)
-            except OSError:
-                pass
+            except OSError as diagnostic_error:
+                _logger.debug("Could not restrict permissions on control metadata (%s)", type(diagnostic_error).__name__)
         except BaseException as exc:
             primary_failure = exc
             if isinstance(exc, OSError):

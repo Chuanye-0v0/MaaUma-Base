@@ -19,6 +19,15 @@ from typing import Literal, Mapping
 
 from core.auto_trainer.career_supervisor_turn import TurnAuthorityBundle
 
+from core.auto_trainer._split_hooks import ModuleHooks as _ModuleHooks
+from core.auto_trainer.perception_reliability_parts import (
+    gate_registry as _gate_registry,
+    field_evidence as _field_evidence,
+    bundle as _bundle,
+)
+
+_hooks = _ModuleHooks(globals())
+
 
 BUNDLE_SCHEMA_VERSION = "uma.perception_reliability_bundle.v1"
 GATE_AUTHORIZATION_SCHEMA_VERSION = "uma.perception_gate_authorizations.v1"
@@ -78,105 +87,38 @@ FieldStatus = Literal["decision_safe", "shadow", "unknown"]
 
 
 def _is_sha256(value: object) -> bool:
-    return type(value) is str and _SHA_PATTERN.fullmatch(value) is not None
+    return _field_evidence._is_sha256(_hooks, value)
 
 
 def _is_token(value: object) -> bool:
-    return (
-        type(value) is str
-        and bool(value)
-        and _TOKEN_PATTERN.fullmatch(value) is not None
-    )
+    return _field_evidence._is_token(_hooks, value)
 
 
 def _is_json_scalar(value: object) -> bool:
-    if value is None:
-        return True
-    if type(value) in {str, int, bool}:
-        return type(value) is not str or bool(value)
-    return type(value) is float and math.isfinite(value)
+    return _field_evidence._is_json_scalar(_hooks, value)
 
 
 def _has_exact_string_keys(
     value: object,
     expected: frozenset[str],
 ) -> bool:
-    return bool(
-        type(value) is dict
-        and len(value) == len(expected)
-        and all(type(key) is str for key in value)
-        and frozenset(value) == expected
-    )
+    return _field_evidence._has_exact_string_keys(value, expected)
 
 
 def _closed_reasons(value: object) -> tuple[str, ...] | None:
-    if type(value) is not list:
-        return None
-    reasons: list[str] = []
-    for item in value:
-        if not _is_token(item) or item in reasons:
-            return None
-        reasons.append(item)
-    return tuple(reasons)
+    return _field_evidence._closed_reasons(_hooks, value)
 
 
 def _expected_value_type(path: object) -> str | None:
-    if type(path) is not str:
-        return None
-    parts = path.split(".", 2)
-    if (
-        len(parts) != 3
-        or parts[0] != "training"
-        or parts[1] not in TRAINING_TABS
-    ):
-        return None
-    field = parts[2]
-    fixed = {
-        "failure_rate": "integer",
-        "vitality_delta": "number",
-        "support.visible_count": "integer",
-        "support.effective_count": "integer",
-        "support.hint_count": "integer",
-        "fragment.count": "integer",
-        "fragment.color": "string",
-        "fragment.kind": "string",
-    }
-    if field in fixed:
-        return fixed[field]
-    if field.startswith("training_gain."):
-        stat = field.removeprefix("training_gain.")
-        return "integer" if stat in {*TRAINING_TABS, "skill_pt"} else None
-    match = _SLOT_FIELD_PATTERN.fullmatch(field)
-    if match is None:
-        return None
-    return {
-        "identity": "string",
-        "hint": "boolean",
-        "bond_band": "string",
-    }[match.group(1)]
+    return _field_evidence._expected_value_type(_hooks, path)
 
 
 def _value_matches_type(value: object, value_type: str) -> bool:
-    if value_type == "integer":
-        return type(value) is int
-    if value_type == "number":
-        return type(value) is int or (
-            type(value) is float and math.isfinite(value)
-        )
-    if value_type == "string":
-        return type(value) is str and bool(value)
-    if value_type == "boolean":
-        return type(value) is bool
-    return False
+    return _field_evidence._value_matches_type(_hooks, value, value_type)
 
 
 def _json_object_without_duplicates(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate_json_key")
-        result[key] = value
-    return result
+    return _field_evidence._json_object_without_duplicates(pairs)
 
 
 @dataclass(frozen=True)
@@ -266,22 +208,10 @@ def _new_gate_registry(
     errors: tuple[str, ...],
     authorizations: Mapping[str, _GateAuthorization],
 ) -> GateAuthorizationRegistry:
-    instance = object.__new__(GateAuthorizationRegistry)
-    object.__setattr__(instance, "manifest_id", manifest_id)
-    object.__setattr__(instance, "manifest_sha256", manifest_sha256)
-    object.__setattr__(instance, "is_valid", is_valid)
-    object.__setattr__(
-        instance,
-        "is_production_trusted",
-        is_production_trusted,
+    return _gate_registry._new_gate_registry(
+        _hooks, manifest_id=manifest_id, manifest_sha256=manifest_sha256, is_valid=is_valid,
+        is_production_trusted=is_production_trusted, errors=errors, authorizations=authorizations,
     )
-    object.__setattr__(instance, "errors", errors)
-    object.__setattr__(
-        instance,
-        "_GateAuthorizationRegistry__authorizations",
-        MappingProxyType(dict(authorizations)),
-    )
-    return instance
 
 
 def _invalid_gate_registry(
@@ -290,17 +220,8 @@ def _invalid_gate_registry(
     manifest_id: object,
     manifest_sha256: object,
 ) -> GateAuthorizationRegistry:
-    return _new_gate_registry(
-        manifest_id=(
-            manifest_id if _is_token(manifest_id) else "invalid-manifest"
-        ),
-        manifest_sha256=(
-            manifest_sha256 if _is_sha256(manifest_sha256) else "0" * 64
-        ),
-        is_valid=False,
-        is_production_trusted=False,
-        errors=(reason,),
-        authorizations={},
+    return _gate_registry._invalid_gate_registry(
+        _hooks, reason, manifest_id=manifest_id, manifest_sha256=manifest_sha256,
     )
 
 
@@ -312,73 +233,9 @@ def _load_gate_authorization_registry_from_pinned_bytes(
     production_trusted: bool,
 ) -> GateAuthorizationRegistry:
     """Load a frozen gate manifest only after verifying its actual bytes."""
-
-    invalid = lambda reason: _invalid_gate_registry(
-        reason,
-        manifest_id=expected_manifest_id,
-        manifest_sha256=expected_manifest_sha256,
-    )
-    if (
-        not _is_token(expected_manifest_id)
-        or not _is_sha256(expected_manifest_sha256)
-    ):
-        return invalid("expected_gate_manifest_invalid")
-    if (
-        type(manifest_bytes) is not bytes
-        or not manifest_bytes
-        or len(manifest_bytes) > _MAX_GATE_MANIFEST_BYTES
-    ):
-        return invalid("gate_manifest_bytes_invalid")
-    actual_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
-    if actual_sha256 != expected_manifest_sha256:
-        return invalid("gate_manifest_hash_mismatch")
-    try:
-        value = json.loads(
-            manifest_bytes.decode("utf-8"),
-            object_pairs_hook=_json_object_without_duplicates,
-        )
-    except (UnicodeDecodeError, ValueError, json.JSONDecodeError):
-        return invalid("gate_manifest_json_invalid")
-    if (
-        not _has_exact_string_keys(value, _GATE_REGISTRY_KEYS)
-        or value.get("schema_version")
-        != GATE_AUTHORIZATION_SCHEMA_VERSION
-    ):
-        return invalid("gate_registry_schema_invalid")
-    if (
-        type(value.get("manifest_id")) is not str
-        or value["manifest_id"] != expected_manifest_id
-    ):
-        return invalid("gate_manifest_binding_mismatch")
-    raw_authorizations = value.get("authorizations")
-    if type(raw_authorizations) is not dict:
-        return invalid("gate_authorizations_invalid")
-
-    authorizations: dict[str, _GateAuthorization] = {}
-    for path, raw in raw_authorizations.items():
-        expected_type = _expected_value_type(path)
-        if (
-            expected_type is None
-            or not _has_exact_string_keys(raw, _GATE_ENTRY_KEYS)
-            or not _is_token(raw.get("gate_id"))
-            or not _is_token(raw.get("evidence_schema"))
-            or raw.get("value_type") != expected_type
-            or raw.get("verdict") not in {"decision_safe", "shadow"}
-        ):
-            return invalid("gate_authorization_entry_invalid")
-        authorizations[path] = _GateAuthorization(
-            gate_id=raw["gate_id"],
-            evidence_schema=raw["evidence_schema"],
-            value_type=raw["value_type"],
-            verdict=raw["verdict"],
-        )
-    return _new_gate_registry(
-        manifest_id=value["manifest_id"],
-        manifest_sha256=actual_sha256,
-        is_valid=True,
-        is_production_trusted=production_trusted,
-        errors=(),
-        authorizations=authorizations,
+    return _gate_registry._load_gate_authorization_registry_from_pinned_bytes(
+        _hooks, manifest_bytes, expected_manifest_id=expected_manifest_id,
+        expected_manifest_sha256=expected_manifest_sha256, production_trusted=production_trusted,
     )
 
 
@@ -386,35 +243,15 @@ def load_trusted_gate_authorization_registry(
     manifest_bytes: object,
 ) -> GateAuthorizationRegistry:
     """Load bytes against the immutable production trust anchor."""
-
-    return _load_gate_authorization_registry_from_pinned_bytes(
-        manifest_bytes,
-        expected_manifest_id=TRUSTED_GATE_MANIFEST_ID,
-        expected_manifest_sha256=TRUSTED_GATE_MANIFEST_SHA256,
-        production_trusted=True,
-    )
+    return _gate_registry.load_trusted_gate_authorization_registry(_hooks, manifest_bytes)
 
 
 def load_trusted_gate_authorization_registry_from_workspace(
     workspace_root: object,
 ) -> GateAuthorizationRegistry:
-    if not isinstance(workspace_root, Path):
-        return _invalid_gate_registry(
-            "workspace_root_invalid",
-            manifest_id=TRUSTED_GATE_MANIFEST_ID,
-            manifest_sha256=TRUSTED_GATE_MANIFEST_SHA256,
-        )
-    try:
-        raw = (
-            workspace_root / TRUSTED_GATE_MANIFEST_RELATIVE_PATH
-        ).read_bytes()
-    except OSError:
-        return _invalid_gate_registry(
-            "gate_manifest_unavailable",
-            manifest_id=TRUSTED_GATE_MANIFEST_ID,
-            manifest_sha256=TRUSTED_GATE_MANIFEST_SHA256,
-        )
-    return load_trusted_gate_authorization_registry(raw)
+    return _gate_registry.load_trusted_gate_authorization_registry_from_workspace(
+        _hooks, workspace_root,
+    )
 
 
 @dataclass(frozen=True, init=False)
@@ -440,19 +277,11 @@ def _new_field_observation(
     gate_id: str,
     reasons: tuple[str, ...],
 ) -> FieldObservation:
-    instance = object.__new__(FieldObservation)
-    for name, item in (
-        ("path", path),
-        ("status", status),
-        ("value", value),
-        ("turn_id", turn_id),
-        ("source_frame_sha256", source_frame_sha256),
-        ("evidence_schema", evidence_schema),
-        ("gate_id", gate_id),
-        ("reasons", reasons),
-    ):
-        object.__setattr__(instance, name, item)
-    return instance
+    return _field_evidence._new_field_observation(
+        _hooks, path=path, status=status, value=value, turn_id=turn_id,
+        source_frame_sha256=source_frame_sha256, evidence_schema=evidence_schema, gate_id=gate_id,
+        reasons=reasons,
+    )
 
 
 def _unknown_field(
@@ -462,19 +291,8 @@ def _unknown_field(
     source_frame_sha256: object,
     reason: object,
 ) -> FieldObservation:
-    return _new_field_observation(
-        path=path if _is_token(path) else "unknown.field",
-        status="unknown",
-        value=None,
-        turn_id=turn_id if _is_token(turn_id) else "unknown-turn",
-        source_frame_sha256=(
-            source_frame_sha256
-            if _is_sha256(source_frame_sha256)
-            else "0" * 64
-        ),
-        evidence_schema=FIELD_EVIDENCE_SCHEMA,
-        gate_id=NO_GATE_ID,
-        reasons=(reason if _is_token(reason) else "field_invalid",),
+    return _field_evidence._unknown_field(
+        _hooks, path=path, turn_id=turn_id, source_frame_sha256=source_frame_sha256, reason=reason,
     )
 
 
@@ -486,90 +304,9 @@ def _parse_field_observation(
     expected_source_frame_sha256: str,
     gate_registry: GateAuthorizationRegistry,
 ) -> FieldObservation:
-    unknown = lambda reason: _unknown_field(
-        path=expected_path,
-        turn_id=expected_turn_id,
-        source_frame_sha256=expected_source_frame_sha256,
-        reason=reason,
-    )
-    if _expected_value_type(expected_path) is None:
-        return unknown("field_path_not_allowed")
-    if not _has_exact_string_keys(value, _FIELD_KEYS):
-        return unknown("field_schema_invalid")
-    if type(value.get("path")) is not str or value["path"] != expected_path:
-        return unknown("field_path_mismatch")
-    if (
-        type(value.get("turn_id")) is not str
-        or value["turn_id"] != expected_turn_id
-    ):
-        return unknown("field_turn_mismatch")
-    if (
-        type(value.get("source_frame_sha256")) is not str
-        or value["source_frame_sha256"] != expected_source_frame_sha256
-        or not _is_sha256(value["source_frame_sha256"])
-    ):
-        return unknown("field_source_frame_mismatch")
-    status = value.get("status")
-    if (
-        type(status) is not str
-        or status not in {"decision_safe", "shadow", "unknown"}
-    ):
-        return unknown("field_status_invalid")
-    if not _is_token(value.get("evidence_schema")):
-        return unknown("field_evidence_schema_invalid")
-    if not _is_token(value.get("gate_id")):
-        return unknown("field_gate_id_invalid")
-    reasons = _closed_reasons(value.get("reasons"))
-    if reasons is None:
-        return unknown("field_reasons_invalid")
-    raw_value = value.get("value")
-
-    if status == "decision_safe":
-        if reasons or raw_value is None:
-            return unknown("decision_safe_contract_invalid")
-        if not gate_registry.authorizes(
-            expected_path,
-            gate_id=value["gate_id"],
-            evidence_schema=value["evidence_schema"],
-            value=raw_value,
-        ):
-            return unknown("field_gate_unauthorized")
-        stored_value = raw_value
-    elif status == "shadow":
-        if (
-            not reasons
-            or raw_value is None
-            or not gate_registry.recognizes(
-                expected_path,
-                gate_id=value["gate_id"],
-                evidence_schema=value["evidence_schema"],
-                value=raw_value,
-            )
-        ):
-            return unknown("shadow_contract_invalid")
-        stored_value = raw_value
-    else:
-        if (
-            not reasons
-            or raw_value is not None
-            or not gate_registry.recognizes_contract(
-                expected_path,
-                gate_id=value["gate_id"],
-                evidence_schema=value["evidence_schema"],
-            )
-        ):
-            return unknown("unknown_contract_invalid")
-        stored_value = None
-
-    return _new_field_observation(
-        path=value["path"],
-        status=status,
-        value=stored_value,
-        turn_id=value["turn_id"],
-        source_frame_sha256=value["source_frame_sha256"],
-        evidence_schema=value["evidence_schema"],
-        gate_id=value["gate_id"],
-        reasons=reasons,
+    return _field_evidence._parse_field_observation(
+        _hooks, value, expected_path=expected_path, expected_turn_id=expected_turn_id,
+        expected_source_frame_sha256=expected_source_frame_sha256, gate_registry=gate_registry,
     )
 
 
@@ -586,24 +323,7 @@ class DecisionFieldObservation:
 
 
 def _decision_field(observation: FieldObservation) -> DecisionFieldObservation:
-    instance = object.__new__(DecisionFieldObservation)
-    for name, value in (
-        ("path", observation.path),
-        ("status", observation.status),
-        (
-            "decision_value",
-            observation.value
-            if observation.status == "decision_safe"
-            else None,
-        ),
-        ("turn_id", observation.turn_id),
-        ("source_frame_sha256", observation.source_frame_sha256),
-        ("evidence_schema", observation.evidence_schema),
-        ("gate_id", observation.gate_id),
-        ("reasons", observation.reasons),
-    ):
-        object.__setattr__(instance, name, value)
-    return instance
+    return _field_evidence._decision_field(_hooks, observation)
 
 
 @dataclass(frozen=True)
@@ -699,28 +419,14 @@ def _new_bundle(
     errors: tuple[str, ...],
     training: Mapping[str, _TrainingTabReliability],
 ) -> PerceptionReliabilityBundle:
-    instance = object.__new__(PerceptionReliabilityBundle)
-    for name, value in (
-        ("run_session_id", run_session_id),
-        ("generation", generation),
-        ("global_action_turn", global_action_turn),
-        ("turn_id", turn_id),
-        ("authority_bundle_sha256", authority_bundle_sha256),
-        ("training_packet_sha256", training_packet_sha256),
-        ("gate_manifest_id", gate_manifest_id),
-        ("gate_manifest_sha256", gate_manifest_sha256),
-        ("is_schema_valid", is_schema_valid),
-        ("is_decision_eligible", is_decision_eligible),
-        ("invalid_tabs", invalid_tabs),
-        ("errors", errors),
-    ):
-        object.__setattr__(instance, name, value)
-    object.__setattr__(
-        instance,
-        "_PerceptionReliabilityBundle__training",
-        MappingProxyType(dict(training)),
+    return _bundle._new_bundle(
+        _hooks, run_session_id=run_session_id, generation=generation,
+        global_action_turn=global_action_turn, turn_id=turn_id,
+        authority_bundle_sha256=authority_bundle_sha256, training_packet_sha256=training_packet_sha256,
+        gate_manifest_id=gate_manifest_id, gate_manifest_sha256=gate_manifest_sha256,
+        is_schema_valid=is_schema_valid, is_decision_eligible=is_decision_eligible,
+        invalid_tabs=invalid_tabs, errors=errors, training=training,
     )
-    return instance
 
 
 def _invalid_bundle(
@@ -730,53 +436,8 @@ def _invalid_bundle(
     authority: TurnAuthorityBundle | None = None,
     gate_registry: GateAuthorizationRegistry | None = None,
 ) -> PerceptionReliabilityBundle:
-    return _new_bundle(
-        run_session_id=(
-            authority.run_session_id
-            if type(authority) is TurnAuthorityBundle
-            else "invalid-run"
-        ),
-        generation=(
-            authority.generation
-            if type(authority) is TurnAuthorityBundle
-            else 0
-        ),
-        global_action_turn=(
-            authority.global_action_turn
-            if type(authority) is TurnAuthorityBundle
-            else 0
-        ),
-        turn_id=(
-            expected_turn_id
-            if _is_token(expected_turn_id)
-            else "unknown-turn"
-        ),
-        authority_bundle_sha256=(
-            authority.bundle_sha256
-            if type(authority) is TurnAuthorityBundle
-            else "0" * 64
-        ),
-        training_packet_sha256=(
-            authority.training_packet_sha256
-            if type(authority) is TurnAuthorityBundle
-            and authority.training_packet_sha256 is not None
-            else "0" * 64
-        ),
-        gate_manifest_id=(
-            gate_registry.manifest_id
-            if type(gate_registry) is GateAuthorizationRegistry
-            else "invalid-manifest"
-        ),
-        gate_manifest_sha256=(
-            gate_registry.manifest_sha256
-            if type(gate_registry) is GateAuthorizationRegistry
-            else "0" * 64
-        ),
-        is_schema_valid=False,
-        is_decision_eligible=False,
-        invalid_tabs=(),
-        errors=(reason,),
-        training={},
+    return _bundle._invalid_bundle(
+        _hooks, expected_turn_id, reason, authority=authority, gate_registry=gate_registry,
     )
 
 
@@ -789,153 +450,9 @@ def load_perception_reliability_bundle(
     gate_registry: GateAuthorizationRegistry,
 ) -> PerceptionReliabilityBundle:
     """Validate untrusted structured perception into a decision-safe view."""
-
-    if (
-        type(authority) is not TurnAuthorityBundle
-        or authority.training_packet_sha256 is None
-    ):
-        return _invalid_bundle(expected_turn_id, "authority_invalid")
-    if (
-        type(gate_registry) is not GateAuthorizationRegistry
-        or not gate_registry.is_valid
-        or not gate_registry.is_production_trusted
-    ):
-        return _invalid_bundle(
-            expected_turn_id,
-            "gate_registry_invalid",
-            authority=authority,
-        )
-    if (
-        not _has_exact_string_keys(
-            expected_frame_sha256_by_tab,
-            frozenset(TRAINING_TABS),
-        )
-        or any(
-            not _is_sha256(expected_frame_sha256_by_tab.get(tab))
-            for tab in TRAINING_TABS
-        )
-    ):
-        return _invalid_bundle(
-            expected_turn_id,
-            "expected_frames_invalid",
-            authority=authority,
-            gate_registry=gate_registry,
-        )
-    if (
-        not _has_exact_string_keys(value, _BUNDLE_KEYS)
-        or type(value.get("schema_version")) is not str
-        or value["schema_version"] != BUNDLE_SCHEMA_VERSION
-    ):
-        return _invalid_bundle(
-            expected_turn_id,
-            "bundle_schema_invalid",
-            authority=authority,
-            gate_registry=gate_registry,
-        )
-    scalar_types_valid = (
-        _is_token(value.get("run_session_id"))
-        and type(value.get("generation")) is int
-        and value["generation"] >= 0
-        and type(value.get("global_action_turn")) is int
-        and value["global_action_turn"] >= 0
-        and _is_token(value.get("turn_id"))
-        and _is_sha256(value.get("authority_bundle_sha256"))
-        and _is_sha256(value.get("training_packet_sha256"))
-        and _is_token(value.get("gate_manifest_id"))
-        and _is_sha256(value.get("gate_manifest_sha256"))
-    )
-    if not scalar_types_valid:
-        return _invalid_bundle(
-            expected_turn_id,
-            "bundle_scalar_types_invalid",
-            authority=authority,
-            gate_registry=gate_registry,
-        )
-    raw_training = value.get("training")
-    if (
-        type(raw_training) is not dict
-        or len(raw_training) != len(TRAINING_TABS)
-        or any(type(key) is not str for key in raw_training)
-        or frozenset(raw_training) != frozenset(TRAINING_TABS)
-    ):
-        return _invalid_bundle(
-            expected_turn_id,
-            "training_tabs_invalid",
-            authority=authority,
-            gate_registry=gate_registry,
-        )
-
-    binding_valid = (
-        value["run_session_id"] == authority.run_session_id
-        and value["generation"] == authority.generation
-        and value["global_action_turn"] == authority.global_action_turn
-        and value["turn_id"] == expected_turn_id
-        and value["authority_bundle_sha256"] == authority.bundle_sha256
-        and value["training_packet_sha256"]
-        == authority.training_packet_sha256
-        and value["gate_manifest_id"] == gate_registry.manifest_id
-        and value["gate_manifest_sha256"]
-        == gate_registry.manifest_sha256
-    )
-
-    training: dict[str, _TrainingTabReliability] = {}
-    invalid_tabs: list[str] = []
-    for tab in TRAINING_TABS:
-        raw_tab = raw_training.get(tab)
-        expected_sha = expected_frame_sha256_by_tab[tab]
-        if (
-            not _has_exact_string_keys(raw_tab, _TAB_KEYS)
-            or not _is_sha256(raw_tab.get("source_frame_sha256"))
-            or type(raw_tab.get("fields")) is not dict
-        ):
-            invalid_tabs.append(tab)
-            training[tab] = _TrainingTabReliability(
-                source_frame_sha256=expected_sha,
-                fields=MappingProxyType({}),
-            )
-            continue
-        source_sha = raw_tab["source_frame_sha256"]
-        if source_sha != expected_sha:
-            invalid_tabs.append(tab)
-        fields: dict[str, FieldObservation] = {}
-        for field_name, raw_field in raw_tab["fields"].items():
-            if not _is_token(field_name):
-                invalid_tabs.append(tab)
-                fields = {}
-                break
-            full_path = f"training.{tab}.{field_name}"
-            fields[field_name] = _parse_field_observation(
-                raw_field,
-                expected_path=full_path,
-                expected_turn_id=expected_turn_id,
-                expected_source_frame_sha256=source_sha,
-                gate_registry=gate_registry,
-            )
-        training[tab] = _TrainingTabReliability(
-            source_frame_sha256=source_sha,
-            fields=MappingProxyType(fields),
-        )
-
-    decision_eligible = binding_valid and not invalid_tabs
-    errors: list[str] = []
-    if not binding_valid:
-        errors.append("bundle_authority_binding_invalid")
-    if invalid_tabs:
-        errors.append("bundle_tab_binding_invalid")
-    return _new_bundle(
-        run_session_id=value["run_session_id"],
-        generation=value["generation"],
-        global_action_turn=value["global_action_turn"],
-        turn_id=value["turn_id"],
-        authority_bundle_sha256=value["authority_bundle_sha256"],
-        training_packet_sha256=value["training_packet_sha256"],
-        gate_manifest_id=value["gate_manifest_id"],
-        gate_manifest_sha256=value["gate_manifest_sha256"],
-        is_schema_valid=True,
-        is_decision_eligible=decision_eligible,
-        invalid_tabs=tuple(dict.fromkeys(invalid_tabs)),
-        errors=tuple(errors),
-        training=training,
+    return _bundle.load_perception_reliability_bundle(
+        _hooks, value, authority=authority, expected_turn_id=expected_turn_id,
+        expected_frame_sha256_by_tab=expected_frame_sha256_by_tab, gate_registry=gate_registry,
     )
 
 

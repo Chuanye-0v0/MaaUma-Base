@@ -13,6 +13,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Newtonsoft.Json.Linq;
+using MFAAvalonia.Helper;
 
 namespace UmaCutPanel;
 
@@ -244,7 +245,11 @@ internal sealed class CutFeedbackView:UserControl
                 }
                 if(!replaced)break;
             }
-        } catch(Exception) {}
+        }
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not resolve the feedback attachment link target: {failure.Message}");
+        }
         return current;
     }
     private static string FormatErrorMessage(JObject result,string fallback)

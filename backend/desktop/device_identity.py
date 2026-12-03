@@ -1,4 +1,5 @@
 """Windows device identity bridge. Private keys never leave the DPAPI helper."""
+import logging
 import base64
 import hashlib
 import json
@@ -8,6 +9,8 @@ import re
 import subprocess
 import time
 import uuid
+
+_logger = logging.getLogger(__name__)
 
 class DeviceIdentityError(RuntimeError):
     pass
@@ -109,6 +112,6 @@ def _maauma_authorization_root(value):
             try:
                 if json.loads(marker.read_text(encoding='utf-8-sig')).get('schema_version') == 'maauma.suite.v1':
                     return root.parent
-            except (OSError, ValueError, AttributeError):
-                pass
+            except (OSError, ValueError, AttributeError) as diagnostic_error:
+                _logger.debug("Suite marker unreadable, using the local installation root (%s)", type(diagnostic_error).__name__)
     return root

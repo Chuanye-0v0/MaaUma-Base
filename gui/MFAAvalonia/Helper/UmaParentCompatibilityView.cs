@@ -324,7 +324,7 @@ public sealed partial class UmaParentCompatibilityView : UserControl
         var plan=CurrentPlan();if(Text(plan["name"]).Length==0){planStatus.Text="请给方案或草稿填写一个名字。";return;}
         if(await MutatePlanning(new JObject{["action"]="parent_planning_save",["plan"]=plan},IsDraft(plan)?"草稿已保存；可以稍后继续补齐。":"家系方案已保存。"))
         {
-            activePlanId=Text(lastMutation?["saved_plan"]?["id"]);if(activePlanId.Length==0)activePlanId=null;
+            activePlanId=Text(lastMutation.Obj("saved_plan").Val("id"));if(activePlanId.Length==0)activePlanId=null;
             plans.SelectedItem=plans.Items.OfType<PlanChoice>().FirstOrDefault(x=>x.Id==activePlanId);
         }
     }

@@ -133,6 +133,8 @@ public partial class MonitorItemViewModel : ViewModelBase
         }
         catch (OperationCanceledException)
         {
+            // 取消重连时仍由 finally 刷新连接状态。
+            return;
         }
         catch (Exception ex) when (ex.Message == MaaProcessor.ConnectionFailedAfterAllRetriesMessage)
         {
@@ -271,9 +273,10 @@ public partial class MonitorItemViewModel : ViewModelBase
             if (storageFile != null)
                 dataTransfer.Add(DataTransferItem.CreateFile(storageFile));
         }
-        catch
+        catch (Exception ex)
         {
-            // ignore temp-file fallback errors
+            // 剪贴板仍可使用已添加的位图。
+            LoggerHelper.Debug($"无法添加临时截图文件到剪贴板：{ex.Message}");
         }
 
         await clipboard.SetDataAsync(dataTransfer);

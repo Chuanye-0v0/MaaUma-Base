@@ -9,7 +9,39 @@ from core.legend_selection.runner import LegendSelectionRunner
 from core.location_navigation import navigate_runner
 from core.action_recovery import ReobserveRequired, ReobserveBudget, failure_details
 from core.daily_tasks.live import PAGES, SAFE_DISMISS_ACTIONS, NEUTRAL_REPLAN_ACTIONS
-from core.daily_tasks.resume import resolve_resume_source
+from core.daily_tasks.resume import resolve_resume_source, account_protected
+REWARD_ACTIONS = {'open_missions', 'skip_mission_dialog', 'claim_missions', 'close_claim', 'return_home', 'tab_日常', 'tab_主要', 'tab_称号', 'tab_限定', 'open_gifts', 'claim_gifts', 'close_gifts'}
+
+def reward_outcome_acknowledged(outcome):
+    return isinstance(outcome, dict) and outcome.get('action_id') in REWARD_ACTIONS and (outcome.get('decision') != 'pause_account') and (outcome.get('execution_status') in {'executed', 'not_executed'}) and (type(outcome.get('input_attempts')) is int) and (outcome['input_attempts'] >= 0) and (type(outcome.get('acknowledged_inputs')) is int) and (outcome['acknowledged_inputs'] == outcome['input_attempts']) and ((outcome['execution_status'] == 'executed') == (outcome['input_attempts'] > 0))
+
+def acknowledged_reward_receipt(receipt, endpoint):
+    """Legacy performed is written only after ACK; detailed uncertainty wins."""
+    if not isinstance(receipt, dict) or receipt.get('action_id') not in REWARD_ACTIONS or receipt.get('performed') is not True or (receipt.get('endpoint') != endpoint) or (receipt.get('execution_status', 'executed') != 'executed') or (receipt.get('observation', {}).get('endpoint', endpoint) != endpoint):
+        return False
+    outcome = receipt.get('action_outcome')
+    if outcome is not None and (not reward_outcome_acknowledged(outcome) or outcome['execution_status'] != 'executed' or outcome.get('action_id') != receipt['action_id'] or (outcome.get('source_frame_sha256') != receipt.get('source_frame_sha256'))):
+        return False
+    attempts = receipt.get('dismiss_attempts', [])
+    return isinstance(attempts, list) and all((isinstance(attempt, dict) and attempt.get('acknowledged') is True for attempt in attempts))
+
+def reward_recovery_acknowledged(source_chain, endpoint):
+    """Do not hide an uncertain command behind an older performed receipt."""
+    for folder in source_chain:
+        path = Path(folder) / 'recovery/last-action.json'
+        if not path.exists():
+            continue
+        outcome = json.loads(path.read_text(encoding='utf8'))
+        if not reward_outcome_acknowledged(outcome):
+            return False
+        if outcome['input_attempts']:
+            receipts = sorted(Path(folder).glob('*-receipt.json'))
+            if not receipts:
+                return False
+            last = json.loads(receipts[-1].read_text(encoding='utf8'))
+            if not acknowledged_reward_receipt(last, endpoint) or any((last.get(key) != outcome.get(key) for key in ('action_id', 'source_frame_sha256'))):
+                return False
+    return True
 
 def reconcile_dismiss_receipts(receipts, endpoint):
     """Validation view only: a prior ineffective close may be retried on resume.
@@ -79,12 +111,22 @@ class DailyTasksRunner:
 
     def _wait(self, pages, transient=(), timeout=30):
         deadline = time.monotonic() + timeout
+        last_known = self.previous_page
+        progressed = extended = False
         while self.current.get('page') not in pages:
             page = self.current.get('page')
             if page not in ('loading', 'unknown', self.previous_page) and page not in transient:
                 raise RuntimeError('daily_unexpected_page:' + str(page))
+            if page not in {'unknown', 'loading', None}:
+                if last_known is not None and page != last_known:
+                    progressed = True
+                last_known = page
             if time.monotonic() >= deadline:
-                raise RuntimeError('daily_transition_timeout')
+                if not extended and progressed and (timeout > 0):
+                    deadline += min(10, timeout)
+                    extended = True
+                else:
+                    raise RuntimeError('daily_transition_timeout')
             if self.stop.wait(0.5):
                 raise RuntimeError('operator_stop')
             self._capture()
@@ -247,14 +289,7 @@ class DailyTasksRunner:
             self.difficulty = self.current.get('difficulty')
         if not self.difficulty or self.current.get('difficulty') != self.difficulty:
             raise RuntimeError('daily_difficulty_changed')
-        if self.current.get('multi_available') is True and (not self.current.get('multi_enabled')):
-            self._act('enable_multi', {'daily_details'})
-            for _ in range(4):
-                if self.current.get('multi_enabled'):
-                    break
-                self._capture()
-            else:
-                raise RuntimeError('daily_multi_not_enabled')
+        self._enable_multi_if_available()
         self._act('open_selection', {'selection'})
         selector = LegendSelectionRunner(self.device, self.emit, self.stop)
         result = selector.run()
@@ -263,6 +298,25 @@ class DailyTasksRunner:
         if not result['ok'] or selected_horse(self.current) != result.get('selected'):
             raise RuntimeError(result.get('reason') or 'daily_selection_unverified')
         self._act('confirm_selected', {'multi_confirm', 'lineup'})
+
+    def _enable_multi_if_available(self):
+        if self.current.get('multi_enabled') is True:
+            return
+        if self.current.get('multi_available') is False and self.current.get('multi_enabled') is False:
+            return
+        attempts = 0
+        for _ in range(9):
+            if self.current.get('page') != 'daily_details':
+                raise RuntimeError('daily_multi_page_changed')
+            if self.current.get('multi_enabled') is True:
+                return
+            if self.current.get('multi_enabled') is False and attempts < 2 and (self.current.get('multi_available') is True) and ('enable_multi' in self.current.get('actions', {})) and (not self.device.context.get('pending')):
+                self._act('enable_multi', {'daily_details'})
+                attempts += 1
+            if self.stop.wait(0.5):
+                raise RuntimeError('operator_stop')
+            self._capture()
+        raise RuntimeError('daily_multi_state_unknown' if self.current.get('multi_enabled') is None else 'daily_multi_enable_exhausted')
 
     def _race(self):
         if self.current['page'] == 'multi_confirm':
@@ -336,7 +390,7 @@ class DailyTasksRunner:
             if self.current['page'] in {'arena', 'races'}:
                 self._home()
             if self.current['page'] == 'home':
-                self._settle_home()
+                self._settle_home(require_reward_badges=False)
                 if 'open_shop' in self.current['actions']:
                     self._act('open_shop', {'shop_menu', 'limited_shop'})
             if self.current['page'] == 'shop_menu':
@@ -439,10 +493,13 @@ class DailyTasksRunner:
         else:
             raise RuntimeError('daily_gift_readiness_limit')
         self._settle_home()
-        if self.current.get('missions_badge') or self.current.get('gifts_badge'):
+        badges = (self.current.get('missions_badge'), self.current.get('gifts_badge'))
+        if any((type(value) is not bool for value in badges)):
+            raise RuntimeError('daily_reward_badges_unknown')
+        if any(badges):
             raise RuntimeError('daily_rewards_remaining')
 
-    def _settle_home(self):
+    def _settle_home(self, *, require_reward_badges=True):
         previous = None
         for _ in range(8):
             if self.stop.wait(0.5):
@@ -453,13 +510,15 @@ class DailyTasksRunner:
                 continue
             if self.current.get('page') != 'home':
                 raise RuntimeError('daily_home_not_verified')
-            badges = (self.current.get('missions_badge'), self.current.get('gifts_badge'))
+            badges = ((self.current.get('missions_badge'), self.current.get('gifts_badge'))
+                      if require_reward_badges else (False, False))
             if all((type(value) is bool for value in badges)) and badges == previous:
                 return
             previous = badges
-        raise RuntimeError('daily_home_badges_unstable')
+        badges = (self.current.get('missions_badge'), self.current.get('gifts_badge'))
+        raise RuntimeError('daily_reward_badges_unknown' if self.current.get('page') == 'home' and any((type(value) is not bool for value in badges)) else 'daily_home_badges_unstable')
 
-    def run(self, *, races=True, rewards=True, resume_from=None, restart_verified=False):
+    def run(self, *, races=True, rewards=True, resume_from=None, restart_verified=False, verify_resume_account=None):
         journal = Path(self.device.output_dir).parent / 'active.json'
         owns = complete = False
         recovered_home = False
@@ -470,6 +529,8 @@ class DailyTasksRunner:
         pending_multi = False
         pending_shop = False
         reward_only = False
+        reward_return = False
+        reward_session_entry = False
         settled_continuation = False
         previous = None
         report = None
@@ -488,6 +549,8 @@ class DailyTasksRunner:
                     raise RuntimeError('daily_resume_source_outside_run_root')
                 receipts = []
                 for path in reversed(source_chain):
+                    if account_protected(json.loads((Path(path) / 'result.json').read_text(encoding='utf8')), json.loads((Path(path) / 'context.json').read_text(encoding='utf8'))):
+                        raise RuntimeError('daily_resume_account_protected')
                     items = [(p, json.loads(p.read_text(encoding='utf8'))) for p in Path(path).glob('*-receipt.json')]
                     items.sort(key=lambda item: int(item[0].name.split('-')[0]) if item[0].name.split('-')[0].isdigit() else item[1].get('observation', {}).get('captured_monotonic', 0))
                     receipts.extend((receipt for _, receipt in items))
@@ -495,11 +558,16 @@ class DailyTasksRunner:
                 if report.get('reason') in {'candidate_list_changed', 'screenshot_invalid'} and context.get('selection_confirmed') is False and (context.get('horse') is None) and (context.get('course') == '月光奖') and (context.get('tickets') == report.get('initial_tickets')) and (report.get('completed_races') == 0):
                     navigation |= {'open_sort', 'sort_evaluation', 'apply_sort', 'descending', 'scroll_top', 'scroll_next'}
                     navigation |= {r['action_id'] for r in receipts if re.fullmatch('horse_\\d+', r.get('action_id', ''))}
+                if any((not isinstance(receipt, dict) for receipt in receipts)):
+                    raise RuntimeError('daily_navigation_resume_unverified')
+                reward_receipts = receipts
                 receipts = reconcile_dismiss_receipts(receipts, self.device.endpoint)
                 race_receipts = current_race_receipts(receipts)
                 latest_race = race_receipts[0].get('action_id') if race_receipts else None
-                reward_actions = {'open_missions', 'skip_mission_dialog', 'claim_missions', 'close_claim', 'return_home', 'tab_日常', 'tab_主要', 'tab_称号', 'tab_限定', 'open_gifts', 'claim_gifts', 'close_gifts'}
-                reward_only = not races and (report.get('reason') in {'game_stalled', 'daily_transition_timeout'} or (report.get('reason') == 'daily_action_not_allowed:claim_missions' and context.get('stage') == 'close_claim')) and (report.get('initial_tickets') is None) and (report.get('completed_races') == 0) and (report.get('pending_race') is False) and (report.get('pending_exchange') is False) and (context.get('stage') in {'claim_missions', 'claim_gifts', 'close_claim'}) and (not context.get('pending')) and (not context.get('shop_submitted')) and bool(receipts) and (receipts[-1].get('action_id') == context['stage']) and all((r.get('action_id') in reward_actions and r.get('performed') is True and (r.get('endpoint') == self.device.endpoint) for r in receipts)) and (Path(saved['output']).resolve() == previous) and (saved['endpoint'] == self.device.endpoint)
+                reward_ack = not races and all((acknowledged_reward_receipt(r, self.device.endpoint) for r in reward_receipts)) and reward_recovery_acknowledged(source_chain, self.device.endpoint) and (report.get('action_outcome') is None or reward_outcome_acknowledged(report['action_outcome']))
+                reward_return = not races and context.get('stage') == 'return_home' and (report.get('reason') in {'game_stalled', 'daily_transition_timeout', 'operator_stop', 'operator_stop_after_submit'}) and (report.get('last_observation', {}).get('endpoint') == self.device.endpoint) and (report['last_observation'].get('page') in {'unknown', 'loading', 'home', 'missions', 'gifts'}) and (type(report.get('claims')) is int) and (report['claims'] > 0) and (report['claims'] == sum((r.get('action_id') in {'claim_missions', 'claim_gifts'} for r in reward_receipts))) and bool(receipts) and (receipts[-1].get('source_page') in {'missions', 'gifts'}) and (receipts[-1].get('observation', {}).get('endpoint') == self.device.endpoint) and bool(receipts[-1].get('source_frame_sha256'))
+                reward_session_entry = not races and rewards and (context.get('stage') == 'open_gifts') and (report.get('reason') == 'daily_unexpected_page:connection_interrupted') and (report.get('last_observation', {}).get('page') == 'connection_interrupted') and (report['last_observation'].get('endpoint') == self.device.endpoint) and (type(report.get('claims')) is int) and (report['claims'] >= 0) and (report['claims'] == sum((r.get('action_id') in {'claim_missions', 'claim_gifts'} for r in reward_receipts))) and bool(receipts) and (receipts[-1].get('source_page') == 'home') and (receipts[-1].get('observation', {}).get('page') in {'loading', 'connection_interrupted'}) and (receipts[-1].get('observation', {}).get('endpoint') == self.device.endpoint) and bool(receipts[-1].get('source_frame_sha256'))
+                reward_only = not races and (report.get('reason') in {'game_stalled', 'daily_transition_timeout'} or (report.get('reason') == 'daily_action_not_allowed:claim_missions' and context.get('stage') == 'close_claim') or reward_return or reward_session_entry) and (report.get('initial_tickets') is None) and (report.get('completed_races') == 0) and (report.get('pending_race') is False) and (report.get('pending_exchange') is False) and (context.get('stage') in {'claim_missions', 'claim_gifts', 'close_claim'} or reward_return or reward_session_entry) and (not context.get('pending')) and (not context.get('shop_submitted')) and bool(receipts) and (receipts[-1].get('action_id') == context['stage']) and reward_ack and (Path(saved['output']).resolve() == previous) and (saved['endpoint'] == self.device.endpoint)
                 pending_rewards = context.get('stage') == 'next_rewards' and report.get('reason') in {'game_stalled', 'daily_transition_timeout'} and (report.get('last_observation', {}).get('page') == 'race_rewards')
                 pending_continuation = report.get('pending_race') is True and context.get('pending') is True and (context.get('stage') in {'enter_race', 'confirm_portrait', 'run_race', 'skip_race', 'next_result', 'cancel_limited_sale', 'scroll_lineup_top', 'resume_race'} or pending_rewards or (context.get('stage') == 'open_limited_shop' and context.get('sale_authorized') is True and (report.get('reason') == 'daily_unexpected_page:limited_shop') and (report.get('last_observation', {}).get('page') == 'limited_shop') and (len(receipts) >= 2) and (receipts[-2].get('action_id') == 'next_result'))) and (context.get('race_cost') == 1) and (type(report.get('completed_races')) is int) and (report['completed_races'] >= 0) and (type(context.get('tickets')) is int) and (context['tickets'] > 0) and (context.get('tickets_after') == context['tickets'] - 1) and (context.get('course') == '月光奖') and bool(context.get('horse')) and (context.get('selection_confirmed') is True) and (context.get('result_seen') is pending_rewards) and (latest_race == 'enter_race') and ([r.get('action_id') for r in race_receipts if r.get('action_id') in {'enter_race', 'next_rewards', 'enter_multi', 'exchange_shop'}] in [['enter_race'] + ['next_rewards'] * n for n in ((1, 2) if pending_rewards else (0,))]) and bool(receipts) and (receipts[-1].get('action_id') == context.get('stage'))
                 settled_continuation = report.get('pending_race') is False and context.get('pending') is False and (context.get('result_seen') is True) and (type(context.get('tickets')) is int) and (context['tickets'] >= 0) and (context.get('course') == '月光奖') and (context.get('selection_confirmed') is False) and (report.get('last_observation', {}).get('page') == 'daily_races') and (report['last_observation'].get('tickets') == context['tickets']) and (latest_race == 'enter_race') and any((r.get('action_id') == 'next_rewards' for r in race_receipts))
@@ -520,8 +588,24 @@ class DailyTasksRunner:
                     self.device.save_context()
                     self.difficulty = context['difficulty']
                     self.completed = report['completed_races']
+                elif reward_only:
+                    self.claims = report['claims']
+                    self.device.context = dict(context)
+                    self.device.save_context()
+                    if reward_session_entry and restart_verified is not True:
+                        if verify_resume_account is None or verify_resume_account() is not True:
+                            raise RuntimeError('daily_reward_account_unverified')
             owns = True
             self._capture()
+            if reward_only:
+                if self.current.get('endpoint') != self.device.endpoint:
+                    raise RuntimeError('daily_navigation_resume_unverified')
+                if self.stop.is_set():
+                    raise RuntimeError('operator_stop')
+                if reward_session_entry and self.current.get('page') != 'home':
+                    raise RuntimeError('daily_reward_session_home_unverified')
+                if self.current.get('page') == 'home':
+                    reward_only = False
             if restart_verified and self.current.get('page') == 'home':
                 if pending_shop:
                     raise RuntimeError('restart_shop_exchange_requires_reconciliation')
@@ -545,7 +629,7 @@ class DailyTasksRunner:
                     pending_continuation = pending_multi = False
                     settled_continuation = True
             if reward_only:
-                self._wait({'missions', 'claim_success'} if context.get('stage') == 'close_claim' else {'claim_success'})
+                self._wait({'home', 'missions', 'gifts'} if reward_return else {'missions', 'claim_success'} if context.get('stage') == 'close_claim' else {'claim_success'})
             elif pending_multi:
                 self.previous_page = 'selection'
                 self._wait({'limited_shop', 'shop_success'} if pending_shop else {'multi_rewards'} if self.device.context['stage'] == 'enter_multi' else {'multi_rewards', 'selection', 'daily_races', 'daily_details', 'limited_sale', 'home'})
@@ -589,7 +673,7 @@ class DailyTasksRunner:
                 self._rewards()
             else:
                 self._home()
-                self._settle_home()
+                self._settle_home(require_reward_badges=False)
             complete = True
             reason = 'daily_races_and_rewards_home_verified' if races and rewards else 'daily_rewards_home_verified' if rewards else 'daily_races_home_verified'
         except FileExistsError:
@@ -597,6 +681,13 @@ class DailyTasksRunner:
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
             reason = str(exc)
             failure = failure_details(exc)
+            if owns and reason in {'daily_multi_state_unknown', 'daily_multi_enable_exhausted'} and (not self.stop.is_set()) and (self.current.get('page') == 'daily_details') and ('close_details' in self.current.get('actions', {})) and (failure.get('action_outcome', {}).get('execution_status') != 'uncertain') and (not self.device.context.get('pending')) and (not (self.device.context.get('shop_submitted') and (not self.device.context.get('shop_verified')))):
+                failure_observation = self.current
+                try:
+                    self._act('close_details', {'daily_races', 'home'})
+                    self._navigate_home()
+                except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as recovery:
+                    recovery_error = str(recovery)
             if owns and (not self.stop.is_set()) and (self.current.get('page') == 'selection') and (failure.get('action_outcome', {}).get('execution_status') != 'uncertain') and ('return_home' in self.current.get('actions', {})) and (not self.device.context.get('pending')) and (not (self.device.context.get('shop_submitted') and (not self.device.context.get('shop_verified')))):
                 failure_observation = self.current
                 try:
@@ -605,6 +696,8 @@ class DailyTasksRunner:
                 except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as recovery:
                     recovery_error = str(recovery)
         result = dict(kind='daily_activities', ok=complete, reason=reason, completed_races=self.completed, **failure, initial_tickets=self.initial, claims=self.claims, items_used=0, refills=0, pending_race=self.device.context.get('pending', False), pending_exchange=bool(self.device.context.get('shop_submitted') and (not self.device.context.get('shop_verified'))), last_observation=self.current, device_actions=self.actions, recovered_home=recovered_home, recovery_error=recovery_error, failure_observation=failure_observation)
+        boundary = result.get('action_outcome') or {}
+        result['device_action_count_complete'] = bool(owns and self.actions == 0 and (not any(Path(self.device.output_dir).glob('*-receipt.json'))) and (not (Path(self.device.output_dir) / 'recovery/last-action.json').exists()) and (boundary.get('execution_status') not in {'executed', 'uncertain'}) and (boundary.get('input_attempts', 0) == 0))
         if resume_from is not None and (not owns) and (previous is not None) and (report is not None):
             result.update(daily_output_dir=str(previous), pending_race=bool(report.get('pending_race') or context.get('pending')), pending_exchange=bool(report.get('pending_exchange') or (context.get('shop_submitted') and (not context.get('shop_verified')))))
         (Path(self.device.output_dir) / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf8')

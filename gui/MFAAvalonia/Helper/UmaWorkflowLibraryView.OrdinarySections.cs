@@ -58,7 +58,7 @@ public sealed partial class UmaWorkflowLibraryView
             return settings;
         }
         var current=ResolveCurrentDocument();
-        var nodes=(current["run_graph"]?["nodes"] as JArray??new()).OfType<JObject>()
+        var nodes=(current.Obj("run_graph").Arr("nodes")??new()).OfType<JObject>()
             .Where(n=>(string?)n["kind"] is "career" or "cut")
             .GroupBy(n=>((string?)n["policy"]??"default")+"/"+(string?)n["kind"]).Select(g=>g.First()).ToArray();
         if(nodes.Length==0)return Note("此模式没有培养步骤；可在高级设置 → 流程编排中查看。");
@@ -79,22 +79,22 @@ public sealed partial class UmaWorkflowLibraryView
                 var snapshot=ResolveCurrentDocument();var node=nodes.Single(n=>(string?)n["id"]==choice.Id);
                 var policyId=(string?)node["policy"]??"default";var kind=(string)node["kind"]!;
                 var optionKey=kind=="cut"?"cut_options":"career_options";
-                var previous=snapshot["policies"]?[policyId]?[optionKey] is JObject priorOptions?(JObject)priorOptions.DeepClone():new JObject();
-                JObject? FindStep(JObject value)=>(value["run_graph"]?["nodes"] as JArray)?.OfType<JObject>()
+                var previous=snapshot.Obj("policies").Obj(policyId).Obj(optionKey) is JObject priorOptions?(JObject)priorOptions.DeepClone():new JObject();
+                JObject? FindStep(JObject value)=>value.Obj("run_graph").Arr("nodes")?.OfType<JObject>()
                     .FirstOrDefault(n=>(string?)n["id"]==choice.Id);
                 var previousSieve=FindStep(snapshot)?["ss_sieve"]?.DeepClone() as JObject;
                 var previousAce=FindStep(snapshot)?["ace_cycle"]?.DeepClone() as JObject;
                 var previousScreening=FindStep(snapshot)?["screening"]?.DeepClone() as JObject;
                 var hasPreviousCheckAt=FindStep(snapshot)?.Property("check_at")!=null;
                 var previousCheckAt=FindStep(snapshot)?["check_at"]?.DeepClone();
-                var previousCycleBudget=snapshot["policies"]?[policyId]?["cut_options"]?["cut"]?.DeepClone() as JObject??new JObject();
-                var downstreamCareer=kind=="cut"?(snapshot["run_graph"]?["nodes"] as JArray)?.OfType<JObject>().FirstOrDefault(n=>(string?)n["kind"]=="career"):null;
+                var previousCycleBudget=snapshot.Obj("policies").Obj(policyId).Obj("cut_options").Val("cut")?.DeepClone() as JObject??new JObject();
+                var downstreamCareer=kind=="cut"?snapshot.Obj("run_graph").Arr("nodes")?.OfType<JObject>().FirstOrDefault(n=>(string?)n["kind"]=="career"):null;
                 var careerPid=(string?)downstreamCareer?["policy"]??"default";
-                var previousHandoff=downstreamCareer!=null?(snapshot["policies"]?[careerPid]?["career_options"]?["manual_handoff"] as JObject)?.DeepClone() as JObject:null;
-                var hasPreviousPauseDates=downstreamCareer!=null&&(snapshot["policies"]?[careerPid]?["career_options"] as JObject)?.Property("manual_pause_dates")!=null;
-                var previousPauseDates=downstreamCareer!=null?snapshot["policies"]?[careerPid]?["career_options"]?["manual_pause_dates"]?.DeepClone():null;
+                var previousHandoff=downstreamCareer!=null?snapshot.Obj("policies").Obj(careerPid).Obj("career_options").Obj("manual_handoff")?.DeepClone() as JObject:null;
+                var hasPreviousPauseDates=downstreamCareer!=null&&snapshot.Obj("policies").Obj(careerPid).Obj("career_options")?.Property("manual_pause_dates")!=null;
+                var previousPauseDates=downstreamCareer!=null?snapshot.Obj("policies").Obj(careerPid).Obj("career_options").Val("manual_pause_dates")?.DeepClone():null;
                 settings=new UmaWorkflowRunConfigurationEditor(snapshot,value=> {
-                    var nextToken=value["policies"]?[policyId]?[optionKey];var next=nextToken as JObject??new JObject();
+                    var nextToken=value.Obj("policies").Obj(policyId)?[optionKey];var next=nextToken as JObject??new JObject();
                     var latest=capturedIsV2&&capturedBuildId!=null&&capturedModeId!=null
                         ?UmaWorkflowLibraryModel.CompileV2(EnsureBuildDraft(capturedBuildId),capturedModeId,builtinTemplates)
                         :key==Key?ReadSelectedDocument():drafts.TryGetValue(key,out var storedDraft)?(JObject)storedDraft.DeepClone():(JObject)snapshot.DeepClone();
@@ -104,14 +104,14 @@ public sealed partial class UmaWorkflowLibraryView
                     if(target.Count==0&&nextToken is not JObject){if(nextToken==null)policy.Remove(optionKey);else policy[optionKey]=nextToken.DeepClone();}
                     else if(!ReferenceEquals(policy[optionKey],target))policy[optionKey]=target;
                     if(downstreamCareer!=null) {
-                        var nextHandoff=value["policies"]?[careerPid]?["career_options"]?["manual_handoff"] as JObject;
+                        var nextHandoff=value.Obj("policies").Obj(careerPid).Obj("career_options").Obj("manual_handoff");
                         if(!JToken.DeepEquals(previousHandoff,nextHandoff)) {
                             var targetCareerOpts=OrdinaryObject(OrdinaryObject(policies,careerPid),"career_options");
                             if(nextHandoff==null)targetCareerOpts.Remove("manual_handoff");
                             else targetCareerOpts["manual_handoff"]=nextHandoff.DeepClone();
                             previousHandoff=nextHandoff?.DeepClone() as JObject;
                         }
-                        var nextPauseProp=(value["policies"]?[careerPid]?["career_options"] as JObject)?.Property("manual_pause_dates");
+                        var nextPauseProp=value.Obj("policies").Obj(careerPid).Obj("career_options")?.Property("manual_pause_dates");
                         if(hasPreviousPauseDates!=(nextPauseProp!=null)||!JToken.DeepEquals(previousPauseDates,nextPauseProp?.Value)) {
                             var targetCareerOpts=OrdinaryObject(OrdinaryObject(policies,careerPid),"career_options");
                             if(nextPauseProp==null)targetCareerOpts.Remove("manual_pause_dates");
@@ -150,7 +150,7 @@ public sealed partial class UmaWorkflowLibraryView
                         hasCycleBudget=true;
                     }
                     if(hasCycleBudget) {
-                        var nextBudget=value["policies"]?[policyId]?["cut_options"]?["cut"] as JObject??new JObject();
+                        var nextBudget=value.Obj("policies").Obj(policyId).Obj("cut_options").Obj("cut")??new JObject();
                         if(!JToken.DeepEquals(previousCycleBudget,nextBudget))
                             PatchOrdinaryOptions(OrdinaryObject(OrdinaryObject(policy,"cut_options"),"cut"),previousCycleBudget,nextBudget);
                         previousCycleBudget=(JObject)nextBudget.DeepClone();
@@ -265,7 +265,7 @@ public sealed partial class UmaWorkflowLibraryView
         return entry!=null&&career!=null&&finish!=null&&(string?)graph["entry"]==entry
             &&HasEdge(entry,career,"next")&&HasEdge(career,finish,"completed");
     }
-    private static int CareerCount(JObject document)=>(int?)document["career_batch"]?["max_careers"]??1;
+    private static int CareerCount(JObject document)=>(int?)document.Obj("career_batch").Val("max_careers")??1;
     private bool TryReadCareerBatchCount(out int count)
     {
         count=1;

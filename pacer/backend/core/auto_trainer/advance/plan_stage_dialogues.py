@@ -5,10 +5,17 @@ patches of planner globals and the safe_advance facade remain effective.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, TYPE_CHECKING
 
 import numpy as np
 from core.auto_trainer.safe_advance_transition import SafeAdvanceRoutePolicy
+
+from .plan_stage_checks import _NO_DECISION
+from .plan_dialogue_transitions import (
+    _animation_or_fullscreen_result, _event_choice_and_training_transition, _loading_or_title_screen,
+    _story_and_screen_fallback,
+)
 
 if TYPE_CHECKING:
     from .planner import _AdvancePlanState
@@ -85,6 +92,46 @@ def _team_formation_decision(self, img, evidence):
     )
 
 
+@dataclass(frozen=True)
+class _DialogueScene:
+    event_option_points: dict[str, tuple[int, int]]
+    event_option_count: int
+    friend_training_effect: bool
+    blocking_bottom_dialogue: bool
+    scenario_select_page: bool
+    training_result_dialogue: bool
+    bottom_dialogue_scene: bool
+    dimmed_training_narration: bool
+
+
+def _read_dialogue_scene(hooks, self, img):
+    event_option_layout = hooks.detect_event_option_layout(img)
+    event_option_points = event_option_layout["points"]
+    event_option_count = int(event_option_layout["option_count"])
+    friend_training_effect = self._looks_like_friend_training_effect_frame(img)
+    blocking_bottom_dialogue = self._looks_like_blocking_bottom_dialogue(img)
+    scenario_select_page = self._looks_like_scenario_select_page(img)
+    training_result_dialogue = (
+        self._looks_like_training_result_dialogue(img)
+        and not scenario_select_page
+    )
+    bottom_dialogue_scene = (
+        (blocking_bottom_dialogue or self._looks_like_training_story_dialogue(img))
+        and not scenario_select_page
+    )
+    dimmed_training_narration = self._looks_like_dimmed_training_narration(img)
+    return _DialogueScene(
+        event_option_points=event_option_points,
+        event_option_count=event_option_count,
+        friend_training_effect=friend_training_effect,
+        blocking_bottom_dialogue=blocking_bottom_dialogue,
+        scenario_select_page=scenario_select_page,
+        training_result_dialogue=training_result_dialogue,
+        bottom_dialogue_scene=bottom_dialogue_scene,
+        dimmed_training_narration=dimmed_training_narration,
+    )
+
+
 def _plan_stage_dialogues_transitions_and_fallbacks(
     hooks,
     self,
@@ -106,6 +153,60 @@ def _plan_stage_dialogues_transitions_and_fallbacks(
     atomic_ready_main_menu = state.atomic_ready_main_menu
     main_menu_idle_hud_ready = state.main_menu_idle_hud_ready
     skip_state = hooks.SpeedTogglePlanner._bottom_skip_state(img)
+    decision = _home_or_participation_dialogue(
+        hooks, self, img, perception, screen_text, screen, evidence, route_policy, training_check,
+        skip_state, atomic_ready_main_menu, main_menu_idle_hud_ready,
+    )
+    if decision is not _NO_DECISION:
+        return decision
+    scene = _read_dialogue_scene(hooks, self, img)
+    decision = _training_result_and_resume_prompts(
+        hooks, self, img, perception, screen_text, screen, evidence, scene, main_menu_idle_hud_ready,
+        allow_resume_after_skill_handoff, allow_finish_training_with_unused_skill_points,
+    )
+    if decision is not _NO_DECISION:
+        return decision
+    decision = _animation_or_fullscreen_result(
+        hooks, self, img, perception, screen_text, evidence, route_policy, scene,
+    )
+    if decision is not _NO_DECISION:
+        return decision
+    decision = _race_finish_and_reward_prompts(
+        hooks, self, img, perception, screen_text, evidence,
+        allow_finish_training_with_unused_skill_points,
+    )
+    if decision is not _NO_DECISION:
+        return decision
+    decision = _event_choice_and_training_transition(
+        hooks, self, img, perception, screen_text, evidence, route_policy, scene, skip_state,
+    )
+    if decision is not _NO_DECISION:
+        return decision
+    decision = _return_to_home_or_story(
+        hooks, self, img, perception, screen_text, evidence, scene, skip_state,
+        atomic_main_menu_identified,
+    )
+    if decision is not _NO_DECISION:
+        return decision
+    decision = _loading_or_title_screen(self, img, perception, screen, evidence, atomic_ready_main_menu)
+    if decision is not _NO_DECISION:
+        return decision
+    decision = _modal_and_menu_fallback(
+        hooks, self, img, perception, screen_text, screen, evidence, scene, skip_state,
+        allow_finish_training_with_unused_skill_points,
+    )
+    if decision is not _NO_DECISION:
+        return decision
+    return _story_and_screen_fallback(
+        self, img, perception, screen_text, screen, image_screen, evidence, scene, skip_state,
+        atomic_ready_main_menu,
+    )
+
+
+def _home_or_participation_dialogue(
+    hooks, self, img, perception, screen_text, screen, evidence, route_policy, training_check,
+    skip_state, atomic_ready_main_menu, main_menu_idle_hud_ready,
+):
     if (
         self._looks_like_training_home_controls(img)
         and self._go_to_race_modal_button(perception, img) is None
@@ -174,34 +275,16 @@ def _plan_stage_dialogues_transitions_and_fallbacks(
         ):
             decision["route_state"] = "main_menu"
         return decision
-    participation_close = self._post_career_participation_prompt_action(
-        img,
-        screen_text,
-    )
-    if participation_close is not None:
-        return self._tap_decision(
-            "close_post_career_participation_prompt",
-            "safe_advance.post_career_participation_close",
-            participation_close,
-            evidence,
-        )
-    if self._looks_like_team_formation_page(img):
-        return _team_formation_decision(self, img, evidence)
-    event_option_layout = hooks.detect_event_option_layout(img)
-    event_option_points = event_option_layout["points"]
-    event_option_count = int(event_option_layout["option_count"])
-    friend_training_effect = self._looks_like_friend_training_effect_frame(img)
-    blocking_bottom_dialogue = self._looks_like_blocking_bottom_dialogue(img)
-    scenario_select_page = self._looks_like_scenario_select_page(img)
-    training_result_dialogue = (
-        self._looks_like_training_result_dialogue(img)
-        and not scenario_select_page
-    )
-    bottom_dialogue_scene = (
-        (blocking_bottom_dialogue or self._looks_like_training_story_dialogue(img))
-        and not scenario_select_page
-    )
-    dimmed_training_narration = self._looks_like_dimmed_training_narration(img)
+    decision = _participation_or_team(self, img, screen_text, evidence)
+    if decision is not _NO_DECISION:
+        return decision
+    return _NO_DECISION
+
+
+def _training_result_and_resume_prompts(
+    hooks, self, img, perception, screen_text, screen, evidence, scene, main_menu_idle_hud_ready,
+    allow_resume_after_skill_handoff, allow_finish_training_with_unused_skill_points,
+):
     # A post-training gain animation keeps the training HUD and the global
     # skip/shorten controls visible.  The generic fullscreen-button detector
     # can merge those two adjacent green controls and mistake them for a
@@ -210,7 +293,7 @@ def _plan_stage_dialogues_transitions_and_fallbacks(
     if (
         screen == "training_menu"
         and self._looks_like_main_training_menu(img)
-        and training_result_dialogue
+        and scene.training_result_dialogue
         and hooks.SpeedTogglePlanner._bottom_skip_level(img) in {"single", "double"}
         and not main_menu_idle_hud_ready
     ):
@@ -335,71 +418,18 @@ def _plan_stage_dialogues_transitions_and_fallbacks(
                 },
                 "evidence": evidence,
             }
-    if (
-        hooks.SpeedTogglePlanner._bottom_skip_level(img) == "double"
-        and self._looks_like_large_bottom_dialogue(img)
-        and self._looks_like_dialogue_continue_arrow(img)
-    ):
-        return self._skip_bottom_dialogue(evidence, img)
-    white_flash_training_pending = bool(
-        route_policy is not None
-        and route_policy.constrained
-        and route_policy.source == "pending"
-        and route_policy.pending_action_id == "training.execute"
-        and route_policy.allows_observed_state("loading")
-        and hooks.re.fullmatch(r"[0-9a-f]{64}", str(route_policy.action_source_sha256 or ""))
-        and str((screen_text or {}).get("normalized_text", "")).splitlines()[:1] == ["训练"]
-        and not bottom_dialogue_scene
-        and not self._looks_like_training_hud_dialogue_box(img)
+    return _NO_DECISION
+
+
+def _race_finish_and_reward_prompts(
+    hooks, self, img, perception, screen_text, evidence,
+    allow_finish_training_with_unused_skill_points,
+):
+    decision = _race_or_finish_confirmation(
+        self, img, perception, screen_text, evidence, allow_finish_training_with_unused_skill_points,
     )
-    if self._looks_like_friendship_training_trigger_animation(
-        img, allow_white_flash=white_flash_training_pending,
-    ):
-        return {
-            "action": "wait",
-            "reason": "loading",
-            "route_state": "friendship_training_trigger_animation",
-            "evidence": evidence,
-        }
-    if self._looks_like_blank_white_loading(img):
-        return {
-            "action": "wait",
-            "reason": "loading",
-            "route_state": "blank_white_loading",
-            "evidence": evidence,
-        }
-    fullscreen_continue = self._fullscreen_continue_button(perception, img)
-    if (
-        fullscreen_continue is not None
-        and not dimmed_training_narration
-        and not blocking_bottom_dialogue
-        and not bottom_dialogue_scene
-        and event_option_count < 4
-    ):
-        return {
-            "action": "tap",
-            "reason": "continue_fullscreen_result",
-            "tap": {
-                "coordinate_name": "safe_advance.fullscreen_continue",
-                "x": fullscreen_continue[0],
-                "y": fullscreen_continue[1],
-                "scaled": False,
-            },
-            "evidence": evidence,
-        }
-    go_to_race = self._go_to_race_modal_button(perception, img)
-    if go_to_race is not None:
-        return _go_to_race_decision(self, go_to_race, screen_text, evidence)
-    finish_training = self._finish_training_confirm_button(perception, img)
-    if finish_training is not None:
-        return self._plan_finish_training_confirmation(
-            finish_training, screen_text, img, evidence,
-            allow_finish_training_with_unused_skill_points=allow_finish_training_with_unused_skill_points,
-            visual_fallback=True,
-        )
-    safe_confirm_decision = _safe_confirm_decision(self, perception, img, evidence)
-    if safe_confirm_decision is not None:
-        return safe_confirm_decision
+    if decision is not _NO_DECISION:
+        return decision
     # Login-reward pages can momentarily resemble a stack of event-choice
     # cards while their reward icons animate.  Their dedicated bottom-right
     # skip control is more specific than the generic option-layout detector,
@@ -407,104 +437,21 @@ def _plan_stage_dialogues_transitions_and_fallbacks(
     reward_skip_decision = _reward_skip_decision(hooks, self, img, evidence)
     if reward_skip_decision is not None:
         return reward_skip_decision
-    if (
-        screen_text is not None
-        and hooks.is_goal_achievement_title((str(screen_text.get("normalized_text", "")).splitlines() or [None])[0])
-        and self._looks_like_goal_achievement_animation(perception, img)
-    ):
-        return {"action": "wait", "reason": "loading",
-                "route_state": "goal_achievement_animation", "evidence": evidence}
-    single_event_option = self._single_green_event_option_button(img)
-    if single_event_option is not None and not friend_training_effect:
-        if route_policy is not None and route_policy.constrained:
-            return hooks.handoff("event_choice", evidence=evidence)
-        return {
-            "action": "tap",
-            "reason": "choose_single_event_option",
-            "tap": {
-                "coordinate_name": "safe_advance.single_event_option",
-                "x": single_event_option[0],
-                "y": single_event_option[1],
-                "scaled": False,
-            },
-            "evidence": evidence,
-        }
-    if event_option_points and not friend_training_effect:
-        return self._choose_default_event_option(event_option_points, event_option_count, evidence)
-    if (
-        skip_state == "off"
-        and blocking_bottom_dialogue
-        and self._looks_like_training_story_dialogue(img)
-    ):
-        return self._enable_bottom_skip_toggle(evidence, img)
-    if (
-        skip_state == "off"
-        and self._looks_like_bottom_skip_toggle_off_control(img)
-        and (
-            blocking_bottom_dialogue
-            or self._looks_like_training_story_dialogue(img)
-            or self._looks_like_story_dialogue_with_record_controls(img)
-            or self._looks_like_hot_nameplate_bottom_dialogue(img)
-        )
-    ):
-        return self._enable_bottom_skip_toggle(evidence, img)
-    if (
-        skip_state == "absent"
-        and blocking_bottom_dialogue
-        and self._looks_like_bottom_skip_toggle_off_control(img)
-    ):
-        return self._enable_bottom_skip_toggle(evidence, img)
-    if (
-        skip_state in {"off", "on"}
-        and self._looks_like_training_success_result(img)
-    ):
-        return self._skip_bottom_dialogue(evidence, img)
-    if (
-        skip_state == "on"
-        and training_result_dialogue
-        and (
-            self._looks_like_active_bottom_skip_button(img)
-            or self._looks_like_blocking_bottom_dialogue(img)
-        )
-    ):
-        return self._skip_bottom_dialogue(evidence, img)
-    if self._looks_like_scenario_connecting_overlay(img):
-        return {
-            "action": "wait",
-            "reason": "loading",
-            "route_state": "scenario_connecting",
-            "evidence": evidence,
-        }
-    if self._looks_like_game_home_transition(img):
-        return {
-            "action": "wait",
-            "reason": "loading",
-            "route_state": "game_home_transition",
-            "evidence": evidence,
-        }
-    if scenario_select_page:
-        return self._configured_decision("scenario_select_continue", img, evidence) or self._stop(
-            "scenario_select",
-            evidence=evidence,
-        )
-    participation_close = self._post_career_participation_prompt_action(
-        img,
-        screen_text,
-    )
-    if participation_close is not None:
-        return self._tap_decision(
-            "close_post_career_participation_prompt",
-            "safe_advance.post_career_participation_close",
-            participation_close,
-            evidence,
-        )
-    if self._looks_like_team_formation_page(img):
-        return _team_formation_decision(self, img, evidence)
+    return _NO_DECISION
+
+
+def _return_to_home_or_story(
+    hooks, self, img, perception, screen_text, evidence, scene, skip_state,
+    atomic_main_menu_identified,
+):
+    decision = _participation_or_team(self, img, screen_text, evidence)
+    if decision is not _NO_DECISION:
+        return decision
     fullscreen_continue = self._fullscreen_continue_button(perception, img)
     if (
         fullscreen_continue is not None
-        and not dimmed_training_narration
-        and not bottom_dialogue_scene
+        and not scene.dimmed_training_narration
+        and not scene.bottom_dialogue_scene
     ):
         return {
             "action": "tap",
@@ -518,18 +465,18 @@ def _plan_stage_dialogues_transitions_and_fallbacks(
             "evidence": evidence,
         }
     if (
-        dimmed_training_narration
-        and not event_option_points
+        scene.dimmed_training_narration
+        and not scene.event_option_points
         and hooks.SpeedTogglePlanner._bottom_skip_level(img) in {"single", "double"}
     ):
         return self._skip_bottom_dialogue(evidence, img)
-    if event_option_points and not friend_training_effect:
-        return self._choose_default_event_option(event_option_points, event_option_count, evidence)
+    if scene.event_option_points and not scene.friend_training_effect:
+        return self._choose_default_event_option(scene.event_option_points, scene.event_option_count, evidence)
     if self._looks_like_main_training_menu(img):
         if (
             not atomic_main_menu_identified
             and not self._looks_like_training_home_controls(img)
-            and training_result_dialogue
+            and scene.training_result_dialogue
             and hooks.SpeedTogglePlanner._bottom_skip_level(img) == "double"
         ):
             return self._skip_bottom_dialogue(evidence, img)
@@ -555,110 +502,22 @@ def _plan_stage_dialogues_transitions_and_fallbacks(
         and self._looks_like_blocking_bottom_dialogue(img)
     ):
         return self._advance_bottom_dialogue(evidence, img)
-    if skip_state in {"on", "off"} and friend_training_effect:
+    if skip_state in {"on", "off"} and scene.friend_training_effect:
         return self._advance_dialogue(evidence)
-    if self._looks_like_transition_wipe(perception, img):
-        return {
-            "action": "wait",
-            "reason": "transition",
-            "route_state": "transition",
-            "evidence": evidence,
-        }
-    if self._looks_like_loading_spinner(img):
-        return {
-            "action": "wait",
-            "reason": "loading",
-            "route_state": "loading",
-            "evidence": evidence,
-        }
-    if self._looks_like_white_loading_tips(img):
-        return {
-            "action": "wait",
-            "reason": "loading",
-            "route_state": "loading_tips",
-            "evidence": evidence,
-        }
-    if self._looks_like_cygames_splash(img):
-        return {
-            "action": "wait",
-            "reason": "loading",
-            "route_state": "cygames_splash",
-            "evidence": evidence,
-        }
-    if self._looks_like_bilibili_splash(img):
-        return {
-            "action": "wait",
-            "reason": "loading",
-            "route_state": "bilibili_splash",
-            "evidence": evidence,
-        }
-    if self._looks_like_grand_masters_fragment_animation(img):
-        return {
-            "action": "wait",
-            "reason": "loading",
-            "route_state": "grand_masters_fragment_animation",
-            "evidence": evidence,
-        }
-    if self._looks_like_grand_masters_wisdom_learn_animation(img):
-        return {
-            "action": "wait",
-            "reason": "loading",
-            "route_state": "grand_masters_wisdom_learn_animation",
-            "evidence": evidence,
-        }
-    if screen == "landscape_action" and self._looks_like_landscape_racecourse_establishing_loading(img):
-        return {
-            "action": "wait",
-            "reason": "loading",
-            "route_state": "landscape_racecourse_loading",
-            "evidence": evidence,
-        }
-    if self._looks_like_blurred_loading_overlay(img):
-        return self._configured_decision("blurred_loading", img, evidence) or {
-            "action": "wait",
-            "reason": "loading",
-            "route_state": "blurred_loading",
-            "evidence": evidence,
-        }
-    if self._looks_like_startup_progress(img):
-        return {
-            "action": "wait",
-            "reason": "loading",
-            "route_state": "startup_loading",
-            "evidence": evidence,
-        }
-    title_start = (
-        None
-        if atomic_ready_main_menu or self._looks_like_training_top_hud(img)
-        else self._title_start_point(img)
+    return _NO_DECISION
+
+
+def _modal_and_menu_fallback(
+    hooks, self, img, perception, screen_text, screen, evidence, scene, skip_state,
+    allow_finish_training_with_unused_skill_points,
+):
+    decision = _race_or_finish_confirmation(
+        self, img, perception, screen_text, evidence, allow_finish_training_with_unused_skill_points,
     )
-    if title_start is not None:
-        return {
-            "action": "tap",
-            "reason": "tap_title_start",
-            "tap": {
-                "coordinate_name": "safe_advance.title_start",
-                "x": title_start[0],
-                "y": title_start[1],
-                "scaled": False,
-            },
-            "evidence": evidence,
-        }
-    go_to_race = self._go_to_race_modal_button(perception, img)
-    if go_to_race is not None:
-        return _go_to_race_decision(self, go_to_race, screen_text, evidence)
-    finish_training = self._finish_training_confirm_button(perception, img)
-    if finish_training is not None:
-        return self._plan_finish_training_confirmation(
-            finish_training, screen_text, img, evidence,
-            allow_finish_training_with_unused_skill_points=allow_finish_training_with_unused_skill_points,
-            visual_fallback=True,
-        )
-    safe_confirm_decision = _safe_confirm_decision(self, perception, img, evidence)
-    if safe_confirm_decision is not None:
-        return safe_confirm_decision
+    if decision is not _NO_DECISION:
+        return decision
     if (
-        training_result_dialogue
+        scene.training_result_dialogue
         and skip_state == "off"
         and self._looks_like_training_story_dialogue(img)
     ):
@@ -681,92 +540,46 @@ def _plan_stage_dialogues_transitions_and_fallbacks(
         return reward_skip_decision
     if (
         screen == "modal_confirm"
-        and training_result_dialogue
+        and scene.training_result_dialogue
         and not self._looks_like_confirm_modal_panel(img)
     ):
         return self._advance_bottom_dialogue(evidence, img)
     if screen == "modal_confirm":
         return self._stop("modal_confirm", evidence=evidence)
-    fullscreen_continue = self._fullscreen_continue_button(perception, img)
-    if fullscreen_continue is not None and not bottom_dialogue_scene:
-        return {
-            "action": "tap",
-            "reason": "continue_fullscreen_result",
-            "tap": {
-                "coordinate_name": "safe_advance.fullscreen_continue",
-                "x": fullscreen_continue[0],
-                "y": fullscreen_continue[1],
-                "scaled": False,
-            },
-            "evidence": evidence,
-        }
-    if training_result_dialogue:
-        if skip_state == "on":
-            return self._skip_bottom_dialogue(evidence, img)
-        return self._advance_bottom_dialogue(evidence, img)
-    if (
-        self._looks_like_training_story_dialogue(img)
-        and self._looks_like_bottom_skip_toggle_off_control(img)
-    ):
-        return self._enable_bottom_skip_toggle(evidence, img)
-    if screen in {"portrait_ui", "unknown", "game_home"} and self._looks_like_story_dialogue_with_record_controls(img):
-        if skip_state == "on" and self._looks_like_active_bottom_skip_button(img):
-            return self._skip_bottom_dialogue(evidence, img)
-        if skip_state == "off" or self._looks_like_bottom_skip_toggle_off_control(img):
-            return self._enable_bottom_skip_toggle(evidence, img)
-        return self._advance_bottom_dialogue(evidence, img)
-    if (
-        image_screen == "training_menu"
-        and not atomic_ready_main_menu
-        and self._looks_like_training_top_hud(img)
-    ):
-        if (
-            skip_state == "on"
-            and self._looks_like_active_bottom_skip_button(img)
-        ):
-            return self._skip_bottom_dialogue(evidence, img)
-        if skip_state == "absent":
-            return {
-                "action": "wait",
-                "reason": "training_menu_transition",
-                "route_state": "loading",
-                "evidence": evidence,
-            }
-    race_story_fast_forward = self._race_story_fast_forward_button(img)
-    if race_story_fast_forward is not None:
-        return {
-            "action": "tap",
-            "reason": "skip_race_story_scene",
-            "tap": {
-                "coordinate_name": "safe_advance.race_story_fast_forward",
-                "x": race_story_fast_forward[0],
-                "y": race_story_fast_forward[1],
-                "scaled": False,
-            },
-            "evidence": evidence,
-        }
-    story_fast_forward = self._career_opening_closeup_fast_forward_button(
-        img
-    ) or self._current_vr_opening_fast_forward_button(
+    return _NO_DECISION
+
+
+def _participation_or_team(self, img, screen_text, evidence):
+    participation_close = self._post_career_participation_prompt_action(
         img,
         screen_text,
-    ) or self._story_bottom_right_fast_forward_button(img)
-    if story_fast_forward is not None:
-        return self._configured_decision("story_fast_forward", img, evidence) or self._tap_decision(
-            "story_fast_forward",
-            "safe_advance.story_fast_forward",
-            story_fast_forward,
+    )
+    if participation_close is not None:
+        return self._tap_decision(
+            "close_post_career_participation_prompt",
+            "safe_advance.post_career_participation_close",
+            participation_close,
             evidence,
         )
-    if skip_state in {"on", "off"} and screen in {"event_choice", "training_menu", "unknown", "portrait_ui"}:
-        return self._advance_dialogue(evidence)
-    if screen == "game_home":
-        goal_achieved_overlay = self._goal_achieved_animation_overlay_point(img)
-        if goal_achieved_overlay is not None:
-            return self._tap_decision(
-                "continue_goal_achieved_overlay",
-                "safe_advance.goal_achieved_overlay",
-                goal_achieved_overlay,
-                evidence,
-            )
-    return self._stop(f"unsupported_screen:{screen}", evidence=evidence)
+    if self._looks_like_team_formation_page(img):
+        return _team_formation_decision(self, img, evidence)
+    return _NO_DECISION
+
+
+def _race_or_finish_confirmation(
+    self, img, perception, screen_text, evidence, allow_finish_training_with_unused_skill_points,
+):
+    go_to_race = self._go_to_race_modal_button(perception, img)
+    if go_to_race is not None:
+        return _go_to_race_decision(self, go_to_race, screen_text, evidence)
+    finish_training = self._finish_training_confirm_button(perception, img)
+    if finish_training is not None:
+        return self._plan_finish_training_confirmation(
+            finish_training, screen_text, img, evidence,
+            allow_finish_training_with_unused_skill_points=allow_finish_training_with_unused_skill_points,
+            visual_fallback=True,
+        )
+    safe_confirm_decision = _safe_confirm_decision(self, perception, img, evidence)
+    if safe_confirm_decision is not None:
+        return safe_confirm_decision
+    return _NO_DECISION

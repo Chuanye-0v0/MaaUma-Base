@@ -42,7 +42,7 @@ public sealed partial class UmaPacerView
     private bool ApplyIdleModeFromWorkflowLibrary()
     {
         if(!pacerCenter || fixedMode == "cut" || workflowLibrary is not { LibraryReady: true })return false;
-        var state = (string?)snapshot?["control"]?["state"] ?? "idle";
+        var state = snapshot.Obj("control").Str("state") ?? "idle";
         if(Active.Contains(state))return false;
         var targetIndex = workflowLibrary.SelectedPrimaryMode == "cut" ? 1 : 0;
         var previous = applying;
@@ -138,7 +138,7 @@ public sealed partial class UmaPacerView
         var current=library.PrimaryDecisionPreferences;
         var modal=new UmaScoreEditor(schema["tuning_schema"] as JObject??throw new InvalidOperationException("评分信息尚未加载。"),draft,
             value=>bridge.Request(new JObject{["action"]="validate_decision_preferences",["profile"]=value}),
-            (string?)draft["tuning"]?["mode"]=="formula"?"formula":"detailed",preserveMode:true){Title=$"预览：{title} → {library.SelectedConfigurationLabel}"};
+            draft.Obj("tuning").Str("mode")=="formula"?"formula":"detailed",preserveMode:true){Title=$"预览：{title} → {library.SelectedConfigurationLabel}"};
         var result=await modal.ShowDialog<JObject?>(owner);if(result==null)return false;
         if(!CanApplySharedWeights||selection!=library.SelectionKey)throw new InvalidOperationException("所选配置或运行状态已变化，方案未填入。");
         if(current["workflow"] is JObject workflow){workflow["enabled"]=false;if(workflow["editor_graph"] is JObject graph)graph["enabled"]=false;result["workflow"]=workflow.DeepClone();}
@@ -177,7 +177,7 @@ public sealed partial class UmaPacerView
                 if(request["workflow_root"] is JValue)throw new InvalidOperationException("已选择开始新一轮；如需继续旧工作流，请先取消该选择。");
                 await EndPreviousHandoffTaskAsync();
             }
-            var state=(string?)snapshot?["control"]?["state"]??"idle";
+            var state=snapshot.Obj("control").Str("state")??"idle";
             if(submitting || presetBusy || pushBusy || Active.Contains(state)&&!(request["workflow_root"] is JValue&&state=="paused"))
                 throw new InvalidOperationException("请先结束当前运行，再开始工作流。继续原局仍使用已有记录。");
             request["request_id"] = Guid.NewGuid().ToString("N");

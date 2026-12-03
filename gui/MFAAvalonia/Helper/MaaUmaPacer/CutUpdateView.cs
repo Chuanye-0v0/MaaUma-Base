@@ -204,7 +204,11 @@ internal sealed class CutUpdateView:UserControl
     public async Task CancelDownloadAndWait()
     {
         downloadCancellation?.Cancel();
-        if(downloadOperation is Task pending)try {await pending;}catch(OperationCanceledException){ }
+        if(downloadOperation is Task pending)try {await pending;}
+        catch (OperationCanceledException)
+        {
+            // Cancelling the download is the expected result of this wait.
+        }
     }
     private async Task Install()
     {

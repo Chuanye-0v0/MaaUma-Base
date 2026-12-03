@@ -1,10 +1,13 @@
 """Bounded local AI display projection. No provider request, screenshot or raw reply."""
+import logging
 import json
 import math
 from pathlib import Path
 import re
 import time
 import uuid
+
+_logger = logging.getLogger(__name__)
 
 SCHEMA = 'uma.larc_ai_status.v1'
 STATUS_FILE = 'session/ai_status.json'
@@ -54,10 +57,12 @@ def _write(path,value):
         path.parent.mkdir(parents=True,exist_ok=True)
         temp.write_text(json.dumps(value,ensure_ascii=False,allow_nan=False),encoding='utf8')
         temp.replace(path)
-    except (OSError,ValueError,TypeError):pass
+    except (OSError,ValueError,TypeError) as diagnostic_error:
+        _logger.debug("Could not write the local AI status (%s)", type(diagnostic_error).__name__)
     finally:
         try:temp.unlink(missing_ok=True)
-        except OSError:pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not remove the temporary AI status file (%s)", type(diagnostic_error).__name__)
 
 
 def decision_summary(payload,result):
@@ -124,7 +129,8 @@ def _last_legacy_decision(run):
             value=json.loads(line)
             if isinstance(value,dict) and isinstance(value.get('request'),dict) and isinstance(value.get('result'),dict):
                 return decision_summary(value['request'],value['result'])
-    except (OSError,ValueError,UnicodeError):pass
+    except (OSError,ValueError,UnicodeError) as diagnostic_error:
+        _logger.debug("Could not read the last legacy AI decision (%s)", type(diagnostic_error).__name__)
     return None
 
 

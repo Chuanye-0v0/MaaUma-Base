@@ -7,10 +7,15 @@ import cv2
 import numpy as np
 from core.page_identity import PageIdentity
 from core.ocr_regions import read_regions
+from core.jjc.formation import _control_state
 
 @lru_cache(maxsize=4)
 def template(name):
-    return cv2.imread(str(Path(__file__).parent / 'assets' / (name + '.png')), 0)
+    try:
+        data = np.frombuffer((Path(__file__).parent / 'assets' / (name + '.png')).read_bytes(), np.uint8)
+        return cv2.imdecode(data, cv2.IMREAD_GRAYSCALE) if data.size else None
+    except (OSError, cv2.error):
+        return None
 
 def observe_skip(raw, image):
     """Playback-only fast path: the exact skip glyph, not an arbitrary white circle."""
@@ -18,6 +23,9 @@ def observe_skip(raw, image):
         return None
     crop = cv2.cvtColor(image[1110:1230, 610:715], cv2.COLOR_BGR2GRAY)
     asset = template('skip')
+    if (asset is None or asset.ndim != 2 or asset.dtype != crop.dtype
+            or min(asset.shape) == 0 or asset.shape[0] > crop.shape[0] or asset.shape[1] > crop.shape[1]):
+        return None
     _, score, _, point = cv2.minMaxLoc(cv2.matchTemplate(crop, asset, cv2.TM_CCOEFF_NORMED))
     if score < 0.96:
         return None
@@ -71,21 +79,22 @@ def observe_summary_fast(raw, image, ocr):
     result = observe(raw, tokens, settlement=True)
     if result['page'] == 'summary' and 'accelerate_summary' in result['actions']:
         headings = [t for t in tokens if t['text'].replace(' ', '') in {'获得奖励', '亲密度·粉丝数', '本月社团收获粉丝数'} and 600 <= t['bbox'][1] < 920]
-        if any((bright_green(image, t['bbox']) for t in headings)):
+        if any((visible_label(image, t['bbox']) for t in headings)):
             return result
     if result['page'] == 'rewards' and 'continue_rewards' in result['actions'] or (result['page'] == 'summary' and 'next' in result['actions']):
         button = result['actions'].get('continue_rewards') or result['actions']['next']
         x, y = button['point']
-        patch = image[y - 20:y + 20, x - 80:x + 80]
-        green = (patch[:, :, 1] > 190) & (patch[:, :, 0] < 120) & (patch[:, :, 2] < 190)
-        if float(green.mean()) > 0.3:
+        if _control_state(image, (x - 80, y - 20, x + 80, y + 20)) is True:
             return result
     return None
 
-def bright_green(image, box):
+def visible_label(image, box):
     x0, y0, x1, y1 = box
     patch = image[y0:y1, x0:x1]
-    return bool(patch.size and ((patch[:, :, 1] > 170) & (patch[:, :, 0] < 120) & (patch[:, :, 2] < 190)).mean() > 0.35)
+    if not patch.size:
+        return False
+    low, high = np.percentile(patch.max(axis=2), (2, 98))
+    return bool(high >= 170 and high - low >= 30)
 
 def observe_weekly_settlement(image, tokens, *, allow_animation=False):
     """Shared passive weekly banner identity; rank digits never authorize input."""
@@ -120,6 +129,115 @@ def observe_loading_fast(raw, image, ocr):
     if any((t['confidence'] >= 0.75 and (t['text'].replace(' ', '') == '连接中' or (t['bbox'][1] > 1190 and '加载中' in t['text'])) for t in tokens)):
         return dict(page='loading', actions={}, navigation_actions={}, rp=None, tokens=tokens, frame_sha256=hashlib.sha256(raw).hexdigest())
     return None
+
+def opponent_cards(image):
+    """Locate the three enabled opponent cards, never their power/grade text.
+
+    Reviewed name-strip palettes locate the rows; body edges and visible click
+    areas confirm cards without requiring a white border or identical widths.
+    A partial list, modal dimming or ambiguous click area has no candidates.
+    Page identity and positive RP are checked separately by observe().
+    """
+    if image is None or image.shape[:2] != (1280, 720):
+        return []
+    height, width = image.shape[:2]
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    hue = hsv[:, :, 0]
+    bands = []
+    partial_strips = []
+    narrow_fragments = []
+    for low, high, saturation, value in ((5, 35, 125, 175), (40, 75, 125, 175), (80, 110, 125, 175), (120, 140, 15, 210)):
+        colored = (hue >= low) & (hue <= high) & (hsv[:, :, 1] >= saturation) & (hsv[:, :, 2] >= value)
+        rows = np.count_nonzero(colored, axis=1) >= 0.42 * width
+        padded = np.pad(rows.astype(np.int8), (1, 1))
+        starts = np.flatnonzero(np.diff(padded) == 1)
+        ends = np.flatnonzero(np.diff(padded) == -1)
+        strips = []
+        for y0, y1 in zip(starts, ends):
+            _, _, components, _ = cv2.connectedComponentsWithStats(colored[y0:y1].astype(np.uint8), connectivity=8)
+            for x0, offset, span, thickness, _ in components[1:]:
+                if span < 0.75 * width:
+                    narrow_fragments.append(([int(x0), int(y0 + offset), int(x0 + span), int(y0 + offset + thickness)], colored))
+                    continue
+                x0, x1 = (int(x0), int(x0 + span))
+                a, b = (int(y0 + offset), int(y0 + offset + thickness))
+                if strips and 0 < a - strips[-1][3] <= 0.006 * height:
+                    previous = strips[-1]
+                    overlap = min(x1, previous[2]) - max(x0, previous[0])
+                    if overlap >= 0.85 * min(x1 - x0, previous[2] - previous[0]) and b - previous[1] <= 0.06 * height:
+                        previous[:] = [min(x0, previous[0]), previous[1], max(x1, previous[2]), b]
+                    else:
+                        strips.append([x0, a, x1, b])
+                else:
+                    strips.append([x0, a, x1, b])
+        bands.extend((strip for strip in strips if 0.009 * height <= strip[3] - strip[1] <= 0.06 * height))
+        partial_strips.extend(((strip, colored) for strip in strips if 0 < strip[3] - strip[1] < 0.009 * height and 15 <= strip[0] < strip[2] <= width - 15 and (200 <= strip[1] <= 1100)))
+    bands = [band for band in bands if 15 <= band[0] < band[2] <= width - 15 and 200 <= band[1] <= 1100]
+    if len(bands) not in (2, 3):
+        return []
+    edges = cv2.Canny(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), 40, 100)
+    if partial_strips or (len(bands) == 2 and narrow_fragments):
+        anchors = sorted(bands, key=lambda band: band[1])
+        above, below = (anchors[0], anchors[-1])
+        restored = []
+        restored_keys = set()
+        if abs(above[0] - below[0]) <= 0.02 * width and abs(above[2] - below[2]) <= 0.02 * width and (abs(above[3] - above[1] - (below[3] - below[1])) <= 0.006 * height):
+            left, right = (max(above[0], below[0]), min(above[2], below[2]))
+            strip_height = min(above[3] - above[1], below[3] - below[1])
+            local_fragments = [entry for entry in narrow_fragments if len(bands) == 2 and above[3] <= entry[0][1] and (entry[0][3] <= below[1])]
+            for fragment, colored in partial_strips + local_fragments:
+                top, bottom = (fragment[1], fragment[1] + strip_height)
+                if not (left <= fragment[0] < fragment[2] <= right and all((bottom <= band[1] or top >= band[3] for band in bands))):
+                    continue
+                local = colored[top:bottom, left:right]
+                if local.mean() < 0.42:
+                    continue
+                local_hsv = hsv[top:bottom, left:right]
+                palette_support = sum((((local_hsv[:, :, 0] >= low) & (local_hsv[:, :, 0] <= high) & (local_hsv[:, :, 1] >= 125) & (local_hsv[:, :, 2] >= 175)).mean() >= 0.42 for low, high in ((5, 35), (40, 75), (80, 110))))
+                if palette_support != 1:
+                    continue
+                present = np.any(local, axis=1)
+                missing = np.pad((~present).astype(np.int8), (1, 1))
+                gaps = np.flatnonzero(np.diff(missing) == -1) - np.flatnonzero(np.diff(missing) == 1)
+                if not present[0] or not present[-1] or np.any(gaps > 0.006 * height):
+                    continue
+                sides = [edges[top:bottom, x - 8:x + 8] for x in (left, right)]
+                if not all((np.any(side, axis=1).mean() >= 0.55 for side in sides)):
+                    continue
+                candidate = [left, top, right, bottom]
+                candidate_key = (*candidate, id(colored))
+                if candidate_key not in restored_keys:
+                    restored.append(candidate)
+                    restored_keys.add(candidate_key)
+        if restored:
+            if len(bands) != 2 or len(restored) != 1:
+                return []
+            bands.extend(restored)
+    if len(bands) != 3:
+        return []
+    cards = []
+    for x0, y0, x1, y1 in bands:
+        span = x1 - x0
+        top, bottom = (int(y0 - 0.25 * span), int(y0 - 0.1 * span))
+        if top < 0 or bottom <= top or x0 + 20 >= width:
+            continue
+        side_top = max(top, y0 - 36)
+        sides = [edges[side_top:y0, max(0, x - 8):min(width, x + 8)] for x in (x0, x1)]
+        if not any((np.any(side, axis=1).mean() >= 0.55 for side in sides if side.size)):
+            continue
+        x, y = ((x0 + x1) // 2, bottom)
+        click = image[y - 20:y + 20, x - 30:x + 30].max(axis=2)
+        low, high = np.percentile(click, (10, 90))
+        if high - low < 20:
+            continue
+        cards.append(dict(point=[(x0 + x1) // 2, bottom], strip_bbox=[x0, y0, x1, y1], evidence='visible_opponent_card'))
+    if len(cards) != 3:
+        return []
+    cards.sort(key=lambda card: card['strip_bbox'][1])
+    spacing = [cards[index + 1]['strip_bbox'][1] - cards[index]['strip_bbox'][1] for index in (0, 1)]
+    if min(spacing) < 0.15 * height or max(spacing) > 0.35 * height:
+        return []
+    return cards
 
 def read_tokens(image, ocr):
 
@@ -169,7 +287,7 @@ def observe(raw, tokens, *, settlement=False):
             result['actions'][name] = dict(point=[(x0 + x1) // 2, (y0 + y1) // 2])
     reward = find('获得奖励', (0, 600, 250, 680))
     fans = find('本月社团收获粉丝数', (0, 710, 330, 810))
-    summary_panel = settlement and reward and fans and find('好友积分', (0, 645, 230, 710)) and bright_green(image, reward['bbox']) and bright_green(image, fans['bbox'])
+    summary_panel = settlement and reward and fans and find('好友积分', (0, 645, 230, 710)) and visible_label(image, reward['bbox']) and visible_label(image, fans['bbox'])
 
     def visual(name, region):
         x0, y0, x1, y1 = region
@@ -177,19 +295,21 @@ def observe(raw, tokens, *, settlement=False):
         if asset is None:
             return
         gray = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+        if (asset.ndim != 2 or asset.dtype != gray.dtype or min(asset.shape) == 0
+                or asset.shape[0] > gray.shape[0] or asset.shape[1] > gray.shape[1]):
+            return None
         score = cv2.matchTemplate(gray, asset, cv2.TM_CCOEFF_NORMED)
         _, confidence, _, position = cv2.minMaxLoc(score)
         result[name + '_confidence'] = float(confidence)
         if confidence >= 0.9:
             h, w = asset.shape
-            return dict(point=[x0 + position[0] + w // 2, y0 + position[1] + h // 2])
+            x, y = (x0 + position[0] + w // 2, y0 + position[1] + h // 2)
+            if name == 'next' and _control_state(image, (x - 80, y - 20, x + 80, y + 20)) is not True:
+                return None
+            return dict(point=[x, y])
     summary_next = None
     if find('团队竞技场', (0, 0, 260, 80)) and any((t['text'] in ('胜利', '失败', '平局') and within(t, (150, 280, 690, 450)) for t in good)) and (sum((bool(re.fullmatch('\\+[0-9]+人', t['text'])) and within(t, (30, 640, 710, 1100)) for t in good)) >= 5):
         summary_next = visual('next', (200, 1110, 690, 1250))
-        if summary_next:
-            x, y = summary_next['point']
-            if not bright_green(image, (x - 80, y - 20, x + 80, y + 20)):
-                summary_next = None
     if any(('连接已断开' in t['text'] for t in good)):
         result['page'] = 'disconnected'
         return result
@@ -257,13 +377,14 @@ def observe(raw, tokens, *, settlement=False):
             result['actions']['skip'] = skip_button
     elif find('选择对战对手', (200, 150, 550, 250)):
         result.update(page='opponents', rp=rp((400, 0, 700, 110)))
-        scores = [t for t in good if re.fullmatch('[0-9]{4,7}', t['text']) and within(t, (30, 300, 250, 470))]
-        if result['rp'] is not None and result['rp'] > 0 and (len(scores) == 1):
-            action('choose_top', scores[0])
+        cards = opponent_cards(image)
+        if result['rp'] is not None and result['rp'] > 0 and cards:
+            result['opponent_cards'] = cards
+            result['actions']['choose_top'] = cards[0]
             for row, y in enumerate((430, 700, 970)):
                 gift = find('胜利时必得', (520, y, 705, y + 60))
                 if gift:
-                    result['navigation_actions']['choose_gift'] = dict(point=[360, y - 80], opponent_row=row, text=gift['text'])
+                    result['navigation_actions']['choose_gift'] = dict(**cards[row], opponent_row=row, text=gift['text'])
                     break
     elif find('团队竞技场', (0, 0, 260, 80)) and find('继续', (200, 1020, 520, 1140)):
         result.update(page='matchup', rp=rp((400, 0, 700, 110)))

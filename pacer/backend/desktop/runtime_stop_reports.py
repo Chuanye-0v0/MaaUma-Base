@@ -3,6 +3,7 @@
 No game capture/control. Preview is local; only submit sends the frozen draft
 to the existing private bug-feedback endpoint. Missing images never gate text.
 """
+import logging
 import base64,hashlib,importlib.util,json,re,uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,6 +11,8 @@ from urllib.error import HTTPError
 
 from core.auto_trainer.stop_screenshot_evidence import load_stop_evidence,same_context,valid_jpeg,CONTEXT_KEYS,SCOPES,_time,safe_reader_failure,safe_capture_failure,safe_technical_wait,frame_facts
 from desktop import recognition_failure_feedback as feedback
+
+_logger = logging.getLogger(__name__)
 
 SCHEMA='maauma.runtime_stop_report.v1'
 FOLDER=Path('logs/runtime-stop-feedback/drafts')
@@ -66,7 +69,8 @@ def _request_evidence(host,request,run):
             loaded=_read(source,4*1024*1024)
             if (loaded.get('run_session_id')==run.name and source.parent.resolve().parent.samefile(run)
                     and Path(loaded.get('output','')).samefile(source.parent)):summary=loaded
-        except (OSError,ValueError,TypeError):pass
+        except (OSError,ValueError,TypeError) as diagnostic_error:
+            _logger.debug("Could not verify the saved segment summary (%s)", type(diagnostic_error).__name__)
     if not summary:
         # Before a cut attempt has a segment, its existing stop clock still
         # proves a newly saved frame. Never accept an earlier ready manifest.
@@ -87,7 +91,8 @@ def _request_evidence(host,request,run):
                         'stop_recorded_at':datetime.fromtimestamp(stopped/1000,timezone.utc).isoformat(),
                         'frame_status':'unavailable','frame_relative_path':None,'frame_sha256':None,
                         'captured_at':None,'frame_scope':None,'frame_unavailable_reason':'current_stop_frame_unavailable'}},outer
-            except (OSError,ValueError,TypeError,IndexError):pass
+            except (OSError,ValueError,TypeError,IndexError) as diagnostic_error:
+                _logger.debug("Could not reconstruct the last stop context (%s)", type(diagnostic_error).__name__)
         return {'status':'no_saved_stop_frame'},outer
     diagnostic=summary.get('stop_diagnostic')if isinstance(summary.get('stop_diagnostic'),dict)else {}
     reason=(outer.get('current_stop_context')or {}).get('reason')or summary.get('stop_reason')
@@ -119,7 +124,8 @@ def evidence_for_host(host,request):
     root=_root(host);evidence={'status':'no_saved_stop_frame'}
     try:
         _,run=_resolve(host,request);evidence,_=_request_evidence(host,request,run)
-    except Exception:pass
+    except Exception as diagnostic_error:
+        _logger.debug("Saved stop evidence unavailable for preview (%s)", type(diagnostic_error).__name__)
     return {'ok':True,'status':evidence['status'],'context':evidence.get('context'),'image':_public(evidence),
         'image_unavailable_reason':None if evidence['status']=='available'else _image_reason(evidence),
         'include_screenshot_default':_enabled(root)and (evidence.get('context')or {}).get('frame_relation')in {'at_stop','last_observed'},
@@ -183,7 +189,8 @@ def prepare_for_host(host,request):
     evidence={'status':'no_saved_stop_frame'};run=None;outer={}
     try:
         _,run=_resolve(host,request);evidence,outer=_request_evidence(host,request,run)
-    except Exception:pass
+    except Exception as diagnostic_error:
+        _logger.debug("Saved stop evidence unavailable during report preparation (%s)", type(diagnostic_error).__name__)
     if (outer.get('selection_scope')=='historical_record'and isinstance(expected,dict)
             and run is not None and not same_context(expected,evidence.get('context')or {})):
         evidence=_historical(root,run,expected)or {'status':'no_saved_stop_frame'}

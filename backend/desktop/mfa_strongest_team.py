@@ -1,9 +1,12 @@
 """One original executor bridge; the account/day ledger survives attempts."""
+import logging
 import json
 from pathlib import Path
 
 from core.strongest_team.journal import Journal, atomic_write, batch_scope
 from core.strongest_team.options import normalize_options
+
+_logger = logging.getLogger(__name__)
 
 
 def validate_options(options):
@@ -103,8 +106,8 @@ def _execute_operation(options, *, endpoint, adb_path, output, emit, stop, resum
                 prior_scope=saved.get('scope')
                 candidate=Path(saved['operation_root'])/'strongest-team-state.json'
                 if candidate.is_file():prior_state=str(candidate)
-            except (OSError,ValueError,KeyError,TypeError):
-                pass
+            except (OSError,ValueError,KeyError,TypeError) as diagnostic_error:
+                _logger.debug("Could not read prior strongest-team state from the operation journal (%s)", type(diagnostic_error).__name__)
         return dict(kind='strongest_team',ok=False,game_task_complete=False,skip_verified=False,
             status='cancelled' if stop.is_set() else 'failed',reason=str(error),
             pending=bool(prior or resume_from or owner is not None and (owner.pending or owner.data.get('context_verified'))),

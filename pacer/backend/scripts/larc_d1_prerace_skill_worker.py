@@ -18,6 +18,20 @@ from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
+# The directly executed worker must not import Pacer's scripts or core package.
+# D1 owns those names when the external project is loaded later in this process.
+if __package__:
+    from .larc_d1_prerace_parts import batch as _batch, cart as _cart, state as _state
+else:
+    _scripts_dir = str(Path(__file__).resolve().parent)
+    sys.path.insert(0, _scripts_dir)
+    try:
+        from larc_d1_prerace_parts import batch as _batch, cart as _cart, state as _state
+    finally:
+        sys.path.pop(0)
+
+_bindings = _state.WorkerBindings(globals())
+
 ENDPOINT = "127.0.0.1:16448"
 def valid_endpoint(endpoint):
     """The caller binds this selected loopback endpoint to its saved run."""
@@ -479,223 +493,60 @@ def apply_startup_preference(api,prepared,output,context,*,required,extra_owned=
 
 
 def _is_zero_input_selection_rejection(selection):
-    if not isinstance(selection, dict):
-        return False
-    if selection.get("schema_version") != "uma.autonomous_skill_purchase_preflight.v1":
-        return False
-    if (selection.get("confirmation_opened") is not False
-            or selection.get("pre_tap_receipts_path") is not None
-            or selection.get("execution") is not None
-            or selection.get("input_may_have_occurred")
-            or selection.get("purchase_may_have_occurred")):
-        return False
-    if selection.get("device_action_count") == 0:
-        return True
-    return (selection.get("tap_count") == 0
-            and selection.get("stop_reason") in {"page_swipe_failed", "bottom_page_unverified"})
+    return _cart._is_zero_input_selection_rejection(selection)
 
 
 def _write_forward_fallback_artifacts(inventory, plan, planner_report_path, fallback_dir, *,
                                       canonical_plan_sha256, validate):
-    fallback_dir.mkdir(parents=True, exist_ok=True)
-    forward_plan = {k: v for k, v in plan.items() if k not in {"reverse_scroll_shifts", "plan_sha256"}}
-    forward_plan["plan_sha256"] = canonical_plan_sha256(forward_plan)
-    valid, reason = validate(forward_plan, inventory)
-    if not valid:
-        raise ValueError("forward_fallback_plan_invalid:" + str(reason))
-    source_report = _read(planner_report_path)
-    source_report["batch_plan"] = forward_plan
-    forward_plan_path = fallback_dir / "skill_batch.forward.plan.json"
-    forward_report_path = fallback_dir / "fresh_skill_dry_run.forward.report.json"
-    forward_plan_path.write_text(
-        json.dumps(forward_plan, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-    forward_report_path.write_text(
-        json.dumps(source_report, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-    return forward_plan_path, forward_report_path, forward_plan
+    return _cart._write_forward_fallback_artifacts(_bindings, inventory, plan, planner_report_path, fallback_dir,
+            canonical_plan_sha256=canonical_plan_sha256, validate=validate)
 
 
 def _is_unconfirmed_row_identity_mismatch(selection):
-    if not isinstance(selection, dict):
-        return False
-    if selection.get("schema_version") != "uma.autonomous_skill_purchase_preflight.v1":
-        return False
-    if (selection.get("confirmation_opened") is not False
-            or selection.get("selection_ledger_path") is not None
-            or selection.get("purchase_may_have_occurred") is True):
-        return False
-    stop_reason = selection.get("stop_reason")
-    return isinstance(stop_reason, str) and stop_reason.startswith("planned_row_identity_mismatch:")
+    return _cart._is_unconfirmed_row_identity_mismatch(selection)
 
 
 def _is_unconfirmed_capture_failure(selection):
-    return (
-        isinstance(selection, dict)
-        and selection.get("schema_version") == "uma.autonomous_skill_purchase_preflight.v1"
-        and selection.get("stop_reason") == "fresh_page_capture_failed"
-        and selection.get("confirmation_opened") is False
-        and all(selection.get(key) is None for key in (
-            "selection_ledger_path", "selection_ledger_state_path", "selection_ledger_frame_path"))
-        and not selection.get("purchase_may_have_occurred")
-    )
+    return _cart._is_unconfirmed_capture_failure(selection)
 
 
 def unconfirmed_capture_recovery_points(report, source):
-    initial = (report.get("before") or {}).get("current_skill_points")
-    if (report.get("purpose") != "prerace" or report.get("ok") is not False
-            or report.get("stage") != "selection_pending" or report.get("returned") is not False
-            or not _is_unconfirmed_capture_failure(report.get("selection"))
-            or "learning_result" in report or type(initial) is not int or initial < 0
-            or any((source / name).exists() for name in (
-                "confirmation", "success_close", "return_after_learning"))):
-        return None
-    return initial
+    return _cart.unconfirmed_capture_recovery_points(_bindings, report, source)
 
 
 def _mismatched_action_id(selection):
-    if not isinstance(selection, dict):
-        return None
-    stop_reason = selection.get("stop_reason")
-    if not isinstance(stop_reason, str) or not stop_reason.startswith("planned_row_identity_mismatch:"):
-        return None
-    suffix = stop_reason.split("planned_row_identity_mismatch:", 1)[1].strip()
-    return suffix or None
+    return _cart._mismatched_action_id(selection)
 
 
 def _cart_is_empty(obs, endpoint, initial_points):
-    if not isinstance(obs, dict):
-        return False
-    actions = obs.get("actions")
-    return (
-        obs.get("endpoint") == endpoint
-        and obs.get("page") == "skills"
-        and obs.get("current_skill_points") == initial_points
-        and isinstance(actions, dict) and "open_skill_confirmation" not in actions
-        and obs.get("skill_cart_disabled") is True
-    )
+    return _cart._cart_is_empty(obs, endpoint, initial_points)
 
 
 def _valid_native_point(point):
-    return (
-        isinstance(point, (list, tuple))
-        and len(point) == 2
-        and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in point)
-        and 0 <= int(point[0]) < 720
-        and 0 <= int(point[1]) < 1280
-    )
+    return _cart._valid_native_point(point)
 
 
 def _reset_unconfirmed_skill_cart(device, endpoint, initial_points):
-    obs = device.capture()
-    if _cart_is_empty(obs, endpoint, initial_points):
-        return True, "already_empty", obs
-    for attempt in range(3):
-        if not isinstance(obs, dict) or obs.get("endpoint") != endpoint or obs.get("page") != "skills":
-            return False, "reset_control_missing", obs
-        actions = obs.get("actions") if isinstance(obs, dict) else None
-        reset_action = actions.get("reset_skill_selection") if isinstance(actions, dict) else None
-        point = reset_action.get("point") if isinstance(reset_action, dict) else None
-        points = obs.get("current_skill_points")
-        if (obs.get("skill_cart_disabled") is False and type(points) is int
-                and 0 <= points < initial_points and _valid_native_point(point)):
-            break
-        if obs.get("skill_cart_disabled") is True and type(points) is int and points != initial_points:
-            return False, "reset_unverified", obs
-        if attempt == 2:
-            return False, "reset_control_missing", obs
-        time.sleep(0.35)
-        obs = device.capture()
-        if _cart_is_empty(obs, endpoint, initial_points):
-            return True, "already_empty", obs
-    if not callable(getattr(device, "command", None)):
-        return False, "reset_control_missing", obs
-    device.command("-s", endpoint, "shell", "input", "tap", str(int(point[0])), str(int(point[1])))
-    after = None
-    for attempt in range(4):
-        time.sleep(0.45 if attempt == 0 else 0.4)
-        after = device.capture()
-        if _cart_is_empty(after, endpoint, initial_points):
-            return True, "reset_verified", after
-    return False, "reset_unverified", after
+    return _cart._reset_unconfirmed_skill_cart(_bindings, device, endpoint, initial_points)
 
 
 def _skip_unconfirmed_capture_failure(report, device, endpoint, initial, actions):
-    reset_ok, reset_reason, _reset_obs = _reset_unconfirmed_skill_cart(device, endpoint, initial)
-    report.setdefault("selection_cart_resets", []).append({
-        "reason": reset_reason, "ok": reset_ok, "stop_reason": "fresh_page_capture_failed"})
-    if not reset_ok:
-        report["selection_cart_reset_error"] = reset_reason
-        return False
-    report.update(ok=True, stage="complete", reason="prerace_selection_skipped_after_cart_reset",
-                  purchase_may_have_occurred=False, skipped_planned_action_ids=list(actions),
-                  selected_action_ids=[], selected_skills=[], remaining_skill_points=initial,
-                  requires_menu_return=True)
-    return True
+    return _cart._skip_unconfirmed_capture_failure(_bindings, report, device, endpoint, initial, actions)
 
 
 def _write_subset_plan_artifacts(inventory, plan, planner_report_path, subset_dir, *,
                                  exclude_action_ids, build_plan, validate):
-    excluded = set(exclude_action_ids)
-    remaining_ids = [aid for aid in plan.get("selected_action_ids", []) if aid not in excluded]
-    if not remaining_ids:
-        return None
-    subset_dir.mkdir(parents=True, exist_ok=True)
-    subset_plan = build_plan(
-        inventory=inventory,
-        selected_action_ids=remaining_ids,
-        decision_source=plan.get("decision_source", "local_auto"),
-        reverse_scroll_shifts=None,
-    )
-    valid, reason = validate(subset_plan, inventory)
-    if not valid:
-        raise ValueError("subset_fallback_plan_invalid:" + str(reason))
-    source_report = _read(planner_report_path)
-    source_report["batch_plan"] = subset_plan
-    dry_run = source_report.get("planner_dry_run")
-    if isinstance(dry_run, dict) and isinstance(dry_run.get("purchases"), list):
-        kept_ids = set(subset_plan["selected_action_ids"])
-        dry_run["purchases"] = [
-            item for item in dry_run["purchases"]
-            if isinstance(item, dict) and item.get("skill_id") in kept_ids
-        ]
-        dry_run["spent_skill_pt"] = subset_plan["spent_skill_points"]
-        dry_run["remaining_skill_pt"] = subset_plan["expected_remaining_skill_points"]
-    subset_plan_path = subset_dir / "skill_batch.subset.plan.json"
-    subset_report_path = subset_dir / "fresh_skill_dry_run.subset.report.json"
-    subset_plan_path.write_text(
-        json.dumps(subset_plan, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-    subset_report_path.write_text(
-        json.dumps(source_report, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-    return subset_plan_path, subset_report_path, subset_plan
+    return _cart._write_subset_plan_artifacts(_bindings, inventory, plan, planner_report_path, subset_dir,
+            exclude_action_ids=exclude_action_ids, build_plan=build_plan, validate=validate)
 
 
 def _apply_senior_stage_budget(context):
     """Bind the opted-in senior pre-race batch to its whole-stage budget."""
-    arc_policy = context.get("arc_policy", {})
-    senior = (arc_policy.get("stage_policy") or {}).get("senior_arc") or {}
-    if (not arc_policy.get("enabled") or arc_policy.get("mode") != "tiered_ladder"
-            or context.get("larc_year") != 3 or context.get("terminal_build")
-            or senior.get("mode", "t0_only") not in {"t0_only", "speed_only"} or "max_spend_pt" not in senior):
-        return None
-    policy = context["policy"]
-    cap = senior["max_spend_pt"]
-    prior_cap = policy.get("trigger_budget")
-    if type(prior_cap) is int:
-        cap = min(cap, prior_cap)
-    policy["trigger_budget"] = cap
-    policy["max_purchase_count"] = min(policy["max_purchase_count"], senior.get("max_skills", 5))
-    return {"max_spend_pt": cap, "max_skills": policy["max_purchase_count"],
-            "reserve_pt": senior.get("reserve_pt", 500)}
+    return _cart._apply_senior_stage_budget(context)
 
 
 def _within_senior_stage_budget(plan, budget, initial):
-    if budget is None:
-        return True
-    actions = plan.get("selected_action_ids")
-    remaining = plan.get("expected_remaining_skill_points")
-    return (isinstance(actions, list) and len(actions) <= budget["max_skills"]
-            and plan.get("initial_skill_points") == initial and type(remaining) is int
-            and 0 <= remaining <= initial and initial - remaining <= budget["max_spend_pt"]
-            and (remaining >= budget["reserve_pt"] if actions else remaining == initial))
+    return _cart._within_senior_stage_budget(plan, budget, initial)
 
 
 def run_skill_batch(*, d1_root, run_root, output_dir, run_style, year,
@@ -704,468 +555,15 @@ def run_skill_batch(*, d1_root, run_root, output_dir, run_style, year,
                     execute=False, resume_confirmed_from=None, current_speed=None, current_stamina=None,
                     purpose="prerace", startup_required_count=5, startup_owned_json=None,
                     resume_unconfirmed_from=None):
-    report = {"schema_version": "larc_prerace_skill_batch.v1", "ok": False,
-              "reason": "dry_run_no_device_actions", "stage": "not_started",
-              "endpoint": endpoint, "returned": False, "purchase_may_have_occurred": False}
-    if execute is not True:
-        return report
-    destination = None
-    ocr_stack = ExitStack()
-    ocr_metrics = None
-    device = None
-
-    def save():
-        if destination is not None:
-            (destination / "worker_report.json").write_text(
-                json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    try:
-        root, output, d1 = (Path(p).resolve() for p in (run_root, output_dir, d1_root))
-        progress = _read(root / "progress.json")
-        arc_policy = _target_policy().policy_from_run(root) if purpose == "prerace" else {"enabled": False}
-        if (not valid_endpoint(endpoint) or progress.get("device") != endpoint
-                or progress.get("run_session_id") != root.name
-                or type(progress.get("next_turn")) is not int):
-            raise ValueError("prerace_run_device_mismatch")
-        if (purpose not in {"prerace","support_startup"}
-                or (run_style not in ((None, *STYLES) if arc_policy["enabled"] else STYLES) or year not in {2,3} if purpose=="prerace" else run_style not in (None,*STYLES) or year not in {1,2,3})
-                or type(startup_required_count) is not int or startup_required_count<1 or type(year) is not int
-                or type(max_purchase_count) is not int or max_purchase_count < 1):
-            raise ValueError("prerace_context_invalid")
-        if output == root or not output.is_relative_to(root) or output.is_relative_to(d1):
-            raise ValueError("prerace_output_outside_run")
-        if resume_unconfirmed_from is not None and (purpose != "prerace" or resume_confirmed_from is not None):
-            raise ValueError("prerace_unconfirmed_resume_context_invalid")
-        catalogs = {k: str(Path(v).resolve(strict=True)) for k, v in dict(
-            resolver_catalog=resolver_catalog, planner_catalog=planner_catalog,
-            external_skill_db_path=external_skill_db_path).items()}
-        if not all(Path(p).is_file() for p in catalogs.values()):
-            raise ValueError("prerace_catalog_missing")
-        output.mkdir(parents=True, exist_ok=False)
-        destination = output
-        turn_id = f"{root.name}_turn{progress['next_turn']}_arc{year}" if purpose=="prerace" else f"{root.name}_turn{progress['next_turn']}_support_startup"
-        context = {"turn_id": turn_id, "target_mode": "race" if purpose=="prerace" else "parent",
-                   "larc_year": year, "terminal_build": False,
-                   "race_profile": {"distance_type": "middle" if purpose=="prerace" else "any", "style": run_style or "any"},
-                   "policy": {"max_purchase_count": max_purchase_count,
-                              "allow_gold_without_lower": True}, **catalogs}
-        if arc_policy["enabled"]:
-            context["current_race_profile"] = {
-                **context["race_profile"], "track_id": 10201, "distance_m": 2400,
-                "style": run_style or arc_policy["final_target"].get("style", "any")}
-            senior_cfg = (arc_policy.get("stage_policy") or {}).get("senior_arc") or {}
-            if purpose == "prerace" and year == 3 and senior_cfg.get("mode") == "speed_only":
-                # The late-Arc race takes place on Longchamp turf, using the
-                # actual configured running style (not the final race target).
-                context["current_race_profile"].update(surface="turf", style=run_style or "any")
-        preference_path = None
-        policy_dir = root / "skill_policy"
-        if purpose=="prerace" and (policy_dir / "race_build_context.json").is_file():
-            configured = _read(policy_dir / "race_build_context.json")
-            if (configured.get("target_mode") != "race"
-                    or (not arc_policy["enabled"] and configured.get("race_profile", {}).get("style") != run_style)):
-                raise ValueError("prerace_skill_policy_style_mismatch")
-            context["race_profile"].update(configured["race_profile"])
-            context["current_stats"] = configured.get("current_stats")
-            context["policy"].update(configured.get("policy", {}))
-            context["policy"]["max_purchase_count"] = max_purchase_count
-            if isinstance(configured.get("larc_prerace_policy"), dict):
-                context["larc_prerace_policy"] = configured["larc_prerace_policy"]
-            speed_ready = type(current_speed) is int and current_speed >= 1200
-            preference_path = policy_dir / ("speed_ge1200.preference.json" if speed_ready
-                                             else "speed_lt1200.preference.json")
-            if not preference_path.is_file():
-                if not arc_policy["enabled"]:
-                    raise ValueError("prerace_skill_preference_missing")
-                preference_path = None
-            if preference_path is not None:
-                report["preference_path"] = str(preference_path)
-        if arc_policy["enabled"]:
-            context = _target_policy().target_context(context, arc_policy)
-            if (year == 2 and arc_policy.get("mode") != "tiered_ladder"
-                    and not arc_policy["classic_allowlist"] and not arc_policy["auto_cm"]
-                    and resume_confirmed_from is None and resume_unconfirmed_from is None):
-                report.update(ok=True, stage="skipped", reason="classic_allowlist_empty", context=context)
-                return report
-        extra_owned=[];native_known=False;startup_settings={};startup_allowlist=[];startup_mode="legacy_speed_startup"
-        if purpose=="support_startup":
-            race_context=policy_dir/"race_build_context.json"
-            if race_context.is_file():
-                supplied=_read(race_context)
-                if supplied.get("run_session_id") in (None,root.name):context["race_profile"]=supplied.get("race_profile",context["race_profile"])
-            if startup_owned_json is not None:
-                ownership=_read(startup_owned_json)
-                if ownership.get("run_session_id")!=root.name:raise ValueError("startup_owned_run_mismatch")
-                extra_owned=ownership.get("owned_skill_ids",[]);native_known=ownership.get("native_observation_covered") is True
-                startup_settings=ownership.get("options",{})
-                startup_allowlist=ownership.get("early_skill_allowlist",[])
-                startup_mode=ownership.get("target",{}).get("mode","legacy_speed_startup")
-        if purpose=="support_startup":
-            if not isinstance(startup_allowlist,list) or any(not isinstance(v,str) or not v.strip() for v in startup_allowlist):
-                raise ValueError("startup_allowlist_invalid")
-            if not startup_allowlist:
-                report.update(ok=True,stage="skipped",reason="startup_allowlist_empty")
-                return report
-            context["policy"]["require_condition_match"]=False #user explicitly authorized listed purposes
-        stage_budget = _apply_senior_stage_budget(context) if purpose == "prerace" else None
-        if stage_budget is not None:
-            max_purchase_count = stage_budget["max_skills"]
-        if purpose == "prerace":
-            context["current_stats"] = _target_policy().read_current_stats(root, progress,
-                context.get("current_stats"), {"speed": current_speed, "stamina": current_stamina})
-        report.update(run_session_id=root.name, turn_index=progress["next_turn"], year=year, purpose=purpose,
-                      context=context, context_source="caller_current_run_race_plan",
-                      stage="loading", reason="in_progress", purchase_may_have_occurred=False)
-        save()
-        confirmed = (_confirmed_purchase(resume_confirmed_from, root, progress,
-                     {"race_profile": context["race_profile"], "year": year},
-                     allow_fallback_selection=stage_budget is not None)
-                     if resume_confirmed_from is not None else None)
-        unconfirmed = None
-        if resume_unconfirmed_from is not None:
-            source = Path(resume_unconfirmed_from).resolve()
-            if source == root or source == output or not source.is_relative_to(root):
-                raise ValueError("prerace_resume_outside_run")
-            original = _read(source / "worker_report.json")
-            initial = unconfirmed_capture_recovery_points(original, source)
-            if (initial is None or original.get("run_session_id") != root.name
-                    or original.get("endpoint") != endpoint or original.get("turn_index") != progress["next_turn"]
-                    or original.get("year") != year
-                    or original.get("context", {}).get("race_profile") != context["race_profile"]
-                    or not isinstance(original.get("selected_action_ids"), list)):
-                raise ValueError("prerace_unconfirmed_selection_unverified")
-            unconfirmed = (original, initial)
-        api = _load_d1(d1,endpoint=endpoint)
-        bind_startup_transport(endpoint)
-        ocr_metrics = ocr_stack.enter_context(api.ocr_session())
-
-        class SkillsOnlyDevice(api.Device):
-            def step(self, action_id, stop_event=None):
-                if action_id not in SCROLL_ACTIONS and action_id != "return_harvest_skills":
-                    raise RuntimeError("prerace_worker_action_forbidden:" + str(action_id))
-                return super().step(action_id, stop_event)
-
-            def close_completed(self, *args, **kwargs):
-                raise RuntimeError("prerace_worker_action_forbidden:close_completed")
-
-        device = SkillsOnlyDevice(endpoint, adb_path, output / "capture", expected_endpoint=endpoint)
-        device.connect()
-        if unconfirmed is not None:
-            original, initial = unconfirmed
-            report.update(stage="selection_pending", purchase_may_have_occurred=True,
-                          recovery_of=str(source), before=original["before"], selection=original["selection"],
-                          selected_action_ids=original["selected_action_ids"],
-                          selected_skills=original.get("selected_skills", []))
-            save()
-            if not _skip_unconfirmed_capture_failure(report, device, endpoint, initial, original["selected_action_ids"]):
-                raise ValueError("prerace_selection_not_confirmed")
-            save()
-            return report
-        if confirmed is not None:
-            source, original, final_path, child_path, selection_root = confirmed
-            remaining = original["remaining_skill_points"]
-            if stage_budget is not None:
-                # Keep the confirmed transaction's original spend/count in the
-                # completed recovery receipt; a recovery never builds a new cart.
-                report.update(before=original.get("before"),
-                              selected_action_ids=original.get("selected_action_ids", []),
-                              selected_skills=original.get("selected_skills", []))
-            report.update(stage="close_return_pending", recovery_of=str(source),
-                          remaining_skill_points=remaining, purchase_may_have_occurred=True,
-                          purchase_confirmed_before_resume=True)
-            save()
-            prev_close = source / "success_close" / "success_close_report.json"
-            learned = api.close(device, output, selection_root, child_path,
-                                final_path, _confirmation_base(1), remaining, None, endpoint,
-                                previous_close_report=(str(prev_close) if prev_close.is_file() else None))
-            report["learning_result"] = learned
-            if learned.get("ok") is not True or learned.get("remaining_skill_points") != remaining:
-                raise ValueError("prerace_close_return_failed:" + str(learned.get("reason")))
-            proof = Path(learned.get("return_after_learning_report_path", "")).resolve()
-            if not proof.is_relative_to(output) or not proof.is_file():
-                raise ValueError("prerace_return_report_missing")
-            report.update(ok=True, stage="complete", reason="confirmed_purchase_returned",
-                          returned=True, return_report_path=str(proof), requires_menu_observation=True)
-            save()
-            return report
-        before = None
-        for attempt in range(5):
-            before = device.capture()
-            if (before.get("endpoint") == endpoint and before.get("page") == "skills"
-                    and type(before.get("current_skill_points")) is int
-                    and before["current_skill_points"] >= 0
-                    and before.get("skill_cart_disabled") is True):
-                break
-            if (before.get("page") != "skills"
-                    and getattr(device, "last_capture_transport", None) == "mumu_ipc"
-                    and callable(getattr(device, "disable_native_capture", None))):
-                device.disable_native_capture("prerace_non_skills_page")
-            if attempt < 4:
-                time.sleep(0.35)
-        else:
-            report["before_capture_failed"] = {
-                "attempts": 5,
-                "endpoint": before.get("endpoint") if isinstance(before, dict) else None,
-                "page": before.get("page") if isinstance(before, dict) else None,
-                "current_skill_points": before.get("current_skill_points") if isinstance(before, dict) else None,
-                "skill_cart_disabled": before.get("skill_cart_disabled") if isinstance(before, dict) else None,
-                "screenshot_path": before.get("screenshot_path") if isinstance(before, dict) else None,
-                "capture_transport": getattr(device, "last_capture_transport", None),
-                "capture_dimensions": getattr(device, "last_capture_dimensions", None),
-            }
-            save()
-            raise ValueError("fresh_empty_skill_page_required")
-        report.update(before={k: before.get(k) for k in (
-            "page", "current_skill_points", "screenshot_path", "frame_sha256")}, stage="preparing")
-        save()
-        prepared = api.prepare(device, output / "prepare", context, expected_endpoint=endpoint)
-        report["preparation"] = prepared
-        if prepared.get("status") != "ready":
-            raise ValueError("prerace_prepare_failed:" + str(prepared.get("reason")))
-        if purpose=="support_startup":
-            prepared=apply_startup_preference(api,prepared,output/"support_preference",context,
-                required=startup_required_count,extra_owned=extra_owned,native_known=native_known,options=startup_settings,allowlist=startup_allowlist,mode=startup_mode)
-            report["startup"]=prepared.get("startup_diagnostic",{})
-            report["preference_preparation"]=prepared
-        elif preference_path is not None or year == 2 or arc_policy["enabled"]:
-            prepared = apply_race_preference(api, prepared, output / "race_preference",
-                                             context, preference_path)
-            report["preference_preparation"] = prepared
-        inventory = _read(prepared["inventory_path"])
-        plan = _read(prepared["batch_plan_path"])
-        valid, reason = api.validate(plan, inventory)
-        if not valid:
-            raise ValueError("prerace_plan_invalid:" + str(reason))
-        actions = plan.get("selected_action_ids")
-        remaining, initial = plan.get("expected_remaining_skill_points"), plan.get("initial_skill_points")
-        if (not isinstance(actions, list) or len(actions) > max_purchase_count
-                or initial != before["current_skill_points"] or type(remaining) is not int
-                or not 0 <= remaining <= initial
-                or not _within_senior_stage_budget(plan, stage_budget, initial)
-                or (not actions and remaining != initial) or (actions and remaining >= initial)):
-            raise ValueError("prerace_plan_points_or_count_invalid")
-        if purpose=="support_startup" and (not set(actions)<=set(report["startup"].get("selected_skill_ids",[])) or len(actions)>report["startup"].get("safe_remaining",0)):
-            raise ValueError("startup_plan_not_bound_to_qualified_candidates")
-        if arc_policy["enabled"]:
-            _target_policy().validate_target_plan(actions, prepared["target_diagnostic"],
-                                                 remaining_skill_points=remaining)
-        report.update(selected_action_ids=actions, selected_skills=plan.get("items", []),
-                      remaining_skill_points=remaining)
-        if not actions:
-            # No cart was selected. The caller can use its normal observed
-            # skill-page back action; no terminal-only no-purchase proof is used.
-            report.update(ok=True, stage="complete", reason="no_suitable_skills",
-                          requires_menu_return=True)
-            save()
-            return report
-        selection_root = output / "selection"
-        active_plan = plan
-        active_report_path = prepared["planner_report_path"]
-        cart_verified_empty = False
-        cart_resets = []
-        report.update(stage="selection_pending", purchase_may_have_occurred=True)
-        save()
-        nonce = f"{turn_id}-{time.time_ns()}"
-        selection = api.select(device=device, inventory_path=prepared["inventory_path"],
-            plan_path=prepared["batch_plan_path"], review_path=None, output_dir=selection_root,
-            mode="live", execute=True, expected_inventory_sha256=inventory["packet_sha256"],
-            expected_plan_sha256=plan["plan_sha256"], planner_report_path=prepared["planner_report_path"],
-            capture_manifest_path=prepared["capture_manifest_path"],
-            external_skill_db_path=catalogs["external_skill_db_path"],
-            session_id=f"prerace-session-{nonce}", capture_batch_id=f"prerace-capture-{nonce}",
-            safety_token=api.token, expected_endpoint=endpoint)
-        report["selection"] = selection
-        if ((selection.get("stop_reason") != "confirmation_opened" or selection.get("confirmation_opened") is not True)
-                and "reverse_scroll_shifts" in plan and _is_zero_input_selection_rejection(selection)):
-            fwd_plan_path, fwd_report_path, fwd_plan = _write_forward_fallback_artifacts(
-                inventory, plan, prepared["planner_report_path"], output / "selection_forward_fallback",
-                canonical_plan_sha256=api.canonical_plan_sha256, validate=api.validate)
-            fwd_selection_root = output / "selection_forward"
-            fwd_nonce = f"{turn_id}-{time.time_ns()}"
-            fwd_selection = api.select(device=device, inventory_path=prepared["inventory_path"],
-                plan_path=fwd_plan_path, review_path=None, output_dir=fwd_selection_root,
-                mode="live", execute=True, expected_inventory_sha256=inventory["packet_sha256"],
-                expected_plan_sha256=fwd_plan["plan_sha256"], planner_report_path=fwd_report_path,
-                capture_manifest_path=prepared["capture_manifest_path"],
-                external_skill_db_path=catalogs["external_skill_db_path"],
-                session_id=f"prerace-session-{fwd_nonce}", capture_batch_id=f"prerace-capture-{fwd_nonce}",
-                safety_token=api.token, expected_endpoint=endpoint)
-            report["selection_reverse_failed"] = selection
-            report["selection_fallback_mode"] = "forward_scroll"
-            selection = fwd_selection
-            active_plan = fwd_plan
-            active_report_path = fwd_report_path
-            report["selection"] = selection
-            if selection.get("stop_reason") == "confirmation_opened" and selection.get("confirmation_opened") is True:
-                selection_root = fwd_selection_root
-        if ((selection.get("stop_reason") != "confirmation_opened" or selection.get("confirmation_opened") is not True)
-                and _is_unconfirmed_row_identity_mismatch(selection)):
-            reset_ok, reset_reason, _reset_obs = _reset_unconfirmed_skill_cart(device, endpoint, initial)
-            cart_resets.append({"reason": reset_reason, "ok": reset_ok, "stop_reason": selection.get("stop_reason")})
-            report["selection_cart_resets"] = cart_resets
-            if not reset_ok:
-                report["selection_cart_reset_error"] = reset_reason
-            else:
-                cart_verified_empty = True
-                if "reverse_scroll_shifts" in active_plan:
-                    fwd_plan_path, fwd_report_path, fwd_plan = _write_forward_fallback_artifacts(
-                        inventory, active_plan, active_report_path, output / "selection_forward_after_reset",
-                        canonical_plan_sha256=api.canonical_plan_sha256, validate=api.validate)
-                    fwd_run_root = output / "selection_forward_after_reset_run"
-                    fwd_nonce = f"{turn_id}-{time.time_ns()}"
-                    fwd_selection = api.select(device=device, inventory_path=prepared["inventory_path"],
-                        plan_path=fwd_plan_path, review_path=None, output_dir=fwd_run_root,
-                        mode="live", execute=True, expected_inventory_sha256=inventory["packet_sha256"],
-                        expected_plan_sha256=fwd_plan["plan_sha256"], planner_report_path=fwd_report_path,
-                        capture_manifest_path=prepared["capture_manifest_path"],
-                        external_skill_db_path=catalogs["external_skill_db_path"],
-                        session_id=f"prerace-session-{fwd_nonce}", capture_batch_id=f"prerace-capture-{fwd_nonce}",
-                        safety_token=api.token, expected_endpoint=endpoint)
-                    report["selection_reverse_failed"] = selection
-                    report["selection_fallback_mode"] = "cart_reset_forward_scroll"
-                    selection = fwd_selection
-                    active_plan = fwd_plan
-                    active_report_path = fwd_report_path
-                    report["selection"] = selection
-                    if selection.get("stop_reason") == "confirmation_opened" and selection.get("confirmation_opened") is True:
-                        selection_root = fwd_run_root
-                        cart_verified_empty = False
-                    elif _is_zero_input_selection_rejection(selection):
-                        cart_verified_empty = True
-                    elif _is_unconfirmed_row_identity_mismatch(selection):
-                        reset2_ok, reset2_reason, _reset2_obs = _reset_unconfirmed_skill_cart(device, endpoint, initial)
-                        cart_resets.append({"reason": reset2_reason, "ok": reset2_ok, "stop_reason": selection.get("stop_reason")})
-                        if not reset2_ok:
-                            report["selection_cart_reset_error"] = reset2_reason
-                        cart_verified_empty = reset2_ok
-                    else:
-                        cart_verified_empty = False
-                if (purpose == "prerace" and cart_verified_empty
-                        and _is_unconfirmed_row_identity_mismatch(selection)
-                        and callable(getattr(api, "build_plan", None))):
-                    failed_id = _mismatched_action_id(selection)
-                    if failed_id in active_plan.get("selected_action_ids", []) and len(active_plan.get("selected_action_ids", [])) > 1:
-                        subset_artifacts = _write_subset_plan_artifacts(
-                            inventory, active_plan, active_report_path, output / "selection_subset_fallback",
-                            exclude_action_ids=(failed_id,), build_plan=api.build_plan, validate=api.validate)
-                        if (subset_artifacts is not None
-                                and _within_senior_stage_budget(subset_artifacts[2], stage_budget, initial)):
-                            sub_plan_path, sub_report_path, sub_plan = subset_artifacts
-                            sub_selection_root = output / "selection_subset"
-                            sub_nonce = f"{turn_id}-{time.time_ns()}"
-                            sub_selection = api.select(device=device, inventory_path=prepared["inventory_path"],
-                                plan_path=sub_plan_path, review_path=None, output_dir=sub_selection_root,
-                                mode="live", execute=True, expected_inventory_sha256=inventory["packet_sha256"],
-                                expected_plan_sha256=sub_plan["plan_sha256"], planner_report_path=sub_report_path,
-                                capture_manifest_path=prepared["capture_manifest_path"],
-                                external_skill_db_path=catalogs["external_skill_db_path"],
-                                session_id=f"prerace-session-{sub_nonce}", capture_batch_id=f"prerace-capture-{sub_nonce}",
-                                safety_token=api.token, expected_endpoint=endpoint)
-                            report["selection_mismatch_failed"] = selection
-                            report["degraded_excluded_action_ids"] = [failed_id]
-                            report["selection_fallback_mode"] = "cart_reset_subset_forward"
-                            selection = sub_selection
-                            report["selection"] = selection
-                            if selection.get("stop_reason") == "confirmation_opened" and selection.get("confirmation_opened") is True:
-                                plan = sub_plan
-                                actions = list(sub_plan["selected_action_ids"])
-                                remaining = sub_plan["expected_remaining_skill_points"]
-                                selection_root = sub_selection_root
-                                cart_verified_empty = False
-                                report.update(selected_action_ids=actions, selected_skills=sub_plan.get("items", []),
-                                              remaining_skill_points=remaining)
-                            elif _is_zero_input_selection_rejection(selection):
-                                cart_verified_empty = True
-                            elif _is_unconfirmed_row_identity_mismatch(selection):
-                                reset3_ok, reset3_reason, _reset3_obs = _reset_unconfirmed_skill_cart(device, endpoint, initial)
-                                cart_resets.append({"reason": reset3_reason, "ok": reset3_ok, "stop_reason": selection.get("stop_reason")})
-                                if not reset3_ok:
-                                    report["selection_cart_reset_error"] = reset3_reason
-                                cart_verified_empty = reset3_ok
-                            else:
-                                cart_verified_empty = False
-        if selection.get("stop_reason") != "confirmation_opened" or selection.get("confirmation_opened") is not True:
-            if purpose == "prerace" and _is_unconfirmed_capture_failure(selection):
-                if _skip_unconfirmed_capture_failure(report, device, endpoint, initial, actions):
-                    save()
-                    return report
-            elif _is_zero_input_selection_rejection(selection):
-                report.update(stage="selection_rejected", purchase_may_have_occurred=False,
-                              remaining_skill_points=initial)
-                if purpose == "prerace":
-                    fresh = device.capture()
-                    if (fresh.get("endpoint") == endpoint and fresh.get("page") == "skills"
-                            and fresh.get("current_skill_points") == initial
-                            and "open_skill_confirmation" not in fresh.get("actions", {})):
-                        report.update(ok=True, stage="complete",
-                                      reason="prerace_selection_skipped_zero_input",
-                                      remaining_skill_points=initial,
-                                      requires_menu_return=True)
-                        if stage_budget is not None:
-                            report.update(skipped_planned_action_ids=list(actions),
-                                          selected_action_ids=[], selected_skills=[])
-                        save()
-                        return report
-            elif purpose == "prerace" and cart_verified_empty:
-                fresh = device.capture()
-                if _cart_is_empty(fresh, endpoint, initial):
-                    report.update(ok=True, stage="complete",
-                                  reason="prerace_selection_skipped_after_cart_reset",
-                                  purchase_may_have_occurred=False,
-                                  skipped_planned_action_ids=list(actions),
-                                  selected_action_ids=[],
-                                  selected_skills=[],
-                                  remaining_skill_points=initial,
-                                  requires_menu_return=True)
-                    save()
-                    return report
-            raise ValueError("prerace_selection_not_confirmed")
-        report["stage"] = "confirmation_pending"
-        save()
-        # Despite its historical name this helper only confirms the selected
-        # skills, closes success, and taps the skill-page back control.
-        learned = api.complete(device, output, selection_root, selection, _confirmation_base(),
-                               remaining, len(actions), None, endpoint)
-        report["learning_result"] = learned
-        owned_remaining = learned.get("remaining_skill_points")
-        if learned.get("ok") is not True or type(owned_remaining) is not int or owned_remaining < 0:
-            raise ValueError("prerace_learning_failed:" + str(learned.get("reason")))
-        if owned_remaining != remaining:
-            report["skill_pt_reading_discrepancy"] = {"planned":remaining,"verified_owner":owned_remaining}
-        report["remaining_skill_points"] = owned_remaining
-        proof = Path(learned.get("return_after_learning_report_path", "")).resolve()
-        if not proof.is_relative_to(output) or not proof.is_file():
-            raise ValueError("prerace_return_report_missing")
-        if purpose=="support_startup":
-            policy=_startup_policy();ids=report["startup"]["held"]["owned_skill_ids"]+[row["skill_id"] for row in plan.get("items",[]) if row.get("skill_id")]
-            report["startup"]["after"]=policy.held_speed_skills(ids,_read(catalogs["planner_catalog"]),
-                unknown_owned=max(0,report["startup"]["held"]["unknown_count"]-len(report["startup"]["held"]["unknown_skill_ids"])-(0 if report["startup"]["held"]["native_observation_covered"] else 1)),
-                native_known=report["startup"]["held"]["native_observation_covered"])
-        report.update(ok=True, stage="complete", reason="prerace_skills_learned",
-                      returned=True, return_report_path=str(proof), requires_menu_observation=True)
-    except Exception as exc:
-        report.update(ok=False, reason=f"{type(exc).__name__}:{exc}")
-    finally:
-        if isinstance(ocr_metrics, dict):
-            report["ocr_metrics"] = {key: ocr_metrics.get(key, 0)
-                for key in ("rapid_calls", "cache_hits", "tesseract_calls")}
-        if device is not None:
-            report["completion_frame_waits"] = getattr(device, "completion_frame_waits", [])
-        ocr_stack.close()
-        if report.get("ok") is True and report.get("stage") == "complete":
-            try:
-                import importlib.util
-                cache_path = Path(__file__).resolve().parents[1] / "core/auto_trainer/larc_policy.py"
-                spec = importlib.util.spec_from_file_location("_larc_skill_opportunity_cache", cache_path)
-                cache = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(cache)
-                report["opportunity_cache"] = cache.cache_worker_skill_opportunities(root, report)
-                save()
-            except Exception as exc:
-                report["opportunity_cache"] = {"status": "unknown", "reason": type(exc).__name__}
-        save()
-    save()
-    return report
+    request = _state.BatchRequest(
+        d1_root=d1_root, run_root=run_root, output_dir=output_dir, run_style=run_style, year=year,
+        resolver_catalog=resolver_catalog, planner_catalog=planner_catalog,
+        external_skill_db_path=external_skill_db_path, endpoint=endpoint, adb_path=adb_path,
+        max_purchase_count=max_purchase_count, resume_confirmed_from=resume_confirmed_from,
+        current_speed=current_speed, current_stamina=current_stamina, purpose=purpose,
+        startup_required_count=startup_required_count, startup_owned_json=startup_owned_json,
+        resume_unconfirmed_from=resume_unconfirmed_from)
+    return _batch.run_batch(_bindings, request, execute)
 
 
 def main():

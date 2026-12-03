@@ -196,7 +196,7 @@ internal sealed class ReviewExportView:UserControl
         var selected=(records.SelectedItem as RunChoice)?.Id;Busy(true);
         try {
             var result=await bridge.Request(new JObject {["action"]="list_reviews"});
-            allRecords=((JArray?)result["records"] ?? new()).OfType<JObject>()
+            allRecords=(result.Arr("records") ?? new()).OfType<JObject>()
                 .Where(row=>!string.IsNullOrWhiteSpace((string?)row["id"]))
                 .Select(Choice).OrderByDescending(item=>item.Started).ThenByDescending(item=>item.Id,StringComparer.Ordinal).ToArray();
             ApplyFilters(selected);
@@ -228,7 +228,7 @@ internal sealed class ReviewExportView:UserControl
             var result=await bridge.Request(new JObject {["action"]="export_review",["run_id"]=run.Id});
             exported=(string?)result["path"] ?? throw new InvalidOperationException("没有返回复盘包位置。");
             output.Text=exported;
-            var coverage=result["coverage"];
+            var coverage=result.Obj("coverage");
             status.Text=$"已导出：{run.Title} · 约 {Math.Ceiling(((double?)result["size_bytes"] ?? 0)/1024):0} KB。\n"+
                 $"训练记录 {coverage?["training_observations"] ?? 0} 条，事件选项 {coverage?["event_choices"] ?? 0} 条。"+
                 ((bool?)result["partial_snapshot"]==true ? " 这局尚未结束，导出的是目前已有记录。" : "");

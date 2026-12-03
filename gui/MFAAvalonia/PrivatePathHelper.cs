@@ -1,6 +1,7 @@
 ﻿using MFAAvalonia.Helper;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -22,6 +23,19 @@ public static class PrivatePathHelper
     [SupportedOSPlatform("windows")]
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr AddDllDirectory(string NewDirectory);
+
+    private static void TryWriteStartupLog(Action writeLog)
+    {
+        try
+        {
+            writeLog();
+        }
+        catch (Exception logError)
+        {
+            // Assembly resolution can run before the application logger's dependencies load.
+            Trace.TraceWarning($"启动日志写入失败：{logError.Message}");
+        }
+    }
 
     /// <summary>
     /// 设置原生库解析器
@@ -50,25 +64,13 @@ public static class PrivatePathHelper
 
                             var loadedAssembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(assemblyPath);
 
-                            try
-                            {
-                                LoggerHelper.Info($"已从 libs 目录加载托管程序集：{assemblyPath}");
-                            }
-                            catch
-                            {
-                            }
+                            TryWriteStartupLog(() => LoggerHelper.Info($"已从 libs 目录加载托管程序集：{assemblyPath}"));
 
                             return loadedAssembly;
                         }
                         catch (Exception ex)
                         {
-                            try
-                            {
-                                LoggerHelper.Warning($"解析托管程序集失败：{assemblyName.FullName}，原因：{ex.Message}");
-                            }
-                            catch
-                            {
-                            }
+                            TryWriteStartupLog(() => LoggerHelper.Warning($"解析托管程序集失败：{assemblyName.FullName}，原因：{ex.Message}"));
 
                             return null;
                         }
@@ -131,11 +133,7 @@ public static class PrivatePathHelper
                                 IntPtr handle = NativeLibrary.Load(libraryPath);
                                 _loadedLibraries[libraryName] = handle;
 
-                                try
-                                {
-                                    LoggerHelper.Info($"已加载原生库：{libraryPath}");
-                                }
-                                catch { }
+                                TryWriteStartupLog(() => LoggerHelper.Info($"已加载原生库：{libraryPath}"));
 
                                 return handle;
                             }
@@ -145,11 +143,7 @@ public static class PrivatePathHelper
                         }
                         catch (Exception ex)
                         {
-                            try
-                            {
-                                LoggerHelper.Warning($"解析原生库失败：{libraryName}，原因：{ex.Message}");
-                            }
-                            catch { }
+                            TryWriteStartupLog(() => LoggerHelper.Warning($"解析原生库失败：{libraryName}，原因：{ex.Message}"));
                             return IntPtr.Zero;
                         }
                     };
@@ -158,19 +152,11 @@ public static class PrivatePathHelper
                 }
             }
 
-            try
-            {
-                LoggerHelper.Info($"库解析器初始化完成：libsPath={libsPath}，目录存在={Directory.Exists(libsPath)}");
-            }
-            catch { }
+            TryWriteStartupLog(() => LoggerHelper.Info($"库解析器初始化完成：libsPath={libsPath}，目录存在={Directory.Exists(libsPath)}"));
         }
         catch (Exception ex)
         {
-            try
-            {
-                LoggerHelper.Warning($"初始化原生库解析器失败：{ex.Message}");
-            }
-            catch { }
+            TryWriteStartupLog(() => LoggerHelper.Warning($"初始化原生库解析器失败：{ex.Message}"));
         }
     }
 
@@ -302,9 +288,10 @@ public static class PrivatePathHelper
                         }
                     }
                 }
-                catch
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
                 {
-                    // 忽略目录枚举错误
+                    // Let the system resolver continue if the optional library directory is inaccessible.
+                    return null;
                 }
             }
 
@@ -359,11 +346,7 @@ public static class PrivatePathHelper
                 }
                 catch (Exception ex)
                 {
-                    try
-                    {
-                        LoggerHelper.Warning($"遍历 runtimes 目录失败：{ex.Message}");
-                    }
-                    catch { }
+                    TryWriteStartupLog(() => LoggerHelper.Warning($"遍历 runtimes 目录失败：{ex.Message}"));
                 }
             }
             var agentPath = Path.Combine(baseDirectory, "MaaAgentBinary");
@@ -385,26 +368,12 @@ public static class PrivatePathHelper
                     try
                     {
                         fileInfo.Delete();
-                        try
-                        {
-                            LoggerHelper.Info($"已删除重复库文件：{fileInfo.Name}（该文件也存在于 libs 或 runtimes 目录中）");
-                        }
-                        catch
-                        {
-                            // LoggerHelper 可能还未初始化
-                        }
+                        TryWriteStartupLog(() => LoggerHelper.Info($"已删除重复库文件：{fileInfo.Name}（该文件也存在于 libs 或 runtimes 目录中）"));
                     }
                     catch (Exception ex)
                     {
                         // 删除失败，记录错误但不中断程序
-                        try
-                        {
-                            LoggerHelper.Warning($"删除重复库文件失败：{fileInfo.Name}，原因：{ex.Message}");
-                        }
-                        catch
-                        {
-                            // LoggerHelper 可能还未初始化
-                        }
+                        TryWriteStartupLog(() => LoggerHelper.Warning($"删除重复库文件失败：{fileInfo.Name}，原因：{ex.Message}"));
                     }
                 }
             }
@@ -412,14 +381,7 @@ public static class PrivatePathHelper
         catch (Exception ex)
         {
             // 清理失败，记录错误但不中断程序
-            try
-            {
-                LoggerHelper.Warning($"清理重复库文件失败：{ex.Message}");
-            }
-            catch
-            {
-                // LoggerHelper 可能还未初始化
-            }
+            TryWriteStartupLog(() => LoggerHelper.Warning($"清理重复库文件失败：{ex.Message}"));
         }
     }
 

@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 from core.legend_selection.observer import observe, read_tokens, same_list, grid_ready
 from core.support_library.live import SupportDevice
+from core.action_recovery import action_boundary, require_fresh_observation
 ACTION_PAGES = dict(open_races='home', open_events='races', open_legend='events', open_details='legend', open_selection='details', open_sort='selection', sort_evaluation='sort', apply_sort='sort', descending='selection', scroll_top='selection', scroll_next='selection')
 
 def authorize_action(action, current, expected):
@@ -44,13 +45,13 @@ class LegendSelectionDevice(SupportDevice):
         (self.output_dir / (stem + '.json')).write_text(json.dumps(observed, ensure_ascii=False, indent=2), encoding='utf-8')
         return observed
 
+    @action_boundary
     def step(self, action_id, stop_event, expected):
         if stop_event.is_set():
             raise RuntimeError('operator_stop')
         before = self.capture()
         candidate = authorize_action(action_id, before, expected)
-        if time.monotonic() - before['captured_monotonic'] > 3:
-            raise RuntimeError('stale_frame')
+        require_fresh_observation(before, action_id)
         if stop_event.is_set():
             raise RuntimeError('operator_stop')
         if 'swipe' in candidate:

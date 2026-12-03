@@ -5,6 +5,7 @@ import argparse
 from dataclasses import asdict
 from datetime import datetime
 import json
+import logging
 from pathlib import Path
 import sys
 import threading
@@ -22,6 +23,8 @@ from core.auto_trainer.cut_condition_probe import CutConditionProbe
 from core.auto_trainer.cut_restart_route import CutRestartRoute
 from core.auto_trainer.runtime_control import RunControl,RunStopped,bind,current_page_resume
 
+from scripts.cut_farming_parts.attempts import maintain_attempt, record_career_run, restart_attempt
+from scripts.cut_farming_parts.diagnostics import record_stop_diagnostic, save_outing_diagnostic
 
 def make_attempt(session, *, template_root=None):
     from scripts.larc_panel_setup import create_panel_run,DEFAULT_TARGETS,prepare_panel_policy,save_policy_migration
@@ -118,7 +121,7 @@ def local_alert(message):
         import winsound
         winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
     except (ImportError,RuntimeError):
-        pass
+        logging.getLogger(__name__).debug("Audible cut alert is unavailable", exc_info=True)
 
 
 class CutFarmingController:
@@ -174,6 +177,8 @@ class CutFarmingController:
         from scripts import larc_autonomous_run as career
         runner=self.career_runner or career.run
         images=None;root=None;diagnostic_started=time.time();outing_stop_diagnostic=None
+        report = None
+
         def remember_current_frame():
             if root is not None and self.stop_capture:
                 from core.auto_trainer.cut_stop_diagnostic import remember_recent_game_frame
@@ -204,17 +209,7 @@ class CutFarmingController:
                     images.adopt_resumed_identity_cache(resumed_root)
             root=resumed_root if resume else make_attempt(self.session,template_root=template_root)
             resume_current=resume
-            try:
-                from core.auto_trainer.pacer_storage import maintain
-                maintain(Path(__file__).resolve().parents[1],
-                         exclude_run=root,exclude_batch=self.session.root,
-                         runtime_owner={'run_root':Path(root).absolute(),
-                             'batch_root':self.session.root.absolute(),
-                             'endpoint':f'127.0.0.1:{config.device_port}',
-                             'pins':[Path(template_root).absolute()] if template_root else []})
-            except Exception as error:
-                import logging
-                logging.getLogger(__name__).warning("截图维护未完成：%s",type(error).__name__)
+            maintain_attempt(ROOT, self.session, root, template_root)
             current_cycle_first=take_over_current and not resume
             take_over_current=resume or take_over_current
             if current_cycle_first:
@@ -222,17 +217,7 @@ class CutFarmingController:
                 clear_observation(root,root.name)
             with bind(self.control,f'127.0.0.1:{config.device_port}'):
                 while True:
-                    try:
-                        from core.auto_trainer.pacer_storage import maintain
-                        maintain(Path(__file__).resolve().parents[1],
-                                 exclude_run=root,exclude_batch=self.session.root,
-                                 runtime_owner={'run_root':Path(root).absolute(),
-                                     'batch_root':self.session.root.absolute(),
-                                     'endpoint':f'127.0.0.1:{config.device_port}',
-                                     'pins':[Path(template_root).absolute()] if template_root else []})
-                    except Exception as error:
-                        import logging
-                        logging.getLogger(__name__).warning("截图维护未完成：%s",type(error).__name__)
+                    maintain_attempt(ROOT, self.session, root, template_root)
                     if resume_current:resume_current=False
                     elif not self.session.begin_attempt(root):break
                     self.control.checkpoint('cut_attempt_start')
@@ -259,40 +244,9 @@ class CutFarmingController:
                             checkpoint_restart_report=None
                         else:
                             report,code=runner(args)
-                    outing_stop_diagnostic=None
-                    if self.stop_capture:
-                        # The actual failed frame must be preserved before
-                        # release_images can remove this attempt's PNGs.
-                        from core.auto_trainer.cut_stop_diagnostic import save_outing_failure_diagnostic
-                        started=int(time.time()*1000)
-                        try:
-                            saved=save_outing_failure_diagnostic(root,config.device_port,
-                                report.get('stop_reason','career_stopped'),report)
-                            if saved is not None:
-                                outing_stop_diagnostic={'run_root':root,'segment':report.get('output'),
-                                    'capture_started_at_ms':started,'metadata':saved}
-                        except Exception as error:
-                            self.session.data['stop_diagnostic_warning']=type(error).__name__
-                            # The helper returns None before any I/O for other
-                            # faults. A persistence error here belongs to this
-                            # reader frame and never authorizes a fresh image.
-                            from core.auto_trainer.recognition_failure_archive import bound_reader_failure
-                            if (bound_reader_failure(report) and report.get('run_session_id')==root.name):
-                                outing_stop_diagnostic={'run_root':root,'segment':report.get('output'),
-                                    'capture_started_at_ms':started,'metadata':{'status':'unavailable'}}
+                    outing_stop_diagnostic = save_outing_diagnostic(self, root, report)
                     attempt=self.session.data['attempts'][-1]
-                    attempt.setdefault('career_runs',[]).append({'started_at_unix_ms':call_started,
-                        'stopped_at_unix_ms':int(time.time()*1000),'elapsed_seconds':max(0.,time.monotonic()-call_clock),
-                        'stop_reason':report.get('stop_reason')})
-                    attempt['career_execution_seconds']=sum(item['elapsed_seconds'] for item in attempt['career_runs'])
-                    usage=attempt.setdefault('race_clock_usage',{})
-                    for race in report.get('race_reports',[]):
-                        if not race.get('cut_debut_race'):continue
-                        key=str(race.get('race_turn'));previous=usage.setdefault(key,{})
-                        for field in ('clock_retries_used','clock_items_committed','clock_free_retries'):
-                            previous[field]=max(previous.get(field,0),race.get(field,0))
-                    for field in ('clock_retries_used','clock_items_committed','clock_free_retries'):
-                        attempt[field]=sum(item.get(field,0) for item in usage.values())
+                    record_career_run(attempt, report, call_started, call_clock)
                     if (self.session.root/'session/career_workflow.json').is_file():
                         from scripts.career_workflow_runtime import segment_disposition
                         disposition=segment_disposition(self.session,root,report)
@@ -357,57 +311,8 @@ class CutFarmingController:
                         break
                     if report.get('stop_reason') not in {'cut_cutoff_absent','cut_found_for_validation','cut_benchmark_cutoff','cut_mei_unlock_failed','cut_character_event_absent','cut_training_failed','cut_supporter_deadline_missed','continuation_gate_failed'}:
                         self.session.stop('route_failed',reason=report.get('stop_reason','career_did_not_reach_cut_checkpoint'));break
-                    final_attempt=len(self.session.data['attempts'])>=config.max_attempts
-                    self.control.checkpoint('cut_restart')
-                    from types import SimpleNamespace
-                    ctx=SimpleNamespace(root=root,run_id=root.name,port=config.device_port)
-                    restart_started=int(time.time()*1000);restart_clock=time.monotonic()
-                    attempt['restart_started_at_unix_ms']=restart_started;self.session.save()
-                    if (self.session.root/'session/career_workflow.json').is_file():
-                        from scripts.career_workflow_runtime import checkpoint_restart_started
-                        if checkpoint_restart_started(self.session,root) is False:
-                            self.session.stop('stopped',reason='checkpoint_restart_already_submitted',run_id=root.name)
-                            break
-                    try:route=self.restart(ctx,root/'cut_restart',stop_after_abandon=True) if final_attempt else self.restart(ctx,root/'cut_restart')
-                    finally:
-                        attempt['restart_stopped_at_unix_ms']=int(time.time()*1000)
-                        attempt['restart_elapsed_seconds']=max(0.,time.monotonic()-restart_clock)
-                        self.session.save()
-                    atomic_json(root/'cut_restart_report.json',route)
-                    if (self.session.root/'session/career_workflow.json').is_file():
-                        from scripts.career_workflow_runtime import checkpoint_restart_finished
-                        checkpoint_restart_finished(self.session,root,route)
-                    release_images(closed=route.get('ok') is True)
-                    if not route.get('ok'):
-                        normal_stop=route.get('normal_stop') is True
-                        evidence={'reason':route.get('reason','restart_failed'),'run_id':root.name}
-                        if normal_stop:evidence.update(normal_stop=True,resource_status=route.get('resource_status'),message=route.get('message'))
-                        self.session.stop('stopped' if normal_stop else 'route_failed',**evidence);break
-                    if route.get('reason') in {'ordinary_abandon_confirmed', 'ordinary_start_confirmed'}:
-                        try:
-                            from core.auto_trainer.recognition_failure_archive import complete_run_feedback
-                            complete_run_feedback(root, 'abandoned')
-                        except Exception:
-                            pass
-                    if final_attempt:
-                        if route.get('reason')!='ordinary_abandon_confirmed':
-                            self.session.stop('route_failed',reason='final_abandon_unverified',run_id=root.name);break
-                        attempt['status']='abandoned'
-                        if not config.retain_screenshots:
-                            try:
-                                from core.auto_trainer.pacer_storage import prune_completed_attempt
-                                prune_completed_attempt(root, outcome='abandoned')
-                            except Exception:
-                                pass
-                        self.session.stop('limit_reached',reason='attempt_limit_after_abandon');break
-                    if not config.retain_screenshots:
-                        try:
-                            from core.auto_trainer.pacer_storage import prune_completed_attempt
-                            prune_completed_attempt(root, outcome='abandoned')
-                        except Exception:
-                            pass
-                    self.session.data['attempts'][-1]['status']='abandoned_and_restarted'
-                    self.session.save()
+                    if not restart_attempt(self, root, attempt, release_images):
+                        break
                     root=make_attempt(self.session,template_root=template_root)
         except RunStopped:
             self.session.stop('stopped',reason='user_stop')
@@ -416,34 +321,7 @@ class CutFarmingController:
         except Exception as exc:
             self.session.stop('route_failed',reason=type(exc).__name__)
         finally:
-            if self.stop_capture and root is not None and self.session.data['status'] in {'unknown','route_failed'}:
-                saved=(outing_stop_diagnostic if outing_stop_diagnostic is not None
-                    and outing_stop_diagnostic['run_root']==root
-                    and outing_stop_diagnostic['segment']==(locals().get('report')or {}).get('output') else None)
-                if saved is not None:
-                    capture_started_at_ms=saved['capture_started_at_ms']
-                else:
-                    try:remember_current_frame()
-                    except Exception as error:self.session.data['recent_frame_warning']=type(error).__name__
-                    capture_started_at_ms=int(time.time()*1000)
-                    try:
-                        # Other faults keep their existing fresh/cache path.
-                        self.stop_capture(root,config.device_port,(self.session.data.get('stop') or {}).get('reason',self.session.data['status']))
-                    except Exception as error:
-                        self.session.data['stop_diagnostic_warning']=type(error).__name__
-                try:
-                    from core.auto_trainer.recognition_failure_archive import archive_abnormal_stop
-                    self.session.data['recognition_failure_archive']=archive_abnormal_stop(root,self.session.data,
-                        summary=locals().get('report'),capture_started_at_ms=capture_started_at_ms,operator_stopping=self.control.stopping)
-                    self.session.save()
-                except Exception:pass
-            if (root is not None and self.session.data.get('status') == 'stopped'
-                    and (self.session.data.get('stop') or {}).get('reason') == 'user_stop'):
-                try:
-                    from core.auto_trainer.recognition_failure_archive import complete_run_feedback
-                    complete_run_feedback(root, 'operator_stop')
-                except Exception:
-                    pass
+            record_stop_diagnostic(self, root, report, outing_stop_diagnostic, remember_current_frame)
             release_images(remember=False)
             self.control.finish()
             if execute and not getattr(self, '_defer_storage_maintenance', False):

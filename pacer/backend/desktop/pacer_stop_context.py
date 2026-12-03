@@ -3,10 +3,13 @@
 No resume, capture, resource check, or game input. A normal no-cut checkpoint
 never clears a real pause and never becomes the current batch failure.
 """
+import logging
 from pathlib import Path
 import json
 import re
 from core.auto_trainer.control_metadata_io import safe_metadata_failure
+
+_logger = logging.getLogger(__name__)
 
 SCHEMA='maauma.pacer_stop_context.v1'
 NORMAL_CUT={'cut_character_event_absent','cut_cutoff_absent','cut_found_for_validation',
@@ -48,7 +51,8 @@ def _metadata(snapshot,root):
                 summaries=[p for p in attempt.glob('autonomous_*/summary.json')
                     if p.resolve().parent.parent==attempt]
                 if summaries:segment_id=_id(max(summaries,key=lambda p:p.stat().st_mtime).parent.name)
-    except (OSError,ValueError,TypeError,AttributeError):pass
+    except (OSError,ValueError,TypeError,AttributeError) as diagnostic_error:
+        _logger.debug("Could not read all stop context metadata (%s)", type(diagnostic_error).__name__)
     return batch,batch_id,attempt_id,segment_id
 
 def _manual_pause(snapshot,runtime,attempt_id):

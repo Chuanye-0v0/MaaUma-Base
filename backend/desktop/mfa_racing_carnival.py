@@ -1,9 +1,12 @@
 """One original executor bridge for Racing Carnival; the account/day ledger survives attempts."""
+import logging
 import json
 from pathlib import Path
 
 from core.racing_carnival.journal import Journal, atomic_write
 from core.racing_carnival.options import normalize_options
+
+_logger = logging.getLogger(__name__)
 
 
 def validate_options(options):
@@ -185,8 +188,8 @@ def _execute_operation(
                 candidate = Path(saved['operation_root']) / 'racing-carnival-state.json'
                 if candidate.is_file():
                     prior_state = str(candidate)
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
+            except (OSError, ValueError, KeyError, TypeError) as diagnostic_error:
+                _logger.debug("Could not read previous Racing Carnival state reference (%s)", type(diagnostic_error).__name__)
         return dict(
             kind='racing_carnival',
             ok=False,

@@ -63,7 +63,7 @@ public sealed class MaaUmaPacerPage : UserControl
         ICutServiceClient service = serviceRequest is null ? new CutServiceClient(PacerRoot) : new LocalService(serviceRequest);
         var updates = new CutUpdateView(service, _ => Task.FromException(new InvalidOperationException(UpdateNotice)), profile.Channel);
         this.bridge.SnapshotReceived += snapshot => Dispatcher.UIThread.Post(() => {
-            var state = (string?)snapshot["control"]?["state"] ?? "unknown";
+            var state = snapshot.Obj("control").Str("state") ?? "unknown";
             updates.SetRuntimeState(state);
         });
         var reviews = new ReviewExportView(this.bridge, trainees, service, PacerRoot, profile.ContinuationAssessment,
@@ -89,7 +89,11 @@ public sealed class MaaUmaPacerPage : UserControl
                 || (!queue.IsRunning && !queue.Processor.IsTaskRunActive)) continue;
             try {
                 if (UmaPublicRuntime.NormalizeAddress(queue.Processor.Config.AdbDevice.AdbSerial) == endpoint) return true;
-            } catch (InvalidOperationException) { }
+            }
+            catch (InvalidOperationException)
+            {
+                // An unrecognized ADB address cannot identify this endpoint.
+            }
         }
         return false;
     }

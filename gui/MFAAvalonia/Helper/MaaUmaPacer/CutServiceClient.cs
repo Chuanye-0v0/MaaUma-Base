@@ -9,6 +9,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Globalization;
 using Newtonsoft.Json.Linq;
+using MFAAvalonia.Helper;
 
 namespace UmaCutPanel;
 
@@ -96,7 +97,17 @@ internal sealed class CutServiceClient(string root,string? pythonOverride=null,
                         if(total<1||total>9007199254740991L||parts<0||parts>total||totalSeen!=-1&&totalSeen!=total||parts<=previous)return;
                         previous=parts;totalSeen=total;watch.Change(idle,Timeout.InfiniteTimeSpan);
                         progress?.Invoke(new JObject{["schema_version"]="maauma.feedback_upload_progress.v1",["stage"]="upload",["completed_parts"]=parts,["total_parts"]=total});
-                    }catch(Newtonsoft.Json.JsonException){}catch(OverflowException){}
+                    }
+                    catch (Newtonsoft.Json.JsonException)
+                    {
+                        // Free-form stderr is expected between progress records.
+                        if (line.ToString().Contains("maauma.feedback_upload_progress.v1", StringComparison.Ordinal))
+                            LoggerHelper.Warning("Could not parse the feedback upload progress record.");
+                    }
+                    catch (OverflowException)
+                    {
+                        LoggerHelper.Warning("Upload progress value exceeded its supported range.");
+                    }
                 }
                 while((count=await process.StandardError.ReadAsync(buffer.AsMemory()))>0) {
                     for(var i=0;i<count;i++) {
@@ -139,7 +150,10 @@ internal sealed class CutServiceClient(string root,string? pythonOverride=null,
                 // This process only checks/downloads service data; it cannot
                 // start an installer or issue game input. Never kill the host.
                 try {if(!process.HasExited)process.Kill(entireProcessTree:true);}
-                catch(InvalidOperationException) when(process.HasExited) { }
+                catch (InvalidOperationException) when(process.HasExited)
+                {
+                    // The service exited between the cancellation check and the kill request.
+                }
                 await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
                 _=await output;await errors;
                 cancellationToken.ThrowIfCancellationRequested();
@@ -184,7 +198,11 @@ internal sealed class CutServiceClient(string root,string? pythonOverride=null,
             await cleanup.WaitForExitAsync(timeout.Token);await output;await errors;
         } catch(Exception) {
             // Cache cleanup must not turn a completed download into a failure.
-            try {if(cleanup is {HasExited:false})cleanup.Kill(entireProcessTree:true);}catch(Exception) { }
+            try {if(cleanup is {HasExited:false})cleanup.Kill(entireProcessTree:true);}
+            catch (Exception failure)
+            {
+                LoggerHelper.Warning($"Could not terminate the download cache cleanup process: {failure.Message}");
+            }
         } finally {cleanup?.Dispose();}
     }
 }

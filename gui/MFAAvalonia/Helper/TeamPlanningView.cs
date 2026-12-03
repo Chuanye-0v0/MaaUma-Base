@@ -200,7 +200,10 @@ public sealed partial class TeamPlanningView : UserControl
             await ReadSavedTeams();
             status.Text="检测到账号或种马库资料更新，已自动同步账号与材料列表。";
         }
-        catch{}
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not refresh the team planning library: {failure.GetType().Name}");
+        }
         finally{refreshingAccounts=false;}
     }
     private void RefreshRouteEntries()

@@ -5,6 +5,7 @@ The queue and settings belong to the outer MaaUma installation, not app/pacer.
 """
 from __future__ import annotations
 
+import logging
 import base64
 from datetime import datetime, timezone
 import hashlib
@@ -20,6 +21,8 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
+
+_logger = logging.getLogger(__name__)
 
 DEFAULT_ENDPOINT = 'https://api.maauma.top/v1/bug-feedback'
 QUEUE = Path('logs/recognition-feedback')
@@ -182,8 +185,8 @@ def _freeze(folder, root, report, raw):
         try:
             with path.open('x', encoding='utf8') as output:
                 json.dump(frozen, output, ensure_ascii=False, indent=2)
-        except FileExistsError:
-            pass
+        except FileExistsError as diagnostic_error:
+            _logger.debug("Another writer created the submission, validating the saved copy (%s)", type(diagnostic_error).__name__)
     frozen = _read(path)
     if (frozen.get('report_id') != report['report_id'] or frozen.get('image_sha256') != digest
             or not isinstance(frozen.get('payload'), dict)):

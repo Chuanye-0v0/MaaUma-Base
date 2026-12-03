@@ -32,7 +32,7 @@ public static class UmaSeedCycle
         var value=JToken.Parse(node.Param ?? "[]");
         IEnumerable<JToken> entries=value is JArray array ? array.Children() : new[]{value};
         JObject? target=null;
-        foreach(var part in entries)if(part[entry] is JObject row) {
+        foreach(var part in entries)if(part.Obj(entry) is JObject row) {
             target=row;
             if(row["custom_action_param"] is JObject old)
                 foreach(var key in options.Properties().Select(p=>p.Name).ToArray())old.Remove(key);
@@ -103,9 +103,9 @@ public static class UmaSeedCycle
         var harvest=new JObject { ["learn_skills"]=HarvestLearnsSkills(nodes),["update_team"]=false,["return_home"]=false };
         var storePath=Path.Combine(UmaPublicRuntime.BackendRoot,"runs","harvest-presets.json");
         if(File.Exists(storePath)) {
-            var store=JObject.Parse(File.ReadAllText(storePath));var selection=store["selection"]!;
-            var skill=((JArray)store["skills"]!).FirstOrDefault(r=>(string?)r["id"]==(string?)selection["skill_list_id"]);
-            var factor=((JArray)store["factors"]!).FirstOrDefault(r=>(string?)r["id"]==(string?)selection["factor_profile_id"]);
+            var store=JObject.Parse(File.ReadAllText(storePath));var selection=store.RequireObj("selection");
+            var skill=store.RequireArr("skills").OfType<JObject>().FirstOrDefault(r=>(string?)r["id"]==(string?)selection["skill_list_id"]);
+            var factor=store.RequireArr("factors").OfType<JObject>().FirstOrDefault(r=>(string?)r["id"]==(string?)selection["factor_profile_id"]);
             harvest["preset"]=new JObject { ["version"]=1,["skill_list"]=skill?.DeepClone(),["factor_profile"]=factor?.DeepClone(),
                 ["rerolls"]=selection["rerolls"]!.DeepClone(),["tp_budget"]=selection["tp_budget"]!.DeepClone(),["jewel_budget"]=selection["jewel_budget"]!.DeepClone() };
         }
@@ -122,7 +122,7 @@ public static class UmaSeedCycle
             var value=JToken.Parse(node.Param ?? "[]");
             IEnumerable<JToken> entries=value is JArray array ? array.Children() : new[]{value};
             foreach(var entry in entries) {
-                var option=entry["UmaHarvest"]?["custom_action_param"]?["learn_skills"];
+                var option=entry.Obj("UmaHarvest").Obj("custom_action_param").Val("learn_skills");
                 if(option?.Type==JTokenType.Boolean)learn=option.Value<bool>();
             }
         }
@@ -192,7 +192,7 @@ public static class UmaSeedCycle
     private static void InjectPlantSupport(MaaProcessor.NodeAndParam node,JObject support) {
         var value=JToken.Parse(node.Param ?? "[]");var parts=value is JArray a ? a : new JArray(value);
         JObject? target=null;
-        foreach(var part in parts)if(part["UmaSeedCycle"]?["custom_action_param"] is JObject options) {
+        foreach(var part in parts)if(part.Obj("UmaSeedCycle").Obj("custom_action_param") is JObject options) {
             target=options;
             if(options["plant"] is JObject plant)foreach(var field in support.Properties())plant.Remove(field.Name);
         }
@@ -210,8 +210,8 @@ public static class UmaSeedCycle
         ["action"]="abandon_setup",["connection"]=connection.DeepClone()
     };
     internal static string AbandonResultMessage(JToken? result) {
-        var code=(string?)result?["reason_code"];
-        if((bool?)result?["abandoned"]==true && code=="seed_previous_setup_abandoned")
+        var code=result.Str("reason_code");
+        if(result.Bool("abandoned")==true && code=="seed_previous_setup_abandoned")
             return "已归档旧开种准备；没有执行游戏动作，也没有启动新任务。确认游戏状态后请另点开始。";
         return code switch {
             "seed_abandon_previous_not_preparation"=>"没有可放弃的未提交开种准备。如需恢复，请继续上次连续育成。",
@@ -284,7 +284,7 @@ public static class UmaSeedCycle
             finally{save.IsEnabled=true;}
         };
         root.AttachedToVisualTree+=async(_,_)=> {
-            try {data=(JObject)(await UmaPublicRuntime.Request(new JObject { ["action"]="load" },"desktop.umaa_seed_cycle"))[0]!["settings"]!;count.Value=(decimal)data["max_cycles"]!;adopt.IsChecked=data["adopt_existing"]?.Type==JTokenType.Boolean && (bool?)data["adopt_existing"]==true;}
+            try {data=(await UmaPublicRuntime.Request(new JObject { ["action"]="load" },"desktop.umaa_seed_cycle")).FirstOrDefault().RequireObj("settings");count.Value=(decimal)data["max_cycles"]!;adopt.IsChecked=data["adopt_existing"]?.Type==JTokenType.Boolean && (bool?)data["adopt_existing"]==true;}
             catch(Exception error){hint.Text="次数及等待设置读取失败："+error.Message;save.IsEnabled=false;adopt.IsEnabled=false;}
         };
         return root;
@@ -299,9 +299,9 @@ public static class UmaSeedCycle
             if(TopLevel.GetTopLevel(button) is not Window owner)return;
             button.IsEnabled=false;status.Text="";
             try {
-            var response=(await UmaPublicRuntime.Request(new JObject { ["action"]="load" },"desktop.umaa_seed_cycle"))[0]!;
-            var settings=(JObject)response["settings"]!;var factors=(JArray)response["factors"]!;
-            var draft=(JArray)settings["targets"]!.DeepClone();
+            var response=(await UmaPublicRuntime.Request(new JObject { ["action"]="load" },"desktop.umaa_seed_cycle")).FirstOrDefault();
+            var settings=response.RequireObj("settings");var factors=response.RequireArr("factors");
+            var draft=(JArray)settings.RequireArr("targets").DeepClone();
             var window=new Window { Title="收菜 · 连续育成达标条件（全部满足）",Width=850,Height=680,WindowStartupLocation=WindowStartupLocation.CenterOwner };
             var layout=new DockPanel { Margin=new Thickness(18) };window.Content=layout;
             TextBlock Text(string value)=>new(){Text=value,TextWrapping=TextWrapping.Wrap};
@@ -318,7 +318,7 @@ public static class UmaSeedCycle
                 selected.Children.Clear();
                 foreach(var target in draft.OfType<JObject>().ToArray()) {
                     var key=(string)target["key"]!;var row=new StackPanel { Orientation=Orientation.Horizontal,Spacing=8 };
-                    var label=Text((string?)factors.FirstOrDefault(f=>(string?)f["key"]==key)?["name"] ?? key);label.Width=170;
+                    var label=Text((string?)factors.OfType<JObject>().FirstOrDefault(f=>(string?)f["key"]==key)?["name"] ?? key);label.Width=170;
                     var stars=new NumericUpDown { Minimum=1,Maximum=3,Value=(decimal)target["min_stars"]!,FormatString="0",Width=70 };
                     var remove=new Button { Content="移除" };stars.ValueChanged+=(_,_)=>target["min_stars"]=(int)(stars.Value ?? 1);
                     remove.Click+=(_,_)=>{draft.Remove(target);Render();};
@@ -326,7 +326,7 @@ public static class UmaSeedCycle
                 }
             }
             void Filter()=>available.ItemsSource=factors.OfType<JObject>().Where(f=>((string?)f["name"] ?? "").Contains(search.Text ?? "",StringComparison.OrdinalIgnoreCase)).ToArray();
-            search.TextChanged+=(_,_)=>Filter();add.Click+=(_,_)=>{foreach(var row in available.SelectedItems?.OfType<JObject>() ?? Array.Empty<JObject>())if(!draft.Any(t=>(string?)t["key"]==(string?)row["key"]))draft.Add(new JObject { ["key"]=row["key"]!.DeepClone(),["min_stars"]=3 });Render();};
+            search.TextChanged+=(_,_)=>Filter();add.Click+=(_,_)=>{foreach(var row in available.SelectedItems?.OfType<JObject>() ?? Array.Empty<JObject>())if(!draft.OfType<JObject>().Any(t=>(string?)t["key"]==(string?)row["key"]))draft.Add(new JObject { ["key"]=row["key"]!.DeepClone(),["min_stars"]=3 });Render();};
             async Task Save() {
                 save.IsEnabled=false;clear.IsEnabled=false;
                 try {

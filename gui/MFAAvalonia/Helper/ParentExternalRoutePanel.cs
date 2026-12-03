@@ -445,11 +445,11 @@ internal sealed class ParentExternalRoutePanel : Expander
     private static string ReviewLabel(JObject? review, int? hypotheticalStars = null)
     {
         var apt = review?["aptitude"] as JObject;
-        var antiStatus = Text(apt?["anti_a"]?["status"]);
+        var antiStatus = Text(apt.Obj("anti_a").Val("status"));
         var antiSuffix = antiStatus is "polluted" or "planned_polluted" ? " · ⚠ 触发禁升 A 污染" : "";
         var items = apt?["items"] as JArray;
         if (items != null && items.Count == 0) return "未设开局改适性" + antiSuffix;
-        var plan = apt?["plan"];
+        var plan = apt.Obj("plan");
         var state = Text(apt?["status"]).Length > 0 ? Text(apt?["status"]) : Text(plan?["status"]);
         var stars = hypotheticalStars ?? Number(plan?["known_stars"]);
         var required = Number(plan?["required_stars"]);

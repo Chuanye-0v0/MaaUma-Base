@@ -11,6 +11,9 @@ from typing import Any, TYPE_CHECKING
 import numpy as np
 from core.auto_trainer.safe_advance_transition import SafeAdvanceRoutePolicy
 
+from .plan_stage_checks import _NO_DECISION
+from .plan_screen_race import _overlay_and_goal_controls, _race_entry_and_story
+
 if TYPE_CHECKING:
     from .planner import _AdvancePlanState
 
@@ -53,6 +56,37 @@ def _plan_stage_screen_graph_setup_and_race_stops(
     main_menu_idle_hud_ready = state.main_menu_idle_hud_ready
     crystal_reward = state.crystal_reward
     assert crystal_reward is not None
+    graph_match, graph_decision = _match_screen_graph(
+        hooks, self, path, img, perception, screen_text, evidence,
+    )
+    decision = _setup_and_skill_controls(
+        hooks, self, img, perception, screen_text, evidence, training_check, graph_match,
+        graph_decision, main_menu_idle_hud_ready, allow_resume_after_skill_handoff,
+    )
+    if decision is not _NO_DECISION:
+        return decision
+    decision = _matched_graph_decision(
+        hooks, self, img, perception, evidence, training_check, graph_match, graph_decision,
+        main_menu_idle_hud_ready, allow_return_main_menu_from_training,
+    )
+    if decision is not _NO_DECISION:
+        return decision
+    decision = _training_navigation_and_results(
+        hooks, self, img, perception, evidence, training_check, crystal_reward,
+        allow_return_main_menu_from_training,
+    )
+    if decision is not _NO_DECISION:
+        return decision
+    decision = _overlay_and_goal_controls(hooks, self, img, perception, evidence, atomic_ready_main_menu)
+    if decision is not _NO_DECISION:
+        return decision
+    return _race_entry_and_story(
+        hooks, self, img, perception, screen_text, screen, evidence, route_policy,
+        atomic_ready_main_menu,
+    )
+
+
+def _match_screen_graph(hooks, self, path, img, perception, screen_text, evidence):
     graph_state = dict(perception)
     graph_state["training_menu_precheck"] = evidence["training_menu_precheck"]
     graph_match = self.screen_graph.match(graph_state, img, image_path=str(path))
@@ -95,6 +129,13 @@ def _plan_stage_screen_graph_setup_and_race_stops(
                 **graph_tap,
                 "coordinate_name": "safe_advance.goal_achievement_continue",
             }
+    return graph_match, graph_decision
+
+
+def _setup_and_skill_controls(
+    hooks, self, img, perception, screen_text, evidence, training_check, graph_match, graph_decision,
+    main_menu_idle_hud_ready, allow_resume_after_skill_handoff,
+):
     if (
         isinstance(graph_decision, dict)
         and graph_decision.get("reason") == "skip_bottom_dialogue"
@@ -217,137 +258,96 @@ def _plan_stage_screen_graph_setup_and_race_stops(
             },
             "evidence": evidence,
         }
+    return _NO_DECISION
+
+
+def _matched_graph_decision(
+    hooks, self, img, perception, evidence, training_check, graph_match, graph_decision,
+    main_menu_idle_hud_ready, allow_return_main_menu_from_training,
+):
     if (
-        isinstance(graph_decision, dict)
-        and graph_decision.get("action") in {"stop", "tap", "wait"}
-        and graph_match.get("node_id") != "unknown_stop"
+        not isinstance(graph_decision, dict)
+        or graph_decision.get("action") not in {"stop", "tap", "wait"}
+        or graph_match.get("node_id") == "unknown_stop"
     ):
-        race_list_like = self._looks_like_race_list(img)
-        race_day_like = self._looks_like_race_day_main_menu(img)
-        if training_check.accepted:
-            race_day_like = bool(
-                race_day_like
-                and self._looks_like_grand_masters_final_race_day_main_menu(img)
-            )
-        race_primary_entry = self._bottom_center_primary_green_button(perception, img)
-        if race_list_like or race_day_like:
-            if (
-                race_day_like
-                and self._looks_like_race_day_badge(img)
-                and self._looks_like_active_bottom_skip_button(img)
-                and hooks.SpeedTogglePlanner._bottom_skip_level(img)
-                in {"single", "double"}
-            ):
-                return self._skip_bottom_dialogue(evidence, img)
-            goal_progress_decision = _goal_progress_continue_decision(self, perception, img, evidence)
-            if goal_progress_decision is not None:
-                return goal_progress_decision
-            goal_achieved_continue = self._goal_achieved_continue_button(perception, img)
-            if goal_achieved_continue is not None:
-                return {
-                    "action": "tap",
-                    "reason": "continue_goal_achievement_result",
-                    "tap": {
-                        "coordinate_name": "safe_advance.goal_achievement_continue",
-                        "x": goal_achieved_continue[0],
-                        "y": goal_achieved_continue[1],
-                        "scaled": False,
-                    },
-                    "evidence": evidence,
-                }
-            if race_primary_entry is not None:
-                if race_day_like:
-                    return hooks.handoff("race_day_main_menu", evidence=evidence)
-                return hooks.handoff("race_list", evidence=evidence)
-            goal_remaining_skip = self._goal_remaining_result_skip_button(perception, img)
-            if goal_remaining_skip is not None:
-                if hooks.SpeedTogglePlanner._bottom_skip_level(img) in {"single", "double"}:
-                    return self._skip_bottom_dialogue(evidence, img)
-                return {
-                    "action": "tap",
-                    "reason": "continue_goal_remaining_result",
-                    "tap": {
-                        "coordinate_name": "safe_advance.goal_remaining_continue",
-                        "x": goal_remaining_skip[0],
-                        "y": goal_remaining_skip[1],
-                        "scaled": False,
-                    },
-                    "evidence": evidence,
-                }
-            if self._looks_like_training_story_dialogue(img) or self._looks_like_story_dialogue_with_record_controls(img):
-                race_skip_state = hooks.SpeedTogglePlanner._bottom_skip_state(img)
-                race_fast_forward = self._race_story_fast_forward_button(
-                    img,
-                    allow_with_bottom_skip=True,
-                )
-                if race_fast_forward is not None:
-                    return self._race_story_fast_forward_decision(evidence, race_fast_forward)
-                if race_skip_state == "on":
-                    return self._skip_bottom_dialogue(evidence, img)
-                if race_skip_state == "off" or self._looks_like_bottom_skip_toggle_off_control(img):
-                    return self._enable_bottom_skip_toggle(evidence, img)
-                return self._advance_bottom_dialogue(evidence, img)
-            if race_day_like:
-                return hooks.handoff("race_day_main_menu", evidence=evidence)
-            return hooks.handoff("race_list", evidence=evidence)
-        if graph_match.get("node_id") == "training_success_result_dialogue":
-            skip_state = hooks.SpeedTogglePlanner._bottom_skip_state(img)
-            if skip_state == "off" or self._looks_like_bottom_skip_toggle_off_control(img):
-                return self._enable_bottom_skip_toggle(evidence, img)
-            if skip_state == "on" and self._looks_like_active_bottom_skip_button(img):
-                return self._skip_bottom_dialogue(evidence, img)
-        if graph_match.get("node_id") == "landscape_race_menu":
-            landscape_menu_close = self._landscape_race_menu_close_button(img)
-            if landscape_menu_close is not None:
-                decision_evidence = dict(evidence)
-                decision_evidence["screen_graph"] = graph_decision.get("evidence", {}).get("screen_graph", {})
-                return self._tap_decision(
-                    "close_landscape_race_menu",
-                    "safe_advance.landscape_race_menu_close",
-                    landscape_menu_close,
-                    decision_evidence,
-                )
-        graph_reason = str(graph_decision.get("reason", ""))
-        landscape_race_list_like = (
-            str(perception.get("landscape_race_kind", "")) == "landscape_race_list"
+        return _NO_DECISION
+    race_list_like = self._looks_like_race_list(img)
+    race_day_like = self._looks_like_race_day_main_menu(img)
+    if training_check.accepted:
+        race_day_like = bool(
+            race_day_like
+            and self._looks_like_grand_masters_final_race_day_main_menu(img)
         )
-        ignore_graph_race_list = (
-            graph_reason == "race_list"
-            and not race_list_like
-            and not race_day_like
-            and not landscape_race_list_like
+    race_primary_entry = self._bottom_center_primary_green_button(perception, img)
+    if race_list_like or race_day_like:
+        return _matched_race_screen(
+            hooks, self, img, perception, evidence, race_day_like, race_primary_entry,
         )
-        defer_training_menu_ready = (
-            training_check.accepted
-            and allow_return_main_menu_from_training
-            and graph_match.get("node_id") == "training_menu_ready"
-        )
-        ignore_graph_bottom_dialogue_main_menu = (
-            main_menu_idle_hud_ready
-            and graph_match.get("node_id") == "bottom_dialogue_main_menu"
-        )
-        if (
-            not ignore_graph_race_list
-            and not defer_training_menu_ready
-            and not ignore_graph_bottom_dialogue_main_menu
-        ):
-            if graph_reason in {
-                "skip_bottom_dialogue",
-                "enable_bottom_skip_toggle",
-            }:
-                skip_evidence = dict(evidence)
-                skip_evidence["screen_graph"] = graph_decision.get(
-                    "evidence", {}
-                ).get("screen_graph", {})
-                if graph_reason == "enable_bottom_skip_toggle":
-                    return self._enable_bottom_skip_toggle(skip_evidence, img)
-                return self._skip_bottom_dialogue(skip_evidence, img)
-            decision = dict(graph_decision)
-            decision_evidence = dict(decision.get("evidence", {}))
-            decision_evidence.update(evidence)
+    if graph_match.get("node_id") == "training_success_result_dialogue":
+        skip_state = hooks.SpeedTogglePlanner._bottom_skip_state(img)
+        if skip_state == "off" or self._looks_like_bottom_skip_toggle_off_control(img):
+            return self._enable_bottom_skip_toggle(evidence, img)
+        if skip_state == "on" and self._looks_like_active_bottom_skip_button(img):
+            return self._skip_bottom_dialogue(evidence, img)
+    if graph_match.get("node_id") == "landscape_race_menu":
+        landscape_menu_close = self._landscape_race_menu_close_button(img)
+        if landscape_menu_close is not None:
+            decision_evidence = dict(evidence)
             decision_evidence["screen_graph"] = graph_decision.get("evidence", {}).get("screen_graph", {})
-            decision["evidence"] = decision_evidence
-            return decision
+            return self._tap_decision(
+                "close_landscape_race_menu",
+                "safe_advance.landscape_race_menu_close",
+                landscape_menu_close,
+                decision_evidence,
+            )
+    graph_reason = str(graph_decision.get("reason", ""))
+    landscape_race_list_like = (
+        str(perception.get("landscape_race_kind", "")) == "landscape_race_list"
+    )
+    ignore_graph_race_list = (
+        graph_reason == "race_list"
+        and not race_list_like
+        and not race_day_like
+        and not landscape_race_list_like
+    )
+    defer_training_menu_ready = (
+        training_check.accepted
+        and allow_return_main_menu_from_training
+        and graph_match.get("node_id") == "training_menu_ready"
+    )
+    ignore_graph_bottom_dialogue_main_menu = (
+        main_menu_idle_hud_ready
+        and graph_match.get("node_id") == "bottom_dialogue_main_menu"
+    )
+    if (
+        not ignore_graph_race_list
+        and not defer_training_menu_ready
+        and not ignore_graph_bottom_dialogue_main_menu
+    ):
+        if graph_reason in {
+            "skip_bottom_dialogue",
+            "enable_bottom_skip_toggle",
+        }:
+            skip_evidence = dict(evidence)
+            skip_evidence["screen_graph"] = graph_decision.get(
+                "evidence", {}
+            ).get("screen_graph", {})
+            if graph_reason == "enable_bottom_skip_toggle":
+                return self._enable_bottom_skip_toggle(skip_evidence, img)
+            return self._skip_bottom_dialogue(skip_evidence, img)
+        decision = dict(graph_decision)
+        decision_evidence = dict(decision.get("evidence", {}))
+        decision_evidence.update(evidence)
+        decision_evidence["screen_graph"] = graph_decision.get("evidence", {}).get("screen_graph", {})
+        decision["evidence"] = decision_evidence
+        return decision
+    return _NO_DECISION
+
+
+def _training_navigation_and_results(
+    hooks, self, img, perception, evidence, training_check, crystal_reward,
+    allow_return_main_menu_from_training,
+):
     if training_check.accepted:
         if allow_return_main_menu_from_training and not crystal_reward["present"]:
             decision = self._configured_decision(
@@ -429,58 +429,21 @@ def _plan_stage_screen_graph_setup_and_race_stops(
     goal_progress_decision = _goal_progress_continue_decision(self, perception, img, evidence)
     if goal_progress_decision is not None:
         return goal_progress_decision
-    announcement_close = self._announcement_close_button(img)
-    if announcement_close is not None:
-        return {
-            "action": "tap",
-            "reason": "close_announcement",
-            "tap": {
-                "coordinate_name": "safe_advance.announcement_close",
-                "x": announcement_close[0],
-                "y": announcement_close[1],
-                "scaled": False,
-            },
-            "evidence": evidence,
-        }
-    race_playback_menu_close = self._race_playback_menu_close_button(img)
-    if race_playback_menu_close is not None:
-        return {
-            "action": "tap",
-            "reason": "close_menu_panel",
-            "tap": {
-                "coordinate_name": "safe_advance.menu_close",
-                "x": race_playback_menu_close[0],
-                "y": race_playback_menu_close[1],
-                "scaled": False,
-            },
-            "evidence": evidence,
-        }
-    trophy_reward_close = self._trophy_reward_close_button(img)
-    if trophy_reward_close is not None:
-        return {
-            "action": "tap",
-            "reason": "close_trophy_reward",
-            "tap": {
-                "coordinate_name": "safe_advance.trophy_reward_close",
-                "x": trophy_reward_close[0],
-                "y": trophy_reward_close[1],
-                "scaled": False,
-            },
-            "evidence": evidence,
-        }
-    continue_training = self._continue_training_modal_button(perception, img)
-    if continue_training is not None:
-        return {
-            "action": "tap",
-            "reason": "continue_training_modal",
-            "tap": {
-                "coordinate_name": "safe_advance.continue_training",
-                "x": continue_training[0],
-                "y": continue_training[1],
-                "scaled": False,
-            },
-            "evidence": evidence,
-        }
+    return _NO_DECISION
+
+
+def _matched_race_screen(hooks, self, img, perception, evidence, race_day_like, race_primary_entry):
+    if (
+        race_day_like
+        and self._looks_like_race_day_badge(img)
+        and self._looks_like_active_bottom_skip_button(img)
+        and hooks.SpeedTogglePlanner._bottom_skip_level(img)
+        in {"single", "double"}
+    ):
+        return self._skip_bottom_dialogue(evidence, img)
+    goal_progress_decision = _goal_progress_continue_decision(self, perception, img, evidence)
+    if goal_progress_decision is not None:
+        return goal_progress_decision
     goal_achieved_continue = self._goal_achieved_continue_button(perception, img)
     if goal_achieved_continue is not None:
         return {
@@ -494,10 +457,9 @@ def _plan_stage_screen_graph_setup_and_race_stops(
             },
             "evidence": evidence,
         }
-    if self._looks_like_gur_race_entry(img) or (
-        self._looks_like_race_list(img)
-        and self._bottom_center_primary_green_button(perception, img) is not None
-    ):
+    if race_primary_entry is not None:
+        if race_day_like:
+            return hooks.handoff("race_day_main_menu", evidence=evidence)
         return hooks.handoff("race_list", evidence=evidence)
     goal_remaining_skip = self._goal_remaining_result_skip_button(perception, img)
     if goal_remaining_skip is not None:
@@ -514,43 +476,7 @@ def _plan_stage_screen_graph_setup_and_race_stops(
             },
             "evidence": evidence,
         }
-    if (
-        self._looks_like_training_top_hud(img)
-        and self._looks_like_large_bottom_dialogue(img)
-        and self._looks_like_dialogue_continue_arrow(img)
-        and (
-        self._looks_like_bottom_skip_toggle_off_control(img)
-        or self._looks_like_bottom_skip_off_pill(img)
-        )
-    ):
-        return self._enable_bottom_skip_toggle(evidence, img)
-    cn_title_start = (
-        None
-        if atomic_ready_main_menu or self._looks_like_training_top_hud(img)
-        else self._cn_title_start_point(img)
-    )
-    if cn_title_start is not None:
-        return {
-            "action": "tap",
-            "reason": "tap_title_start",
-            "tap": {
-                "coordinate_name": "safe_advance.title_start",
-                "x": cn_title_start[0],
-                "y": cn_title_start[1],
-                "scaled": False,
-            },
-            "evidence": evidence,
-        }
-    race_story_dialogue = (
-        self._looks_like_story_dialogue_with_record_controls(img)
-        or self._looks_like_training_story_dialogue(img)
-    )
-    race_primary_entry = self._bottom_center_primary_green_button(perception, img)
-    if (
-        race_primary_entry is None
-        and (self._looks_like_race_day_main_menu(img) or self._looks_like_race_list(img))
-        and race_story_dialogue
-    ):
+    if self._looks_like_training_story_dialogue(img) or self._looks_like_story_dialogue_with_record_controls(img):
         race_skip_state = hooks.SpeedTogglePlanner._bottom_skip_state(img)
         race_fast_forward = self._race_story_fast_forward_button(
             img,
@@ -563,113 +489,6 @@ def _plan_stage_screen_graph_setup_and_race_stops(
         if race_skip_state == "off" or self._looks_like_bottom_skip_toggle_off_control(img):
             return self._enable_bottom_skip_toggle(evidence, img)
         return self._advance_bottom_dialogue(evidence, img)
-    if self._looks_like_race_day_main_menu(img):
+    if race_day_like:
         return hooks.handoff("race_day_main_menu", evidence=evidence)
-    if screen == "race_participant_list":
-        from core.auto_trainer.race_route import RaceRoutePlanner
-
-        if RaceRoutePlanner._grand_masters_final_selected_list(evidence, img) is not None:
-            return hooks.handoff("race_list", evidence=evidence)
-        if {"查看结果", "前往赛事"}.issubset(
-            set(str((screen_text or {}).get("normalized_text", "")).splitlines())
-        ) and RaceRoutePlanner._race_preview_action_points(img) is not None:
-            return self._stop("race_detail", evidence=evidence)
-    if (
-        self._looks_like_race_detail_action_page(perception, img)
-        or self._looks_like_strong_portrait_race_detail(img)
-    ):
-        return self._stop("race_detail", evidence=evidence)
-    if self._looks_like_race_list(img):
-        return hooks.handoff("race_list", evidence=evidence)
-    if self._looks_like_gur_race_entry(img) and not race_story_dialogue:
-        return hooks.handoff("race_list", evidence=evidence)
-    if self._looks_like_race_scene_controls(perception, img):
-        if self._looks_like_training_story_dialogue(img):
-            race_scene_skip_state = hooks.SpeedTogglePlanner._bottom_skip_state(img)
-            if race_scene_skip_state == "on" and self._looks_like_active_bottom_skip_button(img):
-                return self._skip_bottom_dialogue(evidence, img)
-            if race_scene_skip_state == "off" or self._looks_like_bottom_skip_toggle_off_control(img):
-                return self._enable_bottom_skip_toggle(evidence, img)
-            return self._advance_bottom_dialogue(evidence, img)
-        return self._stop("race_scene", evidence=evidence)
-    honor_title_confirm = self._honor_title_confirm_button(perception, img)
-    if honor_title_confirm is not None:
-        return self._configured_decision("honor_title", img, evidence) or self._tap_decision(
-            "close_honor_title",
-            "safe_advance.honor_title_confirm",
-            honor_title_confirm,
-            evidence,
-        )
-    early_event_option_layout = hooks.detect_event_option_layout(img)
-    race_story_dialogue = self._race_day_story_dialogue_action(evidence, img)
-    race_story_single_option = self._single_green_event_option_button(img)
-    if (
-        race_story_single_option is not None
-        and hooks.SpeedTogglePlanner._bottom_skip_level(img) in {"single", "double"}
-    ):
-        if route_policy is not None and route_policy.constrained:
-            return hooks.handoff("event_choice", evidence=evidence)
-        return {
-            "action": "tap",
-            "reason": "choose_single_event_option",
-            "tap": {
-                "coordinate_name": "safe_advance.single_event_option",
-                "x": race_story_single_option[0],
-                "y": race_story_single_option[1],
-                "scaled": False,
-            },
-            "evidence": evidence,
-        }
-    if (
-        race_story_dialogue is not None
-        and not early_event_option_layout["points"]
-        and self._looks_like_race_day_badge(img)
-    ):
-        return race_story_dialogue
-    single_event_option = race_story_single_option
-    if single_event_option is not None:
-        if route_policy is not None and route_policy.constrained:
-            return hooks.handoff("event_choice", evidence=evidence)
-        return {
-            "action": "tap",
-            "reason": "choose_single_event_option",
-            "tap": {
-                "coordinate_name": "safe_advance.single_event_option",
-                "x": single_event_option[0],
-                "y": single_event_option[1],
-                "scaled": False,
-            },
-            "evidence": evidence,
-        }
-    if (
-        self._looks_like_blocking_bottom_dialogue(img)
-        and self._looks_like_bottom_skip_toggle_off_control(img)
-    ):
-        return self._enable_bottom_skip_toggle(evidence, img)
-    if (
-        not atomic_ready_main_menu
-        and self._looks_like_training_top_hud(img)
-        and self._looks_like_training_result_dialogue(img)
-        and not early_event_option_layout["points"]
-        and hooks.SpeedTogglePlanner._bottom_skip_state(img) == "on"
-        and self._looks_like_active_bottom_skip_button(img)
-    ):
-        return self._skip_bottom_dialogue(evidence, img)
-    title_start = (
-        None
-        if atomic_ready_main_menu or self._looks_like_training_top_hud(img)
-        else self._title_start_point(img)
-    )
-    if title_start is not None:
-        return {
-            "action": "tap",
-            "reason": "tap_title_start",
-            "tap": {
-                "coordinate_name": "safe_advance.title_start",
-                "x": title_start[0],
-                "y": title_start[1],
-                "scaled": False,
-            },
-            "evidence": evidence,
-        }
-    return None
+    return hooks.handoff("race_list", evidence=evidence)

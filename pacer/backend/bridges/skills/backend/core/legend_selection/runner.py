@@ -1,5 +1,6 @@
 """Navigate, sort and leave the first B/B-or-better horse selected. No racing."""
 from core.legend_selection.observer import same_list, same_candidate, grid_ready
+from core.action_recovery import ReobserveRequired, ReobserveBudget
 NAVIGATION = dict(home=('open_races', 'races'), races=('open_events', 'events'), events=('open_legend', 'legend'), legend=('open_details', 'details'), details=('open_selection', 'selection'))
 
 def qualifies(observation):
@@ -26,6 +27,7 @@ class LegendSelectionRunner:
         self.current = {}
         self.checked = self.actions = 0
         self.rejected = 0
+        self.reobserve = ReobserveBudget(limit=3, seconds=30)
 
     def _check_stop(self):
         if self.stop.is_set():
@@ -36,7 +38,21 @@ class LegendSelectionRunner:
         if self.actions >= 1200:
             raise RuntimeError('action_limit')
         self.emit(dict(type='progress', phase=f'传奇选马：{action}；已检查 {self.checked}', message=action))
-        self.current = self.device.step(action, self.stop, self.current)['observation']
+        expected = self.current
+        while True:
+            try:
+                receipt = self.device.step(action, self.stop, expected)
+                break
+            except ReobserveRequired as error:
+                if getattr(error, 'reason', None) != 'stale_frame' or expected.get('page') != 'selection' or error.observation.get('page') != 'selection':
+                    raise
+                self.current = self.reobserve.accept(error)
+                if not same_list(expected, self.current):
+                    raise RuntimeError('candidate_list_changed') from error
+                if self.stop.wait(0.3):
+                    raise RuntimeError('operator_stop')
+        self.current = receipt['observation']
+        self.reobserve.executed()
         self.actions += 1
 
     def _wait(self, predicate, reason):
@@ -66,20 +82,32 @@ class LegendSelectionRunner:
 
     def _stable_horse(self, index, expected):
         previous = None
-        for _ in range(12):
+        for attempt in range(4):
             self._check_stop()
-            self._selection()
-            key = (self.current.get('selected'), self.current.get('name'), self.current.get('surface'), self.current.get('distance'), self.current['candidates'][index].get('score')) if same_list(expected, self.current) else None
+            page = self.current.get('page')
+            if page not in ('selection', 'unknown', 'loading'):
+                raise RuntimeError('selection_page_changed')
+            if page == 'selection':
+                if self.current.get('sort_field') not in (None, '评价') or self.current.get('direction') not in (None, '降序'):
+                    raise RuntimeError('selection_not_sorted')
+                if self.current.get('filter_off') is False and ('filter_state' not in self.current or self.current.get('filter_state') == 'on'):
+                    raise RuntimeError('filter_not_off')
+            unsuitable = qualifies(self.current) is False
+            key = (self.current.get('selected'), None if unsuitable else self.current.get('name'), self.current.get('surface'), self.current.get('distance'), self.current['candidates'][index].get('score')) if page == 'selection' and same_list(expected, self.current) and (self.current.get('sort_field') == '评价') and (self.current.get('direction') == '降序') and (self.current.get('filter_off') is True) and (unsuitable or self.current.get('name')) else None
             if key is not None and key[0] != index and (self.current.get('selection_rejection') == 'opponent_duplicate'):
                 return False
             if key is not None and key[0] == index and (key == previous):
-                if qualifies(self.current) is None:
-                    raise RuntimeError('aptitude_uncertain')
-                return True
+                if qualifies(self.current) is not None:
+                    self._selection()
+                    return True
             previous = key
+            if attempt == 3:
+                break
             if self.stop.wait(0.4):
                 raise RuntimeError('operator_stop')
             self.current = self.device.capture()
+        if same_list(expected, self.current) and self.current.get('selected') == index and (qualifies(self.current) is None):
+            raise RuntimeError('aptitude_uncertain')
         raise RuntimeError('selected_horse_not_stable' if same_list(expected, self.current) else 'candidate_list_changed')
 
     def _run(self):

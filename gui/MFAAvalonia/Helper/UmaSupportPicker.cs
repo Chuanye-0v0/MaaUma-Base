@@ -34,10 +34,10 @@ public static class UmaSupportPicker
         if((string?)data["schema"]!="uma.support_card_art.v1")return choices;
         var rosterPath=repoDirectory==null ? Path.Combine(appDirectory,"backend","core","autonomous_training","plant_roster.json") :
             Path.Combine(repoDirectory,"core","autonomous_training","plant_roster.json");
-        var names=File.Exists(rosterPath)?((JArray?)JObject.Parse(File.ReadAllText(rosterPath))["records"]??new JArray()):new JArray();
+        var names=File.Exists(rosterPath)?(JObject.Parse(File.ReadAllText(rosterPath)).Arr("records")??new JArray()):new JArray();
         var aliases=names.OfType<JObject>().GroupBy(CharacterKey).ToDictionary(group=>group.Key,
             group=>string.Join(" ",group.SelectMany(row=>new[]{(string?)row["name"]??""}.Concat(row["aliases"]?.Values<string>().OfType<string>()??Array.Empty<string>())).Distinct()));
-        foreach(var card in ((JArray?)data["cards"] ?? new JArray()).OfType<JObject>()) {
+        foreach(var card in (data.Arr("cards") ?? new JArray()).OfType<JObject>()) {
             var type=(string?)card["type"] ?? "";
             if((string?)card["image_status"]!="ready" || !Types.ContainsKey(type))continue;
             var id=(int)card["card_id"]!;

@@ -1,0 +1,417 @@
+"""Deduplicate rows and assemble review packs and planner observations."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any, Iterable
+import cv2
+import numpy as np
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..skill_acquisition_parser import TesseractRuntime
+
+
+def _dedupe_key(entry: dict[str, Any]) -> tuple[str, str]:
+    name = entry.get('name')
+    if name:
+        normalized_name = re.sub('[^0-9A-Za-z\\u3400-\\u9fff]+', '', str(name)).lower()
+        if normalized_name:
+            return ('name', normalized_name)
+    return ('fingerprint', str(entry.get('row_fingerprint', '')))
+
+
+def _semantic_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = re.sub('\\s+', '', value)
+    return text or None
+
+
+def _continuation_entries_match(parser, previous_entry: dict[str, Any], current_entry: dict[str, Any]) -> bool:
+    """Require explicit identity before joining two visible fragments."""
+    previous_name = parser._semantic_text(previous_entry.get('name'))
+    current_name = parser._semantic_text(current_entry.get('name'))
+    previous_description = parser._semantic_text(previous_entry.get('description'))
+    current_description = parser._semantic_text(current_entry.get('description'))
+    return previous_name is not None and current_name is not None and (previous_description is not None) and (current_description is not None) and (previous_name == current_name) and (previous_description == current_description)
+
+
+def _entry_has_complete_row(parser, entry: dict[str, Any]) -> bool:
+    for evidence in entry.get('source_evidence', []):
+        bbox = evidence.get('normalized_row_bbox')
+        if not evidence.get('fragment_only') and isinstance(bbox, list) and (len(bbox) == 4) and all((type(value) is int for value in bbox)) and (bbox[3] - bbox[1] >= parser.ROW_HEIGHT):
+            return True
+    return False
+
+
+def _entry_field_value(parser, entry: dict[str, Any], field: str) -> Any:
+    value = entry.get(field)
+    if field in {'name', 'description'}:
+        return parser._semantic_text(value)
+    return value
+
+
+def _bottom_clip_followed_by_full_row(parser, partial: dict[str, Any], complete: dict[str, Any]) -> bool:
+    """Recognize a bottom-clipped row reobserved in full on the next page."""
+    name = parser._semantic_text(partial.get('name'))
+    if not name or name != parser._semantic_text(complete.get('name')):
+        return False
+    if parser._entry_has_complete_row(partial):
+        return False
+    rarity = partial.get('rarity')
+    full_rarity = complete.get('rarity')
+    if rarity not in (None, 'unknown') and full_rarity not in (None, 'unknown') and rarity != full_rarity:
+        return False
+    for left in partial.get('source_evidence', []):
+        box = left.get('normalized_row_bbox')
+        page = left.get('page_index')
+        if (left.get('fragment_only') or type(page) is not int
+                or not isinstance(box, list) or len(box) != 4
+                or not all(type(v) is int for v in box)
+                or box[3] != parser.LIST_VIEWPORT[3]
+                or not 0 < box[3] - box[1] < parser.ROW_HEIGHT):
+            continue
+        for right in complete.get('source_evidence', []):
+            full = right.get('normalized_row_bbox')
+            if (right.get('fragment_only') or right.get('page_index') != page + 1
+                    or not isinstance(full, list) or len(full) != 4
+                    or not all(type(v) is int for v in full)
+                    or full[3] - full[1] != parser.ROW_HEIGHT):
+                continue
+            if (box[0] == full[0] and box[2] == full[2]
+                    and 0 < box[1] - full[1] <= parser.MAX_SKILL_OVERLAP_SHIFT):
+                return True
+    return False
+
+
+def _partial_agrees_with_complete(parser, partial: dict[str, Any], complete: dict[str, Any]) -> bool:
+    for field in ('name', 'description', 'cost', 'hint_level', 'discount_percent'):
+        partial_value = parser._entry_field_value(partial, field)
+        complete_value = parser._entry_field_value(complete, field)
+        if field == 'description' and isinstance(partial_value, str) and isinstance(complete_value, str):
+            # Tolerate dropped ASCII/CJK angle brackets like '<泥地>' vs '泥地>' between scrolls.
+            partial_value = re.sub('[^0-9A-Za-z\\u3400-\\u9fff]+', '', partial_value).lower()
+            complete_value = re.sub('[^0-9A-Za-z\\u3400-\\u9fff]+', '', complete_value).lower()
+            if (partial_value and complete_value.startswith(partial_value)
+                    and parser._bottom_clip_followed_by_full_row(partial, complete)):
+                continue
+        if partial_value is not None and partial_value != complete_value:
+            return False
+    return all((partial.get(field) == complete.get(field) for field in ('plus_available', 'minus_state', 'acquired')))
+
+
+def _complete_entries_agree(parser, entries: list[dict[str, Any]]) -> bool:
+    canonical = entries[0]
+    return all((parser._partial_agrees_with_complete(entry, canonical) and parser._partial_agrees_with_complete(canonical, entry) for entry in entries[1:]))
+
+
+def deduplicate_skill_entries(parser, entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge duplicate rows while retaining every source evidence item."""
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    order: list[tuple[str, str]] = []
+    for raw_entry in entries:
+        entry = copy.deepcopy(raw_entry)
+        key = parser._dedupe_key(entry)
+        if key not in grouped:
+            grouped[key] = []
+            order.append(key)
+        grouped[key].append(entry)
+    merged: list[dict[str, Any]] = []
+    for key in order:
+        group = grouped[key]
+        complete_entries = [entry for entry in group if parser._entry_has_complete_row(entry)]
+        partial_entries = [entry for entry in group if not parser._entry_has_complete_row(entry)]
+        complete_corroborates_partials = bool(complete_entries) and bool(partial_entries) and parser._complete_entries_agree(complete_entries) and all((any((parser._partial_agrees_with_complete(partial, complete) for complete in complete_entries)) for partial in partial_entries))
+        representative_pool = complete_entries if complete_corroborates_partials else group
+        representative = max(representative_pool, key=lambda item: float(item.get('confidence', 0.0) or 0.0))
+        combined = copy.deepcopy(representative)
+        combined['source_pages'] = list(dict.fromkeys((page for entry in group for page in entry.get('source_pages', []))))
+        combined['source_evidence'] = [evidence for entry in group for evidence in entry.get('source_evidence', [])]
+        reasons = list(dict.fromkeys((reason for entry in group for reason in entry.get('unknown_reason', []))))
+        if complete_corroborates_partials:
+            reasons = [reason for reason in reasons if reason != 'row_partially_visible']
+            if type(representative.get('cost')) is int and representative['cost'] > 0 and all(('cost_unreadable' not in entry.get('unknown_reason', []) for entry in complete_entries)):
+                reasons = [reason for reason in reasons if reason != 'cost_unreadable']
+        combined['unknown_reason'] = reasons
+        merged.append(combined)
+    return merged
+
+
+def _has_current_run_multi_evidence_binding(skill: dict[str, Any], resolution: Any) -> bool:
+    if not isinstance(resolution, dict):
+        return False
+    candidates = resolution.get('candidates')
+    if not isinstance(candidates, list) or not candidates:
+        return False
+    top = candidates[0]
+    if not isinstance(top, dict) or top.get('skill_id') != skill.get('skill_id'):
+        return False
+    evidence = top.get('evidence')
+    contract = top.get('current_run_contract')
+    if not isinstance(evidence, dict) or not isinstance(contract, dict):
+        return False
+    return resolution.get('status') == 'auto_confirmed' and resolution.get('binding_policy') == 'current_run_multi_evidence' and (float(resolution.get('confidence', 0.0) or 0.0) >= 0.7) and (int(resolution.get('evidence_dimensions', 0) or 0) >= 3) and (not resolution.get('unknown_reason')) and (not top.get('hard_conflicts')) and (evidence.get('cost') == 1.0) and (evidence.get('rarity') == 1.0) and (evidence.get('icon_color') == 1.0) and (contract.get('version') == 'current_run_multi_evidence.v1') and isinstance(contract.get('local_db_id'), str) and contract['local_db_id'].isdigit() and (contract.get('identity_status') in {'manual_verified', 'exact_local_db_id_join'}) and (contract.get('metadata_status') in {'manual_verified', 'external_cross_checked'}) and (contract.get('description_anchor_exact') is True or contract.get('name_score_threshold_met') is True) and ('row_partially_visible' not in set(skill.get('unknown_reason') or []))
+
+
+def build_skill_planner_observation(parser, manifest: dict[str, Any], *, name_to_skill_id: dict[str, str], min_confidence: float=0.75) -> dict[str, Any]:
+    """Convert reviewed recognition output into planner-safe observations.
+
+    Exact, externally supplied name mappings are mandatory.  This adapter does
+    not fuzzy-match OCR text and never creates a purchase request.
+    """
+    available_skills: list[dict[str, Any]] = []
+    owned_skills: list[str] = []
+    observed_hint_levels: dict[str, int] = {}
+    skipped: list[dict[str, Any]] = []
+    for skill in manifest.get('skills', []):
+        name = skill.get('name')
+        evidence = skill.get('source_evidence', [])
+        if not name:
+            skipped.append({'name': None, 'reason': 'name_unknown', 'source_evidence': evidence})
+            continue
+        resolution = skill.get('name_resolution')
+        if (skill.get('acquired') is True and skill.get('skill_id')
+                and isinstance(resolution, dict) and resolution.get('status') == 'auto_confirmed'):
+            skill_id = str(skill['skill_id'])
+        else:
+            skill_id = name_to_skill_id.get(str(name))
+        if not skill_id:
+            skipped.append({'name': name, 'reason': 'skill_id_unmapped', 'source_evidence': evidence})
+            continue
+        field_confidence = dict(skill.get('field_confidence', {}))
+        name_confidence = float(field_confidence.get('name', 0.0) or 0.0)
+        strong_resolution = isinstance(resolution, dict) and resolution.get('status') == 'auto_confirmed' and (float(resolution.get('confidence', 0.0) or 0.0) >= min_confidence) and (float(resolution.get('margin', 0.0) or 0.0) >= 0.1) and (int(resolution.get('evidence_dimensions', 0) or 0) >= 3)
+        current_run_resolution = parser._has_current_run_multi_evidence_binding(skill, resolution)
+        acquired_twin_resolution = (
+            skill.get('acquired') is True
+            and isinstance(resolution, dict)
+            and resolution.get('status') == 'auto_confirmed'
+            and resolution.get('binding_policy') == 'acquired_unique_twin'
+            and float(resolution.get('confidence', 0.0) or 0.0) >= min_confidence
+        )
+        trusted_resolution = strong_resolution or current_run_resolution or acquired_twin_resolution
+        if not trusted_resolution and name_confidence < min_confidence:
+            skipped.append({'name': name, 'skill_id': skill_id, 'reason': 'name_confidence_low', 'source_evidence': evidence})
+            continue
+        if 'row_partially_visible' in skill.get('unknown_reason', []):
+            skipped.append({'name': name, 'skill_id': skill_id, 'reason': 'partial_row_not_planner_safe', 'source_evidence': evidence})
+            continue
+        if trusted_resolution:
+            structure_confidence = float(field_confidence.get('structure', 1.0) or 0.0)
+            cost_confidence = float(field_confidence.get('cost', 0.0) or 0.0)
+            confidence = min(structure_confidence, cost_confidence)
+            if not current_run_resolution:
+                confidence = min(float(resolution['confidence']), confidence)
+        else:
+            confidence = float(skill.get('confidence', 0.0))
+        if confidence < min_confidence:
+            skipped.append({'name': name, 'skill_id': skill_id, 'reason': 'recognition_confidence_low', 'source_evidence': evidence})
+            continue
+        if skill.get('acquired'):
+            if skill_id not in owned_skills:
+                owned_skills.append(skill_id)
+            continue
+        cost = skill.get('cost')
+        if cost is None:
+            skipped.append({'name': name, 'skill_id': skill_id, 'reason': 'display_cost_unknown', 'source_evidence': evidence})
+            continue
+        hint_level = skill.get('hint_level')
+        available_skills.append({'skill_id': skill_id, 'display_cost': int(cost), 'recognition_confidence': confidence, 'cost_basis': 'observed_final', 'observed_hint_level': hint_level, 'observed_discount_percent': skill.get('discount_percent'), 'source_evidence': evidence, **({'identity_binding': {'status': resolution['status'], 'confidence': float(resolution['confidence']), 'margin': float(resolution['margin']), 'evidence_dimensions': int(resolution['evidence_dimensions']), 'binding_policy': resolution.get('binding_policy'), **({'evidence': dict(resolution['candidates'][0]['evidence'])} if isinstance(resolution.get('candidates'), list) and resolution['candidates'] and isinstance(resolution['candidates'][0], dict) and isinstance(resolution['candidates'][0].get('evidence'), dict) else {}), **({'current_run_contract': dict(resolution['candidates'][0]['current_run_contract'])} if current_run_resolution else {})}} if trusted_resolution else {})})
+        if hint_level is not None:
+            observed_hint_levels[skill_id] = int(hint_level)
+    return {'schema_version': 'uma.skill_planner_observation.v1', 'current_skill_pt': manifest.get('current_skill_points'), 'owned_skills': owned_skills, 'available_skills': available_skills, 'hint_levels': {}, 'observed_hint_levels': observed_hint_levels, 'pricing_contract': 'display_cost_is_observed_final; do_not_apply_hint_discount_again', 'skipped': skipped, 'purchase_execution_allowed': False}
+
+
+def _write_review_pack(manifest: dict[str, Any], output_dir: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
+    todo = {'schema_version': 'uma.skill_acquisition_truth_todo.v1', 'source_manifest': 'manifest.json', 'instructions': 'Confirm or correct OCR fields. Do not infer unknown skills without visual evidence.', 'items': [{'item_id': f'skill_{index:03d}', 'review_status': 'todo', 'predicted': {key: skill.get(key) for key in ('name', 'description', 'rarity', 'acquired', 'hint_level', 'discount_percent', 'cost')}, 'confirmed': None, 'source_evidence': skill.get('source_evidence', []), 'unknown_reason': skill.get('unknown_reason', [])} for index, skill in enumerate(manifest['skills'])]}
+    (output_dir / 'truth.todo.json').write_text(json.dumps(todo, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def parse_single_skill_page(parser,
+    path: Path,
+    *,
+    page_index: int,
+    output_dir: Path | None,
+    ocr_backend: str,
+    runtime: TesseractRuntime | None,
+    prev_normalized: np.ndarray | None = None,
+    prev_entry_by_bbox: dict[tuple[int, int, int, int], dict[str, Any]] | None = None,
+    prev_shift: float | None = None,
+    prev_pt_crop: np.ndarray | None = None,
+    prev_points: int | None = None,
+) -> dict[str, Any]:
+    source = parser._read_image(path)
+    normalized, source_scale = parser._normalize_image(source)
+    pt_crop = normalized[390:455, 510:690].copy()
+    if (
+        prev_points is not None
+        and prev_pt_crop is not None
+        and pt_crop.shape == prev_pt_crop.shape
+        and int(cv2.absdiff(pt_crop, prev_pt_crop).max()) <= 10
+    ):
+        current_points = prev_points
+    else:
+        current_points = parser.read_current_skill_points(normalized, runtime=runtime, backend=ocr_backend)
+    warning = f'current_skill_points_unreadable:{path}' if current_points is None else None
+    layout = parser._detect_skill_row_layout(normalized)
+    row_boxes = layout['usable_boxes']
+    page_entries: list[dict[str, Any]] = []
+    for row_index, bbox in enumerate(row_boxes):
+        reused = parser._reuse_shifted_row_entry(
+            normalized,
+            bbox,
+            prev_normalized=prev_normalized,
+            prev_entries_by_bbox=prev_entry_by_bbox,
+            shift=prev_shift,
+            source_page=path,
+            page_index=page_index,
+            row_index=row_index,
+            source_scale=source_scale,
+            output_dir=output_dir,
+        )
+        if reused is not None:
+            page_entries.append(reused)
+        else:
+            page_entries.append(parser._parse_row(
+                normalized,
+                bbox,
+                source_page=path,
+                page_index=page_index,
+                row_index=row_index,
+                source_scale=source_scale,
+                output_dir=output_dir,
+                ocr_backend=ocr_backend,
+                runtime=runtime,
+            ))
+    entry_by_bbox = {tuple(entry['source_evidence'][0]['normalized_row_bbox']): entry for entry in page_entries}
+    continuation_page = {
+        'path': path,
+        'page_index': page_index,
+        'scale': source_scale,
+        'top_fragment': layout['top_fragment'],
+        'bottom_fragment': layout['bottom_fragment'],
+        'top_entry': entry_by_bbox.get(tuple(layout['top_fragment'])) if layout['top_fragment'] else None,
+        'bottom_entry': entry_by_bbox.get(tuple(layout['bottom_fragment'])) if layout['bottom_fragment'] else None,
+    }
+    page_result = {
+        'source_page': str(path),
+        'width': int(source.shape[1]),
+        'height': int(source.shape[0]),
+        'current_skill_points': current_points,
+        'detected_usable_rows': len(page_entries),
+        'row_bboxes': [parser._scaled_bbox(box, source_scale) for box in row_boxes],
+        'continuation_fragments': {
+            key: parser._scaled_bbox(layout[key], source_scale) if layout[key] else None
+            for key in ('top_fragment', 'bottom_fragment')
+        },
+    }
+    return {
+        'page_entries': page_entries,
+        'entry_by_bbox': entry_by_bbox,
+        'continuation_page': continuation_page,
+        'page_result': page_result,
+        'current_points': current_points,
+        'warning': warning,
+        'normalized': normalized,
+        'pt_crop': pt_crop,
+    }
+
+
+def parse_skill_acquisition_pages(parser, page_paths: Iterable[str | Path], *, output_dir: str | Path | None=None, ocr_backend: str='auto', assume_continuous_scroll: bool=False, tessdata_dir: str | Path | None=None, overlap_evidence: list[dict[str, Any]] | None=None) -> dict[str, Any]:
+    """Parse and deduplicate one or more skill-acquisition screenshots."""
+    effective_backend, rapidocr_available = parser.resolve_ocr_backend(ocr_backend)
+    paths = [Path(path) for path in page_paths]
+    if not paths:
+        raise ValueError('at least one skill acquisition page is required')
+    runtime = None if effective_backend == 'rapidocr' else parser.resolve_tesseract_runtime(tessdata_dir=tessdata_dir)
+    destination = Path(output_dir) if output_dir is not None else None
+    if destination is not None:
+        destination.mkdir(parents=True, exist_ok=True)
+    shift_by_page_index: dict[int, float] = {}
+    for item in overlap_evidence or ():
+        if (
+            isinstance(item, dict)
+            and item.get('verified') is True
+            and type(item.get('page_index')) is int
+            and type(item.get('shift')) in (int, float)
+        ):
+            shift_by_page_index[item['page_index']] = float(item['shift'])
+    harvest = parser.active_harvest_ocr()
+    dest_key = str(destination.resolve()) if destination is not None else None
+    page_results: list[dict[str, Any]] = []
+    all_entries: list[dict[str, Any]] = []
+    point_values: list[int] = []
+    warnings: list[str] = []
+    continuation_pages: list[dict[str, Any]] = []
+    prev_normalized: np.ndarray | None = None
+    prev_entry_by_bbox: dict[tuple[int, int, int, int], dict[str, Any]] | None = None
+    prev_pt_crop: np.ndarray | None = None
+    prev_points: int | None = None
+    for page_index, path in enumerate(paths):
+        parsed_page = None
+        if isinstance(harvest, dict) and harvest.get('preparsed_pages'):
+            raw_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            cache_key = (str(path.resolve()), page_index, raw_sha, dest_key, effective_backend)
+            with parser.harvest_lock(harvest):
+                cached_page = harvest['preparsed_pages'].get(cache_key)
+                if cached_page is not None:
+                    parsed_page = copy.deepcopy(cached_page)
+        if parsed_page is None:
+            if prev_normalized is None and page_index > 0 and prev_entry_by_bbox is not None and (page_index in shift_by_page_index):
+                prev_src = parser._read_image(paths[page_index - 1])
+                prev_normalized, _ = parser._normalize_image(prev_src)
+            parsed_page = parser.parse_single_skill_page(
+                path,
+                page_index=page_index,
+                output_dir=destination,
+                ocr_backend=effective_backend,
+                runtime=runtime,
+                prev_normalized=prev_normalized,
+                prev_entry_by_bbox=prev_entry_by_bbox,
+                prev_shift=shift_by_page_index.get(page_index),
+                prev_pt_crop=prev_pt_crop,
+                prev_points=prev_points,
+            )
+            prev_normalized = parsed_page['normalized']
+        else:
+            prev_normalized = None
+        current_points = parsed_page['current_points']
+        if current_points is not None:
+            point_values.append(current_points)
+        elif parsed_page.get('warning'):
+            warnings.append(parsed_page['warning'])
+        all_entries.extend(parsed_page['page_entries'])
+        continuation_pages.append(parsed_page['continuation_page'])
+        page_results.append(parsed_page['page_result'])
+        prev_entry_by_bbox = parsed_page['entry_by_bbox']
+        prev_pt_crop = parsed_page.get('pt_crop')
+        prev_points = current_points
+    if assume_continuous_scroll:
+        for previous, current in zip(continuation_pages, continuation_pages[1:]):
+            previous_fragment = previous['bottom_fragment']
+            current_fragment = current['top_fragment']
+            if previous_fragment is None or current_fragment is None:
+                continue
+            previous_entry = previous['bottom_entry']
+            current_entry = current['top_entry']
+            fragment_evidence = {'source_page': str(current['path']), 'page_index': current['page_index'], 'row_index': None, 'row_bbox': parser._scaled_bbox(current_fragment, current['scale']), 'normalized_row_bbox': list(current_fragment), 'icon_crop': None, 'fragment_only': True, 'continuation_position': 'top'}
+            if previous_entry is not None and current_entry is not None and parser._continuation_entries_match(previous_entry, current_entry):
+                previous_entry['source_pages'] = list(dict.fromkeys(previous_entry['source_pages'] + [str(current['path'])]))
+                previous_entry['source_evidence'].append(fragment_evidence)
+    point_counts = Counter(point_values)
+    current_skill_points = point_counts.most_common(1)[0][0] if point_counts else None
+    if len(point_counts) > 1:
+        warnings.append('current_skill_points_inconsistent_across_pages')
+    skills = parser.deduplicate_skill_entries(all_entries)
+    manifest = {'schema_version': parser.SCHEMA_VERSION, 'parser_mode': 'offline_review_only', 'ocr_backend': effective_backend, 'requested_ocr_backend': ocr_backend, 'ocr_runtime': {'executable': str(runtime.executable) if runtime is not None else None, 'tessdata_dir': str(runtime.tessdata_dir) if runtime is not None else None, 'available_languages': sorted(runtime.available_languages) if runtime is not None else [], 'missing_requested_languages': [language for language in ('chi_sim', 'eng') if runtime is None or language not in runtime.available_languages], 'tesseract': None if runtime is None else {'executable': str(runtime.executable), 'tessdata_dir': str(runtime.tessdata_dir)}, 'rapidocr': {'available': rapidocr_available, 'used_for_names': effective_backend == 'rapidocr'}}, 'assume_continuous_scroll': assume_continuous_scroll, 'current_skill_points': current_skill_points, 'pages': page_results, 'skills': skills, 'warnings': warnings, 'planner_interface': {'available_skills_source': 'skills', 'adapter': 'build_skill_planner_observation', 'requires_manual_name_to_skill_id_mapping': True, 'purchase_execution_allowed': False}}
+    if destination is not None:
+        parser._write_review_pack(manifest, destination)
+    return manifest

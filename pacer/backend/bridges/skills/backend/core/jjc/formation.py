@@ -47,7 +47,7 @@ def observe_formation(raw: bytes, tokens: list[dict]) -> dict | None:
         after = _score(good, (390, 500, 570, 710))
         observed = result('team_formation_save_confirm', before, after)
         confirm = find('确定', (430, 780, 620, 880))
-        if confirm is not None and _enabled_green_button(image, (440, 780, 600, 880)) is True:
+        if confirm is not None and _control_state(image, (440, 780, 600, 880)) is True:
             action(observed, 'confirm_save_team_formation', confirm)
         return observed
     if find('编成确认', (250, 350, 480, 470)) and find('即将替换团队成员', (200, 650, 520, 760)):
@@ -55,7 +55,7 @@ def observe_formation(raw: bytes, tokens: list[dict]) -> dict | None:
         after = _score(good, (390, 500, 570, 710))
         observed = result('team_formation_confirm', before, after)
         confirm = find('确定', (430, 780, 620, 880))
-        if confirm is not None and _enabled_green_button(image, (440, 780, 600, 880)) is True:
+        if confirm is not None and _control_state(image, (440, 780, 600, 880)) is True:
             action(observed, 'confirm_auto_team_formation', confirm)
         return observed
     if find('团队竞技场', (0, 120, 250, 250)) and find('团队编成', (350, 880, 600, 1010)):
@@ -66,13 +66,17 @@ def observe_formation(raw: bytes, tokens: list[dict]) -> dict | None:
         return None
     before = _score(good, (155, 70, 370, 180))
     after = _score(good, (380, 70, 710, 180))
-    save_enabled = _enabled_green_button(image, (280, 1035, 480, 1120))
+    save = find('编成确定', (260, 1020, 490, 1120))
+    auto_enabled = _control_state(image, (490, 940, 630, 1030))
+    save_enabled = _control_state(image, (280, 1035, 480, 1120)) if save else None
+    if save_enabled is False and auto_enabled is not True:
+        save_enabled = None
     observed = result('team_formation', before, after, save_enabled)
     auto = find('自动编成', (470, 930, 660, 1040))
-    if auto is not None and _enabled_green_button(image, (490, 940, 630, 1030)):
+    if auto is not None and auto_enabled is True:
         action(observed, 'auto_team_formation', auto)
     if save_enabled is True:
-        action(observed, 'save_team_formation', find('编成确定', (260, 1020, 490, 1120)))
+        action(observed, 'save_team_formation', save)
     if save_enabled is False:
         action(observed, 'formation_home', find('主页', (280, 1210, 430, 1280)))
     return observed
@@ -146,13 +150,22 @@ def _score(tokens, box):
             values.append(int(re.sub('[,\\.]', '', text)))
     return values[0] if len(values) == 1 else None
 
-def _enabled_green_button(image, box):
+def _control_state(image, box):
+    """Read a locally anchored control: active, inactive, or unobservable.
+
+    A visible surface/text contrast is required, so blank patches cannot stand
+    in for controls. Brightness separates an active surface from its muted
+    disabled rendering without constraining its hue or saturation.
+    """
     x0, y0, x1, y1 = box
-    hsv = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
-    green = (hsv[:, :, 0] >= 30) & (hsv[:, :, 0] <= 55) & (hsv[:, :, 1] >= 100)
-    if green.mean() < 0.25:
+    patch = image[max(0, y0):y1, max(0, x0):x1]
+    if not patch.size:
         return None
-    return bool(np.median(hsv[:, :, 2][green]) >= 170)
+    value = patch.max(axis=2)
+    low, high = np.percentile(value, (2, 98))
+    if high - low < 30 or high < 145:
+        return None
+    return bool(np.median(value) >= 170)
 
 def _same_score(expected, actual):
     return type(expected) is int and type(actual) is int and (expected == actual)

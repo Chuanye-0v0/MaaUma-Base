@@ -2,7 +2,7 @@
 import re
 import cv2
 import numpy as np
-from core.legend_selection.observer import observe as observe_selection, _green, read_tokens, grid_ready
+from core.legend_selection.observer import observe as observe_selection, read_tokens, grid_ready
 from core.legend_selection.runner import qualifies
 
 def selected_horse(observed):
@@ -162,7 +162,7 @@ def observe(raw, tokens, *, navigation=False, event=None, daily=False):
             counts = []
         result.update(page='items', items_empty=empty, tickets=counts[0] if len(counts) == 2 else None, tickets_after=counts[1] if len(counts) == 2 else None)
         entry = [t for t in good if t['text'] == '参赛！' and 390 <= t['bbox'][0] < t['bbox'][2] <= 620 and (860 <= t['bbox'][1] < t['bbox'][3] <= 920)]
-        if empty and len(counts) == 2 and (counts[0] > 0) and (counts[1] == counts[0] - 1) and any((t['text'] == '消耗1' and 900 <= t['bbox'][1] < 960 for t in good)) and (len(entry) == 1) and (_green(image[883:913, 385:445]).mean() > 0.75):
+        if empty and len(counts) == 2 and (counts[0] > 0) and (counts[1] == counts[0] - 1) and any((t['text'] == '消耗1' and 900 <= t['bbox'][1] < 960 for t in good)) and (len(entry) == 1):
             x0, y0, x1, y1 = entry[0]['bbox']
             result['actions']['enter_race'] = dict(point=[(x0 + x1) // 2, (y0 + y1) // 2])
         return result
@@ -171,7 +171,7 @@ def observe(raw, tokens, *, navigation=False, event=None, daily=False):
     if isinstance(event, dict) and event.get('course'):
         titles = [t for t in good if 60 <= t['bbox'][1] < 110 and bound_header and (bound_header in t['text'])]
     grid_buttons = [t for t in good if t['text'] == '参赛！' and 270 <= t['bbox'][0] < t['bbox'][2] <= 450 and (1120 <= t['bbox'][1] < t['bbox'][3] <= 1220)]
-    if len(titles) == len(grid_buttons) == 1 and _green(image[1150:1195, 250:305]).mean() > 0.75:
+    if len(titles) == len(grid_buttons) == 1:
         own = []
         for t in good:
             x0, y0, x1, y1 = t['bbox']
@@ -180,15 +180,13 @@ def observe(raw, tokens, *, navigation=False, event=None, daily=False):
                 if ((hsv[:, :, 0] >= 15) & (hsv[:, :, 0] <= 35) & (hsv[:, :, 1] > 35)).mean() > 0.8:
                     own.append(t['text'])
         if len(own) == 1:
-            from core.public_race_geometry import RaceRoutePlanner
-            point = RaceRoutePlanner._bottom_center_green_region(image, min_y_ratio=0.86)
-            if point:
-                result.update(page='race_grid', race_horse=own[0])
-                bind_event(course=bound_header or course_from(titles[0]['text']))
-                result['actions']['run_race'] = dict(point=list(point))
-                return result
+            x0, y0, x1, y1 = grid_buttons[0]['bbox']
+            result.update(page='race_grid', race_horse=own[0])
+            bind_event(course=bound_header or course_from(titles[0]['text']))
+            result['actions']['run_race'] = dict(point=[(x0 + x1) // 2, (y0 + y1) // 2])
+            return result
     continues = [t for t in good if t['text'] == '继续' and 1100 <= t['bbox'][1] < 1210 and (270 <= t['bbox'][0] < t['bbox'][2] <= 450)]
-    if len(titles) == len(continues) == 1 and _green(image[1150:1195, 250:315]).mean() > 0.75:
+    if len(titles) == len(continues) == 1:
         own = []
         for t in good:
             x0, y0, x1, y1 = t['bbox']
@@ -202,7 +200,7 @@ def observe(raw, tokens, *, navigation=False, event=None, daily=False):
         result['actions']['continue_lineup'] = dict(point=[(x0 + x1) // 2, (y0 + y1) // 2])
     if result['horse']:
         confirm = [t for t in tokens if t['confidence'] >= 0.95 and t['text'].replace(' ', '') == '确定' and (270 <= t['bbox'][0] < t['bbox'][2] <= 440) and (1030 <= t['bbox'][1] < t['bbox'][3] <= 1120)]
-        if len(confirm) == 1 and _green(image[1050:1100, 250:315]).mean() > 0.75:
+        if len(confirm) == 1:
             x0, y0, x1, y1 = confirm[0]['bbox']
             result['actions']['confirm_selected'] = dict(point=[(x0 + x1) // 2, (y0 + y1) // 2])
     return result

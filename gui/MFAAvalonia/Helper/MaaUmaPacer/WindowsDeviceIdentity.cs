@@ -12,6 +12,7 @@ using System.Text;
 using Microsoft.Win32;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using MFAAvalonia.Helper;
 
 namespace UmaCutPanel;
 
@@ -41,7 +42,15 @@ internal static class WindowsDeviceIdentity
 
     internal static int Run()
     {
-        try {Console.OutputEncoding=new UTF8Encoding(false);}catch{}
+        try {Console.OutputEncoding=new UTF8Encoding(false);}
+        catch (Exception ignored) when (ignored is IOException or System.Security.SecurityException or PlatformNotSupportedException)
+        {
+            // The response can still be written using the existing console encoding.
+        }
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not set the device identity response encoding: {failure.GetType().Name}");
+        }
         JObject response;
         try {
             if(!OperatingSystem.IsWindows())throw new IdentityException("device_identity_unavailable","unsupported_os");
@@ -219,13 +228,27 @@ internal static class WindowsDeviceIdentity
                 return new MutexLease(gate);
             } catch(IdentityException) {throw;}
               catch(Exception) {
-                if(held)try {gate.ReleaseMutex();}catch{}
+                if (held)
+                    try
+                    {
+                        gate.ReleaseMutex();
+                    }
+                    catch (Exception failure)
+                    {
+                        LoggerHelper.Warning($"Could not release the device key mutex during lock acquisition cleanup: {failure.GetType().Name}");
+                    }
                 gate.Dispose();
                 throw;
             }
         } catch(IdentityException) {throw;}
-          catch(UnauthorizedAccessException) {}
-          catch(WaitHandleCannotBeOpenedException) {}
+          catch (UnauthorizedAccessException)
+          {
+              // Use the file lock below when this user cannot open the named mutex.
+          }
+          catch (WaitHandleCannotBeOpenedException)
+          {
+              // The file lock below also serializes access when the named mutex is unavailable.
+          }
 
         var lockPath=Path.Combine(folder,"device-key-v1.lock");
         var deadline=DateTime.UtcNow.AddSeconds(4);
@@ -245,7 +268,11 @@ internal static class WindowsDeviceIdentity
     {
         public void Dispose()
         {
-            try {gate.ReleaseMutex();}catch{}
+            try {gate.ReleaseMutex();}
+            catch (Exception failure)
+            {
+                LoggerHelper.Warning($"Could not release the device key mutex: {failure.GetType().Name}");
+            }
             gate.Dispose();
         }
     }
@@ -286,7 +313,11 @@ internal static class WindowsDeviceIdentity
                     File.Move(tmpPath,path,overwrite:true);
                 } catch(IdentityException) {throw;}
                   catch(Exception ex) {
-                    try {if(File.Exists(tmpPath))File.Delete(tmpPath);}catch{}
+                    try {if(File.Exists(tmpPath))File.Delete(tmpPath);}
+                    catch (Exception failure)
+                    {
+                        LoggerHelper.Warning($"Could not remove the temporary device key file: {failure.GetType().Name}");
+                    }
                     throw new IdentityException("device_identity_unavailable","key_create_write",errorType:ex.GetType().Name,win32Error:ex.HResult);
                 }
             } finally {CryptographicOperations.ZeroMemory(privateBytes);if(raw!=null)CryptographicOperations.ZeroMemory(raw);}

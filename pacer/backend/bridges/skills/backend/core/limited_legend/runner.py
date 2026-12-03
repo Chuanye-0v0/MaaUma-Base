@@ -10,6 +10,8 @@ class LimitedLegendRunner(DailyLegendRunner):
     def __init__(self, device, emit, stop_event, *, prepare_entry=None, verify_resume_account=None, skip_when_unavailable=False):
         super().__init__(device, emit, stop_event, prepare_entry=prepare_entry)
         self.missions_checked = []
+        self.mission_results = {}
+        self.claim_skipped = []
         self.verify_resume_account = verify_resume_account
         self.manual_reconciliation = None
         self.skip_when_unavailable = skip_when_unavailable
@@ -136,14 +138,20 @@ class LimitedLegendRunner(DailyLegendRunner):
         LegendRaceRunner._choose(self)
 
     def _missions_ready(self, tab):
-        for _ in range(12):
+        for attempt in range(4):
             self._wait({'limited_missions'}, 'limited_missions_not_observed')
-            if self.current.get('mission_tab') == tab and self.current.get('mission_state_verified'):
+            if self.current.get('mission_tab') == tab and self.current.get('mission_state_verified') is True and (self.current.get('claim_present') is True) and (type(self.current.get('claim_enabled')) is bool) and (self.current.get('claim_enabled') is True or self.current.get('claimable_rows') == 0):
                 return
+            if attempt == 3:
+                break
             if self.stop.wait(0.4):
                 raise RuntimeError('operator_stop')
             self._capture()
-        raise RuntimeError('limited_mission_tab_unverified')
+        if self.current.get('mission_tab') != tab:
+            raise RuntimeError('limited_mission_tab_unverified')
+        reason = 'claim_button_missing' if self.current.get('claim_present') is False else 'claim_state_unverified'
+        self.claim_skipped.append(dict(tab=tab, reason=reason))
+        raise RuntimeError('limited_' + reason)
 
     def _claim_missions(self):
         self.device.output_dir = self.output / 'missions'
@@ -161,22 +169,26 @@ class LimitedLegendRunner(DailyLegendRunner):
             if self.current.get('mission_tab') != tab:
                 self._act('missions_' + tab)
             self._missions_ready(tab)
-            if self.current['claim_enabled']:
+            if self.current['claim_enabled'] is True:
                 from core.passive_popup_runtime import owned_reward
                 with owned_reward(self.device, 'limited_mission_rewards'):
                     self._act('claim_' + tab)
                     self._wait({'limited_mission_rewards'}, 'limited_claim_receipt_missing')
+                    self.mission_results[tab] = dict(status='claimed_pending_reconciliation', receipt_page=self.current['page'], receipt_frame_sha256=self.current.get('frame_sha256'))
                     self._act('close_mission_rewards')
                 self._wait({'limited_missions'}, 'limited_missions_not_observed')
-                for _ in range(12):
+                for _ in range(4):
                     self._missions_ready(tab)
-                    if not self.current['claim_enabled']:
+                    if self.current['claim_enabled'] is False:
                         break
                     if self.stop.wait(0.4):
                         raise RuntimeError('operator_stop')
                     self._capture()
                 else:
                     raise RuntimeError('limited_claim_not_reconciled')
+                self.mission_results[tab]['status'] = 'claimed'
+            elif self.current['claim_enabled'] is False:
+                self.mission_results[tab] = dict(status=self.current.get('reward_state') or 'no_claimable_rewards', row_states=self.current.get('mission_row_states', []))
             if tab not in self.missions_checked:
                 self.missions_checked.append(tab)
         self._act('close_missions')
@@ -258,7 +270,9 @@ class LimitedLegendRunner(DailyLegendRunner):
     def run(self, resume_from=None):
         self.resume_from = resume_from
         result = LegendRaceRunner.run(self)
-        result.update(kind='limited_legend', event=self.event, missions_checked=self.missions_checked, last_observation=self.current)
+        result.update(kind='limited_legend', event=self.event, missions_checked=self.missions_checked, mission_results=self.mission_results, claim_skipped=self.claim_skipped, last_observation=self.current)
+        if self.claim_skipped:
+            result.update(complete=False, activity_completed=False)
         if result['ok'] and self.unavailable_skipped:
             result.update(skipped=True, skip_reason='event_unavailable', activity_completed=False, complete=False)
             if self.owns_journal:
@@ -273,4 +287,6 @@ class LimitedLegendRunner(DailyLegendRunner):
             result['pending'] = not result['pre_entry_verified']
             if self.remaining == 0 and self.races and (not self.pending or getattr(self, 'mission_resume', False)):
                 result['pending_kind'] = 'mission_cleanup'
+        if self.owns_journal:
+            (self.output / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf8')
         return result

@@ -1,4 +1,5 @@
 """Explicit feedback submission, including an optional bounded stop screenshot."""
+import logging
 import base64
 import errno
 from email.utils import parsedate_to_datetime
@@ -24,6 +25,8 @@ from desktop.product_updates import UpdateError, HttpsRedirects, backend_process
 from desktop import device_identity
 from desktop import distribution_identity
 from desktop import service_transport as transport
+
+_logger = logging.getLogger(__name__)
 PRODUCT = 'uma-cut'
 SCHEMA = 'uma.feedback.v1'
 MAX_RAW = 48 * 1024 ** 2  # Legacy inline threshold only; multipart has no report-size quota.
@@ -176,7 +179,7 @@ def _rate_limit_error(cfg, headers):
             try:
                 delay = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
             except (TypeError, ValueError, OverflowError):
-                pass
+                delay = 60.0  # Fall back to the minimum for malformed Retry-After values.
     error.maauma_retry_after_seconds = min(300., max(60., delay))
     return error
 
@@ -211,8 +214,8 @@ def _pop_pooled_connection(key, timeout):
         if conn.sock is not None:
             try:
                 conn.sock.settimeout(timeout)
-            except OSError:
-                pass
+            except OSError as diagnostic_error:
+                _logger.debug("Could not update the timeout on the reused socket (%s)", type(diagnostic_error).__name__)
         return conn, True
     scheme, host, port, proxy_target = key
     if proxy_target is not None:
@@ -225,27 +228,25 @@ def _pop_pooled_connection(key, timeout):
     return http.client.HTTPConnection(host, port, timeout=timeout), False
 
 
+def _close_connection(conn):
+    try:
+        conn.close()
+    except OSError as diagnostic_error:
+        _logger.debug("Could not close the discarded connection (%s)", type(diagnostic_error).__name__)
+
+
 def _return_pooled_connection(key, conn, response):
     if response is not None and getattr(response, 'will_close', True):
-        try:
-            conn.close()
-        except OSError:
-            pass
+        _close_connection(conn)
         return
     if conn.sock is None:
-        try:
-            conn.close()
-        except OSError:
-            pass
+        _close_connection(conn)
         return
     with _CONN_LOCK:
         old = _CONN_POOL.pop(key, None)
         _CONN_POOL[key] = conn
     if old is not None and old is not conn:
-        try:
-            old.close()
-        except OSError:
-            pass
+        _close_connection(old)
 
 
 _REDIRECT_FALLBACK = object()
@@ -287,33 +288,21 @@ def _send_keepalive_origin(cfg, path, data, headers, timeout):
         except HTTPError:
             raise
         except http.client.IncompleteRead:
-            try:
-                conn.close()
-            except OSError:
-                pass
+            _close_connection(conn)
             raise
         except (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionResetError, BrokenPipeError, EOFError) as err:
-            try:
-                conn.close()
-            except OSError:
-                pass
+            _close_connection(conn)
             if reused and attempt == 0:
                 continue
             raise URLError(err) from err
         except (http.client.HTTPException, OSError) as err:
-            try:
-                conn.close()
-            except OSError:
-                pass
+            _close_connection(conn)
             raise URLError(err) from err
         finally:
             if keep:
                 _return_pooled_connection(key, conn, response)
             else:
-                try:
-                    conn.close()
-                except OSError:
-                    pass
+                _close_connection(conn)
     return _REDIRECT_FALLBACK
 
 
@@ -504,10 +493,8 @@ def _runtime_license(root, force):
         raise SupportError('service_mismatch')
     try:
         distribution_identity.save_activation_receipt(root, response.get('distribution_receipt'))
-    except (OSError, UpdateError):
-        # Public provenance is optional. Its persistence is independent of the
-        # online identity/product/duration checks completed immediately above.
-        pass
+    except (OSError, UpdateError) as diagnostic_error:
+        _logger.debug("Could not persist the activation receipt (%s)", type(diagnostic_error).__name__)
     verified = time.monotonic()
     clean = {field: response[field] for field in ('client_id', 'binding_id', 'device_id', 'product_id')}
     clean.update(ok=True, valid_for_seconds=min(duration, 300),
@@ -838,6 +825,6 @@ def _maauma_authorization_root(value):
             try:
                 if json.loads(marker.read_text(encoding='utf-8-sig')).get('schema_version') == 'maauma.suite.v1':
                     return root.parent
-            except (OSError, ValueError, AttributeError):
-                pass
+            except (OSError, ValueError, AttributeError) as diagnostic_error:
+                _logger.debug("Suite marker unreadable, using the local installation root (%s)", type(diagnostic_error).__name__)
     return root

@@ -78,12 +78,12 @@ public static class PacerPurity
 
     internal static JObject? ReadPolicy(JObject? options, string kind) =>
         options?["larc_policy"] as JObject
-        ?? (kind == "cut" ? options?["cut"]?["larc_policy"] as JObject : null);
+        ?? (kind == "cut" ? options.Obj("cut").Obj("larc_policy") : null);
 
     internal static JObject? ReadDecisionPreferences(JObject? options, string kind)
     {
         var policy = ReadPolicy(options, kind);
-        return (kind == "cut" ? options?["cut"]?["decision_preferences"] as JObject : null)
+        return (kind == "cut" ? options.Obj("cut").Obj("decision_preferences") : null)
             ?? options?["decision_preferences"] as JObject
             ?? policy?["decision_preferences"] as JObject;
     }
@@ -114,7 +114,7 @@ public static class PacerPurity
         ProvenanceEntry? provenance = null)
     {
         var items = new List<PurityItem>();
-        var larcToken = policyOptions?["larc_policy"] ?? (kind == "cut" ? policyOptions?["cut"]?["larc_policy"] : null);
+        var larcToken = policyOptions?["larc_policy"] ?? (kind == "cut" ? policyOptions.Obj("cut").Val("larc_policy") : null);
         var larcPolicy = larcToken as JObject;
         var prefs = ReadDecisionPreferences(policyOptions, kind);
 
@@ -300,7 +300,7 @@ public static class PacerPurity
         Func<string, ProvenanceEntry?>? provenanceLookup = null)
     {
         if (document == null) return Array.Empty<PurityReport>();
-        var nodes = (document["run_graph"]?["nodes"] as JArray ?? new()).OfType<JObject>()
+        var nodes = (document.Obj("run_graph").Arr("nodes") ?? new()).OfType<JObject>()
             .Where(n => (string?)n["kind"] is "career" or "cut")
             .ToArray();
         var policies = document["policies"] as JObject;
@@ -404,7 +404,7 @@ public static class PacerPurity
 
     public static void PurifyDocument(JObject document, PurityLayer layers, string? onlyStepId = null)
     {
-        var nodes = (document["run_graph"]?["nodes"] as JArray ?? new()).OfType<JObject>()
+        var nodes = (document.Obj("run_graph").Arr("nodes") ?? new()).OfType<JObject>()
             .Where(n => (string?)n["kind"] is "career" or "cut")
             .Where(n => onlyStepId == null || (string?)n["id"] == onlyStepId);
         var policies = document["policies"] as JObject;

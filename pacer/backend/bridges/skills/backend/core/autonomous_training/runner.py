@@ -68,6 +68,11 @@ def load_submission(path, endpoint):
             context.update(start_cost=dict(before=source.get('tp_before'), after=source.get('tp_after'), cost=source.get('tp_cost')), start_cost_at=source.get('captured_at_unix_ms'))
             break
     return context
+EVENT_BOOST_FINAL_PAGES = ('final_confirm', 'final_autonomous')
+
+def event_boost_change_required(observed, context):
+    """Compare an observed optional checkbox, never infer its value from intent."""
+    return not context.get('start_submitted') and (not context.get('start_confirmed')) and (observed.get('page') in EVENT_BOOST_FINAL_PAGES) and (observed.get('event_boost_available') is True) and (type(observed.get('event_boost_enabled')) is bool) and (observed['event_boost_enabled'] is not (context.get('event_boost') is True))
 
 def choose_action(mode, observed, context):
     page, actions = (observed['page'], observed['actions'])
@@ -81,6 +86,10 @@ def choose_action(mode, observed, context):
             if preparation not in actions:
                 raise RuntimeError('no_safe_action:' + preparation)
             return preparation
+        if event_boost_change_required(observed, context):
+            if 'toggle_event_boost' not in actions:
+                raise RuntimeError('no_safe_action:toggle_event_boost')
+            return 'toggle_event_boost'
     if page == 'home':
         action = 'open_training'
     elif page == 'new_scenario':
@@ -104,7 +113,7 @@ def choose_action(mode, observed, context):
             from core.autonomous_training.harvest import choose_harvest_action
             return choose_harvest_action(observed, context)
         action = {'history': 'confirm_history', 'finish_ready': 'open_skills'}.get(page)
-    elif context.get('start_submitted'):
+    elif context.get('start_submitted') or context.get('start_confirmed'):
         if page == 'autonomous_start_notice' and context.get('start_confirmed'):
             raise RuntimeError('start_confirmation_already_submitted')
         action = {'autonomous_start_notice': 'confirm_autonomous_start', 'autonomous_running': 'open_training_menu', 'training_menu': 'return_home'}.get(page)
@@ -134,17 +143,17 @@ def choose_action(mode, observed, context):
     elif page == 'exam_detail':
         action = 'close_exam_detail' if observed.get('exam_selection_applied') is True else 'confirm_exam'
     elif page == 'inheritance':
-        if type(observed.get('inheritance_full')) is not bool:
-            raise RuntimeError('inheritance_completeness_unknown')
-        action = 'continue_inheritance' if observed.get('inheritance_full') is True else 'auto_inheritance'
+        from core.autonomous_training.plant_inheritance import choose as choose_inheritance
+        action = choose_inheritance(observed, context)
     elif page == 'inherit_confirm':
-        if type(observed.get('borrow_checked')) is not bool:
-            raise RuntimeError('borrow_checkbox_unknown')
-        action = 'confirm_inheritance' if observed['borrow_checked'] else 'toggle_borrow'
+        from core.autonomous_training.plant_inheritance import choose as choose_inheritance
+        action = choose_inheritance(observed, context)
     elif page == 'support_deck':
         if type(observed.get('support_full')) is not bool:
             raise RuntimeError('support_completeness_unknown')
-        action = 'continue_support' if observed.get('support_full') is True else 'auto_support'
+        if observed.get('support_full') is not True:
+            raise RuntimeError('current_support_incomplete')
+        action = 'continue_support'
     elif page == 'trainee' and context.get('required_trainee'):
         if context.get('required_variant'):
             if observed.get('selected_variant') == context['required_variant']:
@@ -171,7 +180,7 @@ def choose_action(mode, observed, context):
     if not action or action not in actions:
         raise RuntimeError('no_safe_action:' + page)
     return action
-NEXT_PAGES = {'open_training': {'training_status', 'new_scenario', 'scenario'}, 'close_notice': {'new_scenario', 'scenario'}, 'forward_harvest': {'history', 'history_summary', 'history_races', 'finish_ready'}, 'confirm_history': {'finish_ready'}, 'history_next': {'history_races'}, 'history_scroll': {'history_races'}, 'continue_skill_tutorial': {'skill_tutorial', 'skills'}, 'open_skills': {'skills', 'skill_tutorial'}, 'continue_scenario': {'exam_mode', 'trainee'}, 'scenario_next': {'scenario'}, 'change_exam': {'exam_list'}, 'scroll_exams': {'exam_list'}, 'confirm_exam': {'exam_mode', 'exam_detail'}, 'close_exam_detail': {'exam_list', 'exam_mode'}, 'close_exams': {'exam_mode'}, 'confirm_mode': {'trainee'}, 'continue_trainee': {'inheritance'}, 'select_bakushin': {'trainee'}, 'select_scarlet': {'trainee'}, 'select_gold_ship': {'trainee'}, 'select_vodka': {'trainee'}, 'select_urara': {'trainee'}, 'scroll_trainees_up': {'trainee'}, 'scroll_trainees': {'trainee'}, 'auto_inheritance': {'inherit_confirm'}, 'toggle_borrow': {'inherit_confirm'}, 'confirm_inheritance': {'inheritance'}, 'continue_inheritance': {'support_deck'}, 'auto_support': {'auto_support_confirm'}, 'confirm_auto_support': {'support_deck'}, 'continue_support': {'final_confirm', 'final_autonomous', 'autonomous_tutorial'}, 'select_autonomous': {'final_autonomous', 'autonomous_tutorial'}, 'continue_autonomous_tutorial': {'autonomous_tutorial', 'final_confirm', 'final_autonomous'}, 'start_autonomous': {'autonomous_start_notice', 'autonomous_running', 'training_status'}, 'confirm_autonomous_start': {'autonomous_running', 'training_status'}, 'open_training_menu': {'training_menu', 'autonomous_running'}, 'return_home': {'home', 'training_menu'}, 'cancel_training_status': {'home'}}
+NEXT_PAGES = {'open_training': {'training_status', 'new_scenario', 'scenario'}, 'close_notice': {'new_scenario', 'scenario'}, 'forward_harvest': {'history', 'history_summary', 'history_races', 'finish_ready', 'training_rating', 'factor_result'}, 'confirm_history': {'finish_ready'}, 'history_next': {'history_races'}, 'history_scroll': {'history_races'}, 'continue_skill_tutorial': {'skill_tutorial', 'skills'}, 'open_skills': {'skills', 'skill_tutorial'}, 'continue_scenario': {'exam_mode', 'trainee'}, 'scenario_next': {'scenario'}, 'change_exam': {'exam_list'}, 'scroll_exams': {'exam_list'}, 'confirm_exam': {'exam_mode', 'exam_detail'}, 'close_exam_detail': {'exam_list', 'exam_mode'}, 'close_exams': {'exam_mode'}, 'confirm_mode': {'trainee'}, 'continue_trainee': {'inheritance'}, 'select_bakushin': {'trainee'}, 'select_scarlet': {'trainee'}, 'select_gold_ship': {'trainee'}, 'select_vodka': {'trainee'}, 'select_urara': {'trainee'}, 'scroll_trainees_up': {'trainee'}, 'scroll_trainees': {'trainee'}, 'auto_inheritance': {'inherit_confirm'}, 'toggle_borrow': {'inherit_confirm'}, 'confirm_inheritance': {'inheritance'}, 'continue_inheritance': {'support_deck'}, 'auto_support': {'auto_support_confirm'}, 'confirm_auto_support': {'support_deck'}, 'continue_support': {'final_confirm', 'final_autonomous', 'autonomous_tutorial'}, 'toggle_event_boost': set(EVENT_BOOST_FINAL_PAGES), 'select_autonomous': {'final_autonomous', 'autonomous_tutorial'}, 'continue_autonomous_tutorial': {'autonomous_tutorial', 'final_confirm', 'final_autonomous'}, 'start_autonomous': {'autonomous_start_notice', 'autonomous_running', 'training_status'}, 'confirm_autonomous_start': {'autonomous_running', 'training_status'}, 'open_training_menu': {'training_menu', 'autonomous_running'}, 'return_home': {'home', 'training_menu'}, 'cancel_training_status': {'home'}}
 NEXT_PAGES.update({'inspect_trainee_' + str(i): {'trainee'} for i in range(15)})
 from core.autonomous_training.plant_plan import NEXT_PAGES as PLAN_NEXT_PAGES
 NEXT_PAGES.update(PLAN_NEXT_PAGES)
@@ -183,7 +192,7 @@ class AutonomousRunner:
     def __init__(self, device, emit, stop_event):
         self.device, self.emit, self.stop = (device, emit, stop_event)
 
-    def run(self, mode):
+    def run(self, mode, *, initial_observation=None):
         if mode not in ('start', 'harvest'):
             raise ValueError('invalid_mode')
         report = dict(kind='autonomous_training', mode=mode, ok=False, start_submitted=False, start_confirmed=False, no_refill=True, records=[])
@@ -196,8 +205,28 @@ class AutonomousRunner:
             context['harvest_active'] = True
         counts, previous = ({}, None)
         active_verified = False
+
+        def guard_initial_recovery(observed):
+            # A zero-input replan before the first new receipt may be the
+            # old navigation arriving late. It must not create a new setup
+            # or acquire another scenario after the verified recovery page.
+            if initial_observation is None or report['records']:
+                return
+            page = observed.get('page')
+            if observed.get('endpoint') != self.device.endpoint:
+                raise RuntimeError('seed_scenario_observation_unverified')
+            if page in {'exam_mode', 'trainee'} and context.get('plant_options'):
+                from core.autonomous_training.plant_plan import effective_scenario
+                context['verified_scenario'] = effective_scenario(context)
+                return
+            if (page == initial_observation.get('page') == 'scenario'
+                    and observed.get('scenario_id') == initial_observation.get('scenario_id')):
+                return
+            raise RuntimeError('seed_scenario_observation_unverified')
         try:
-            observed = self.device.capture()
+            # Same-batch recovery can start from its just-verified fresh page.
+            # Every subsequent input still recaptures and authorizes itself.
+            observed = self.device.capture() if initial_observation is None else initial_observation
             if mode == 'start':
                 for _ in range(8):
                     if observed['page'] not in {'unknown', 'loading'}:
@@ -221,6 +250,15 @@ class AutonomousRunner:
                             raise RuntimeError('operator_stop')
                         observed = self.device.capture()
                         report['last_observation'] = observed
+                if context.get('plant_options'):
+                    from core.autonomous_training.plant_plan import reobserve_once
+                    observed = reobserve_once(observed, context, self.device.capture)
+                    report['last_observation'] = observed
+                if mode == 'start' and observed['page'] == 'inherit_confirm' and (type(observed.get('borrow_checked')) is not bool):
+                    if self.stop.is_set():
+                        raise RuntimeError('operator_stop')
+                    observed = self.device.capture()
+                    report['last_observation'] = observed
                 page = observed['page']
                 if previous:
                     allowed = {'exam_detail'} if previous.startswith('course_') else NEXT_PAGES[previous]
@@ -263,6 +301,7 @@ class AutonomousRunner:
                     receipt = self.device.step(action, self.stop)
                 except ReobserveRequired as error:
                     observed = replans.accept(error)
+                    guard_initial_recovery(observed)
                     counts[action] -= 1
                     continue
                 if receipt.get('execution_status') == 'executed':
@@ -270,11 +309,23 @@ class AutonomousRunner:
                 fresh = receipt_replan(receipt, replans)
                 if fresh is not None:
                     observed = fresh
+                    guard_initial_recovery(observed)
                     counts[action] -= 1
                     continue
                 report['records'].append({k: v for k, v in receipt.items() if k != 'observation'})
+                if mode == 'harvest' and action == 'forward_harvest' and (receipt.get('observation', {}).get('page') in {'training_rating', 'factor_result'}):
+                    from core.autonomous_training.harvest_direct_settlement import bind_forward_settlement
+                    bind_forward_settlement(self.device, receipt, self.stop)
+                    from core.autonomous_training.harvest import HarvestRunner
+                    settled = HarvestRunner(self.device, self.emit, self.stop, preset=context.get('harvest_preset')).run(execute=True, learn_skills=context.get('harvest_learn_skills', False), update_team=context.get('harvest_update_team', False))
+                    settled['records'] = [*report['records'], *settled.get('records', [])]
+                    settled['device_actions'] = len(report['records']) + settled.get('device_actions', 0)
+                    return settled
                 if context.get('plant_options'):
-                    from core.autonomous_training.plant_plan import after_action, effective_scenario
+                    from core.autonomous_training.plant_plan import after_action, effective_scenario, reobserve_once
+                    if self.stop.is_set():
+                        raise RuntimeError('operator_stop')
+                    receipt['observation'] = reobserve_once(receipt['observation'], context, self.device.capture, action)
                     after_action(action, receipt['observation'], context)
                     if action == 'continue_scenario':
                         context['verified_scenario'] = effective_scenario(context)

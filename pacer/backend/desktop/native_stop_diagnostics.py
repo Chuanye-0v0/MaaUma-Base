@@ -4,10 +4,13 @@ The RPC accepts only a record ID. Source paths come from existing host records
 or a directly registered run under this backend's runs directory. The R2
 exporter is reused without a shell or an upload transport.
 """
+import logging
 from pathlib import Path
 import re
 
 from desktop import native_stop_exporter as exporter
+
+_logger = logging.getLogger(__name__)
 
 _ID=re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,159}\Z')
 _ALLOWED={'action','mode','endpoint','run_id','request_id'}
@@ -72,7 +75,8 @@ def resolve_registered_run(host,request):
         try:
             row=current(mode)
             if isinstance(row,dict) and isinstance(row.get('path'),str):candidates.append(row['path'])
-        except Exception:pass
+        except Exception as diagnostic_error:
+            _logger.debug("Could not read the current run from the host (%s)", type(diagnostic_error).__name__)
     seen=set()
     for raw in candidates:
         path=_inside(raw,runs)

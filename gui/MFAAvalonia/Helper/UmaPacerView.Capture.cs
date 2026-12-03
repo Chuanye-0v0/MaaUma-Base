@@ -85,7 +85,7 @@ public sealed partial class UmaPacerView
         if (probeCaptureBusy)
             return;
         var current = context();
-        var state = (string?)snapshot?["control"]?["state"] ?? "idle";
+        var state = snapshot.Obj("control").Str("state") ?? "idle";
         if (Active.Contains(state) || string.IsNullOrWhiteSpace(current.Endpoint))
             return;
 
@@ -116,7 +116,7 @@ public sealed partial class UmaPacerView
 
     private void RenderCaptureLatency(UmaPacerContext current, JObject? snap)
     {
-        var state = (string?)snap?["control"]?["state"] ?? "idle";
+        var state = snap.Obj("control").Str("state") ?? "idle";
         var active = Active.Contains(state);
         if (probeCaptureEndpoint != null && probeCaptureEndpoint != current.Endpoint)
         {

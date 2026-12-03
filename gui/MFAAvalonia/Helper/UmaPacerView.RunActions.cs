@@ -17,7 +17,7 @@ public sealed partial class UmaPacerView
     }
     private async Task ResumeSavedCareer()
     {
-        if(!pacerCenter||IsCut||submitting||presetBusy||pushBusy||Active.Contains((string?)snapshot?["control"]?["state"]??"idle")
+        if(!pacerCenter||IsCut||submitting||presetBusy||pushBusy||Active.Contains(snapshot.Obj("control").Str("state")??"idle")
             ||ManualHandoffWaiting||ManualHandoffTerminal
             ||(bool?)currentRecord?["can_resume"]!=true||(string?)currentRecord?["path"] is not string path)return;
         submitting=true;Render(context());
@@ -45,11 +45,11 @@ public sealed partial class UmaPacerView
             ||(bool?)snapshot?["daily_pending"]==true||!endpointAllowed(current.Endpoint)
             ||string.IsNullOrWhiteSpace((string?)snapshot?["run_root"])
             ||!string.Equals((string?)snapshot?["endpoint"],current.Endpoint,StringComparison.OrdinalIgnoreCase))return false;
-        var state=(string?)snapshot?["control"]?["state"];
+        var state=snapshot.Obj("control").Str("state");
         var occupant=snapshot?["device_owner"] as JObject;
-        if(state=="paused")return (bool?)snapshot?["control"]?["tap_in_flight"]==false
+        if(state=="paused")return snapshot.Obj("control").Bool("tap_in_flight")==false
             &&(occupant==null||(string?)occupant["owner"]=="pacer");
-        return state is "idle" or "stopped" && (bool?)snapshot?["control"]?["tap_in_flight"]!=true && occupant==null;
+        return state is "idle" or "stopped" && snapshot.Obj("control").Bool("tap_in_flight")!=true && occupant==null;
     }
     private bool NewCareerSelected(UmaPacerContext current) => newCareerAfterHandoff.IsChecked==true
         &&CanChooseNewCareer(current)
@@ -64,10 +64,10 @@ public sealed partial class UmaPacerView
             ||(bool?)snapshot?["daily_pending"]==true||!endpointAllowed(current.Endpoint)
             ||!string.Equals((string?)snapshot?["endpoint"],current.Endpoint,StringComparison.OrdinalIgnoreCase)
             ||string.IsNullOrWhiteSpace((string?)snapshot?["run_root"]))return false;
-        var state=(string?)snapshot?["control"]?["state"];
+        var state=snapshot.Obj("control").Str("state");
         if(state is not ("paused" or "idle" or "stopped"))return false;
-        if(state=="paused" ? (bool?)snapshot?["control"]?["tap_in_flight"]!=false
-                         : (bool?)snapshot?["control"]?["tap_in_flight"]==true)return false;
+        if(state=="paused" ? snapshot.Obj("control").Bool("tap_in_flight")!=false
+                         : snapshot.Obj("control").Bool("tap_in_flight")==true)return false;
         var occupant=snapshot?["device_owner"] as JObject;
         if(occupant!=null&&(state!="paused"||(string?)occupant["owner"]!="pacer"))return false;
         if(IsSieveRun)return SieveHandoffRun!=null;
@@ -79,8 +79,8 @@ public sealed partial class UmaPacerView
         var current=context();
         if(!NewCareerSelected(current))throw new InvalidOperationException("请先选择旧局已手动结束，并等待当前操作安全停下。");
         var previousRun=(string)snapshot!["run_root"]!;var previousEndpoint=current.Endpoint;
-        if((string?)snapshot?["control"]?["state"] is "idle" or "stopped"
-            &&(bool?)snapshot?["control"]?["tap_in_flight"]!=true&&snapshot?["device_owner"] is not JObject)return;
+        if(snapshot.Obj("control").Str("state") is "idle" or "stopped"
+            &&snapshot.Obj("control").Bool("tap_in_flight")!=true&&snapshot?["device_owner"] is not JObject)return;
         var watch=System.Diagnostics.Stopwatch.StartNew();var budget=TimeSpan.FromSeconds(10);
         async Task<JObject> BeforeDeadline(JObject request){
             var remaining=budget-watch.Elapsed;
@@ -93,7 +93,7 @@ public sealed partial class UmaPacerView
             snapshot=await BeforeDeadline(new JObject { ["action"]="end_manual_handoff_task",["mode"]="career",
                 ["endpoint"]=previousEndpoint,["run_root"]=previousRun,["request_id"]=Guid.NewGuid().ToString("N") });
             while(true) {
-                var latest=context();var state=(string?)snapshot?["control"]?["state"];
+                var latest=context();var state=snapshot.Obj("control").Str("state");
                 if(!string.Equals(latest.Endpoint,previousEndpoint,StringComparison.OrdinalIgnoreCase)
                     ||!string.Equals((string?)snapshot?["endpoint"],previousEndpoint,StringComparison.OrdinalIgnoreCase)
                     ||!string.Equals((string?)snapshot?["run_root"],previousRun,StringComparison.OrdinalIgnoreCase))
@@ -102,7 +102,7 @@ public sealed partial class UmaPacerView
                 if(latest.DailyRunning||(bool?)snapshot?["daily_pending"]==true
                     ||occupant!=null&&(string?)occupant["owner"]!="pacer")
                     throw new InvalidOperationException("连接仍被其他任务使用，未启动新一轮；当前配置保留。");
-                if(state is "idle" or "stopped" && (bool?)snapshot?["control"]?["tap_in_flight"]!=true&&occupant==null)return;
+                if(state is "idle" or "stopped" && snapshot.Obj("control").Bool("tap_in_flight")!=true&&occupant==null)return;
                 if(state is "starting" or "running" or "resume_requested")
                     throw new InvalidOperationException("旧局尚未确认停止，未启动新一轮；当前配置保留。");
                 if(watch.Elapsed>=budget)throw new TimeoutException("旧局脚本仍在结束中，配置已保留；请等待连接释放后再开始。");
@@ -130,7 +130,7 @@ public sealed partial class UmaPacerView
     private async Task ContinueFoundCareer()
     {
         if(!pacerCenter||!IsCut||submitting||presetBusy||pushBusy||snapshot==null||
-            Active.Contains((string?)snapshot["control"]?["state"]??"idle")||
+            Active.Contains(snapshot.Obj("control").Str("state")??"idle")||
             !((bool?)snapshot["can_continue_as_career"]??(bool?)currentRecord?["can_continue_as_career"]??false))return;
         submitting=true;Render(context());
         try {
@@ -146,7 +146,7 @@ public sealed partial class UmaPacerView
     {
         if (submitting || presetBusy || pushBusy) return;
         var freshCareerSelected=NewCareerSelected(context());
-        if(pacerCenter&&workflowLibrary is {LibraryReady:false}&&command=="start"&&((string?)snapshot?["control"]?["state"]!="paused"||freshCareerSelected)) {
+        if(pacerCenter&&workflowLibrary is {LibraryReady:false}&&command=="start"&&(snapshot.Obj("control").Str("state")!="paused"||freshCareerSelected)) {
             hint.Text="模式和配置尚未读完整，请等待本地读取完成后开始；原局继续仍可使用原记录。";return;
         }
         if((command is "start" or "resume")&&(ManualHandoffWaiting||ManualHandoffTerminal)
@@ -158,12 +158,40 @@ public sealed partial class UmaPacerView
         }
         if(command=="start"&&freshCareerSelected) {
             try {await EndPreviousHandoffTaskAsync();}
-            catch(Exception error){commandError=error.Message;hint.Text=error.Message;try{ToastHelper.Warn("育成启动失败",error.Message);}catch{}if(snapshot!=null)Render(context());return;}
+            catch (Exception error)
+            {
+                commandError = error.Message;
+                hint.Text = error.Message;
+                try
+                {
+                    ToastHelper.Warn("育成启动失败", error.Message);
+                }
+                catch (Exception)
+                {
+                    // The start failure is already displayed in the command hint.
+                }
+
+                if (snapshot != null)
+                    Render(context());
+                return;
+            }
         }
         if(pacerCenter&&workflowLibrary?.LibraryReady==true&&command=="start"&&
-            ((string?)snapshot?["control"]?["state"]!="paused"||freshCareerSelected)) {
+            (snapshot.Obj("control").Str("state")!="paused"||freshCareerSelected)) {
             try {await workflowLibrary.StartSelectedAsync();}
-            catch(Exception error){commandError=error.Message;hint.Text=error.Message;try{ToastHelper.Warn("育成启动失败",error.Message);}catch{}}
+            catch (Exception error)
+            {
+                commandError = error.Message;
+                hint.Text = error.Message;
+                try
+                {
+                    ToastHelper.Warn("育成启动失败", error.Message);
+                }
+                catch (Exception)
+                {
+                    // The start failure is already displayed in the command hint.
+                }
+            }
             finally{if(!freshCareerSelected)await Refresh();else if(snapshot!=null)Render(context());}
             return;
         }
@@ -173,10 +201,10 @@ public sealed partial class UmaPacerView
         try
         {
             var current=context();
-            var actualCommand=standaloneCutProfiles && command=="start" && !freshCareerSelected && (string?)snapshot?["control"]?["state"]=="paused" ? "resume" : command;
+            var actualCommand=standaloneCutProfiles && command=="start" && !freshCareerSelected && snapshot.Obj("control").Str("state")=="paused" ? "resume" : command;
             var request=new JObject { ["action"]=actualCommand, ["request_id"]=Guid.NewGuid().ToString("N"), ["mode"]=Mode };
             if(actualCommand=="resume")request["endpoint"]=current.Endpoint;
-            if (command=="start" && (string?)snapshot?["control"]?["state"] != "paused")
+            if (command=="start" && snapshot.Obj("control").Str("state") != "paused")
             {
                 if(standaloneCutProfiles)LoadPresets(await PersistPreset(),false);
                 request["endpoint"]=current.Endpoint; request["daily_running"]=current.DailyRunning;
@@ -198,7 +226,19 @@ public sealed partial class UmaPacerView
             }
             Render(current); hint.Text="控制请求已发送；以上状态以后台实际响应为准。"+continuation.DraftNotice;
         }
-        catch (Exception error) { commandError=error.Message;hint.Text=commandError;try{ToastHelper.Warn(command=="start" ? "育成启动失败" : "育成控制失败",commandError);}catch{} }
+        catch (Exception error)
+        {
+            commandError = error.Message;
+            hint.Text = commandError;
+            try
+            {
+                ToastHelper.Warn(command == "start" ? "育成启动失败" : "育成控制失败", commandError);
+            }
+            catch (Exception)
+            {
+                // The control failure is already displayed in the command hint.
+            }
+        }
         finally { submitting=false; await Refresh(); }
     }
 }

@@ -47,7 +47,7 @@ public sealed partial class UmaCareerWorkflowEditor
         planMode=false;ShowFlow();
     }
 
-    public string PlanRouteSummary()=>PlanPath((string?)document["run_graph"]?["entry"]);
+    public string PlanRouteSummary()=>PlanPath(document.Obj("run_graph").Str("entry"));
     public string PlanStrategySummary(string nodeId)=>Node(nodeId) is JObject node?PlanPolicySummary(node):"当前培养步骤未指定";
 
     private Control BuildPlan()
@@ -128,9 +128,9 @@ public sealed partial class UmaCareerWorkflowEditor
 
     private string PlanPolicySummary(JObject node)
     {
-        var policy=document["policies"]?[(string?)node["policy"]??"default"] as JObject;
+        var policy=document.Obj("policies").Obj((string?)node["policy"]??"default");
         var cut=(string?)node["kind"]=="cut";var options=policy?[cut?"cut_options":"career_options"] as JObject;
-        var preferences=(cut?options?["cut"]?["decision_preferences"]:options?["decision_preferences"]) as JObject;
+        var preferences=(cut?options.Obj("cut").Val("decision_preferences"):options?["decision_preferences"]) as JObject;
         var workflow=preferences?["workflow"] as JObject;var stages=workflow?["stages"] as JArray;
         var enabled=workflow?["enabled"]?.Type==JTokenType.Boolean&&(bool)workflow["enabled"]!;
         var revision=(options?["larc_policy"] as JObject)?["revision"];
@@ -151,7 +151,7 @@ public sealed partial class UmaCareerWorkflowEditor
             var limits=CutSettings(node);body.Children.Add(Note(BudgetText(limits,"max_attempts","本批最多","局")+"；"+BudgetText(limits,"max_tp_items","TP 药上限","瓶")+"；"+BudgetText(limits,"max_carrots","萝卜上限","")));
         }
         if((string?)node["kind"]=="cut"&&CustomScreening(node)) {
-            var raw=node["screening"]?["checkpoints"];
+            var raw=node.Obj("screening").Val("checkpoints");
             if(raw is JArray points) {
                 for(var index=0;index<points.Count;index++) {
                     if(points[index] is not JObject point) {body.Children.Add(Note($"{index+1}. 高级检查点格式完整保留"));continue;}

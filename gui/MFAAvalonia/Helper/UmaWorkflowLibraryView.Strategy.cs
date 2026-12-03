@@ -81,7 +81,7 @@ public sealed partial class UmaWorkflowLibraryView
             var curMode=modeId;var curProfile=SelectedProfileId;
             if(provenanceStore==null||string.IsNullOrEmpty(curMode)||string.IsNullOrEmpty(curProfile))return;
             var doc=ResolveCurrentDocument();
-            var node=(doc["run_graph"]?["nodes"] as JArray??new()).OfType<JObject>().FirstOrDefault(n=>(string?)n["kind"]==policyKind);
+            var node=(doc.Obj("run_graph").Arr("nodes")??new()).OfType<JObject>().FirstOrDefault(n=>(string?)n["kind"]==policyKind);
             if((string?)node?["id"] is string stepId)
                 provenanceStore.MarkCarriedAcrossSwitch(curMode,curProfile,stepId,oldRev);
             UpdateSummary();
@@ -90,7 +90,7 @@ public sealed partial class UmaWorkflowLibraryView
             var curMode=modeId;var curProfile=SelectedProfileId;
             var doc=ResolveCurrentDocument();
             if(provenanceStore!=null&&!string.IsNullOrEmpty(curMode)&&!string.IsNullOrEmpty(curProfile)) {
-                var node=(doc["run_graph"]?["nodes"] as JArray??new()).OfType<JObject>().FirstOrDefault(n=>(string?)n["kind"]==policyKind);
+                var node=(doc.Obj("run_graph").Arr("nodes")??new()).OfType<JObject>().FirstOrDefault(n=>(string?)n["kind"]==policyKind);
                 if((string?)node?["id"] is string stepId)
                     provenanceStore.Clear(curMode,curProfile,stepId);
             }

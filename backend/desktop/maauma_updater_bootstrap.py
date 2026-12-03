@@ -17,6 +17,9 @@ SCHEMA='maauma.updater_bootstrap.v1'
 SUPPORTED=frozenset({'0.4.10','0.4.11','0.4.12','0.4.13'})
 ALLOWLIST=frozenset('backend/'+name for name in (
     'desktop/__init__.py','desktop/maauma_service.py','desktop/maauma_components.py',
+    'desktop/maauma_components_parts/__init__.py','desktop/maauma_components_parts/archives.py',
+    'desktop/maauma_components_parts/files.py','desktop/maauma_components_parts/installation.py',
+    'desktop/maauma_components_parts/maintenance.py','desktop/maauma_components_parts/tickets.py',
     'desktop/product_updates.py','desktop/update_progress.py','desktop/maauma_file_patches.py',
     'desktop/zip_recipe.py','desktop/maauma_updater_bootstrap.py',
     'scripts/maauma_service.py','scripts/maauma_updater_bootstrap.py'))

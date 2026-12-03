@@ -1,0 +1,520 @@
+"""Select stage-eligible skills, bind groundwork sources and emit purchase rules."""
+from __future__ import annotations
+
+
+class SelectionPasses:
+    def add_unlisted_fallbacks(self):
+        if self.ladder["unlisted_policy"] == "safe_cm_fallback":
+            for sid in self.learnable_clickable:
+                if sid in self.eff_tier or sid in self.avoid_set:
+                    continue
+                if self.decisions[sid].get("reason") == "blocked_by_exclusive_recovery_combo":
+                    continue
+                if sid in self.blocked_unfired_combo_ids:
+                    self.decisions[sid]["reason"] = "combo_prerequisite_missing"
+                    continue
+                green_quota = self.ladder["green_skill_quota"]
+                if (green_quota["enabled"] or green_quota["spillover_enabled"]) and self._is_green_skill(sid):
+                    continue
+                rating, exclusion = self.cand_ratings[sid], self.cand_exclusions[sid]
+                if not exclusion and rating.tier < 3 and not rating.start_requirement:
+                    self.eff_tier[sid] = self.fallback_tier_idx
+                    self.eff_rank[sid] = 999
+                    self.decisions[sid]["tier_id"] = "__fallback__"
+
+    def select_stage_skills(self):
+        self.eligible = set()
+        if self.stage_skip:
+            for sid in self.learnable_clickable:
+                self.decisions[sid]["reason"] = "stage_skipped_by_policy"
+        elif self.classic:
+            c_cfg = self.stage_policy["classic_arc"]
+            for sid in sorted(self.learnable_clickable):
+                if not self.stage_allow_recovery and self._is_recovery_skill(sid):
+                    self.decisions[sid]["reason"] = "recovery_blocked_before_terminal"
+                    continue
+                if sid not in self.eff_tier:
+                    self.decisions[sid]["reason"] = "not_in_ladder"
+                    continue
+                tid = self.decisions[sid].get("tier_id")
+                if tid not in c_cfg["allowed_tiers"]:
+                    self.decisions[sid]["reason"] = "not_in_classic_allowed_tiers"
+                    continue
+                base_pt = self.cand_quotes[sid].get("cost_pt")
+                if not self.cm._eligible_discount(self.learnable_clickable[sid], base_pt, c_cfg["min_discount_percent"]):
+                    self.decisions[sid]["reason"] = "classic_discount_below_minimum_or_unverified"
+                    continue
+                disc = self.discount_percent(self.learnable_clickable[sid], base_pt)
+                if self._is_inherited_unique(sid) and (disc is None or disc < 40.0):
+                    self.decisions[sid]["reason"] = "classic_inherited_unique_deferred_before_year3_inheritance"
+                    continue
+                if self.current_target:
+                    act_r, act_exc = self.cm._rating(
+                        self.masters[sid], self.current_target, self.current_course,
+                        self.current_gate, self.current_inputs, self.evaluate,
+                    )
+                    self.decisions[sid]["current_race_reason"] = act_exc or act_r.reason
+                    if act_exc or act_r.tier >= 3 or act_r.start_requirement:
+                        self.decisions[sid]["reason"] = "not_classic_race_compatible"
+                        continue
+                self.eligible.add(sid)
+        elif self.senior_pre and self.stage_policy["senior_arc"]["mode"] in {"t0_only", "speed_only"}:
+            s_cfg = self.stage_policy["senior_arc"]
+            allowed_tids = set(s_cfg["allowed_tiers"])
+            for sid in sorted(self.learnable_clickable):
+                if not self.stage_allow_recovery and self._is_recovery_skill(sid):
+                    self.decisions[sid]["reason"] = "recovery_blocked_before_terminal"
+                    continue
+                if sid not in self.eff_tier:
+                    self.decisions[sid]["reason"] = "not_in_ladder"
+                    continue
+                tid = self.decisions[sid].get("tier_id")
+                is_t0_promo = sid in self.promoted_reasons and self.eff_tier.get(sid) == 0
+                if tid not in allowed_tids and not is_t0_promo:
+                    self.decisions[sid]["reason"] = "not_in_senior_allowed_tiers"
+                    continue
+                if self.senior_speed_only and self.current_target:
+                    if self.masters[sid].get("activation_branches"):
+                        act_r, act_exc = self.cm._rating(
+                            self.masters[sid], self.current_target, self.current_course,
+                            self.current_gate, self.current_inputs, self.evaluate,
+                        )
+                        self.decisions[sid]["current_race_reason"] = act_exc or act_r.reason
+                    else:
+                        # Without activation metadata there is nothing to
+                        # statically contradict the actual race profile.
+                        act_exc = "unknown_target_requirement"
+                        self.decisions[sid]["current_race_reason"] = act_exc
+                    # Buy for the actual Arc race, not the eventual LoH target.
+                    # Missing static course/style data remains unknown, and
+                    # dynamic trigger likelihood isn't a new purchase gate.
+                    if act_exc == "final_target_incompatible":
+                        self.decisions[sid]["reason"] = "not_senior_race_compatible"
+                        continue
+                self.eligible.add(sid)
+        else:
+            for sid in sorted(self.learnable_clickable):
+                if self.decisions[sid].get("reason") == "blocked_by_exclusive_recovery_combo":
+                    continue
+                if not self.terminal and not self.stage_allow_recovery and self._is_recovery_skill(sid):
+                    self.decisions[sid]["reason"] = "recovery_blocked_before_terminal"
+                    continue
+                if sid in self.eff_tier:
+                    self.eligible.add(sid)
+                elif self.decisions[sid].get("reason") is None:
+                    self.decisions[sid]["reason"] = "not_in_ladder"
+
+    def bundle_groundwork(self):
+        # Groundwork gate & atomic source bundling
+        self.groundwork_bundles = {}
+        self.link_priorities = {}
+        gw_cfg = self.ladder["groundwork_gate"]
+        if gw_cfg["enabled"]:
+            gw_ids = [sid for sid in sorted(self.eligible) if self.cand_ratings[sid].start_requirement > 0]
+            owned_gw_reqs = [
+                self.owned_ratings[mid].start_requirement
+                for mid in self.owned
+                if mid not in self.superseded_masters and self.owned_ratings[mid].start_requirement > 0
+            ]
+            if gw_ids or (self.terminal and owned_gw_reqs):
+                gq_cfg = self.ladder["green_skill_quota"]
+                gq_ids, _ = self.resolve_skills(gq_cfg.get("skills", []))
+                gq_order = {sid: idx for idx, sid in enumerate(gq_ids)}
+                lr_ids, _ = self.resolve_skills(gq_cfg.get("last_resort_skills", []))
+                lr_set = set(lr_ids)
+
+                owned_source_fams = set()
+                owned_green_fams = set()
+                owned_active_fams = set()
+                for mid in self.owned:
+                    if mid in self.superseded_masters or not self.owned_ratings[mid].start_source:
+                        continue
+                    m_row = self.owned[mid]
+                    fam = str((m_row.get("cost") or {}).get("chain", [mid])[0])
+                    owned_source_fams.add(fam)
+                    if m_row.get("type") == "green":
+                        owned_green_fams.add(fam)
+                    else:
+                        owned_active_fams.add(fam)
+
+                avail_sources = []
+                seen_src_fams = set(owned_source_fams)
+                min_gw_tier = min((self.eff_tier[g] for g in gw_ids), default=0)
+                for sid in self.learnable_clickable:
+                    if sid in self.avoid_set or self.decisions[sid].get("reason") == "blocked_by_exclusive_recovery_combo":
+                        continue
+                    if self.senior_skill_ids is not None and sid not in self.eligible:
+                        continue
+                    if not self.cand_ratings[sid].start_source:
+                        continue
+                    fam = self.family_id(sid)
+                    if fam in seen_src_fams:
+                        continue
+                    if sid not in self.eligible and self.cand_exclusions[sid]:
+                        continue
+                    cost = self.learnable_clickable[sid]["display_cost"]
+                    is_green = self._is_green_skill(sid)
+                    already_at_gw_tier = (
+                        0 if (sid in self.eligible and self.eff_tier.get(sid, self.fallback_tier_idx + 1) <= min_gw_tier) else 1
+                    )
+                    cur_tier_for_already = self.eff_tier.get(sid, self.fallback_tier_idx + 1) if already_at_gw_tier == 0 else 0
+                    green_bucket = (
+                        self._green_quota_bucket(sid, cost, in_gq=(sid in gq_order), in_lr=(sid in lr_set))
+                        if is_green
+                        else 0
+                    )
+                    is_gold_spd = (
+                        self._is_full_speed_green(sid)
+                        and (self.rows.get(sid, {}).get("rarity") == "gold" or (self.masters.get(sid) or {}).get("rarity") == "gold")
+                    ) if is_green else False
+                    green_rank = gq_order.get(sid, 999) if is_green else 999
+                    base_pt = self.cand_quotes[sid].get("cost_pt")
+                    disc = self.discount_percent(self.learnable_clickable[sid], base_pt) or 0.0
+                    avail_sources.append((
+                        already_at_gw_tier,
+                        cur_tier_for_already,
+                        green_bucket,
+                        0 if is_gold_spd else 1,
+                        cost,
+                        -disc,
+                        green_rank,
+                        sid,
+                        fam,
+                    ))
+                avail_sources.sort()
+                dedup_sources = []
+                picked_fams = set(owned_source_fams)
+                for _agw, _ct, _gb, _gspd, _c, _d, _gr, sid, fam in avail_sources:
+                    if fam in picked_fams:
+                        continue
+                    picked_fams.add(fam)
+                    dedup_sources.append(sid)
+
+                def _pick_groundwork_sources(req: int, gw_cost: int, gw_tier: int, extra_slots: int) -> list[str] | None:
+                    missing = max(0, req - len(owned_source_fams))
+                    chosen = None
+                    if gw_cfg["reliable_active_pair"] and req >= 3:
+                        avail_green = [
+                            s for s in dedup_sources
+                            if (self.rows.get(s, {}).get("type") or (self.masters.get(s) or {}).get("type")) == "green"
+                        ]
+                        avail_active = [
+                            s for s in dedup_sources
+                            if (self.rows.get(s, {}).get("type") or (self.masters.get(s) or {}).get("type")) != "green"
+                        ]
+                        need_g3 = max(0, req - len(owned_green_fams))
+                        need_g2 = max(0, (req - 1) - len(owned_green_fams))
+                        need_a2 = max(0, 2 - len(owned_active_fams))
+                        rel_pkgs = []
+                        if len(avail_green) >= need_g3:
+                            rel_pkgs.append(avail_green[:need_g3])
+                        if len(avail_green) >= need_g2 and len(avail_active) >= need_a2:
+                            rel_pkgs.append(avail_green[:need_g2] + avail_active[:need_a2])
+                        valid_pkgs = [
+                            pkg for pkg in rel_pkgs
+                            if extra_slots + len(pkg) <= self.batch_cap
+                            and gw_cost + sum(self.learnable_clickable[x]["display_cost"] for x in pkg) <= self.budget
+                        ]
+                        if valid_pkgs:
+                            chosen = min(
+                                valid_pkgs,
+                                key=lambda pkg: (
+                                    sum(
+                                        1 for x in pkg if x not in self.eligible
+                                        or self.eff_tier.get(x, self.fallback_tier_idx + 1) > gw_tier
+                                    ),
+                                    len(pkg),
+                                    sum(self.learnable_clickable[x]["display_cost"] for x in pkg),
+                                ),
+                            )
+                            if not chosen:
+                                return []
+                    if chosen is None:
+                        if missing == 0:
+                            return []
+                        chosen = dedup_sources[:missing]
+                        bundle_cost = gw_cost + sum(self.learnable_clickable[x]["display_cost"] for x in chosen)
+                        if len(chosen) < missing or extra_slots + len(chosen) > self.batch_cap or bundle_cost > self.budget:
+                            return None
+                    return chosen
+
+                def _apply_chosen_sources(chosen: list[str], gw_tier: int) -> None:
+                    for src in chosen:
+                        self.eligible.add(src)
+                        if self.eff_tier.get(src, self.fallback_tier_idx + 1) > gw_tier:
+                            self.eff_tier[src] = gw_tier
+                            self.eff_rank.setdefault(src, 0)
+                            if gw_tier < len(self.tier_defs):
+                                self.decisions[src]["tier_id"] = self.tier_defs[gw_tier]["id"]
+                            if src not in self.promoted_reasons:
+                                self.promoted_reasons[src] = "groundwork_start_source"
+                                self.dynamic_promotions.append({"skill_id": src, "reason": "groundwork_start_source"})
+                        self.link_priorities[src] = self.cm.CM_START_SOURCE_LINK
+                        self.decisions[src]["reason"] = None
+
+                for gw_sid in gw_ids:
+                    req = max(self.cand_ratings[gw_sid].start_requirement, gw_cfg["min_sources"])
+                    chosen = _pick_groundwork_sources(
+                        req, self.learnable_clickable[gw_sid]["display_cost"], self.eff_tier[gw_sid], 1
+                    )
+                    if chosen is None:
+                        self.eligible.discard(gw_sid)
+                        self.decisions[gw_sid]["reason"] = "insufficient_start_activation_sources"
+                        continue
+                    if not chosen:
+                        continue
+                    _apply_chosen_sources(chosen, self.eff_tier[gw_sid])
+                    self.link_priorities[gw_sid] = self.cm.CM_GROUNDWORK_LINK
+                    self.groundwork_bundles[gw_sid] = {
+                        "required": req,
+                        "owned_source_count": len(owned_source_fams),
+                        "required_skill_ids": chosen,
+                    }
+
+                if not gw_ids and self.terminal and owned_gw_reqs:
+                    req = max(max(owned_gw_reqs), gw_cfg["min_sources"])
+                    chosen = _pick_groundwork_sources(req, 0, 0, 0)
+                    if chosen:
+                        _apply_chosen_sources(chosen, 0)
+                        self.groundwork_bundles["__owned_groundwork__"] = {
+                            "required": req,
+                            "owned_source_count": len(owned_source_fams),
+                            "required_skill_ids": chosen,
+                        }
+
+    def _within_bonus(self, sid: str) -> int:
+        t_idx = self.eff_tier.get(sid, self.fallback_tier_idx)
+        if t_idx >= len(self.tier_defs):
+            r = self.cand_ratings[sid]
+            return min(8000, max(1, int(r.utility)))
+        order_mode = self.tier_defs[t_idx]["within_tier_order"]
+        rank = self.eff_rank.get(sid, 0)
+        if order_mode == "strict_order":
+            return max(0, 8000 - 200 * min(rank, 39))
+        item = self.learnable_clickable[sid]
+        cost = item["display_cost"]
+        base_pt = self.cand_quotes[sid].get("cost_pt")
+        disc = self.discount_percent(item, base_pt) or 0.0
+        white_bonus = (
+            120
+            if (self.classic and self.stage_policy["classic_arc"]["prefer_white"]
+                and self.rows.get(sid, {}).get("rarity") == "normal"
+                and not self._is_inherited_unique(sid))
+            else 0
+        )
+        raw = round(60.0 * min(max(disc, 0.0), 50.0) + max(0, 220 - min(cost, 220)) * 20)
+        tie = max(0, 40 - min(rank, 40))
+        return min(8000, raw + white_bonus + tie)
+
+    def apply_acceleration_caps(self):
+        # Accel group caps (shift overflow candidates down)
+        for cap in self.ladder["accel_group_caps"]:
+            cap_ids, _ = self.resolve_skills(cap["skills"])
+            cap_set = set(cap_ids)
+            owned_count = sum(
+                1
+                for mid in self.owned
+                if mid not in self.superseded_masters
+                and (mid in cap_set or any(s in cap_set for s in (self.rows.get(mid, {}).get("relations", {}).get("supersedes", []))))
+            )
+            in_group = [sid for sid in self.eligible if sid in cap_set]
+            in_group.sort(key=lambda sid: (
+                self.eff_tier[sid], -self._within_bonus(sid), self.learnable_clickable[sid]["display_cost"], sid,
+            ))
+            keep = max(0, cap["max_count"] - owned_count)
+            max_explicit_idx = max(0, len(self.tier_defs) - 1)
+            for sid in in_group[keep:]:
+                self.eff_tier[sid] = min(max_explicit_idx, self.eff_tier[sid] + cap["overflow_tier_shift"])
+                self.decisions[sid]["accel_cap_shifted"] = cap["group_id"]
+
+    def apply_mutex_groups(self):
+        # Mutex group caps (strict-order or value-ordered 1..K-of-N mutual exclusion)
+        for mgrp in self.ladder.get("mutex_groups", []):
+            m_ids, _ = self.resolve_skills(mgrp["skills"])
+            m_rank = {sid: idx for idx, sid in enumerate(m_ids)}
+            m_set = set(m_ids)
+            owned_m_fams = set()
+            for mid in self.owned:
+                if mid in self.superseded_masters:
+                    continue
+                m_supersedes = set((self.rows.get(mid, {}).get("relations") or {}).get("supersedes", [])) | set(
+                    ((self.owned.get(mid) or {}).get("relations") or {}).get("supersedes", [])
+                )
+                matching = next(
+                    (
+                        s
+                        for s in m_ids
+                        if self._is_owned_sid(s) and self.family_id(s) == self.family_id(mid)
+                    ),
+                    None,
+                )
+                if mid in m_set or matching is not None or (m_supersedes & m_set):
+                    owned_m_fams.add(self.family_id(matching or mid))
+            keep_m = max(0, mgrp["max_count"] - len(owned_m_fams))
+            in_m = [sid for sid in self.eligible if sid in m_rank]
+            if mgrp["order"] == "strict_order":
+                in_m.sort(key=lambda sid: (m_rank[sid], self.learnable_clickable[sid]["display_cost"], sid))
+            else:
+                in_m.sort(
+                    key=lambda sid: (
+                        self.eff_tier[sid],
+                        -self._within_bonus(sid),
+                        self.learnable_clickable[sid]["display_cost"],
+                        m_rank[sid],
+                        sid,
+                    )
+                )
+            kept_m: list[str] = []
+            kept_fams = set(owned_m_fams)
+            rem_b = self.budget
+            for sid in in_m:
+                if len(kept_m) >= keep_m:
+                    break
+                fam = self.family_id(sid)
+                if fam in kept_fams:
+                    continue
+                cost = self.learnable_clickable[sid]["display_cost"]
+                if cost <= rem_b:
+                    kept_m.append(sid)
+                    kept_fams.add(fam)
+                    rem_b -= cost
+            if len(kept_m) < keep_m:
+                for sid in in_m:
+                    if len(kept_m) >= keep_m:
+                        break
+                    fam = self.family_id(sid)
+                    if fam in kept_fams:
+                        continue
+                    kept_m.append(sid)
+                    kept_fams.add(fam)
+            kept_m_set = set(kept_m)
+            for sid in in_m:
+                if sid not in kept_m_set:
+                    self.eligible.discard(sid)
+                    self.decisions[sid]["reason"] = f"mutex_group_excluded:{mgrp['group_id']}"
+
+    def shortlist(self):
+        # Optional per-tier max_count cap
+        for idx, tier in enumerate(self.tier_defs):
+            cap_n = tier.get("max_count")
+            if cap_n is None:
+                continue
+            in_tier = [sid for sid in self.eligible if self.eff_tier.get(sid) == idx and sid not in self.link_priorities]
+            if len(in_tier) > cap_n:
+                in_tier.sort(key=lambda sid: (-self._within_bonus(sid), self.learnable_clickable[sid]["display_cost"], sid))
+                for sid in in_tier[cap_n:]:
+                    self.eligible.discard(sid)
+                    self.decisions[sid]["reason"] = "tier_max_count_exceeded"
+
+        # Shortlist to CM _MAX_CANDIDATES (48)
+        ordered = sorted(
+            self.eligible,
+            key=lambda sid: (
+                self.learnable_clickable[sid]["display_cost"] > self.budget,
+                self.eff_tier.get(sid, self.fallback_tier_idx),
+                -self._within_bonus(sid),
+                self.learnable_clickable[sid]["display_cost"],
+                sid,
+            ),
+        )
+        kept = set(ordered[: self.cm._MAX_CANDIDATES])
+        for sid in self.eligible - kept:
+            self.decisions[sid]["reason"] = "optimizer_candidate_shortlist"
+        self.eligible = kept
+
+        for gw_sid, bundle in list(self.groundwork_bundles.items()):
+            if gw_sid in self.eligible and not set(bundle["required_skill_ids"]) <= self.eligible:
+                self.eligible.remove(gw_sid)
+                self.decisions[gw_sid]["reason"] = "insufficient_start_activation_sources"
+
+    def emit_profile(self):
+        # Compute target integer utility & emit exact SkillPreferenceProfile rules
+        num_explicit = max(1, len(self.tier_defs))
+        step_utilities: dict[str, int] = {}
+        for sid in sorted(self.eligible):
+            t_idx = self.eff_tier.get(sid, self.fallback_tier_idx)
+            bonus = self._within_bonus(sid)
+            if t_idx < len(self.tier_defs):
+                band = 100_000 * (12 ** max(0, num_explicit - 1 - t_idx))
+                gold_bonus = 10_000 if (not self.classic and self.rows.get(sid, {}).get("rarity") == "gold") else 0
+                step_utilities[sid] = int(band + bonus + gold_bonus)
+            else:
+                r = self.cand_ratings[sid]
+                step_utilities[sid] = int(max(1, min(150, round(r.utility))))
+
+        utilities = dict(step_utilities)
+        if self.planner_policy.get("allow_gold_without_lower", True) is not False:
+            for sid in sorted(self.eligible):
+                if self.rows.get(sid, {}).get("rarity") != "gold":
+                    continue
+                unowned_lows = [
+                    low_sid
+                    for low_sid in self.rows.get(sid, {}).get("relations", {}).get("lower", [])
+                    if not self._is_owned_sid(low_sid) and low_sid in step_utilities
+                ]
+                if unowned_lows:
+                    best_low = max(unowned_lows, key=lambda l: step_utilities[l])
+                    utilities[sid] = int(
+                        step_utilities[sid]
+                        + step_utilities[best_low]
+                        + self.cm._native_utility(self.rows[best_low])
+                    )
+
+        candidate_ids = set(self.rows) | set(self.items)
+        self.result["rules"] = [
+            rule
+            for rule in self.result.get("rules", [])
+            if not (rule["selector"]["kind"] == "skill_id" and rule["selector"]["value"] in candidate_ids)
+        ]
+        self.result["rules"].extend(self.cm._rule(sid, "avoid") for sid in sorted(candidate_ids - self.eligible))
+
+        for sid in sorted(self.eligible):
+            t_idx = self.eff_tier.get(sid, self.fallback_tier_idx)
+            base = self.cm._native_utility(self.rows[sid])
+            target_util = utilities[sid]
+            if t_idx == 0 and self.tier_defs:
+                must_prio = 1000 + min(4000, self._within_bonus(sid) // 2)
+                self.result["rules"].append(self.cm._rule(sid, "must_buy_if_safe", priority=must_prio))
+            if t_idx >= len(self.tier_defs):
+                # Fallback skill: keep prefer_weight <= 0 so is_cm_core_candidate == False (pass 2 filler)
+                fallback_weight = min(0, int(target_util) - base)
+                if int(target_util) - base > 0:
+                    fallback_weight = 0
+                self.result["rules"].append(
+                    self.cm._rule(sid, "prefer", priority=self.link_priorities.get(sid, 0), weight=fallback_weight)
+                )
+            else:
+                self.result["rules"].append(
+                    self.cm._rule(sid, "prefer", priority=self.link_priorities.get(sid, 0), weight=target_util - base)
+                )
+            self.decisions[sid].update(
+                tier=f"T{t_idx}" if t_idx < len(self.tier_defs) else None,
+                cm_reason=self.promoted_reasons.get(
+                    sid, "lower_fallback" if self.decisions[sid].get("lower_fallback_of") else "ladder_tier",
+                ),
+                cm_utility=target_util,
+            )
+
+        self.result["profile_id"] += self.cm.CM_PROFILE_SUFFIX
+        diagnostic = {
+            "enabled": True,
+            "mode": "tiered_ladder",
+            "auto_cm": False,
+            "year": self.year,
+            "terminal_build": self.terminal,
+            "final_target": self.target,
+            "preset_id": self.geometry,
+            "current_stats": self.cm.merge_current_stats(self.current_stats),
+            "stamina_recovery_gate": self.gate,
+            "eligible_skill_ids": sorted(self.eligible),
+            "groundwork_bundles": {
+                sid: data for sid, data in self.groundwork_bundles.items()
+                if sid in self.eligible or sid == "__owned_groundwork__"
+            },
+            "reserve_skill_pt": self.result["reserve_skill_pt"],
+            "ladder_resolution": self.ladder_resolution,
+            "dynamic_promotions": self.dynamic_promotions,
+            "exclusive_recovery_combos": self.exclusive_combo_ids,
+            "skills": list(self.decisions.values()),
+        }
+        return self.result, diagnostic

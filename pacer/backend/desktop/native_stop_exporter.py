@@ -5,6 +5,7 @@ The only writes are a uniquely named diagnostic ZIP in the selected output.
 """
 from __future__ import annotations
 
+import logging
 import argparse
 from datetime import datetime, timezone
 import importlib
@@ -15,6 +16,8 @@ import re
 import sys
 import uuid
 import zipfile
+
+_logger = logging.getLogger(__name__)
 
 sys.dont_write_bytecode = True
 DEFAULT_RUN_ID = 'larc_panel_20261017_221528_ef7987'
@@ -121,14 +124,14 @@ def _text(value, run_root, redactor):
             relative = _within(candidate, run_root)
             if relative is not None:
                 return relative.relative_to(run_root).as_posix()
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as diagnostic_error:
+        _logger.debug("Could not resolve a run-relative path, applying text redaction (%s)", type(diagnostic_error).__name__)
     value = value.replace(str(run_root), '[RUN]').replace(run_root.as_posix(), '[RUN]')
     if redactor is not None:
         try:
             value = redactor(value, min(262144, max(4000, len(value))))
-        except Exception:
-            pass
+        except Exception as diagnostic_error:
+            _logger.debug("Host redactor failed, applying built-in redaction (%s)", type(diagnostic_error).__name__)
     value = re.sub(r'(?i)\bBearer\s+[^\s,;"\']+', 'Bearer [REDACTED]', value)
     value = _INLINE_SECRET.sub(lambda match: match[1] + '[REDACTED]', value)
     value = _TOKENS.sub('[REDACTED]', value)
@@ -196,8 +199,8 @@ def _image_bytes(path, run_root, warnings):
         raw = path.read_bytes()
         if raw.startswith(b'\x89PNG\r\n\x1a\n') or (raw.startswith(b'\xff\xd8') and raw.endswith(b'\xff\xd9')):
             return raw
-    except OSError:
-        pass
+    except OSError as diagnostic_error:
+        _logger.debug("Could not read the saved stop image (%s)", type(diagnostic_error).__name__)
     warnings.append(path.relative_to(run_root).as_posix() + '：原图缺失或不是 PNG/JPG，未补拍。')
     return None
 

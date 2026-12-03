@@ -77,7 +77,19 @@ public static class UmaPublicRuntime
         } finally {
             // A missing delete right must not become a new gate for an otherwise
             // writable directory. Never remove user data or an unrelated file.
-            if(created && probe!=null)try {File.Delete(probe);}catch(IOException){}catch(UnauthorizedAccessException){}
+            if (created && probe != null)
+                try
+                {
+                    File.Delete(probe);
+                }
+                catch (IOException failure)
+                {
+                    LoggerHelper.Warning($"Could not remove the runtime directory write probe: {failure.Message}");
+                }
+                catch (UnauthorizedAccessException failure)
+                {
+                    LoggerHelper.Warning($"Access denied removing the runtime directory write probe: {failure.Message}");
+                }
         }
     }
 
@@ -155,7 +167,7 @@ public static class UmaPublicRuntime
             } catch(Exception error) when(error is InvalidOperationException or IOException or TimeoutException) {
                 throw new InvalidOperationException(SeedStartPreflightBlockedMessage(error.Message));
             }
-            if ((bool?)proof[0]?["ready"] != true)
+            if (proof.FirstOrDefault().Bool("ready") != true)
                 throw new InvalidOperationException(SeedStartPreflightBlockedMessage("seed_new_start_previous_transaction_unverified"));
         }
         var config = Path.Combine(AppContext.BaseDirectory, "config");
@@ -264,7 +276,7 @@ public static class UmaPublicRuntime
         if(ownAssembly.GetTypes().Any(type=>type.Name.StartsWith("Uma",StringComparison.Ordinal) && !allowed.Contains(type.Name)))
             throw new Exception("公开 GUI 包含未登记的扩展类型。");
         var payload=JObject.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"interface.json")));
-        if(((JArray)payload["task"]!).Any(task=>(string?)task["entry"]=="UmaBatch"))throw new Exception("包含多账号入口");
+        if(payload.RequireArr("task").Any(task=>task.Str("entry")=="UmaBatch"))throw new Exception("包含多账号入口");
         Console.WriteLine("UMAA public GUI assembly and task interface verified; no device discovery or connection.");
         return 0;
     }

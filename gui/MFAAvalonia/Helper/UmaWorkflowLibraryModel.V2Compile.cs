@@ -126,7 +126,7 @@ public static partial class UmaWorkflowLibraryModel
         var tpl = (builtinTemplates?[modeId] as JObject)?.DeepClone() as JObject ?? DefaultBuiltinTemplate(modeId);
         var recipe = build["recipe"] as JObject ?? new JObject();
         var defAll = DefaultModeSettings();
-        var setting = ((build["mode_settings"]?[modeId] as JObject) ?? (defAll[modeId] as JObject))?.DeepClone() as JObject ?? new JObject();
+        var setting = ((build.Obj("mode_settings").Obj(modeId)) ?? (defAll[modeId] as JObject))?.DeepClone() as JObject ?? new JObject();
 
         if (setting["doc_extensions"] is JObject ext)
         {
@@ -135,7 +135,7 @@ public static partial class UmaWorkflowLibraryModel
                     tpl[p.Name] = p.Value.DeepClone();
         }
 
-        var nodes = (tpl["run_graph"]?["nodes"] as JArray ?? new JArray()).OfType<JObject>().ToArray();
+        var nodes = (tpl.Obj("run_graph").Arr("nodes") ?? new JArray()).OfType<JObject>().ToArray();
         var policies = tpl["policies"] as JObject ?? (JObject)(tpl["policies"] = new JObject());
         var defPolicy = policies["default"] as JObject ?? (JObject)(policies["default"] = EmptyPolicy());
 
@@ -267,11 +267,11 @@ public static partial class UmaWorkflowLibraryModel
         var defAll = DefaultModeSettings();
         var setting = ms[modeId] as JObject ?? (JObject)(ms[modeId] = defAll[modeId]!.DeepClone());
 
-        var defPolicy = editedDoc["policies"]?["default"] as JObject ?? new JObject();
+        var defPolicy = editedDoc.Obj("policies").Obj("default") ?? new JObject();
         var careerOpts = defPolicy["career_options"] as JObject ?? new JObject();
         var cutOpts = defPolicy["cut_options"] as JObject ?? new JObject();
         var cutInner = cutOpts["cut"] as JObject ?? new JObject();
-        var nodes = (editedDoc["run_graph"]?["nodes"] as JArray ?? new JArray()).OfType<JObject>().ToArray();
+        var nodes = (editedDoc.Obj("run_graph").Arr("nodes") ?? new JArray()).OfType<JObject>().ToArray();
 
         if (modeId == "direct_career")
         {

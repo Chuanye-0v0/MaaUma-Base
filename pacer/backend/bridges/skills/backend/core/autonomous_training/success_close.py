@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 import cv2
+from core.image_io import read_image
 from core.autonomous_training.purchase import ExplicitDeviceTransportFacade
 from core.skill_purchase_dialog import inspect_skill_multi_purchase_success_dialog, inspect_skill_purchase_success_dialog
 from core.skill_purchase_executor import SKILL_PURCHASE_SAFETY_TOKEN, SkillPurchaseExecutor
@@ -63,7 +64,7 @@ def close_skill_purchase_success(*, device: Any, child_plan_path: str | Path, fi
     def parse_fresh_state(frame: Any) -> dict[str, Any]:
         nonlocal frame_sequence
         frame_sequence += 1
-        image = cv2.imread(str(frame), cv2.IMREAD_COLOR)
+        image = read_image(str(frame), cv2.IMREAD_COLOR)
         verified_selection = child.get('final_authorization', {}).get('confirmation_policy') == 'verified_selection'
         auto_included_ids: list[str] = []
         if reviewed_rows is not None:

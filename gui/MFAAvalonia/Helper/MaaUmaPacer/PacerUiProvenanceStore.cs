@@ -145,7 +145,7 @@ public sealed class PacerUiProvenanceStore
     {
         if (scheme == null) return ("未知基线", null, true);
         var explicitRev = (string?)scheme["baseline_revision"]
-            ?? (string?)scheme["profile"]?["baseline_revision"];
+            ?? scheme.Obj("profile").Str("baseline_revision");
         if (!string.IsNullOrWhiteSpace(explicitRev))
             return (explicitRev, PacerPurity.FamilyOf(explicitRev), false);
         var appVer = ((string?)scheme["app_version"] ?? "").Trim();

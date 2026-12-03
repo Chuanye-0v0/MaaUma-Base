@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import hashlib
 import json
 import os
@@ -15,6 +16,8 @@ from core.auto_trainer.condition_tracker import (
     ConditionStatus,
     ConditionTracker,
 )
+
+_logger = logging.getLogger(__name__)
 
 
 STATE_SCHEMA_VERSION = "condition_tracker_state.v1"
@@ -172,8 +175,8 @@ def _atomic_replace_verified(path: Path, payload: bytes) -> None:
         if temporary_path is not None:
             try:
                 temporary_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as diagnostic_error:
+                _logger.debug("Could not remove temporary condition state (%s)", type(diagnostic_error).__name__)
 
 
 def _recovery(audit_interval: int, reason: str) -> ConditionTrackerLoadResult:
@@ -234,13 +237,13 @@ def _fsync_parent_directory(parent: Path) -> None:
         return
     try:
         os.fsync(descriptor)
-    except OSError:
-        pass
+    except OSError as diagnostic_error:
+        _logger.debug("Could not sync condition state directory (%s)", type(diagnostic_error).__name__)
     finally:
         try:
             os.close(descriptor)
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not close condition state directory descriptor (%s)", type(diagnostic_error).__name__)
 
 
 def _reject_duplicate_json_members(pairs: list[tuple[object, object]]) -> dict[object, object]:

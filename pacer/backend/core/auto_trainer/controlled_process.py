@@ -1,4 +1,5 @@
 """Only the owned skill child receives this authenticated local control pipe."""
+import logging
 import ctypes
 from ctypes import wintypes
 import json
@@ -11,6 +12,8 @@ import time
 from multiprocessing.connection import Listener
 
 from core.auto_trainer.runtime_control import current, RunStopped, Reobserve
+
+_logger = logging.getLogger(__name__)
 
 
 def _process_cpu_seconds(pid: int) -> float | None:
@@ -57,18 +60,18 @@ def _kill_process_tree(process: subprocess.Popen) -> None:
                 timeout=5,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
-        except Exception:
-            pass
+        except Exception as diagnostic_error:
+            _logger.debug("Could not terminate skill process tree with taskkill (%s)", type(diagnostic_error).__name__)
     else:
         try:
             process.terminate()
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not terminate skill process (%s)", type(diagnostic_error).__name__)
     try:
         if process.poll() is None:
             process.kill()
-    except OSError:
-        pass
+    except OSError as diagnostic_error:
+        _logger.debug("Could not kill remaining skill process (%s)", type(diagnostic_error).__name__)
 
 
 def _decode_stream(data) -> str:
@@ -158,8 +161,8 @@ class ChildControlServer:
                     value = {"error":"skill_resume_requires_replan"}
                     invalidated = True
                 connection.send(value)
-        except (EOFError, OSError, ValueError):
-            pass
+        except (EOFError, OSError, ValueError) as diagnostic_error:
+            _logger.debug("Skill control pipe closed during client exchange (%s)", type(diagnostic_error).__name__)
         finally:
             if in_flight:
                 self.control.end_input()
@@ -240,8 +243,8 @@ def run_controlled_process(argv, **kwargs):
                             try:
                                 if startup_probe():
                                     probe_ok = True
-                            except Exception:
-                                pass
+                            except Exception as diagnostic_error:
+                                _logger.debug("Skill startup probe failed during readiness check (%s)", type(diagnostic_error).__name__)
                         if not probe_ok:
                             if elapsed >= startup_timeout * 0.4 and cpu_at_half is None:
                                 cpu_at_half = _process_cpu_seconds(process.pid)
@@ -298,8 +301,8 @@ def run_controlled_process(argv, **kwargs):
                 elif rc != 0:
                     try:
                         _persist_stream_logs(Path(diagnostics_dir), int(child_pid or 0), stdout, stderr)
-                    except Exception:
-                        pass
+                    except Exception as diagnostic_error:
+                        _logger.debug("Could not persist failed skill process output (%s)", type(diagnostic_error).__name__)
             completed = subprocess.CompletedProcess(argv, rc, stdout, stderr)
             completed.startup_stalled = startup_stalled
             completed.timed_out = timed_out

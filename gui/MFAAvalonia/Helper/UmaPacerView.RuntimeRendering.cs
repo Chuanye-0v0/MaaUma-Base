@@ -40,11 +40,11 @@ public sealed partial class UmaPacerView
 
     private static string? WorkflowStage(JObject? workflow, string? nodeId, bool active, bool running)
     {
-        var status=(string?)workflow?["state"]?["status"];
+        var status=workflow.Obj("state").Str("status");
         if(status=="completed")return "本轮已完成";
         if(status=="preserved")return "本局已保留";
         if(status=="waiting")return "等待继续育成";
-        if(!active || string.IsNullOrWhiteSpace(nodeId) || workflow?["document"]?["run_graph"]?["nodes"] is not JArray nodes)
+        if(!active || string.IsNullOrWhiteSpace(nodeId) || workflow.Obj("document").Obj("run_graph").Arr("nodes") is not JArray nodes)
             return null;
         var node=nodes.OfType<JObject>().FirstOrDefault(item=>(string?)item["id"]==nodeId);
         return (string?)node?["kind"] switch {
@@ -69,12 +69,12 @@ public sealed partial class UmaPacerView
     }
     private static string Period(JToken? value)
     {
-        if(value is not JObject)return value?.ToString() ?? "—";
-        value=value["value"] ?? value;
-        var year=(int?)value["year_index"];
+        if(value is not JObject period)return value?.Type == JTokenType.Null ? "—" : value?.ToString() ?? "—";
+        period=period.Obj("value") ?? period;
+        var year=(int?)period["year_index"];
         var label=year switch { 1=>"初级", 2=>"经典", 3=>"高级", _=>"" };
-        if((bool?)value["pre_debut"]==true)return label+" · 出道前";
-        return value["month"]==null ? "—" : $"{label} {value["month"]}月{((string?)value["half"]=="first" ? "上" : "下")}";
+        if((bool?)period["pre_debut"]==true)return label+" · 出道前";
+        return period["month"]==null ? "—" : $"{label} {period["month"]}月{((string?)period["half"]=="first" ? "上" : "下")}";
     }
     private void RenderContinuation(JObject? saved)
     {
@@ -150,7 +150,7 @@ public sealed partial class UmaPacerView
         var summary=new List<string>();
         foreach(var row in (result?["conditions"] as JArray ?? new()).OfType<JObject>())
             if((bool?)row["passed"]==false)
-                summary.Add((string?)row["condition"]?["kind"] switch {
+                summary.Add(row.Obj("condition").Str("kind") switch {
                     "stat_sum_min"=>"五维总和", "stat_min"=>"单项属性", "adaptation_points_min"=>"适应性 Pt",
                     "supporter_points_min"=>"协助者积分", "bond_ready_min"=>"羁绊达线张数", "bond_card_min"=>"指定卡羁绊",
                     "friend_outing_unlocked"=>"友人外出", "chain_stage_min"=>"事件段数", "chain_complete"=>"事件完走",
@@ -193,11 +193,13 @@ public sealed partial class UmaPacerView
         ssSieveRuntime.Text=aceCounts!=null
             ? $"成品连养 · 毕业 {aceCounts["graduated"] ?? 0} · 未达标 {aceCounts["unqualified"] ?? 0} · 中途淘汰 {aceCounts["screened_out"] ?? 0} · 失败 {aceCounts["failed"] ?? 0}"
             : sieveCounts==null?"":$"SS筛局 · 淘汰 {sieveCounts["screened_out"] ?? 0} · 失败 {sieveCounts["failed"] ?? 0} · 成品 {sieveCounts["completed"] ?? 0}";
-        workflowRoot = flowSnapshot?["state"] is JObject && snapshot["control"] is JObject ? (string?)flowSnapshot["root"] : null;
-        var workflowStatus=(string?)flowSnapshot?["state"]?["status"];
+        var control=snapshot.Obj("control");
+        var workflowState=flowSnapshot.Obj("state");
+        workflowRoot = workflowState!=null && control!=null ? flowSnapshot.Str("root") : null;
+        var workflowStatus=workflowState.Str("status");
         aiStatus.Render(snapshot["ai_status"] as JObject);
         aiStatus.SetSelectedMode((string?)aiOptions.Read()["mode"]);
-        var control=snapshot["control"]!; var state=(string?)control["state"] ?? "idle";
+        var state=control.Str("state") ?? "idle";
         var active=Active.Contains(state); var occupant=snapshot["device_owner"] as JObject;
         if(active && snapshot["mode"] is JValue actual && (string?)actual is "career" or "cut") {
             var wasApplying=applying; applying=true;
@@ -215,7 +217,7 @@ public sealed partial class UmaPacerView
             ? $"共用设备：{snapshot["endpoint"] ?? current.Endpoint} · {(current.Connected ? "连接检查通过" : "开始时检查连接")}"
             : $"固定设备：{current.Endpoint} · 独立测试后台（开始时检查连接）";
         owner.Text="占用：" + ((string?)occupant?["owner"] switch { "pacer"=>"育成助手", "umaa_daily"=>"日活任务", null=>"空闲", _=>"其他任务" });
-        account.Text=(string?)snapshot["account"]?["label"] ?? "账号：未确认";
+        account.Text=snapshot.Obj("account").Str("label") ?? "账号：未确认";
         stateText.Text=States.GetValueOrDefault(state,"状态待确认");
         var editable=!active && !submitting && !presetBusy;
         configuration.IsEnabled=presetRow.IsEnabled=editable;
@@ -301,7 +303,7 @@ public sealed partial class UmaPacerView
         if(NewCareerSelected(current))start.Content="开始新育成";
         else if(pacerCenter && workflowLibrary?.LibraryReady==true && state!="paused")start.Content="开始新一轮";
         manualHandoffStatus.IsVisible=ManualHandoffWaiting||ManualHandoffTerminal;
-        var handoffStopped=(state is "idle" or "stopped") && (bool?)control["tap_in_flight"]!=true;
+        var handoffStopped=(state is "idle" or "stopped") && (bool?)control?["tap_in_flight"]!=true;
         manualHandoffStatus.Text=ManualHandoffTerminal ? handoffStopped
             ? "末次凯旋门前已交还操作，本局脚本已结束，不会自动恢复。"
             : "末次凯旋门交接：等待后台确认停止，确认后再手动操作。" :
@@ -324,26 +326,26 @@ public sealed partial class UmaPacerView
         stop.IsEnabled=!submitting && active && state!="stop_requested";
         PrimaryRunStateChanged?.Invoke(start.Content?.ToString()??"开始运行",start.IsEnabled,active);
         runRoot=(string?)snapshot["run_root"];
-        if(pacerCenter)RenderOverviewTop(cut,sieveCounts,aceCounts,flowSnapshot?["state"]?["career_batch"] as JObject,active,workflowStatus);
+        if(pacerCenter)RenderOverviewTop(cut,sieveCounts,aceCounts,workflowState.Obj("career_batch"),active,workflowStatus);
         var viewingOldBatch=!standaloneCutProfiles && IsCut && !active && selectedBatch && selected!.Path!=(string?)snapshot["run_root"];
-        var record=viewingOldBatch || newCutBatch ? new JObject() : snapshot["record"]!;
+        var record=viewingOldBatch || newCutBatch ? null : snapshot.Obj("record");
         var currentStopContext=viewingOldBatch||newCutBatch?null:snapshot["current_stop_context"] as JObject;
         var lastSegment=viewingOldBatch||newCutBatch?null:snapshot["last_segment_result"] as JObject;
-        var stopPresentation=MaaUmaPacerStopReason.Resolve(cut,record as JObject,
-            viewingOldBatch||newCutBatch?null:control as JObject,IsCut,active,currentStopContext,lastSegment);
-        RenderContinuation(record["continuation"] as JObject);
-        var runtime=viewingOldBatch || newCutBatch ? null : control["runtime"] as JObject;
-        var activeNode=(string?)flowSnapshot?["state"]?["active_node"];
+        var stopPresentation=MaaUmaPacerStopReason.Resolve(cut,record,
+            viewingOldBatch||newCutBatch?null:control,IsCut,active,currentStopContext,lastSegment);
+        RenderContinuation(record.Obj("continuation"));
+        var runtime=viewingOldBatch || newCutBatch ? null : control.Obj("runtime");
+        var activeNode=workflowState.Str("active_node");
         var stage=WorkflowStage(flowSnapshot,activeNode,active,state=="running");
         career.IsVisible=!pacerCenter || stage!=null;
         career.Text=stage ?? (IsCut ? "刷切 · 凯旋门" : runRoot == null ? "等待读取当前育成" : "当前局 · 凯旋门");
-        var before=record["last_turn"]?["before"] as JObject;
-        date.Text=$"已推进 {record["actions_completed"] ?? "—"} 步 · 当前回合 {runtime?["turn"] ?? record["next_turn"] ?? "—"} · {Period(before?["period"])}";
-        var currentStats=before?["current_stats"];
+        var before=record.Obj("last_turn").Obj("before");
+        date.Text=$"已推进 {record?["actions_completed"] ?? "—"} 步 · 当前回合 {runtime?["turn"] ?? record?["next_turn"] ?? "—"} · {Period(before?["period"])}";
+        var currentStats=before.Obj("current_stats");
         stats.Text=string.Join("    ",new[] { ("speed","速度"), ("stamina","耐力"), ("power","力量"), ("guts","毅力"), ("wisdom","智力") }.Select(pair=>$"{pair.Item2} {currentStats?[pair.Item1] ?? "—"}"));
-        if(pacerCenter) UpdateOverviewProgressBars(record, runtime, currentStats as JObject);
-        action.Text=(string?)control["last_error"] ?? (string?)(control["last_result"] as JObject)?["reason"]
-            ?? (string?)record["stop_reason"] ?? (state=="running" ? "当前任务正在运行。" : "等待本局运行记录");
+        if(pacerCenter) UpdateOverviewProgressBars(record, runtime, currentStats);
+        action.Text=control.Str("last_error") ?? control.Obj("last_result").Str("reason")
+            ?? (string?)record?["stop_reason"] ?? (state=="running" ? "当前任务正在运行。" : "等待本局运行记录");
         if(newCutBatch)action.Text="新批次待开始";
         var continuationPauseNote=FormatContinuationNote(runtime?["note"] as JObject);
         ObserveRuntimeClock(current,runtime);
@@ -372,11 +374,11 @@ public sealed partial class UmaPacerView
         else lastSegmentText.Text=previousText;
         lastSegmentText.IsVisible=lastSegmentText.Text.Length>0;
         lastSegmentText.Bind(TextBlock.ForegroundProperty,new DynamicResourceExtension("SukiLowText"));
-        if(!stopPresentation.CurrentFlow && record["error"] is JValue detail && !string.IsNullOrWhiteSpace((string?)detail))
-            action.Text=$"{record["stop_reason"]}：{detail}";
-        if(!stopPresentation.CurrentFlow && standaloneCutProfiles && (string?)record["stop_reason"]=="new_cycle_current_scene_unverified")
+        if(!stopPresentation.CurrentFlow && record?["error"] is JValue detail && !string.IsNullOrWhiteSpace((string?)detail))
+            action.Text=$"{record?["stop_reason"]}：{detail}";
+        if(!stopPresentation.CurrentFlow && standaloneCutProfiles && (string?)record?["stop_reason"]=="new_cycle_current_scene_unverified")
             action.Text="尚未识别到可接手的育成画面，本局已保留；请保持育成主页面稳定，无弹窗时可提交报告。";
-        if(!stopPresentation.CurrentFlow && standaloneCutProfiles && (string?)record["stop_reason"]=="cut_character_mismatch")
+        if(!stopPresentation.CurrentFlow && standaloneCutProfiles && (string?)record?["stop_reason"]=="cut_character_mismatch")
             action.Text="游戏当前角色与配置不一致，已保留当前育成。请核对角色后再开始。";
         if(commandError!=null)action.Text=commandError;
         hint.Text=bridge.CloseError ?? commandError ?? (busy || pending || current.DailyRunning && !active ? "同设备仍有日活或未完成记录，已阻止新启动。" :
@@ -404,20 +406,19 @@ public sealed partial class UmaPacerView
         }
         var originalAction=action.Text;
         var contextStep=StopReportField(currentStopContext,"step",120);
-        var originalStep=viewingOldBatch || newCutBatch ? null : contextStep.Length>0?contextStep:(string?)control["step"] ?? (string?)runtime?["step"];
+        var originalStep=viewingOldBatch || newCutBatch ? null : contextStep.Length>0?contextStep:control.Str("step") ?? (string?)runtime?["step"];
         var stepText=RuntimeText(originalStep,step:true);
         currentStep.IsVisible=stepText.Length>0;
         currentStep.Text=currentStep.IsVisible ? (active ? "当前步骤：" : "最后步骤：")+stepText : "";
         action.Text=RuntimeText(originalAction);
         log.Text=$"局号：{(runRoot==null ? "未开始" : System.IO.Path.GetFileName(runRoot))}\n{currentStep.Text}\n说明：{action.Text}\n"+
             $"原始流程节点：{activeNode ?? "—"}\n原始步骤：{originalStep ?? "—"}\n原始停止原因：{(stopPresentation.Reason.Length>0?stopPresentation.Reason:"—")}\n"+
-            $"记录状态：{(stopPresentation.CurrentFlow?cut?["status"]:record["summary_status"]) ?? "—"}\n原始信息：{originalAction ?? "—"}";
+            $"记录状态：{(stopPresentation.CurrentFlow?cut?["status"]:record?["summary_status"]) ?? "—"}\n原始信息：{originalAction ?? "—"}";
 
-        var reportRecord=record as JObject;
-        var reportEntry=stopPresentation.CurrentFlow&&!stopPresentation.CurrentSegmentDiagnostics?null:reportRecord?["entry_diagnostics"] as JObject;
+        var reportEntry=stopPresentation.CurrentFlow&&!stopPresentation.CurrentSegmentDiagnostics?null:record?["entry_diagnostics"] as JObject;
         if(reportEntry!=null)log.Text+="\n接手识别："+StopReportField(reportEntry,"safe_reason")+
             "\n比赛识别："+StopReportField(reportEntry,"race_reason");
-        var reportStop=stopPresentation.CurrentFlow&&!stopPresentation.CurrentSegmentDiagnostics?null:reportRecord?["stop_diagnostics"] as JObject;
+        var reportStop=stopPresentation.CurrentFlow&&!stopPresentation.CurrentSegmentDiagnostics?null:record?["stop_diagnostics"] as JObject;
         if(StopReportFlag(reportStop,"not_recorded")) {
             action.Text+=" 该次停止未保存完整读数。";
             log.Text+="\n停止诊断：该次停止未保存完整读数。";
@@ -429,8 +430,8 @@ public sealed partial class UmaPacerView
             log.Text+=StopReportArray(reportAdaptation["errors"],6,80);
         }
         stopReportAvailable=pacerCenter && !viewingOldBatch && !newCutBatch &&
-            (stopPresentation.Reason.Length>0 || stopPresentation.PreviousReason.Length>0 || StopReportField(reportRecord,"error").Length>0 ||
-             StopReportField(control as JObject,"last_error").Length>0);
+            (stopPresentation.Reason.Length>0 || stopPresentation.PreviousReason.Length>0 || StopReportField(record,"error").Length>0 ||
+             StopReportField(control,"last_error").Length>0);
         log.Text+="\n当前说明来源："+stopPresentation.Source+"\n当前异常："+(stopPresentation.ReportableFailure?"是":"否");
         if(stopPresentation.PreviousReason.Length>0)log.Text+="\n"+MaaUmaPacerStopReason.PreviousText(stopPresentation)+"\n上一育成段原始结果："+stopPresentation.PreviousReason;
         submitStopReport.IsEnabled=stopReportAvailable&&!stopReportBusy;

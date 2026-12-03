@@ -4,12 +4,12 @@ import json
 import time
 import cv2
 import numpy as np
-from core.daily_tasks.observer import observe, observe_claim_fast, read_tokens
+from core.daily_tasks.observer import observe, observe_claim_fast, read_tokens, supplement_missing_fields
 from core.legend_race.observer import selected_horse
 from core.legend_selection.live import authorize_action as authorize_selection
 from core.legend_selection.observer import same_list
 from core.support_library.live import SupportDevice
-from core.observation_timing import observation_is_stale
+from core.observation_timing import observation_freshness
 from core.action_recovery import action_boundary, await_candidate, require_fresh_observation, ReobserveRequired, ObservationTimeout
 from core.navigation_wait import same_controls, wait_transition
 from core.passive_popup_runtime import without_passive_popup
@@ -21,7 +21,7 @@ NEUTRAL_REPLAN_ACTIONS = {'return_home', 'cancel_limited_sale', 'close_details',
 def authorize(action, current, expected, context):
     if current.get('endpoint') != expected.get('endpoint') or current.get('endpoint') != _public_endpoint():
         raise RuntimeError('daily_endpoint_not_bound')
-    if not expected.get('frame_sha256'):
+    if not expected.get('frame_sha256') or not current.get('frame_sha256'):
         raise RuntimeError('daily_page_not_bound')
     if current.get('page') != expected.get('page'):
         if action in NEUTRAL_REPLAN_ACTIONS:
@@ -59,6 +59,8 @@ def authorize(action, current, expected, context):
         horse = selected_horse(current)
         if not horse or horse != selected_horse(expected) or (not same_list(current, expected)):
             raise RuntimeError('daily_horse_not_bound')
+    if action == 'enable_multi' and (current.get('multi_enabled') is not False or expected.get('multi_enabled') is not False or current.get('multi_available') is not True or (context.get('pending') is True)):
+        raise RuntimeError('daily_multi_toggle_unverified')
     if action == 'resume_race':
         horse = context.get('horse') or {}
         if not same('resume_horse_name', 'resume_horse_score') or current.get('resume_horse_name') != horse.get('name') or current.get('resume_horse_score') != horse.get('score') or (context.get('race_cost') != 1) or (context.get('selection_confirmed') is not True):
@@ -119,7 +121,11 @@ class DailyDevice(SupportDevice):
             raise RuntimeError('screenshot_invalid')
         observed = observe_claim_fast(raw, image, self.ocr) if self.context.get('stage') in {'claim_missions', 'claim_gifts'} else None
         if observed is None:
-            observed = observe(raw, read_tokens(image, self.ocr))
+            tokens = read_tokens(image, self.ocr)
+            observed = observe(raw, tokens)
+            supplemented = supplement_missing_fields(image, tokens, observed, self.ocr)
+            if supplemented != tokens:
+                observed = observe(raw, supplemented)
         path = self.output_dir / (str(time.time_ns()) + '.png')
         path.write_bytes(raw)
         observed.update(endpoint=self.endpoint, captured_monotonic=captured, screenshot_path=str(path))
@@ -144,6 +150,25 @@ class DailyDevice(SupportDevice):
                 return before
         return dict(action_id=None, performed=False, reason='mission_badge_cleared', observation=before)
 
+    def _fresh_observation(self, observed, action, stop):
+        """Acquire missing clocks, never fabricate one or repeat a submission."""
+        for attempt in range(3):
+            if observed.get('endpoint') != self.endpoint:
+                raise RuntimeError('daily_endpoint_not_bound')
+            status = observation_freshness(observed, action)
+            if status == 'fresh' and observed.get('frame_sha256'):
+                return observed
+            if attempt == 2:
+                if not observed.get('frame_sha256'):
+                    raise RuntimeError('daily_frame_not_bound')
+                if status in {'missing', 'invalid'}:
+                    raise RuntimeError('daily_frame_timestamp_' + status)
+                require_fresh_observation(observed, action)
+            if stop.is_set():
+                raise RuntimeError('operator_stop')
+            observed = self.capture()
+        return observed
+
     @action_boundary
     @without_passive_popup
     def step(self, action, stop, expected):
@@ -157,12 +182,9 @@ class DailyDevice(SupportDevice):
             if stop.wait(0.5):
                 raise RuntimeError('operator_stop')
             before = self.capture()
-        for _ in range(2):
-            if not observation_is_stale(before, action):
-                break
-            if stop.is_set():
-                raise RuntimeError('operator_stop')
-            before = self.capture()
+        if action == 'skip_race' and (before.get('page') != 'animation' or action not in before.get('actions', {})):
+            return dict(action_id=None, performed=False, reason='skip_page_changed', observation=before)
+        before = self._fresh_observation(before, action, stop)
         if action == 'open_gifts' and expected.get('page') == before.get('page') == 'home' and (before.get('endpoint') == expected.get('endpoint') == _public_endpoint()) and (before.get('gifts_badge') is False):
             for _ in range(2):
                 if stop.wait(0.25):
@@ -172,8 +194,6 @@ class DailyDevice(SupportDevice):
                     break
             if before.get('page') == 'home' and before.get('endpoint') == self.endpoint and (before.get('gifts_badge') is False):
                 return dict(action_id=None, performed=False, reason='gift_badge_cleared', observation=before)
-        if action == 'skip_race' and (before.get('page') != 'animation' or action not in before.get('actions', {})):
-            return dict(action_id=None, performed=False, reason='skip_page_changed', observation=before)
         if expected.get('page') == 'missions' and before.get('page') == 'mission_dialog' and (action == 'claim_missions' or action.startswith('tab_')) and (before.get('endpoint') == expected.get('endpoint') == _public_endpoint()) and ('skip_mission_dialog' in before.get('actions', {})):
             return dict(action_id=None, performed=False, reason='mission_dialog_appeared', observation=before)
         if action == 'return_home' and expected.get('page') in {'selection', 'daily_races'} and (before.get('page') == 'limited_sale') and (before.get('endpoint') == expected.get('endpoint') == _public_endpoint()) and ('cancel_limited_sale' in before.get('actions', {})):
@@ -201,6 +221,7 @@ class DailyDevice(SupportDevice):
                 fields['coins_after'] = fields['coins_before'] - fields['coin_cost']
                 if all((before.get(key) == value for key, value in fields.items())) and all((expected.get(key) in (None, value) for key, value in fields.items())):
                     expected = before
+        before = self._fresh_observation(before, action, stop)
         candidate = authorize(action, before, expected, self.context)
         require_fresh_observation(before, action)
         if stop.is_set():
@@ -237,9 +258,12 @@ class DailyDevice(SupportDevice):
                 if fresh.get('page') != before.get('page') or not same_controls(before.get('actions'), fresh.get('actions'), tolerance=controls_tolerance):
                     receipt['observation'] = fresh
                     break
+                fresh = self._fresh_observation(fresh, action, stop)
+                if fresh.get('page') != before.get('page') or not same_controls(before.get('actions'), fresh.get('actions'), tolerance=controls_tolerance):
+                    receipt['observation'] = fresh
+                    break
                 candidate = authorize(action, fresh, before, self.context)
-                if observation_is_stale(fresh, action):
-                    raise RuntimeError('stale_frame')
+                require_fresh_observation(fresh, action)
                 before = fresh
             if stop.is_set():
                 raise RuntimeError('operator_stop_after_submit' if attempt else 'operator_stop')

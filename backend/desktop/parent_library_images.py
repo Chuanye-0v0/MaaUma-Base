@@ -1,8 +1,11 @@
 """Small portrait previews from this record's saved game frames, never name lookup."""
+import logging
 from base64 import b64encode
 from io import BytesIO
 from pathlib import Path
 from core.parent_library import store_path
+
+_logger = logging.getLogger(__name__)
 
 def _image(relative, base, cache):
     if not isinstance(relative, str) or not relative or '\\' in relative:
@@ -22,8 +25,8 @@ def _image(relative, base, cache):
         with Image.open(path) as source:
             if source.width * source.height <= 16000000:
                 result = source.convert('RGB')
-    except (OSError, ValueError, SyntaxError):
-        pass
+    except (OSError, ValueError, SyntaxError) as diagnostic_error:
+        _logger.debug("Could not read the saved portrait preview (%s)", type(diagnostic_error).__name__)
     cache[relative] = result
     return result
 

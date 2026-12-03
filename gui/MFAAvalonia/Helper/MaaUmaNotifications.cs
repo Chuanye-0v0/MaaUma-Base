@@ -30,7 +30,19 @@ public sealed class MaaUmaNotificationClient(string packageRoot)
             input.Remove("token");
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
             try {await child.WaitForExitAsync(timeout.Token);}
-            catch(OperationCanceledException){try{child.Kill(true);}catch{}throw new IOException("通知响应尚未确认，不会自动重试。");}
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    child.Kill(true);
+                }
+                catch (Exception failure)
+                {
+                    LoggerHelper.Warning($"Could not terminate the timed-out notification service: {failure.Message}");
+                }
+
+                throw new IOException("通知响应尚未确认，不会自动重试。");
+            }
             var text=await output;_=await errors;
             if(text.Length>128*1024)throw new IOException("通知响应未通过检查。");
             return JObject.Parse(text);

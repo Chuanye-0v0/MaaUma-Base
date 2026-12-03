@@ -10,7 +10,7 @@ public static partial class UmaWorkflowLibraryModel
 {
     public static JObject Resolve(JObject mode, JObject profile)
     {
-        var document = (JObject)((JObject?)mode["document"] ?? new JObject()).DeepClone();
+        var document = (JObject)(mode.Obj("document") ?? new JObject()).DeepClone();
         var legacy = profile["document"] as JObject ?? new JObject();
         Merge(document, new JObject(legacy.Properties().Where(p => p.Name is not ("run_graph" or "policies"))
             .Select(p => new JProperty(p.Name, p.Value.DeepClone()))));
@@ -37,7 +37,7 @@ public static partial class UmaWorkflowLibraryModel
     }
 
     private static IEnumerable<JObject> Nodes(JObject document) =>
-        (document["run_graph"]?["nodes"] as JArray ?? new()).OfType<JObject>();
+        (document.Obj("run_graph").Arr("nodes") ?? new()).OfType<JObject>();
     private static bool Structural(string name) => name is "id" or "kind" or "policy";
     private static JObject Parameters(JObject node) => new(node.Properties().Where(p => !Structural(p.Name))
         .Select(p => new JProperty(p.Name, p.Value.DeepClone())));
@@ -78,8 +78,8 @@ public static partial class UmaWorkflowLibraryModel
     {
         var original = (JObject)mode.DeepClone();
         var updated = (JObject)mode.DeepClone();
-        var document = (JObject)((JObject?)original["document"] ?? new JObject()).DeepClone();
-        var graph = (JObject?)(document["run_graph"]?.DeepClone()) ?? new JObject();
+        var document = (JObject)(original.Obj("document") ?? new JObject()).DeepClone();
+        var graph = document.Obj("run_graph")?.DeepClone() as JObject ?? new JObject();
         Merge(graph, newDocument["run_graph"] as JObject ?? throw new InvalidOperationException("模式需要执行图。"));
         document["run_graph"] = graph;
         // Only shared graph layout is promoted from the current document.
@@ -90,7 +90,7 @@ public static partial class UmaWorkflowLibraryModel
                 if(layout[key] is JToken value)editor[key] = value.DeepClone();
             document["editor"] = editor;
         }
-        var defaults = (JObject?)document["policies"] ?? new JObject();
+        var defaults = document.Obj("policies") ?? new JObject();
         foreach(var policy in (newDocument["policies"] as JObject ?? new JObject()).Properties())
             if(defaults[policy.Name] == null)defaults[policy.Name] = EmptyPolicy();
         foreach(var node in Nodes(document).Where(UsesPolicy))
@@ -121,7 +121,7 @@ public static partial class UmaWorkflowLibraryModel
     private static JObject RebaseDocument(JObject source, JObject modeDocument)
     {
         var document = (JObject)source.DeepClone();
-        var graph = (JObject)(modeDocument["run_graph"]?.DeepClone() ?? new JObject());
+        var graph = (JObject)(modeDocument.Obj("run_graph")?.DeepClone() ?? new JObject());
         if(source["run_graph"] is JObject oldGraph)
             Overlay(graph, new JObject(oldGraph.Properties().Where(p => p.Name is not ("entry" or "nodes" or "edges"))
                 .Select(p => new JProperty(p.Name, p.Value.DeepClone()))));
@@ -136,7 +136,7 @@ public static partial class UmaWorkflowLibraryModel
             var same = sourceNodes.FirstOrDefault(n => (string?)n["id"] == (string?)node["id"] && (string?)n["kind"] == (string?)node["kind"]);
             if(same != null)Overlay(node, Parameters(same));
         }
-        var policies = (JObject?)(source["policies"]?.DeepClone()) ?? new JObject();
+        var policies = source.Obj("policies")?.DeepClone() as JObject ?? new JObject();
         foreach(var group in Nodes(document).Where(UsesPolicy).GroupBy(PolicyId)) {
             if(policies[group.Key] is JObject)continue;
             var mapped = EmptyPolicy();
@@ -144,7 +144,7 @@ public static partial class UmaWorkflowLibraryModel
                 var kind = (string?)node["kind"];
                 var previous = sourceNodes.FirstOrDefault(n => (string?)n["id"] == (string?)node["id"] && (string?)n["kind"] == kind)
                     ?? sourceNodes.FirstOrDefault(n => (string?)n["kind"] == kind);
-                return (kind, policy: previous == null ? null : source["policies"]?[PolicyId(previous)] as JObject);
+                return (kind, policy: previous == null ? null : source.Obj("policies").Obj(PolicyId(previous)));
             }).Where(pair => pair.policy != null).ToArray();
             if(candidates.Length > 0) {
                 mapped = (JObject)candidates[0].policy!.DeepClone();
@@ -179,9 +179,9 @@ public static partial class UmaWorkflowLibraryModel
     public static bool SameTopology(JObject first, JObject second)
     {
         JObject Shape(JObject doc) => new() {
-            ["entry"] = doc["run_graph"]?["entry"]?.DeepClone(),
-            ["edges"] = doc["run_graph"]?["edges"]?.DeepClone(),
-            ["nodes"] = new JArray((doc["run_graph"]?["nodes"] as JArray ?? new()).OfType<JObject>()
+            ["entry"] = doc.Obj("run_graph").Val("entry")?.DeepClone(),
+            ["edges"] = doc.Obj("run_graph").Val("edges")?.DeepClone(),
+            ["nodes"] = new JArray((doc.Obj("run_graph").Arr("nodes") ?? new()).OfType<JObject>()
                 .Select(node => new JObject { ["id"] = node["id"]?.DeepClone(), ["kind"] = node["kind"]?.DeepClone(), ["policy"] = node["policy"]?.DeepClone() }))
         };
         return JToken.DeepEquals(Shape(first), Shape(second));
@@ -204,8 +204,8 @@ public static partial class UmaWorkflowLibraryModel
 
     public static JObject CreateBlankProfile(JObject mode, string name, JObject? newPolicyDefaultsByKind)
     {
-        var document = (JObject)((JObject?)mode["document"] ?? new JObject()).DeepClone();
-        var policies = (JObject?)(document["policies"]?.DeepClone()) ?? new JObject();
+        var document = (JObject)(mode.Obj("document") ?? new JObject()).DeepClone();
+        var policies = document.Obj("policies")?.DeepClone() as JObject ?? new JObject();
         foreach (var node in Nodes(document).Where(n => (string?)n["kind"] is "career" or "cut"))
         {
             var policyId = (string?)node["policy"] ?? "default";

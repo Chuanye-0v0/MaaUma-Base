@@ -7,6 +7,15 @@ import numpy as np
 REQUIRED_TRAINEE = '樱花进王'
 ASSET_DIR = Path(__file__).with_name('assets')
 
+def _read_image(path):
+    """Decode bundled artwork without Windows narrow-path imread failures."""
+    try:
+        raw = Path(path).read_bytes()
+        return cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR) if raw else None
+    except (OSError, cv2.error):
+        return None
+
+
 @lru_cache(maxsize=160)
 def portrait_templates(key):
     """Face-only hints; exact outfit identity is still checked after selection."""
@@ -18,7 +27,7 @@ def portrait_templates(key):
             if candidate.is_file():
                 portrait_path = candidate
                 break
-    portrait = cv2.imread(str(portrait_path)) if portrait_path.is_file() else None
+    portrait = _read_image(portrait_path)
     templates = []
     if portrait is not None:
         portrait = cv2.resize(portrait, (256, 256))
@@ -27,7 +36,7 @@ def portrait_templates(key):
     for appearance in ('school', 'race'):
         path = ASSET_DIR / f'{key}_{appearance}_face.png'
         if path.exists():
-            face = cv2.imread(str(path))
+            face = _read_image(path)
             if face is not None:
                 templates.extend((cv2.resize(face, None, fx=s, fy=s) for s in (0.9, 1.0, 1.1)))
     return templates
@@ -49,7 +58,9 @@ def portrait_scores(image, key, points):
 def variant_observation(image, tokens, key):
     """Read selected name/outfit, and expose only visible card-shaped candidates."""
     import re
-    from core.autonomous_training.plant_catalog import VARIANTS
+    from core.autonomous_training.plant_catalog import VARIANTS, trainee_identity
+    identity = trainee_identity(key)
+    key = identity['card_id']
     record = VARIANTS[key]
     normalize = lambda value: re.sub('[^\\w\\u4e00-\\u9fff]', '', value).lower()
     header = ''.join((normalize(t['text']) for t in tokens if t.get('confidence', 0) >= 0.9 and 0 <= t['bbox'][0] < 400 and (375 <= t['bbox'][1] < 450)))
@@ -61,7 +72,7 @@ def variant_observation(image, tokens, key):
     if name_matched and (not matched):
         path = ASSET_DIR / f'{key}_outfit_title.png'
         if path.exists():
-            title = cv2.imread(str(path))
+            title = _read_image(path)
             if title is not None:
                 score = cv2.minMaxLoc(cv2.matchTemplate(image[385:420, 30:330], title, cv2.TM_CCOEFF_NORMED))[1]
                 matched = score >= 0.94
@@ -103,7 +114,7 @@ def variant_observation(image, tokens, key):
             for index, (x, y) in enumerate(points):
                 if abs(x - initial['point'][0]) < 45 and abs(y - initial['point'][1]) < 65:
                     scores[index] = max(scores[index], initial['confidence'])
-    return dict(selected_variant=key if matched else None, selected_header=header, selected_name=record['name'] if matched else None, candidates=[dict(point=p, confidence=0.95, variant_key=key, portrait_score=s) for p, s in zip(points, scores)], signature=cv2.resize(cv2.cvtColor(image[640:970], cv2.COLOR_BGR2GRAY), (24, 12)).flatten().tolist())
+    return dict(selected_variant=key if matched else None, selected_header=header, selected_name=record['name'] if matched else None, selected_card_id=key if matched else None, selected_character_id=record['character_id'] if matched else None, selected_costume_id=record['costume_id'] if matched else None, identity_basis='selected_name_and_outfit' if matched else None, candidates=[dict(point=p, confidence=0.95, variant_key=key, portrait_score=s) for p, s in zip(points, scores)], signature=cv2.resize(cv2.cvtColor(image[640:970], cv2.COLOR_BGR2GRAY), (24, 12)).flatten().tolist())
 
 def initial_candidate(image, key):
     """Match either appearance of the five initial cards, never list ordinals."""
@@ -114,11 +125,11 @@ def initial_candidate(image, key):
     for name in (f'{key}_face.png', f'{key}_race_face.png'):
         path = ASSET_DIR / name
         if path.exists():
-            template = cv2.imread(str(path))
+            template = _read_image(path)
             if template is not None:
                 templates.append((template, (0.8, 0.85, 0.9, 0.95, 1.0, 1.05, 1.1)))
     if key == 'scarlet':
-        reference = cv2.imread(str(ASSET_DIR / 'scarlet_reference.png'))
+        reference = _read_image(ASSET_DIR / 'scarlet_reference.png')
         if reference is not None:
             templates.append((reference[20:100, 20:78], (*np.arange(0.8, 1.61, 0.025), 4 / 3)))
     region = image[640:1010, 10:710]

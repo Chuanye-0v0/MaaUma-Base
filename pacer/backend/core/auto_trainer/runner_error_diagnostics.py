@@ -1,6 +1,7 @@
 """Sanitized traceback persistence and lookup for runner_error stops."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 import json
 import os
@@ -11,6 +12,9 @@ import traceback
 import uuid
 
 from core.auto_trainer.pacer_storage import _io
+
+_logger = logging.getLogger(__name__)
+
 
 SCHEMA_VERSION = "uma.runner_error.v1"
 
@@ -81,8 +85,8 @@ def _atomic_write_json(path: Path, payload: dict) -> None:
         try:
             if native_tmp.exists():
                 native_tmp.unlink()
-        except OSError:
-            pass
+        except OSError as diagnostic_error:
+            _logger.debug("Could not remove temporary runner diagnostic (%s)", type(diagnostic_error).__name__)
 
 
 def build_runner_error_payload(
@@ -129,13 +133,13 @@ def record_runner_error(
         if target_dir:
             try:
                 _atomic_write_json(Path(target_dir) / "runner_error.json", payload)
-            except Exception:
-                pass
+            except Exception as diagnostic_error:
+                _logger.debug("Could not write run-specific runner diagnostic (%s)", type(diagnostic_error).__name__)
         if control_state_dir:
             try:
                 _atomic_write_json(Path(control_state_dir) / "last_runner_error.json", payload)
-            except Exception:
-                pass
+            except Exception as diagnostic_error:
+                _logger.debug("Could not write last runner diagnostic (%s)", type(diagnostic_error).__name__)
         try:
             print(
                 f"[pacer:{payload['reason']}] {payload['error_type']} at "
@@ -146,8 +150,8 @@ def record_runner_error(
             )
             if payload["traceback"]:
                 print(payload["traceback"], file=sys.stderr, flush=True)
-        except Exception:
-            pass
+        except Exception as diagnostic_error:
+            _logger.debug("Could not print runner diagnostic to stderr (%s)", type(diagnostic_error).__name__)
         return payload
     except Exception:
         return None

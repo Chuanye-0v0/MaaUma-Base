@@ -257,7 +257,7 @@ internal sealed class ScoringExchangeView:UserControl
         }
         if(profile["preferences"] is JObject preferences)
         {
-            if((string?)preferences["tuning"]?["mode"]=="detailed"&&preferences["tuning"]?["factors"] is JObject factors)
+            if(preferences.Obj("tuning").Str("mode")=="detailed"&&preferences.Obj("tuning").Obj("factors") is JObject factors)
                 AddMetric("调整项",factors.Properties().Count(p=>Number(p.Value) is double value&&value!=1).ToString());
             foreach(var (key,label) in new[]{("numeric","数值收益"),("bond","羁绊"),("charge","充电")})
                 if(Number(preferences[key]) is double value)AddMultiplier(label,value,2,value.ToString("P0"));
@@ -272,7 +272,7 @@ internal sealed class ScoringExchangeView:UserControl
         }
         metrics.IsVisible=true;
         multipliers.IsVisible=multiplierRows.Children.Count>0;
-        semantics.Text=$"评分语义：{profile["scoring_semantics"]?["model"]} / {profile["scoring_semantics"]?["version"]}";
+        semantics.Text=$"评分语义：{profile.Obj("scoring_semantics").Val("model")} / {profile.Obj("scoring_semantics").Val("version")}";
         summary.Text=Summary(profile);developerDetails.IsVisible=true;
     }
     private static string Status(string? value)=>value switch {"published"=>"已发布","withdrawn"=>"已下架","blocked"=>"维护者已下架",_=>"状态待确认"};
@@ -333,7 +333,7 @@ internal sealed class ScoringExchangeView:UserControl
         if(list.SelectedItem is not Row row){title.Text="选择一份方案查看详情";return;}
         title.Text=(string?)row.Data["title"];
         var result=await Request(new JObject {["action"]="scoring_get",["id"]=row.Data["id"]});
-        selected=(JObject)result["scheme"]!;
+        selected=result.RequireObj("scheme");
         title.Text=(string?)selected["title"];
         details.Text=$"作者：{selected["author_name"]} · 第{selected["revision"]}版 · {Status((string?)selected["status"])} · 作者使用 {selected["app_version"]}";
         var (baseLabel,baseFamily,_)=PacerUiProvenanceStore.InferBaseline(selected);
@@ -451,7 +451,7 @@ internal sealed class ScoringPublishWindow:Window
         var author=new TextBox {Name="ExchangeFormAuthor",Text=(string?)(draft?["author_name"]??existing?["author_name"]),MaxLength=40,Watermark="群友能看到的昵称"};
         var description=new TextBox {Name="ExchangeFormDescription",Text=(string?)(draft?["description"]??existing?["description"]),MaxLength=2000,AcceptsReturn=true,MinHeight=95,TextWrapping=TextWrapping.Wrap,Watermark="建议说明适用角色、卡组、阶段和调整思路"};
         current=(JObject)current.DeepClone();
-        var saved=(JObject?)(draft?["profile"]??existing?["profile"]);
+        var saved=draft.Obj("profile")??existing.Obj("profile");
         var initial=(JObject)(saved??current).DeepClone();
         var replace=new CheckBox {Name="ExchangeFormUseCurrent",Content=$"改用面板当前{preset}的权重",IsVisible=saved!=null,IsChecked=false};
         var summary=new SelectableTextBlock {Name="ExchangeFormSummary",Text=ScoringExchangeView.Summary(initial),TextWrapping=TextWrapping.Wrap};

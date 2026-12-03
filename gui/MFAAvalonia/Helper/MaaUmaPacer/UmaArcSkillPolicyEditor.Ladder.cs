@@ -93,7 +93,7 @@ public sealed partial class UmaArcSkillPolicyEditor
                         if (string.IsNullOrEmpty(sid) || string.IsNullOrEmpty(name)) continue;
                         if (string.Equals(rarity, "unique", StringComparison.OrdinalIgnoreCase) && baseCost == 0) continue;
                         if (!seenIds.Add(sid)) continue;
-                        var dbId = item["external_truth"]?["db_id"]?.ToString() ?? item["knowledge"]?["db_id"]?.ToString() ?? "";
+                        var dbId = item.Obj("external_truth").Val("db_id")?.ToString() ?? item.Obj("knowledge").Val("db_id")?.ToString() ?? "";
                         rows.Add(new SkillOption(sid, name, ((string?)item["type"] ?? "").Trim(), rarity, baseCost, dbId));
                     }
                     if (rows.Count > 0)

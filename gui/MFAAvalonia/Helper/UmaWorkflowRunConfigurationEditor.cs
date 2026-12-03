@@ -66,8 +66,16 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
         // A rebuilt configuration owns a new editor. A response for the removed
         // editor must not be replayed into the same named configuration later.
         DetachedFromVisualTree+=(_,_)=>toolboxEditEpoch++;
-        try {characters=UmaTraineePicker.Load(AppContext.BaseDirectory).ToArray();}catch(Exception){}
-        try {supports=UmaSupportPicker.Load(AppContext.BaseDirectory).ToArray();}catch(Exception){}
+        try {characters=UmaTraineePicker.Load(AppContext.BaseDirectory).ToArray();}
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not load the trainee catalog for the configuration editor: {failure.Message}");
+        }
+        try {supports=UmaSupportPicker.Load(AppContext.BaseDirectory).ToArray();}
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not load the support catalog for the configuration editor: {failure.Message}");
+        }
         BuildEditors();
     }
     private void BuildEditors()
@@ -75,7 +83,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
         building=true;
         try {
             Children.Clear();attributeEditors.Clear();supportDeckEditors.Clear();handoffCommits.Clear();polishPendingReaders.Clear();clearSupportPending.Clear();refreshSummaries.Clear();refreshDirtyIndicators.Clear();dirtyFieldDots.Clear();applyScreeningTrainingFailure=null;
-            var nodes=(document["run_graph"]?["nodes"] as JArray??new()).OfType<JObject>()
+            var nodes=(document.Obj("run_graph").Arr("nodes")??new()).OfType<JObject>()
                 .Where(n=>(string?)n["kind"] is "career" or "cut")
                 .Where(n=>boundStepId==null||(string?)n["id"]==boundStepId)
                 .GroupBy(n=>((string?)n["policy"]??"default")+"/"+(string?)n["kind"]).Select(g=>g.First()).ToArray();
@@ -124,10 +132,10 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
         var settings=kind=="cut"?ReadObject(options,"cut"):ReadObject(options,"setup");
         var body=new StackPanel{Spacing=12};
         var prefix="WorkflowConfig_"+id+"_"+kind+"_";
-        var docNodes=(document["run_graph"]?["nodes"] as JArray??new()).OfType<JObject>().ToArray();
+        var docNodes=(document.Obj("run_graph").Arr("nodes")??new()).OfType<JObject>().ToArray();
         var downstreamCareer=docNodes.FirstOrDefault(n=>(string?)n["kind"]=="career");
         var hasCutStep=docNodes.Any(n=>(string?)n["kind"] is "cut" or "restart");
-        var requiresConcreteCharacter=kind=="cut"||node["ss_sieve"] is JObject||hasAceCycle||((int?)document["career_batch"]?["max_careers"]??1)>1;
+        var requiresConcreteCharacter=kind=="cut"||node["ss_sieve"] is JObject||hasAceCycle||((int?)document.Obj("career_batch").Val("max_careers")??1)>1;
         if(section is "deck")
         {
             var cardContent=new StackPanel{
@@ -164,7 +172,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
             }
             var deckDeclared=SupportProfileEditor(options,prefix,out var deckDirtyCount);
             var actualDeck=CommonGroup(prefix+"ActualDeck","本局实际卡组",()=>"可选声明",deckDeclared,"核对本套配置声明的支援卡阵容",dirtyCount:deckDirtyCount,exactCount:false);
-            ToolTip.SetTip(actualDeck,"支持配卡自适应的外部策略扩展包可在开局识别速/智卡数量；默认开源基线不改动配卡结构。");
+            ToolTip.SetTip(actualDeck,"支持配卡自适应的外部策略可在开局识别速/智卡数量；默认开源基线不改动配卡结构。");
             cardContent.Children.Add(actualDeck);
             cardContent.Children.Add(ToolboxActions(options,kind,id,(string?)node["id"]??"",prefix));
             Children.Add(SettingsCard(prefix+"DeckCard",cardContent));

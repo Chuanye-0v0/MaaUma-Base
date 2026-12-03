@@ -256,7 +256,10 @@ public class HotkeyIpcClient : IDisposable
                 }
             }
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException)
+        {
+            // Disconnecting cancels the heartbeat delay.
+        }
         catch (Exception ex)
         {
             LoggerHelper.Warning($"热键 IPC 客户端心跳异常：原因={ex.Message}");
@@ -301,7 +304,10 @@ public class HotkeyIpcClient : IDisposable
             var msg = HotkeyMessage.Create(HotkeyMessageType.Disconnect);
             await WriteLineAsync(msg.SerializeToJson());
         }
-        catch { }
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not send the hotkey IPC disconnect message: {failure.Message}");
+        }
         finally
         {
             Cleanup();

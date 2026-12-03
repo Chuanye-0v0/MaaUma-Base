@@ -2,8 +2,10 @@
 import re
 import unicodedata
 import cv2
-from core.legend_selection.observer import observe as observe_navigation, _green
+from core.legend_selection.observer import observe as observe_navigation
+from core.jjc.formation import _control_state
 from core.page_identity import PageIdentity
+from core.passive_popup import RISK
 DIVISIONS = {'intermediate': ('中级', '公开联赛'), 'advanced': ('高级', '分级联赛')}
 REGISTERED_RIBBON = (160, 300, 560, 440)
 
@@ -65,11 +67,15 @@ def observe(raw, image, tokens):
         groups = [key for key, (label, name) in DIVISIONS.items() if find('参加' + name, (200, 470, 430, 540)) and find(label, (410, 470, 510, 540))]
         confirm = find('确定', (410, 865, 620, 965))
         cancel = find('取消', (90, 865, 310, 965))
-        if len(groups) == 1 and cancel:
+        foreground = rows((20, 260, 700, 980))
+        risk = RISK.search(''.join((t['text'] for t in foreground if t['text'] != '是否确认执行?')))
+        controls = [t for t in foreground if t['text'] in {'确定', '取消'}]
+        if len(groups) == 1 and cancel and (len(controls) == 2) and (not risk):
             result['division'] = groups[0]
             if confirm:
                 x, y, r, b = confirm['bbox']
-                if _green(image[y - 6:b + 6, x - 25:r + 25]).mean() > 0.35:
+                cx, cy = ((x + r) // 2, (y + b) // 2)
+                if _control_state(image, (cx - 120, cy - 40, cx + 120, cy + 40)) is True:
                     add('confirm_registration', confirm)
         return result
     if find('领取奖励', (230, 20, 500, 100)):

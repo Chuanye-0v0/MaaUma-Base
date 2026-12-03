@@ -84,8 +84,8 @@ public sealed class UmaWeightTimelineEditor : Border
     private static TextBlock Heading(string value, double size = 16) { var heading = PacerPolishTheme.TextBlock(value, size); heading.FontWeight = FontWeight.SemiBold; return heading; }
     private static Button Button(string name, string label, Action action, bool primary = false)
     { var b = new Button { Name = name, Content = label, Margin = new Thickness(0, 0, 8, 3) }; if (primary) PacerPolishTheme.Primary(b); else PacerPolishTheme.Secondary(b); b.Click += (_, _) => action(); return b; }
-    private IEnumerable<JObject> Nodes => ((JArray?)graph["nodes"] ?? new()).OfType<JObject>();
-    private IEnumerable<JObject> Edges => ((JArray?)graph["edges"] ?? new()).OfType<JObject>();
+    private IEnumerable<JObject> Nodes => (graph.Arr("nodes") ?? new()).OfType<JObject>();
+    private IEnumerable<JObject> Edges => (graph.Arr("edges") ?? new()).OfType<JObject>();
     private JObject? Node(string? id) => Nodes.FirstOrDefault(n => (string?)n["id"] == id);
     private string? Next(string id, string port) => (string?)Edges.FirstOrDefault(e => (string?)e["from"] == id && (string?)e["port"] == port)?["to"];
     private JObject? Input(string id, string input) => Node((string?)Edges.FirstOrDefault(e => (string?)e["to"] == id && (string?)e["input"] == input)?["from"]);
@@ -190,12 +190,12 @@ public sealed class UmaWeightTimelineEditor : Border
         if (selectedRule == null) return; var id = selectedRule;
         inspector.Children.Add(Heading((string?)Node(selectedRule)?["label"] + " · 更多调整", PacerPolishTheme.SectionSize));
         var body = new StackPanel { Spacing = 9 };
-        var condition = Input(id, "condition"); var when = condition?["data"]?["when"] as JObject;
+        var condition = Input(id, "condition"); var when = condition.Obj("data").Obj("when");
         var clauses = when?.Properties().FirstOrDefault()?.Value as JArray; var mode = new ComboBox { Name = "WeightTimelineConditionCombine", ItemsSource = new[] { "全部满足", "任一满足" }, SelectedIndex = when?.Property("any") != null ? 1 : 0 };
         if (Shared(condition)) body.Children.Add(SharedNote(condition!));
         else {
         body.Children.Add(mode);
-        mode.SelectionChanged += (_, _) => { if(refreshing)return; var n = EnsureInput("condition", "condition"); n["data"]!["when"] = new JObject { [mode.SelectedIndex == 1 ? "any" : "all"] = clauses?.DeepClone() ?? new JArray() }; Save(); };
+        mode.SelectionChanged += (_, _) => { if(refreshing)return; var n = EnsureInput("condition", "condition"); n.RequireObj("data")["when"] = new JObject { [mode.SelectedIndex == 1 ? "any" : "all"] = clauses?.DeepClone() ?? new JArray() }; Save(); };
         foreach (var clause in (clauses ?? new JArray()).OfType<JObject>().ToArray())
         {
             var field = new ComboBox { ItemsSource = FieldLabels, SelectedIndex = Array.IndexOf(Fields, (string?)clause["field"]), MinWidth=130 };
@@ -208,14 +208,14 @@ public sealed class UmaWeightTimelineEditor : Border
                 clause["field"] = key; clause["op"] = Ops[op.SelectedIndex]; clause["value"] = key.StartsWith("calendar_") || key == "remaining_turns" ? new JValue((int)number) : new JValue(number); Save(); }));
             line.Children.Add(Button("WeightTimelineRemoveCondition", "移除", () => {clause.Remove();Save();}));body.Children.Add(line);
         }
-        body.Children.Add(Button("WeightTimelineAddCondition", "＋ 体力条件", () => { var n = EnsureInput("condition", "condition"); if (condition == null) { Save(); return; } var list = (JArray)((JObject)n["data"]!["when"]!).Properties().First().Value; list.Add(new JObject { ["field"] = "vitality", ["op"] = "lt", ["value"] = 40 }); Save(); }));
+        body.Children.Add(Button("WeightTimelineAddCondition", "＋ 体力条件", () => { var n = EnsureInput("condition", "condition"); if (condition == null) { Save(); return; } if (n.Obj("data").Obj("when")?.Properties().FirstOrDefault()?.Value is not JArray list) return; list.Add(new JObject { ["field"] = "vitality", ["op"] = "lt", ["value"] = 40 }); Save(); }));
         }
-        var actions = Input(id, "priority")?["data"]?["preferred_actions"] as JArray;
+        var actions = Input(id, "priority").Obj("data").Arr("preferred_actions");
         var preferred = new ComboBox { Name = "WeightTimelinePreferredAction", ItemsSource = new[] { "沿用策略行动" }.Concat(ActionLabels), SelectedIndex = actions?.Count > 0 ? Array.IndexOf(Actions, (string?)actions[0]) + 1 : 0 };
         if(Shared(Input(id,"priority")))body.Children.Add(SharedNote(Input(id,"priority")!));
         else {
         body.Children.Add(Note("本条优先行动")); body.Children.Add(preferred);
-        preferred.SelectionChanged += (_, _) => { if(refreshing)return; var n = EnsureInput("priority", "priority"); n["data"]!["preferred_actions"] = preferred.SelectedIndex <= 0 ? new JArray() : new JArray(new[] { Actions[preferred.SelectedIndex - 1] }.Concat((actions ?? new JArray(Actions)).Values<string>().Where(a => a != Actions[preferred.SelectedIndex - 1]))); Save(); };
+        preferred.SelectionChanged += (_, _) => { if(refreshing)return; var n = EnsureInput("priority", "priority"); n.RequireObj("data")["preferred_actions"] = preferred.SelectedIndex <= 0 ? new JArray() : new JArray(new[] { Actions[preferred.SelectedIndex - 1] }.Concat((actions ?? new JArray(Actions)).Values<string>().Where(a => a != Actions[preferred.SelectedIndex - 1]))); Save(); };
         }
         inspector.Children.Add(Section("WeightTimelineConditionSection","什么时候执行 · 条件与优先行动",body));
         inspector.Children.Add(Section("WeightTimelineAttributeSection","属性收益权重 · 每一点属性有多重要",BuildAttributes(Input(id,"attributes"))));
@@ -234,7 +234,7 @@ public sealed class UmaWeightTimelineEditor : Border
         Note("此节点被多条规则共用，数值原样保留。请到高级画布处理共享关系后修改。"),
         Button("WeightTimelineShared_"+node["id"],"打开共用节点",()=>openAdvanced((string?)node["id"]))}};
     private static void SetMap(JObject node,string map,string key,JToken? value)
-    {if(node["data"]![map] is not JObject values){values=new JObject();node["data"]![map]=values;}if(value==null)values.Remove(key);else values[key]=value;}
+    {if(node.Obj("data").Obj(map) is not JObject values){values=new JObject();node.RequireObj("data")[map]=values;}if(value==null)values.Remove(key);else values[key]=value;}
     private StackPanel FactorEditor(string name,string label,JToken? local,decimal inherited,decimal effective,Action<JToken?> apply,string? reference=null)
     {
         var panel=new StackPanel {Spacing=6,Margin=new Thickness(0,0,0,10)};
@@ -255,7 +255,7 @@ public sealed class UmaWeightTimelineEditor : Border
     private Control BuildDateSplit()
     {
         var panel=new StackPanel{Spacing=8};var row=new WrapPanel();
-        var window=Node(selectedStage)?["data"]?["window"] as JObject;
+        var window=Node(selectedStage).Obj("data").Obj("window");
         var first=window?["from"] as JObject;
         var year=new ComboBox{Name="WeightTimelineSplitYear",ItemsSource=new[]{"第一年","第二年","第三年"},SelectedIndex=Math.Clamp(((int?)window?["year"]??(int?)first?["year"]??1)-1,0,2)};
         var month=new NumericUpDown{Name="WeightTimelineSplitMonth",Minimum=1,Maximum=12,Value=6,Increment=1,FormatString="0",Width=80};
@@ -279,10 +279,10 @@ public sealed class UmaWeightTimelineEditor : Border
         if(Shared(node))return SharedNote(node!);
         var body=new StackPanel{Spacing=9};body.Children.Add(Note("训练或SS等行动获得该属性时都会使用此权重。后台原策略参考与当前运行配置分开显示；未覆盖时不擅自填成默认值。"));
         foreach(var key in new[]{"speed","stamina","power","guts","wisdom"})body.Children.Add(OptionalNumber("WeightTimelineAttribute_"+key,
-            FieldLabels[Array.IndexOf(Fields,key)]+"收益",node?["data"]?["attribute_weights"]?[key],(decimal?)schema?["attribute_defaults"]?["attribute_weights"]?[key],10,
+            FieldLabels[Array.IndexOf(Fields,key)]+"收益",node.Obj("data").Obj("attribute_weights").Val(key),(decimal?)schema.Obj("attribute_defaults").Obj("attribute_weights").Val(key),10,
             value=>{SetMap(EnsureInput("attributes","attributes"),"attribute_weights",key,value);Save();}));
-        body.Children.Add(OptionalNumber("WeightTimelineAfterTargetCredit","达标后收益保留比例",node?["data"]?["after_target_credit"],(decimal?)schema?["attribute_defaults"]?["after_target_credit"],1,
-            value=>{var n=EnsureInput("attributes","attributes");if(value==null)((JObject)n["data"]!).Remove("after_target_credit");else n["data"]!["after_target_credit"]=value;Save();}));return body;
+        body.Children.Add(OptionalNumber("WeightTimelineAfterTargetCredit","达标后收益保留比例",node.Obj("data").Val("after_target_credit"),(decimal?)schema.Obj("attribute_defaults").Val("after_target_credit"),1,
+            value=>{var n=EnsureInput("attributes","attributes");if(value==null)n.RequireObj("data").Remove("after_target_credit");else n.RequireObj("data")["after_target_credit"]=value;Save();}));return body;
     }
     private Control BuildComponentGroup(JObject? weights,WeightGroup group)
     {
@@ -293,9 +293,9 @@ public sealed class UmaWeightTimelineEditor : Border
         var inherited=baseNode==null?new JObject():UmaWeightGraphModel.ResolveWeights(graph,(string)baseNode["id"]!);
         foreach(var key in group.Components) {
             var definition=schema?["components"]?.OfType<JObject>().FirstOrDefault(c=>(string?)c["key"]==key);
-            var local=node?["data"]?["component_factors"]?[key];
-            var own=(decimal?)weights?["data"]?["component_factors"]?[key];var baseline=own??(decimal?)inherited["component_factors"]?[key]??1;
-            body.Children.Add(FactorEditor("WeightTimelineComponent_"+key,(string?)definition?["label"]??key,local,baseline,(decimal?)resolved["component_factors"]?[key]??1,
+            var local=node.Obj("data").Obj("component_factors").Val(key);
+            var own=(decimal?)weights.Obj("data").Obj("component_factors").Val(key);var baseline=own??(decimal?)inherited.Obj("component_factors").Val(key)??1;
+            body.Children.Add(FactorEditor("WeightTimelineComponent_"+key,(string?)definition?["label"]??key,local,baseline,(decimal?)resolved.Obj("component_factors").Val(key)??1,
                 value=>{var owner=EnsureInput("weights","weights");var target=Input((string)owner["id"]!,group.Key);
                     if(target==null){target=UmaWeightGraphModel.NewNode(group.Key,600,700);((JArray)graph["nodes"]!).Add(target);((JArray)graph["edges"]!).Add(UmaWeightGraphModel.NewEdge((string)target["id"]!,"value",(string)owner["id"]!,group.Key));}
                     SetMap(target,"component_factors",key,value);Save();},ReferenceText(definition)));
@@ -305,26 +305,26 @@ public sealed class UmaWeightTimelineEditor : Border
     private string ReferenceText(JObject? definition)
     {
         if(definition?["reference"] is not JObject reference)return "原策略参考尚未加载；此处是相对原得分的倍率。";
-        var year=(int?)Node(selectedStage)?["data"]?["window"]?["year"];
+        var year=(int?)Node(selectedStage).Obj("data").Obj("window").Val("year");
         // A custom condition is not evidence that the whole stage is an expedition.
         // Only the explicitly labelled calendar template rule selects this reference.
         var overseas=((string?)Node(selectedRule)?["label"]??"").Contains("远征")
-            && Input(selectedRule!,"condition")?["data"]?["when"]?.ToString().Contains("calendar_month")==true;
+            && Input(selectedRule!,"condition").Obj("data").Val("when")?.ToString().Contains("calendar_month")==true;
         var phase=year==1?"junior_unspecified":year==2?(overseas?"classic_expedition":"classic_domestic"):year==3?(overseas?"senior_expedition":"senior_domestic"):"baseline";
-        var coefficient=reference["phase_values"]?[phase];
+        var coefficient=reference.Obj("phase_values").Val(phase);
         return (coefficient==null?"":$"原策略参考系数 {coefficient} {reference["unit"]}。 ")+((string?)reference["summary"]??"随当前回合计算。");
     }
     private Control BuildAdaptation(JObject? node)
     {
         if(Shared(node))return SharedNote(node!);
         var body=new StackPanel {Spacing=9};
-        var mode=new ComboBox{Name="WeightTimelineAdaptationMode",ItemsSource=new[]{"按当前策略自动购买","优先指定升级","暂缓可选成长升级"},SelectedIndex=(string?)node?["data"]?["mode"] switch{"prefer"=>1,"defer"=>2,_=>0}};
-        body.Children.Add(mode);mode.SelectionChanged+=(_,_)=>{if(refreshing)return;EnsureInput("adaptation","adaptation")["data"]!["mode"]=mode.SelectedIndex switch{1=>"prefer",2=>"defer",_=>"auto"};Save();};
-        var reserve=new TextBox{Name="WeightTimelineAdaptationReserve",Text=node?["data"]?["reserve_points"]?.ToString()??"0",Width=120};
+        var mode=new ComboBox{Name="WeightTimelineAdaptationMode",ItemsSource=new[]{"按当前策略自动购买","优先指定升级","暂缓可选成长升级"},SelectedIndex=node.Obj("data").Str("mode") switch{"prefer"=>1,"defer"=>2,_=>0}};
+        body.Children.Add(mode);mode.SelectionChanged+=(_,_)=>{if(refreshing)return;EnsureInput("adaptation","adaptation").RequireObj("data")["mode"]=mode.SelectedIndex switch{1=>"prefer",2=>"defer",_=>"auto"};Save();};
+        var reserve=new TextBox{Name="WeightTimelineAdaptationReserve",Text=node.Obj("data").Val("reserve_points")?.ToString()??"0",Width=120};
         body.Children.Add(Note("购买后保留适应性Pt"));var row=new WrapPanel();row.Children.Add(reserve);row.Children.Add(Button("WeightTimelineApplyAdaptationReserve","应用",()=>{
             if(!int.TryParse(reserve.Text,System.Globalization.NumberStyles.Integer,System.Globalization.CultureInfo.InvariantCulture,out var value)||value<0){status.Text="保留Pt填写非负整数。";return;}
-            EnsureInput("adaptation","adaptation")["data"]!["reserve_points"]=value;Save();}));body.Children.Add(row);
-        var priorities=node?["data"]?["priorities"] as JArray;
+            EnsureInput("adaptation","adaptation").RequireObj("data")["reserve_points"]=value;Save();}));body.Children.Add(row);
+        var priorities=node.Obj("data").Arr("priorities");
         body.Children.Add(Note(priorities?.Count>0?"当前优先项："+string.Join(" → ",priorities.Values<string>()):"优先项沿用当前策略。"));
         body.Children.Add(Button("WeightTimelineEditAdaptationOrder","选择升级项目与顺序",()=>openAdvanced((string?)node?["id"]??selectedRule)));
         body.Children.Add(Note("现有升级项目和顺序完整保留。只影响已解锁、可支付的可选成长购买；必要参赛准备仍按原流程。"));return body;

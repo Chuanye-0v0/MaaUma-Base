@@ -1,11 +1,14 @@
 """Safe update-network diagnostics. No retry, routing or authorization policy."""
 from __future__ import annotations
+import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 import socket
 import ssl
 from urllib.error import HTTPError, URLError
+
+_logger = logging.getLogger(__name__)
 
 SCHEMA='maauma.update_connectivity.v1'
 PHASES={'public_catalog','authorized_catalog','patch_catalog','license_check','activation',
@@ -67,9 +70,8 @@ def _send(phase,status,error=None):
         method=getattr(reporter,'network',None)
         details=failure_details(error).get('network',{})
         if method is not None:method(phase,status,**{key:details[key] for key in ('cause','http_status') if key in details})
-    except Exception:
-        # Reporting must not alter a transaction or a running task.
-        pass
+    except Exception as diagnostic_error:
+        _logger.debug("Update connectivity observer could not record the phase (%s)", type(diagnostic_error).__name__)
 
 def observed_phase(phase):
     def decorate(function):

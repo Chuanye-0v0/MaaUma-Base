@@ -100,7 +100,10 @@ public class HotkeyIpcServer : IDisposable
                         return port;
                 }
             }
-            catch { }
+            catch (Exception failure)
+            {
+                LoggerHelper.Warning($"Could not read hotkey IPC port file {portPath}: {failure.Message}");
+            }
         }
         return null;
     }
@@ -108,7 +111,11 @@ public class HotkeyIpcServer : IDisposable
     private static IEnumerable<string> EnumerateCandidatePortPaths()
     {
         string? primary = null;
-        try { primary = GetPortFilePath(); } catch { }
+        try { primary = GetPortFilePath(); }
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not resolve the primary hotkey IPC port file: {failure.Message}");
+        }
         if (!string.IsNullOrEmpty(primary))
             yield return primary;
         var fallback = Path.Combine(AppPaths.TempDirectory, "MFAAvalonia", PortFileName);
@@ -295,7 +302,10 @@ public class HotkeyIpcServer : IDisposable
         if (_clients.TryRemove(clientId, out var conn))
         {
             try { conn.TcpClient.Close(); }
-            catch { }
+            catch (Exception failure)
+            {
+                LoggerHelper.Warning($"Could not close the hotkey IPC client {clientId}: {failure.Message}");
+            }
         }
 
         lock (_subscriptionLock)
@@ -357,12 +367,18 @@ public class HotkeyIpcServer : IDisposable
         _cts.Cancel();
         _isRunning = false;
         try { _listener?.Stop(); }
-        catch { }
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not stop the hotkey IPC listener: {failure.Message}");
+        }
 
         foreach (var conn in _clients.Values)
         {
             try { conn.TcpClient.Close(); }
-            catch { }
+            catch (Exception failure)
+            {
+                LoggerHelper.Warning($"Could not close a hotkey IPC client during shutdown: {failure.Message}");
+            }
         }
         _clients.Clear();
 
@@ -371,7 +387,10 @@ public class HotkeyIpcServer : IDisposable
             var portPath = GetPortFilePath();
             if (File.Exists(portPath)) File.Delete(portPath);
         }
-        catch { }
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not remove the hotkey IPC port file: {failure.Message}");
+        }
     }
 
     public void Dispose()
