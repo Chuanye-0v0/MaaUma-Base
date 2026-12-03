@@ -209,7 +209,8 @@ def _learn_race_skills(api, device, output, context, preference, initial_points,
             expected_endpoint=expected_endpoint, empty_plan=True)
         save_return()
         return {"ok": True, "reason": "no_purchase_return_verified", "remaining_skill_points": remaining,
-                "return_after_learning_report_path": str(proof)}
+                "return_after_learning_report_path": str(proof),
+                "executed_inventory_path": prepared["inventory_path"]}
     selection_root = output / "selection"
     nonce = f"{context['turn_id']}-{time.time_ns()}"
     selected = api.select(device=device, inventory_path=prepared["inventory_path"],
@@ -257,6 +258,7 @@ def _learn_race_skills(api, device, output, context, preference, initial_points,
     if learned.get("ok") is not True or type(owned_remaining) is not int or owned_remaining < 0:
         raise ValueError("race_skill_learning_failed:" + str(learned.get("reason")))
     return {**learned, "reason": "race_skill_learning_verified",
+        "executed_inventory_path": prepared["inventory_path"],
         **({"skill_pt_reading_discrepancy":{"planned":remaining,"verified_owner":owned_remaining}}
             if owned_remaining != remaining else {})}
 
@@ -435,6 +437,146 @@ def _settle_learning_return(device, points: int, report: dict, save,
     raise ValueError("terminal_return_page_not_settled")
 
 
+def _propagate_verified_purchase(report, output):
+    """Publish identities from the executed child and its settled return only.
+
+    Missing or inconsistent artifacts leave the cache's unknown-purchase
+    guard intact. The already verified terminal navigation remains complete.
+    """
+    for key in ("selected_skills", "selected_action_ids", "remaining_skill_points", "executed_inventory_path"):
+        report.pop(key, None)
+
+    def read(path):
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+
+    def sha(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    transaction = Path(output).resolve() / "transaction"
+    try:
+        learned = report["learning_result"]
+        before, after = report["before"], report["after"]
+        initial, remaining = before["current_skill_points"], learned["remaining_skill_points"]
+        turn = report["turn_id"]
+        endpoint = report["endpoint"]
+        proof = Path(report["return_proof_path"]).resolve()
+        if (learned.get("ok") is not True or type(initial) is not int or type(remaining) is not int
+                or not 0 <= remaining <= initial or after.get("current_skill_points") != remaining
+                or after.get("page") != "finish_ready" or after.get("endpoint") != endpoint
+                or not isinstance(turn, str) or not turn
+                or not proof.is_relative_to(transaction) or sha(proof) != report["return_proof_sha256"]
+                or proof != Path(learned["return_after_learning_report_path"]).resolve()):
+            return
+        returned = read(proof)
+        if learned.get("reason") == "no_purchase_return_verified":
+            inventory_path = Path(learned["executed_inventory_path"]).resolve()
+            if (initial == remaining and returned.get("purchase_executed") is False
+                    and returned.get("selected_action_ids") == []
+                    and Path(returned["preparation"]["inventory_path"]).resolve() == inventory_path
+                    and inventory_path.is_relative_to(transaction)
+                    and read(inventory_path)["capture_binding"]["turn_id"] == turn):
+                report.update(selected_skills=[], selected_action_ids=[], remaining_skill_points=remaining,
+                              executed_inventory_path=str(inventory_path))
+            return
+        if learned.get("reason") not in {"race_skill_learning_verified", "harvest_skill_learning_verified"}:
+            return
+        child_path = Path(learned["child_plan_path"]).resolve()
+        selection_root = child_path.parent.parent
+        if (selection_root not in {transaction / "selection", transaction / "selection_forward"}
+                or child_path != selection_root / "issued/promotion_plan.final_child.json"):
+            return
+        child = read(child_path)
+        child_sha = sha(child_path)
+        final_path = transaction / "confirmation/final_confirmation_report.json"
+        final = read(final_path)
+        final_sha = sha(final_path)
+        plan_id = child["plan_id"]
+        if (not isinstance(plan_id, str) or not plan_id
+                or final.get("promotion_plan_path") != str(child_path)
+                or final.get("promotion_plan_sha256") != child_sha
+                or returned.get("child_plan_sha256") != child_sha
+                or returned.get("final_confirmation_report_sha256") != final_sha
+                or returned.get("device_endpoint") != endpoint
+                or returned.get("verified_current_skill_points") != remaining):
+            return
+        close_paths = [transaction / "success_close/success_close_report.json"]
+        close_paths.extend(transaction.glob("close-return-retry-*/success_close/success_close_report.json"))
+        close_path = next((path for path in close_paths if path.is_file()
+            and sha(path) == returned.get("success_close_report_sha256")), None)
+        if close_path is None:
+            return
+        close = read(close_path)
+        if (close.get("child_plan_sha256") != child_sha
+                or close.get("final_confirmation_report_sha256") != final_sha):
+            return
+        for receipt, flag, action, stop in (
+                (final, "final_confirmation_performed", "final_confirm", "final_confirmation_probe_complete"),
+                (close, "close_success_performed", "close_success", "close_success_probe_complete"),
+                (returned, "return_performed", "return_after_purchase", "return_after_purchase_probe_complete")):
+            if (receipt.get("mode") != "live" or receipt.get("execute") is not True
+                    or receipt.get(flag) is not True or receipt.get("actions") != ["skill_purchase." + action]
+                    or receipt.get("device_action_count") != 1 or receipt.get("plan_id") != plan_id
+                    or receipt.get("stop_reason") not in {stop, "batch_" + stop}):
+                return
+        evidence_path = child_path.with_name("final_confirmation_evidence.json")
+        ledger_path = selection_root / "selection_ledger.json"
+        evidence, ledger = read(evidence_path), read(ledger_path)
+        session_id = child["execution_promotion"]["session_id"]
+        if (not isinstance(session_id, str) or not session_id
+                or child["final_authorization"]["final_evidence_sha256"] != sha(evidence_path)
+                or evidence["selection_ledger_sha256"] != sha(ledger_path)
+                or evidence.get("session_id") != session_id or ledger.get("session_id") != session_id
+                or evidence["capture_binding"]["turn_id"] != turn):
+            return
+        purchases = child["purchases"]
+        actions = [row["item_id"] for row in purchases]
+        costs = [row["observed_final_cost"] for row in purchases]
+        spent = initial - remaining
+        if (not actions or any(not isinstance(a, str) or not a for a in actions)
+                or len(actions) != len(set(actions)) or any(type(cost) is not int or cost <= 0 for cost in costs)
+                or sum(costs) != spent or child["input"]["current_skill_points"] != initial
+                or child.get("spent_skill_points") != spent or child.get("expected_remaining_skill_points") != remaining
+                or ledger.get("selected_action_ids") != actions or ledger.get("selected_total") != spent
+                or ledger.get("remaining_skill_points") != remaining
+                or ledger.get("rows") != [{"item_id": a, "observed_final_cost": c} for a, c in zip(actions, costs)]):
+            return
+        # The final child binds the promoted planner report, which contains the
+        # precise inventory and batch plan passed to selection. The forward
+        # retry rewrites that report, so its initial counterpart is insufficient.
+        inventory_paths = [transaction / name / "skill_inventory.packet.json"
+                           for name in ("race_preference", "prepare")]
+        recorded_inventory = learned.get("executed_inventory_path")
+        if recorded_inventory:
+            recorded_path = Path(recorded_inventory).resolve()
+            if recorded_path not in inventory_paths:
+                return
+            inventory_paths = [recorded_path]
+        for inventory_path in inventory_paths:
+            planner_path = (transaction / "selection_forward_fallback/fresh_skill_dry_run.forward.report.json"
+                            if selection_root.name == "selection_forward" else
+                            inventory_path.parent / "planner/fresh_skill_dry_run.report.json")
+            if (planner_path.is_file() and inventory_path.is_file()
+                    and child["input"]["source_report_sha256"] == sha(planner_path)):
+                planner, inventory = read(planner_path), read(inventory_path)
+                if planner["inventory_packet"] == inventory:
+                    break
+        else:
+            return
+        plan = planner["batch_plan"]
+        items = plan["items"]
+        if (inventory["capture_binding"]["turn_id"] != turn
+                or inventory["current_skill_points"] != initial or plan["selected_action_ids"] != actions
+                or plan["initial_skill_points"] != initial or plan["spent_skill_points"] != spent
+                or plan["expected_remaining_skill_points"] != remaining
+                or [(row["action_id"], row["skill_id"], row["display_cost"]) for row in items]
+                != [(a, a, c) for a, c in zip(actions, costs)]):
+            return
+        report.update(selected_skills=items, selected_action_ids=actions, remaining_skill_points=remaining,
+                      executed_inventory_path=str(inventory_path))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return
+
+
 def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id: str,
                     resolver_catalog: Path, planner_catalog: Path,
                     external_skill_db_path: Path, endpoint: str = ENDPOINT,
@@ -530,6 +672,7 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
             points = report["learning_result"]["remaining_skill_points"]
             report["after"] = _settle_learning_return(device, points, report, save,
                 expected_endpoint=endpoint)
+            _propagate_verified_purchase(report, output)
             report.update(ok=True, stage="complete", reason=report["learning_result"]["reason"])
             save()
             return report
@@ -630,6 +773,7 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
             raise ValueError("learning_return_points_missing")
         after = _settle_learning_return(device, points, report, save, expected_endpoint=endpoint)
         report["after"] = after
+        _propagate_verified_purchase(report, output)
         report.update(ok=True, stage="complete", reason=returned["reason"])
     except Exception as exc:
         report.update(ok=False, reason=f"{type(exc).__name__}:{exc}")

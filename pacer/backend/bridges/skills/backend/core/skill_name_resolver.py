@@ -158,12 +158,14 @@ def _classify_icon_color(path: Path | None) -> str | None:
         icon_region = image.crop((int(width * 0.12), int(height * 0.08), int(width * 0.88), int(height * 0.82)))
         get_pixels = getattr(icon_region, 'get_flattened_data', icon_region.getdata)
         pixels = get_pixels()
-    counts = {'yellow': 0, 'green': 0, 'blue': 0}
+    counts = {'yellow': 0, 'green': 0, 'blue': 0, 'red': 0}
     for red, green, blue in pixels:
         hue, saturation, value = colorsys.rgb_to_hsv(red / 255, green / 255, blue / 255)
         if saturation < 0.35 or value < 0.22:
             continue
-        if hue < 0.16 or hue >= 0.94:
+        if hue < 0.06 or hue >= 0.94:
+            counts['red'] += 1
+        elif hue < 0.16:
             counts['yellow'] += 1
         elif hue < 0.48:
             counts['green'] += 1

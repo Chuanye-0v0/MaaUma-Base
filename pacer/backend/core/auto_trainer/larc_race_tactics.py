@@ -47,9 +47,12 @@ def preview_is_solo_leader(image):
     if parsed is None:
         return None, None, None
     inks, btn_center = parsed
-    if sum(1 for key in ("back", "middle", "front") if inks[key] >= 0.03) < 2:
-        return None, inks, btn_center
-    return inks["leader"] < 0.015, inks, btn_center
+    if inks["leader"] >= 0.03:
+        return False, inks, btn_center
+    # A blank leader count is meaningful only once other counts have rendered.
+    if inks["leader"] < 0.015 and sum(inks[key] >= 0.03 for key in ("back", "middle", "front")) >= 2:
+        return True, inks, btn_center
+    return None, inks, btn_center
 
 
 def parse_modal_style_aptitudes(text):

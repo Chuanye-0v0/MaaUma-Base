@@ -1,6 +1,8 @@
 """Unified L'Arc policy with explicit, unchanged legacy branch compatibility."""
 from __future__ import annotations
 import json, math
+from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
 from copy import deepcopy
 from core.auto_trainer.larc_baseline import (
@@ -223,9 +225,18 @@ def import_d1_inventory(inventory,*,source,learned_skill_ids=()):
     Opportunity validity is bounded by observed_turn/valid_until_turn.
     """
     from core.skill_batch_purchase import validate_skill_inventory_packet, _candidate_is_locally_safe, _related_skill_ids
+    if not isinstance(inventory,Mapping):
+        return {"status":"unknown","reason":"d1_inventory_invalid:packet_not_mapping","source":source}
     valid,reason=validate_skill_inventory_packet(inventory)
     empty={"status":"unknown","reason":reason,"source":source}
-    if not valid or inventory.get("abstentions"):return dict(empty,reason="d1_inventory_incomplete_or_invalid:"+reason)
+    if not valid:return dict(empty,reason="d1_inventory_invalid:"+reason)
+    abstentions=inventory.get("abstentions",[])
+    if abstentions:
+        if not isinstance(abstentions,list):abstentions=[abstentions]
+        reasons=Counter(str(row.get("reason") or "reason_unknown") if isinstance(row,Mapping) else "reason_unknown"
+            for row in abstentions)
+        return dict(empty,reason="d1_inventory_incomplete:abstentions",abstention_count=len(abstentions),
+            abstention_reason_histogram=dict(reasons))
     binding=inventory.get("capture_binding",{})
     expected=source.get("turn_id")
     if not expected or binding.get("turn_id")!=expected:return dict(empty,reason="d1_turn_binding_mismatch")
@@ -257,6 +268,15 @@ def import_d1_inventory(inventory,*,source,learned_skill_ids=()):
             "mutually_exclusive_skill_ids":sorted(set(r.get("relations",{}).get("exclusive",[]))|set(r.get("relations",{}).get("mutually_exclusive",[])))} for r in rows],
         "basis":"existing D1 inventory packet costs, score and relations; read-only import"}
 
+def _import_worker_inventory(inventory,source,worker):
+    learned=[row["skill_id"] for row in worker.get("selected_skills",[]) if isinstance(row,dict) and row.get("skill_id")]
+    before=worker.get("before",{}).get("current_skill_points")
+    after=worker.get("after",{}).get("current_skill_points",worker.get("remaining_skill_points"))
+    if type(before) is int and type(after) is int and after<before and not learned:
+        return {"status":"unknown","source":source,"reason":"post_purchase_skill_ids_unknown"}
+    return import_d1_inventory(inventory,source=source,learned_skill_ids=learned)
+
+
 def load_skill_context(session_dir,run_id,turn):
     """Optional normalized cache or pointer to an existing D1 inventory."""
     root=Path(session_dir);cache=root/"larc_skill_opportunities.json";ref=root/"larc_skill_inventory_ref.json"
@@ -265,14 +285,15 @@ def load_skill_context(session_dir,run_id,turn):
         elif ref.is_file():
             pointer=json.loads(ref.read_text(encoding="utf-8-sig"));source=pointer.get("source",{})
             if source.get("run_session_id")!=run_id or not (type(source.get("observed_turn")) is int and source["observed_turn"]<=turn<=source.get("valid_until_turn",-1)):return {}
-            inventory_path=Path(pointer["inventory_path"]).resolve()
-            if not inventory_path.is_relative_to(root.parent.resolve()):return {}
             worker_path=Path(pointer["worker_report_path"]).resolve()
             if not worker_path.is_relative_to(root.parent.resolve()):return {}
             worker=json.loads(worker_path.read_text(encoding="utf-8-sig"))
             if worker.get("run_session_id")!=run_id or worker.get("turn_index")!=source["observed_turn"] or worker.get("ok") is not True or worker.get("stage")!="complete":return {}
-            packet=import_d1_inventory(json.loads(inventory_path.read_text(encoding="utf-8-sig")),source=dict(source,path=str(inventory_path)),
-                learned_skill_ids=[r["skill_id"] for r in worker.get("selected_skills",[]) if r.get("skill_id")])
+            if worker.get("turn_id") and worker["turn_id"]!=source.get("turn_id"):return {}
+            inventory_path=Path(worker.get("executed_inventory_path") or pointer["inventory_path"]).resolve()
+            if not inventory_path.is_relative_to(root.parent.resolve()):return {}
+            packet=_import_worker_inventory(json.loads(inventory_path.read_text(encoding="utf-8-sig")),
+                dict(source,path=str(inventory_path)),worker)
         else:return {}
         source=packet.get("source",{})
         if source.get("run_session_id")!=run_id or type(source.get("observed_turn")) is not int or type(source.get("valid_until_turn")) is not int or not source["observed_turn"]<=turn<=source["valid_until_turn"]:return {}
@@ -374,20 +395,27 @@ def cache_worker_skill_opportunities(run_root,worker,inventory_path=None):
     if worker.get("run_session_id")!=run or worker.get("ok") is not True or worker.get("stage")!="complete":return {"status":"unknown","reason":"worker_not_completed"}
     turn=worker.get("turn_index")
     if type(turn) is not int:return {"status":"unknown","reason":"worker_turn_unknown"}
-    prepared=worker.get("preference_preparation") or worker.get("preparation") or worker.get("learning_result",{}).get("preparation",{})
-    path=Path(inventory_path or prepared.get("inventory_path") or Path(worker.get("output_dir",""))/"transaction/prepare/skill_inventory.packet.json").resolve()
-    source={"run_session_id":run,"observed_turn":turn,"valid_until_turn":turn+4,"path":str(path)}
+    source={"run_session_id":run,"observed_turn":turn,"valid_until_turn":turn+4}
     packet={"status":"unknown","source":source,"reason":"D1_complete_inventory_unavailable"}
     try:
+        path_value=worker.get("executed_inventory_path") or inventory_path
+        if not path_value:
+            prepared=worker.get("preference_preparation") or worker.get("preparation") or worker.get("learning_result",{}).get("preparation",{})
+            path_value=prepared.get("inventory_path") or Path(worker.get("output_dir",""))/"transaction/prepare/skill_inventory.packet.json"
+        path=Path(path_value).resolve()
+        source["path"]=str(path)
         if not path.is_relative_to(root):raise ValueError("inventory_outside_run")
-        inventory=json.loads(path.read_text(encoding="utf-8-sig"));source["turn_id"]=inventory.get("capture_binding",{}).get("turn_id")
-        if not source["turn_id"] or not source["turn_id"].startswith(run+"_turn"+str(turn)+"_"):raise ValueError("inventory_turn_binding_mismatch")
-        learned=[row["skill_id"] for row in worker.get("selected_skills",[]) if isinstance(row,dict) and row.get("skill_id")]
-        before=worker.get("before",{}).get("current_skill_points");after=worker.get("after",{}).get("current_skill_points",worker.get("remaining_skill_points"))
-        if type(before) is int and type(after) is int and after<before and not learned:raise ValueError("post_purchase_skill_ids_unknown")
-        packet=import_d1_inventory(inventory,source=source,learned_skill_ids=learned)
+        inventory=json.loads(path.read_text(encoding="utf-8-sig"))
+        binding=inventory.get("capture_binding") if isinstance(inventory,Mapping) else None
+        captured_turn=binding.get("turn_id") if isinstance(binding,Mapping) else None
+        source["turn_id"]=captured_turn if isinstance(captured_turn,str) else None
+        if source["turn_id"]:
+            if not source["turn_id"].startswith(run+"_turn"+str(turn)+"_"):raise ValueError("inventory_turn_binding_mismatch")
+            if worker.get("turn_id") and worker["turn_id"]!=source["turn_id"]:raise ValueError("inventory_turn_binding_mismatch")
+        packet=_import_worker_inventory(inventory,source,worker)
     except (OSError,ValueError,KeyError,TypeError) as exc:packet["reason"]=str(exc)
     session=root/"session";session.mkdir(exist_ok=True)
     destination=session/"larc_skill_opportunities.json";temporary=destination.with_suffix(".tmp")
     temporary.write_text(json.dumps(packet,ensure_ascii=False,indent=2),encoding="utf-8");temporary.replace(destination)
-    return {"status":packet["status"],"reason":packet.get("reason"),"path":str(destination)}
+    return {"status":packet["status"],"reason":packet.get("reason"),"path":str(destination),
+        **{key:packet[key] for key in ("abstention_count","abstention_reason_histogram") if key in packet}}

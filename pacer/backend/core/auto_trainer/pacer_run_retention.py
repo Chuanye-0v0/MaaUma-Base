@@ -7,6 +7,7 @@ already holds its reentrant execution lease. Byte counts are logical lengths.
 from contextlib import contextmanager
 from pathlib import Path
 import json
+import logging
 import math
 import os
 import re
@@ -19,6 +20,10 @@ POLICY = 'maauma.pacer_storage_policy.v1'
 _KEEP_DIRS = {'exports', 'review_exports'}
 _ACTIVE = {'starting', 'running', 'paused', 'pause_requested', 'resume_requested',
            'stop_requested', 'unresponsive'}
+_REGISTRY_TEMP_NAME = re.compile(r'pacer-run-retention\.json\.[0-9a-f]{32}\.tmp')
+_ORPHAN_MIN_AGE = 3600
+_ORPHAN_CLEANUP_LIMIT = 32
+_LOG = logging.getLogger(__name__)
 
 
 def _io(path):
@@ -65,21 +70,65 @@ def _read(path, limit=262144, *, single_link=True):
     return value
 
 
-def _write(path, value):
+def _temporary_cleanup_error(error, report):
+    if report is not None:
+        report['errors'] += 1
+    _LOG.warning('Retention temporary-file cleanup failed: %s', error)
+
+
+def _remove_temporary(path, report=None, *, older_than=None):
+    try:
+        if not _plain(path):
+            return False
+        info = _stat(path)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, 'st_file_attributes', 0) & 0x400
+                or (older_than is not None and info.st_mtime > older_than)):
+            return False
+        _io(path).unlink()
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        _temporary_cleanup_error(error, report)
+    return True
+
+
+def _reconcile_temporaries(directory, deadline, report):
+    """Under the registry lock, discard only stale atomic-write remnants."""
+    # Age is based on real wall time, independent of the retention cutoff.
+    cutoff = time.time() - _ORPHAN_MIN_AGE
+    attempts = 0
+    try:
+        with os.scandir(_io(directory)) as entries:
+            for entry in entries:
+                if time.monotonic() >= deadline or attempts >= _ORPHAN_CLEANUP_LIMIT:
+                    report['budget_exhausted'] = True
+                    break
+                if (_REGISTRY_TEMP_NAME.fullmatch(entry.name)
+                        and _remove_temporary(directory / entry.name, report, older_than=cutoff)):
+                    attempts += 1
+    except OSError as error:
+        _temporary_cleanup_error(error, report)
+
+
+def _write(path, value, report=None):
     if not _plain(path):
         raise ValueError('linked_state')
     temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
+    created = False
     try:
         with _io(temporary).open('x', encoding='utf8') as stream:
+            created = True
             json.dump(value, stream, ensure_ascii=False, separators=(',', ':'))
             stream.flush()
             os.fsync(stream.fileno())
         if not _plain(path):
             raise ValueError('linked_state')
         os.replace(_io(temporary), _io(path))
+        created = False
     finally:
-        if _plain(temporary) and _io(temporary).exists():
-            _io(temporary).unlink()
+        if created:
+            _remove_temporary(temporary, report)
 
 
 def _take_lock(path):
@@ -626,6 +675,7 @@ def maintain(workspace, *, shared_backend=None, now=None, dry_run=False, max_sec
             lock = _take_lock(directory / 'pacer-run-retention.lock')
         except OSError:
             return {**report, 'status': 'busy'}
+        _reconcile_temporaries(directory, deadline, report)
         state = _read(path, 67108864) or {'schema_version': SCHEMA, 'intents': [], 'scans': {}}
         if state.get('schema_version') != SCHEMA:
             raise ValueError('maintenance_state_unavailable')
@@ -640,7 +690,7 @@ def maintain(workspace, *, shared_backend=None, now=None, dry_run=False, max_sec
             for key in accounted:
                 pending[key]=pending.get(key,0)+max(0,report[key]-accounted[key])
                 accounted[key]=report[key]
-            _write(path,state)
+            _write(path,state,report)
         excludes = [Path(value).absolute() for value in (exclude_run, exclude_batch) if value is not None
                     and not(owner is not None and owner.batch is not None and Path(value).absolute()==owner.batch)]
         # Recovery is registry-only; unknown quarantine names are never visited.
@@ -737,7 +787,7 @@ def maintain(workspace, *, shared_backend=None, now=None, dry_run=False, max_sec
             # already-counted runtime removals to the foreground accumulator.
             for key in accounted:report[key]=0
             state['unclaimed_retention']={}
-            _write(path,state)
+            _write(path,state,report)
             report.update(claimed)
         if time.monotonic() >= deadline:
             report['budget_exhausted'] = True

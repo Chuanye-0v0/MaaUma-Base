@@ -396,7 +396,12 @@ class _InformationScan:
         entry_started=time.monotonic()
         entry_reads=1
         for _ in range(20):
-            if self.before.accepted or nav["page_verified"] or time.monotonic()-entry_started>=4.:
+            if nav["page_verified"] or time.monotonic() - entry_started >= 4.0:
+                break
+            if self.before.accepted and self.before.selected_tab != "ss" and (
+                nav["open"] is not None or nav["ss_locked"] is not None
+                or nav.get("ss_overseas_unavailable") is not None
+            ):
                 break
             self.wait(.15)
             path,image,nav=self.capture()

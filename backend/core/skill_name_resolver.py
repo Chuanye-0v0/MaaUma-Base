@@ -77,6 +77,7 @@ def _best_name_score(skill: dict[str, Any], candidate: dict[str, Any]) -> float:
     if cand_name.endswith('◎'):
         stem_norm = _normalize_text(cand_name[:-1])
         if stem_norm:
+            # ◎ normalizes to 2 chars ('双圈') vs ○ -> 1 char ('圈'); compare dropped-circle OCR against 1-char suffix symmetrically.
             cand_sentinel = stem_norm + '圈'
             for left in observed:
                 raw_left = str(left)
@@ -122,9 +123,10 @@ def _cost_score(skill: dict[str, Any], candidate: dict[str, Any]) -> float:
         discount += skill.get('verified_extra_discount', 0)
     discounted = _expected_discounted_cost(candidate, discount)
     if discounted is not None:
+        base_cost = candidate.get('base_cost')
         expected = {discounted}
-        if candidate.get('base_cost') is not None and type(discount) is int:
-            expected.add(int(int(candidate['base_cost']) * (100 - int(discount)) // 100))
+        if base_cost is not None and type(discount) is int:
+            expected.add(int(int(base_cost) * (100 - int(discount)) // 100))
         expected.update(candidate.get('display_costs_by_discount', {}).get(str(skill['discount_percent']), []))
     else:
         expected = set(candidate.get('display_costs', []))
@@ -156,12 +158,14 @@ def _classify_icon_color(path: Path | None) -> str | None:
         icon_region = image.crop((int(width * 0.12), int(height * 0.08), int(width * 0.88), int(height * 0.82)))
         get_pixels = getattr(icon_region, 'get_flattened_data', icon_region.getdata)
         pixels = get_pixels()
-    counts = {'yellow': 0, 'green': 0, 'blue': 0}
+    counts = {'yellow': 0, 'green': 0, 'blue': 0, 'red': 0}
     for red, green, blue in pixels:
         hue, saturation, value = colorsys.rgb_to_hsv(red / 255, green / 255, blue / 255)
         if saturation < 0.35 or value < 0.22:
             continue
-        if hue < 0.16 or hue >= 0.94:
+        if hue < 0.06 or hue >= 0.94:
+            counts['red'] += 1
+        elif hue < 0.16:
             counts['yellow'] += 1
         elif hue < 0.48:
             counts['green'] += 1
@@ -316,9 +320,9 @@ def _lookup_observed_lower_hint(tier: dict[str, Any], observed_rows: Iterable[di
     dropped_circle_matches: list[tuple[bool, int]] = []
 
     for row in observed_rows:
-        if row.get('acquired') is not False:
+        if not isinstance(row, dict) or row.get('acquired') is not False:
             continue
-        discount = row.get('discount_percent') or 0
+        discount = row.get('discount_percent')
         if type(discount) is not int:
             continue
         row_name = str(row.get('name') or '')

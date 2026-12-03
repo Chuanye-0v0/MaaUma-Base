@@ -130,17 +130,20 @@ def observe_page(routing, page):
     page.reason = str(page.report.get("stop_reason", "route_stopped"))
     if page.reason == "no_progress_timeout":
         page.reason = "career_transition_no_progress_timeout"
-        _step_res = ((page.report.get("step_reports") or [{}])[-1].get("result") or {})
-        _gentle_dec = (_step_res.get("decision") or {})
-        hooks._record_wait_stop(
-            ctx,
-            summary,
-            wait_budget,
-            page.reason,
-            page.root / "report.json",
-            surface=_gentle_dec.get("route_state") or _step_res.get("screen"),
-            gentle_transition_wait=(_gentle_dec.get("evidence") or {}).get("gentle_transition_wait"),
-        )
+        result = (page.report.get("step_reports") or [{}])[-1].get("result") or {}
+        decision = result.get("decision") or {}
+        inner_stop = decision.get("technical_wait_stop")
+        gentle_wait = (decision.get("evidence") or {}).get("gentle_transition_wait")
+        source = page.root / "report.json"
+        if inner_stop is not None:
+            stop = dict(inner_stop, owner="career", reason=page.reason,
+                        run_session_id=ctx.run_id, turn_index=ctx.progress["next_turn"],
+                        source_report_path=str(source), gentle_transition_wait=gentle_wait)
+            hooks._adopt_wait_stops(summary, [stop], source)
+        else:
+            hooks._record_wait_stop(ctx, summary, wait_budget, page.reason, source,
+                surface=decision.get("route_state") or result.get("screen"),
+                gentle_transition_wait=gentle_wait)
     summary["route_reports"].append({"path": str(page.root / "report.json"), "reason": page.reason, "code": page.code,
                                      "reader_seconds": reader_seconds})
     save_summary()

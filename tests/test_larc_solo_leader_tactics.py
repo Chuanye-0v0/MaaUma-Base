@@ -101,6 +101,30 @@ def _modal_text(front_apt: str = "D") -> str:
 
 
 class SoloLeaderTacticTests(unittest.TestCase):
+    def test_sparse_preview_keeps_leader_when_a_leader_opponent_is_visible(self) -> None:
+        image = _synth_preview_image(counts_loaded=False)
+        image[700:709, 535:546] = _BGR_BROWN_TEXT  # 99 pixels of middle count text
+        image[700:710, 655:665] = _BGR_BROWN_TEXT
+        image[710, 655] = _BGR_BROWN_TEXT  # 101 pixels of leader count text
+
+        solo, inks, _ = preview_is_solo_leader(image)
+        self.assertEqual(inks, {"back": 0.0, "middle": 0.061, "front": 0.0, "leader": 0.0622})
+        self.assertIs(solo, False)
+        control = race_tactic_control(image, _preview_text(), None, preview=True, solo_leader_to_front=True)
+        self.assertEqual((control["kind"], control["target_style"]), ("ready", "leader"))
+
+    def test_ambiguous_leader_ink_or_uncorroborated_blank_keeps_waiting(self) -> None:
+        for counts_loaded in (False, True):
+            with self.subTest(counts_loaded=counts_loaded):
+                image = _synth_preview_image(counts_loaded=counts_loaded)
+                image[700:706, 655:661] = _BGR_BROWN_TEXT  # Between the blank and text thresholds
+                self.assertIsNone(preview_is_solo_leader(image)[0])
+
+        image = _synth_preview_image(counts_loaded=False)
+        image[700:709, 535:546] = _BGR_BROWN_TEXT
+        control = race_tactic_control(image, _preview_text(), None, preview=True, solo_leader_to_front=True)
+        self.assertEqual(control["reason"], "race_tactic_counts_loading")
+
     def test_solo_leader_switches_to_front_for_d_or_e_and_skips_debut(self) -> None:
         prev_solo = _synth_preview_image(solo_leader=True)
         solo, inks, _ = preview_is_solo_leader(prev_solo)

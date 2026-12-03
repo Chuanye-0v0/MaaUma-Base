@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.7.2",
+  "based_on_version": "0.7.3",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2596,6 +2596,7 @@
     "tests/test_cut_restart_home_popup.py",
     "tests/test_daily_course_binding.py",
     "tests/test_daily_runtime_permission_feedback.py",
+    "tests/test_daily_tasks_and_legend_replays.py",
     "tests/test_feedback_submission_hardening.py",
     "tests/test_friendship_freeze_recovery.py",
     "tests/test_gold_skill_preference_and_snapshot_cache.py",
@@ -2613,6 +2614,7 @@
     "tests/test_larc_race_day_entry_loading.py",
     "tests/test_larc_reconnect_home_transition.py",
     "tests/test_larc_recovery_preference_carry.py",
+    "tests/test_larc_skill_opportunity_cache.py",
     "tests/test_larc_solo_leader_tactics.py",
     "tests/test_larc_ss_info_overseas_defer.py",
     "tests/test_larc_ss_preview_header_fallback.py",
@@ -2623,8 +2625,10 @@
     "tests/test_overnight_cycle_six_fixes.py",
     "tests/test_p0_speed_optimizations.py",
     "tests/test_pacer_luck_v32_and_dark_trough_charge.py",
+    "tests/test_pacer_run_retention_orphans.py",
     "tests/test_phase_a_outer_loop_and_tiered_skills.py",
     "tests/test_public_source_boundary.py",
+    "tests/test_race_timeout_diag_and_ss_readiness.py",
     "tests/test_reverse_skill_scroll_feedback.py",
     "tests/test_seed_abandon_preparation.py",
     "tests/test_seed_cycle_adopt_existing.py",
@@ -2679,7 +2683,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.7.2",
+  "latest_ordinary_source_update": "0.7.3",
   "ordinary_updates": [
     {
       "version": "0.4.10",

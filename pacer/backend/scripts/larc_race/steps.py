@@ -1,5 +1,6 @@
 """Execute race steps, account for receipts, and bound transition retries."""
 
+from copy import deepcopy
 from dataclasses import replace
 from time import monotonic
 from core.auto_trainer.race_route import RACE_ROUTE_CONFIRM_TOKEN
@@ -227,18 +228,18 @@ def _observe_step_result(race: RaceRun):
         race.reason = result.get("reason", "race_step_unverified")
         if race.reason == "no_progress_timeout":
             race.reason = "race_transition_no_progress_timeout"
-            gentle_budget = getattr(executor.planner, "_default_gentle_budget", None)
-            stop_budget = (gentle_budget if gentle_budget is not None and getattr(gentle_budget, "expired", False)
-                           else race.wait_budget)
             decision = result.get("decision") or executor.planner.last_decision or {}
-            report.setdefault("technical_wait_stops", []).append(technical_wait_stop(
-                stop_budget,
-                reason=race.reason,
-                owner="race",
-                surface=decision.get("route_state") or result.get("screen"),
-                run_session_id=run_id,
-                turn_index=turn,
-            ))
+            binding = dict(reason=race.reason, owner="race", run_session_id=run_id, turn_index=turn)
+            inner_stop = decision.get("technical_wait_stop")
+            if inner_stop is not None:
+                stop = {**deepcopy(inner_stop), **binding}
+            else:
+                gentle_budget = getattr(executor.planner, "_default_gentle_budget", None)
+                stop_budget = gentle_budget if getattr(gentle_budget, "expired", False) else race.wait_budget
+                stop = technical_wait_stop(stop_budget, surface=decision.get("route_state") or result.get("screen"),
+                                           **binding)
+            stop["source_report_path"] = str(race.output_dir / "report.json")
+            report.setdefault("technical_wait_stops", []).append(stop)
         if result.get("tap_outcome") in {"failed", "unknown"} or result.get("tap_performed") is True:
             race.status = "blocked"
         race.save(race.status, race.reason)

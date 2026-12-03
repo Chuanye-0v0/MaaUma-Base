@@ -27,7 +27,6 @@ INTENTIONAL_BRIDGE_DIVERGENCE = {
     "core/coordinates.py": "Uses Pacer's coordinate configuration and verification root.",
     "core/skill_acquisition_parser.py": "Discovers bundled Chinese Tesseract data and removes evolution-badge OCR noise.",
     "core/skill_batch_purchase_executor.py": "Reobserves selection and confirmation controls and handles missing discount OCR.",
-    "core/skill_name_resolver.py": "Skips malformed rows and distinguishes an unread discount from an observed zero.",
     "core/skill_planner/__init__.py": "Exports Pacer's planner package interface to skill-worker imports.",
     "core/skill_planner/candidate_set.py": "Uses Pacer's candidate aggregation and capture-provenance rules.",
     "core/skill_planner/catalog.py": "Loads Pacer's skill catalog and upgrade relations.",
