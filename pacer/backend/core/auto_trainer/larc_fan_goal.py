@@ -61,7 +61,12 @@ def plan_ss_before_fan_race(goal, text, period, *, growth_observation=None):
             and growth.get('source_frame_sha256')==goal['source']['sha256']
             and type(growth.get('expectation')) in {int,float} and 0<=growth['expectation']<=200):
         expectation=float(growth['expectation'])
-    if expectation is None:
+    # The fast home-text path can contain the very percentage rejected by
+    # the bound menu observation. Keep unknown current evidence unknown.
+    rejected_here = (growth.get('turn_index') == goal['source']['turn_index']
+                     and growth.get('source_frame_sha256') == goal['source']['sha256']
+                     and growth.get('expectation_quarantine'))
+    if expectation is None and not rejected_here:
         values = re.findall(r"期待度([0-9]{1,3}(?:\.[0-9]+)?)%", "".join(str(text).split()))
         if len(values)==1 and 0<=float(values[0])<=200:expectation=float(values[0])
     date = period.get("value", {})

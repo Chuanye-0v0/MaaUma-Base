@@ -144,6 +144,14 @@ def _prepare_provider_state_context(args: argparse.Namespace) -> dict[str, Any] 
         }
     assert wrapper is not None
     state_context = wrapper["state_context"]
+    if goal_scenario == "larc" and args.mode == "live":
+        from core.auto_trainer.larc_expectation_history import guard_menu_expectation
+        # Preserve the verified provider artifact; persist the guarded
+        # projection as the source for capture, SS comparison and decisions.
+        state_context = copy.deepcopy(state_context)
+        session = Path(args.transition_session_json).parent if args.transition_session_json else None
+        guard_menu_expectation({**wrapper, "state_context": state_context}, session,
+                               args.run_session_id, args.turn_index)
     _atomic_write_json(source_path, state_context)
     args._provider_state_context_source_path = str(source_path)
     verified_source = wrapper["source"]

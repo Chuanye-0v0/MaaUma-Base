@@ -311,6 +311,12 @@ def _reconcile_live_takeover_career_continuity(hooks, ctx, provider, summary, sa
             cleared_mei_outing = archive_file(outing_path)
 
     if cross_career:
+        from core.auto_trainer.larc_expectation_history import EXPECTATION_FILE
+        # An older installation may only have tab history. Mark the career
+        # boundary even when there is no expectation checkpoint to archive.
+        if (session_dir / "larc_attribute_history.json").is_file():
+            archive_dir.mkdir(parents=True, exist_ok=True)
+        archive_file(session_dir / EXPECTATION_FILE)
         archive_file(session_dir / "larc_action_history.json")
         archive_file(session_dir / "larc_career_fingerprint.json")
         support_path = session_dir / "larc_support_skill_startup.json"

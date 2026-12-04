@@ -73,9 +73,11 @@ def read_home(career, turn_state):
             career.reason = "expected_main_menu_state_mismatch"
             return TurnFlow.STOP
         ctx.expected = None
-    ctx.event_state = hooks.deepcopy(turn_state.state)
     if getattr(ctx, "live_takeover_year1_adapt_recheck", False):
         hooks._reconcile_live_takeover_career_continuity(ctx, turn_state.provider, summary, save_summary)
+    from core.auto_trainer.larc_expectation_history import guard_menu_expectation
+    guard_menu_expectation(turn_state.provider, ctx.root / "session", ctx.run_id, turn)
+    ctx.event_state = hooks.deepcopy(turn_state.state)
     hooks._record_career_fingerprint(ctx, turn_state.provider)
     hooks._manual_home_checkpoint(ctx, turn_state.provider)
 

@@ -222,6 +222,8 @@ def prepare_mei_outing(ctx, source, provider, output_dir):
         _atomic_write_json(Path(output_dir) / "report.json", report)
         raise MeiOutingInspectionError(report, Path(output_dir) / "report.json",
             message="mei_outing_return_provider_unverified")
+    from core.auto_trainer.larc_expectation_history import guard_menu_expectation
+    guard_menu_expectation(provider, ctx.root / "session", ctx.run_id, ctx.progress["next_turn"])
     # The caller's old menu observation was before navigation. Rebind it to
     # the returned frame so supporter deadlines keep their original authority.
     from core.auto_trainer.frame_safety import FrameSafetyAnalyzer

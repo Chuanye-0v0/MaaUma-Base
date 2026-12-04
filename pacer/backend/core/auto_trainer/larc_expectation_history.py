@@ -1,14 +1,145 @@
-"""Action-attributed expectation samples; missing attribution never invents income."""
+"""Run-local expectation observations and action-attributed growth history."""
+from contextlib import closing
+import json
 from math import isfinite
+from pathlib import Path
+import sqlite3
 from statistics import median
+from typing import NamedTuple
 
-from core.auto_trainer.larc_calendar import is_overseas, period_ordinal
+from core.auto_trainer.larc_calendar import FORCED_RACES, is_overseas, period_ordinal
 
 TRANSITION_SCHEMA = 'larc.expectation_transition.v1'
+EXPECTATION_FILE = 'larc_expectation.sqlite3'
+DROP_TOLERANCE = 3.
+ORDINARY_JUMP_LIMIT = 30.
+
+
+class _Checkpoint(NamedTuple):
+    turn: int
+    day: int | None
+    frame: str
+    high_water: float
+    pending: float | None
 
 
 def _number(value):
     return type(value) in {int, float} and isfinite(value) and 0 <= value <= 200
+
+
+def _classify(value, turn, day, frame, agreement, previous):
+    if previous is None:
+        return None
+    old_turn, old_day, old_frame, high_water, pending = previous
+    if turn < old_turn:
+        return 'older_turn'
+    if value < high_water - DROP_TOLERANCE:
+        return 'below_high_water'
+    if value <= high_water + ORDINARY_JUMP_LIMIT:
+        return None
+    if pending is not None and frame != old_frame:
+        if (turn == old_turn + 1 and (day is None or old_day is None or day > old_day)
+                and pending - DROP_TOLERANCE <= value <= pending + ORDINARY_JUMP_LIMIT):
+            return None
+        # An already available second home frame can settle an expedition or
+        # major-race gain immediately. Two OCR crops of one frame can share
+        # the same digit error, even on those dates.
+        if (turn == old_turn and day is not None and day == old_day and agreement
+                and value == pending and (is_overseas(day) or day - 1 in FORCED_RACES)):
+            return None
+    return 'unconfirmed_jump'
+
+
+def _advance(previous, turn, day, frame, value, agreement=False):
+    reason = _classify(value, turn, day, frame, agreement, previous)
+    if reason == 'older_turn':
+        return previous, reason
+    high_water = previous.high_water if previous else value
+    if not reason:
+        high_water = max(high_water, value)
+    pending = value if reason == 'unconfirmed_jump' else None
+    return _Checkpoint(turn, day, frame, high_water, pending), reason
+
+
+def _legacy_anchor(session, run, turn):
+    """Resume from agreeing tab observations in older, run-bound career records."""
+    path = session / 'larc_attribute_history.json'
+    if not path.is_file() or any((session / 'live_takeover_history').glob('career_reset_*')):
+        return None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(data, dict) or data.get('run_session_id') != run
+            or not isinstance(data.get('samples'), list)):
+        return None
+    from core.auto_trainer.larc_phase_memory_io import _planned
+    samples = [s for s in data['samples'] if isinstance(s, dict)
+               and type(s.get('turn_index')) is int and s['turn_index'] < turn
+               and isinstance(s.get('forecast_metadata'), dict) and isinstance(s.get('period'), dict)
+               and s.get('run_session_id', run) == run and not _planned(s)
+               and not s.get('simulation') and 'simulation_truth' not in s]
+    previous = None
+    for sample in sorted(samples, key=lambda s: s['turn_index']):
+        values = {m['expectation'] for m in sample['forecast_metadata'].values()
+                  if isinstance(m, dict) and _number(m.get('expectation'))
+                  and m.get('run_session_id', run) == run and not _planned(m)}
+        if len(values) == 1:
+            value = values.pop()
+            index = sample['turn_index']
+            day = period_ordinal(sample['period'])
+            frame = f'legacy-turn-{index}'
+            previous, _ = _advance(previous, index, day, frame, value)
+    return previous
+
+
+def _record_read(session, run, turn, day, frame, value, agreement):
+    # A retry in another process must see the same high-water mark. A single
+    # transaction also prevents an older turn from overwriting a newer one.
+    with closing(sqlite3.connect(session / EXPECTATION_FILE, timeout=.5)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('CREATE TABLE IF NOT EXISTS expectation (run TEXT PRIMARY KEY, turn INTEGER, '
+                   'day INTEGER, frame TEXT, high_water REAL, pending REAL)')
+        row = db.execute('SELECT turn, day, frame, high_water, pending FROM expectation WHERE run=?',
+                         (run,)).fetchone()
+        previous = _Checkpoint(*row) if row else _legacy_anchor(session, run, turn)
+        current, reason = _advance(previous, turn, day, frame, value, agreement)
+        if current != previous or row is None:
+            db.execute('INSERT OR REPLACE INTO expectation VALUES (?, ?, ?, ?, ?, ?)',
+                       (run, *current))
+    return reason, current.high_water
+
+
+def guard_menu_expectation(report, session, run, turn):
+    """Project only a current-frame, career-consistent percentage into decision state."""
+    state = report.get('state_context') or {}
+    scenario = state.get('scenario_state') or {}
+    growth = scenario.get('larc_growth_observation') or {}
+    value = growth.get('expectation')
+    if (scenario.get('scenario') != 'larc' or report.get('valid_for_training') is not True
+            or 'expectation' not in growth):
+        return
+    frame = (report.get('source') or {}).get('sha256')
+    reason, high_water = 'observation_binding_unknown', None
+    if session is None:
+        reason = 'run_session_unavailable'
+    elif (_number(value) and run and type(turn) is int and state.get('turn') == growth.get('turn_index') == turn
+            and growth.get('status') == 'accepted' and frame and growth.get('source_frame_sha256') == frame
+            and growth.get('run_session_id', run) == run):
+        period = scenario.get('larc_period') or {}
+        day = (period_ordinal(period.get('value') or {}) if period.get('status') == 'verified'
+               and period.get('source_frame_sha256') == frame else None)
+        evidence = (growth.get('evidence') or {}).get('expectation') or {}
+        try:
+            reason, high_water = _record_read(Path(session), run, turn, day, frame, value,
+                                              evidence.get('read_mode') == 'same_frame_agreement')
+        except (OSError, sqlite3.Error):
+            reason = 'history_unavailable'
+    if reason:
+        growth.pop('expectation')
+        growth['expectation_quarantine'] = {'reason': reason, 'raw': value, 'high_water': high_water}
+        if 'adaptation_points' not in growth:
+            growth['status'] = 'unknown'
 
 
 def with_current_transition(reference, snapshot, turn, run_id, transition):

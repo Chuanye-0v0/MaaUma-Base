@@ -23,6 +23,8 @@ def prepare_home(career, turn_state):
             career.source, career.reason = hooks._route_to_menu(ctx, output / f"deck_inspect_{turn:03d}_recover", summary, save_summary)
             return TurnFlow.REOBSERVE
         if deck_report.get("visited"):
+            from core.auto_trainer.larc_expectation_history import guard_menu_expectation
+            guard_menu_expectation(turn_state.provider, ctx.root / "session", ctx.run_id, turn)
             turn_state.state = turn_state.provider["state_context"]
             ctx.event_state = hooks.deepcopy(turn_state.state)
     startup, career.source, turn_state.provider = hooks.prepare_support_skills(ctx,career.source,turn_state.provider,

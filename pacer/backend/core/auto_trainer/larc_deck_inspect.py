@@ -363,6 +363,50 @@ def match_slot_card_art(frame, slot, *, card_type, rarity, catalog_path=None):
             'rarity': meta['rarity'], 'reason': match.reason, 'score': match.score, 'margin': match.margin}
 
 
+def _level_box(slot, *, include_label=False):
+    x = _SLOT_X0[slot]
+    borrowed = slot == BORROWED_SLOT
+    cy = 748 if borrowed else 766
+    # Leave room for both digits up to the edge of this card's plaque.
+    return x + (38 if include_label else 74), cy - 11, x + (108 if borrowed else 100), cy + 11
+
+
+def _level_digit_mask(image, slot):
+    """Isolate dark digit strokes on the light plaque, in 4x reference pixels."""
+    x0, y0, x1, y1 = _level_box(slot)
+    height, width = image.shape[:2]
+    crop = image[round(y0 * height / 1280):round(y1 * height / 1280),
+                 round(x0 * width / 720):round(x1 * width / 720)]
+    if not crop.size:
+        return None
+    scale = 4
+    gray = cv2.resize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY),
+                      ((x1 - x0) * scale, (y1 - y0) * scale), interpolation=cv2.INTER_CUBIC)
+    ink = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                                cv2.THRESH_BINARY_INV, 10 * scale + 1, 12)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(ink)
+    glyphs = []
+    for label, (x, y, w, h, _) in enumerate(stats[1:], start=1):
+        # Exclude cropped label fragments, plaque borders and artwork at the margins.
+        if x == 0 or y == 0 or x + w == ink.shape[1] or y + h == ink.shape[0]:
+            continue
+        if 6 * scale <= h <= 17 * scale and h / 6 <= w <= 22 * scale:
+            glyphs.append((x, label, h))
+    if not glyphs:
+        return None
+    # A shifted Lv prefix can leave a short leading v. Keep the trailing
+    # strokes even if antialiasing made the last digit shorter than the first.
+    tallest = max(h for _, _, h in glyphs)
+    first = min(x for x, _, h in glyphs if h >= .8 * tallest)
+    keep = np.zeros(len(stats), dtype=np.uint8)
+    for x, label, _ in glyphs:
+        if x >= first:
+            keep[label] = 255
+    mask = keep[labels]
+    x, y, w, h = cv2.boundingRect(mask)
+    return mask[y:y + h, x:x + w]
+
+
 def _read_levels_tesseract(image, target_slots, *, rarities=None):
     """Single-call stdin->stdout TSV digit OCR over native-resolution `NN` crops."""
     if image is None or image.ndim != 3 or not target_slots:
@@ -370,28 +414,24 @@ def _read_levels_tesseract(image, target_slots, *, rarities=None):
     height, width = image.shape[:2]
     if width <= 0 or abs(height / width - 1280 / 720) > .01:
         return {}
-    cell_w, cell_h = 128, 96
-    cells, cell_slots = [], []
+    masks, cell_slots = [], []
     for slot in target_slots:
-        x0_720 = _SLOT_X0[slot]
-        rx0 = max(0, round((x0_720 + 77) * width / 720))
-        rx1 = min(width, round((x0_720 + 95) * width / 720))
-        ry0 = max(0, round((739 if slot == BORROWED_SLOT else 757) * height / 1280))
-        ry1 = min(height, round((757 if slot == BORROWED_SLOT else 775) * height / 1280))
-        raw_crop = image[ry0:ry1, rx0:rx1]
-        if raw_crop.size == 0:
-            continue
-        enlarged = cv2.resize(raw_crop, (72, 64), interpolation=cv2.INTER_CUBIC)
-        _, binary = cv2.threshold(cv2.cvtColor(enlarged, cv2.COLOR_BGR2GRAY), 165, 255, cv2.THRESH_BINARY)
-        if int((binary == 0).sum()) < 20:
-            continue
-        cell = np.full((cell_h, cell_w), 255, dtype=np.uint8)
-        cell[16:80, 28:100] = binary
-        cells.append(cell)
-        cell_slots.append(slot)
-    if not cells:
+        mask = _level_digit_mask(image, slot)
+        if mask is not None:
+            masks.append(mask)
+            cell_slots.append(slot)
+    if not masks:
         return {}
-    ok, encoded = cv2.imencode('.png', np.hstack(cells))
+    # Keep each word centered with a glyph-height gap between neighbors.
+    glyph_h = max(mask.shape[0] for mask in masks)
+    cell_h = glyph_h + 16
+    cell_w = max(mask.shape[1] for mask in masks) + glyph_h
+    strip = np.full((cell_h, len(masks) * cell_w), 255, dtype=np.uint8)
+    for idx, mask in enumerate(masks):
+        h, w = mask.shape
+        y, x = (cell_h - h) // 2, idx * cell_w + (cell_w - w) // 2
+        strip[y:y + h, x:x + w] = cv2.bitwise_not(mask)
+    ok, encoded = cv2.imencode('.png', strip)
     if not ok:
         return {}
     try:
@@ -433,6 +473,9 @@ def _read_levels_tesseract(image, target_slots, *, rarities=None):
         digits = ''.join(re.findall(r'\d+', ''.join(text for _, text in items)))
         if not digits:
             continue
+        # A single OCR digit cannot account for two separated glyphs.
+        if len(digits) == 1 and not masks[idx].any(axis=0).all():
+            continue
         value = int(digits)
         slot = cell_slots[idx]
         rarity = (rarities or {}).get(slot)
@@ -464,9 +507,8 @@ def _read_levels(tokens, *, raw_image=None, frame=None, slots=None, line_reader=
         for slot in occupied:
             if slot in levels:
                 continue
-            cx = _ICON_X[slot]
-            y0, y1 = (740, 758) if slot == BORROWED_SLOT else (758, 776)
-            crop = frame[y0:y1, max(0, cx - 50):min(720, cx + 10)]
+            x0, y0, x1, y1 = _level_box(slot, include_label=True)
+            crop = frame[y0:y1, x0:x1]
             try:
                 text, confidence = line_reader(crop)
             except Exception:

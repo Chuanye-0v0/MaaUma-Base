@@ -95,6 +95,8 @@ class LarcStrategyParams:
     pre_niel_vitality_safety_enabled: bool = False
     pre_niel_safe_vitality: float = 42.0
     pre_niel_low_hp_penalty_per_pct: float = 1.10
+    v292_preniel_fallback_only: bool = False
+    v292_first_camp_entry_band_scale: float = 1.0
 
     # 6. SS Choice & Matched Stock
     full_group_min_count: int = 5

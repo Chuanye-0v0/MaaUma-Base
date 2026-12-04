@@ -386,8 +386,8 @@ def pre_expedition_energy_spec(
             "band": band,
             "band_low": band[0],
             "band_high": band[1],
-            "deficit_weight": params.pre_expedition_band_deficit_weight,
-            "quadratic_weight": params.pre_expedition_band_quadratic_weight,
+            "deficit_weight": params.pre_expedition_band_deficit_weight * params.v292_first_camp_entry_band_scale,
+            "quadratic_weight": params.pre_expedition_band_quadratic_weight * params.v292_first_camp_entry_band_scale,
             "overflow_weight": params.pre_expedition_band_overflow_weight,
             "mei_active": has_mei_cost_reduction(state, support_profile),
             "courage_ready": False,
@@ -459,7 +459,41 @@ def entry_band_adjustment_from_contract(entry_bar_pct: float, contract: dict[str
     return adj
 
 
-def pre_niel_vitality_adjustment(state: Any, goal: Any, valuation: dict[str, Any], candidate: Any) -> float:
+def _preniel_continuation_covered(horizon, components):
+    """The scored route must cover d41 and the complete post-Arc horizon."""
+    from core.auto_trainer.larc_calendar import period_ordinal, free_action_days
+
+    if not isinstance(horizon, dict) or horizon.get("active") is not True:
+        return False
+    if horizon.get("kind") != "expedition_continuity":
+        return False
+    expected = free_action_days(40)[:4]
+    calendar = horizon.get("action_calendar")
+    if not isinstance(calendar, (list, tuple)) or len(calendar) != len(expected):
+        return False
+    if any(not isinstance(step, dict) or not isinstance(step.get("period"), dict) for step in calendar):
+        return False
+    if [period_ordinal(step["period"]) for step in calendar] != expected:
+        return False
+    if horizon.get("steps") != len(expected) or horizon.get("domestic_steps") != 3:
+        return False
+    for key in ("future_route_before", "future_route_after"):
+        route = horizon.get(key)
+        if not isinstance(route, (list, tuple)) or len(route) != len(expected):
+            return False
+        if any(not isinstance(step, str) or not step for step in route):
+            return False
+    before, after, delta = (horizon.get(key) for key in
+        ("future_value_before", "future_value_after", "continuation_value_delta"))
+    energy, continuity = components.get("vitality"), components.get("energy_continuity")
+    if any(type(value) not in (int, float) or not math.isfinite(value)
+           for value in (before, after, delta, energy, continuity)):
+        return False
+    return (abs(after - before - delta) <= .001
+            and abs(energy + continuity - delta) <= .001)
+
+
+def pre_niel_vitality_adjustment(state: Any, goal: Any, valuation: dict[str, Any], candidate: Any, *, energy_horizon=None) -> float:
     """Prevent ordinal-39 low-HP crash into forced d41 overseas rest."""
     params = params_for_goal(goal)
     if not params.pre_niel_vitality_safety_enabled or state is None:
@@ -470,6 +504,10 @@ def pre_niel_vitality_adjustment(state: Any, goal: Any, valuation: dict[str, Any
     if period_ordinal(per) != 39:
         return 0.0
     plan = valuation.get("planning") or {}
+    if params.v292_preniel_fallback_only and _preniel_continuation_covered(
+            energy_horizon if energy_horizon is not None else plan.get("energy_horizon"),
+            valuation.get("components") or {}):
+        return 0.0
     if getattr(candidate, "training_type", None) == "wisdom":
         if not _num(getattr(state, "vitality", None)):
             return 0.0

@@ -285,7 +285,9 @@ class LarcOpeningStrategy:
 
         valuation = score_training_value(state, candidate, self.goal, future_reference=future_reference)
         from core.auto_trainer.larc_strategy_rules import dynamic_risk_score_adjustment, pre_niel_vitality_adjustment
-        niel_adj = pre_niel_vitality_adjustment(state, self.goal, valuation, candidate)
+        niel_adj = pre_niel_vitality_adjustment(
+            state, self.goal, valuation, candidate,
+            energy_horizon=(valuation.get("planning") or {}).get("energy_horizon"))
         if niel_adj:
             valuation['components']['pre_niel_vitality_safety'] = niel_adj
             valuation['score'] = round(valuation['score'] + niel_adj, 4)
