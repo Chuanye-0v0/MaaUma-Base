@@ -562,14 +562,14 @@ def _collect_larc_ss_information(args, training_parser, capture_report):
     safely_returned = (result.get("returned_to_training") is True
                        and result.get("turn_consumed") is False
                        and result.get("turn_consuming_action_executed") is False)
-    if (initialize_only
-            and result.get("reason") not in {
-                "ss_not_unlocked",
-                "information_open_deferred",
-                "overseas_expedition_no_ss_information",
-            }
-            and safely_returned):
-        roster.mark_cycle_initialization_attempted()
+    reason = result.get("reason")
+    # A verified locked SS button completes the availability check only.
+    if initialize_only and safely_returned and reason not in {
+            "ss_not_unlocked", "information_open_deferred", "overseas_expedition_no_ss_information"}:
+        if reason == "scroll_coverage_incomplete" and result.get("status") != "completed":
+            result = {**result, **roster.record_cycle_initialization_incomplete()}
+        else:
+            roster.mark_cycle_initialization_attempted()
         roster.save(training_parser.larc_roster_path)
     if safely_returned and result["status"] != "completed":
         # Reward-cycle information improves ranking but is not needed to keep

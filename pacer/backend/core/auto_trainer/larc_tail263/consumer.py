@@ -4,7 +4,7 @@ Caller supplies the current baseline pool; no second Pacer decision is hidden he
 """
 from copy import deepcopy
 from core.auto_trainer.rejection_policy import discount_soft_score, is_hard_rejected
-from dataclasses import asdict,replace
+from dataclasses import asdict,dataclass,replace
 from math import isfinite
 
 TABS=('speed','stamina','power','guts','wisdom')
@@ -113,10 +113,61 @@ def _current_hp(c,run,turn,capacity):
     return vp['delta_percent']*capacity/100
 
 
+def _points_range(value):
+    return (isinstance(value, (list, tuple)) and len(value) == 2
+            and all(number(x) for x in value) and value[0] <= value[1])
+
+
+def _bound_energy(energy, record):
+    source = energy.get('source') if isinstance(energy, dict) else None
+    return (isinstance(source, dict) and energy.get('status') == 'accepted' and energy.get('unit') == 'points'
+            and source.get('run_session_id') == record['run_session_id']
+            and source.get('turn_index') == record['turn_index'])
+
+
+@dataclass
+class _PastMenuEvidence:
+    risk_annotations: dict
+    wisdom_by_run: dict
+
+    @classmethod
+    def collect(cls, records, risk_annotations):
+        from core.auto_trainer.larc_training_forecast import abroad
+
+        wisdom_by_run = {}
+        for rec in records:
+            wisdom = (rec.get('forecast_metadata') or {}).get('wisdom') or {}
+            energy = wisdom.get('energy_observation') or {}
+            if not (abroad(rec.get('period')) and _bound_energy(energy, rec)
+                    and energy.get('clipped') is False):
+                continue
+            for key in ('requested_delta_points', 'applied_delta_points'):
+                bounds = energy.get(key)
+                if _points_range(bounds) and bounds[0] > 0:
+                    wisdom_by_run.setdefault(rec['run_session_id'], {})[rec['turn_index']] = bounds
+                    break
+        return cls(risk_annotations, wisdom_by_run)
+
+    def wisdom_fallback(self, run, scenario):
+        observed = self.wisdom_by_run.get(run)
+        if observed:
+            bounds = [min(r[0] for r in observed.values()), max(r[1] for r in observed.values())]
+            return bounds, {'fallback_mode': 'wisdom_clipped_at_full_hp_same_run_observed',
+                            'source_turns': sorted(observed)}
+        for key in ('overseas_wisdom_hp_recovery_range', 'clipped_wisdom_hp_points_range'):
+            bounds = scenario.get(key)
+            if _points_range(bounds) and bounds[0] > 0:
+                return list(bounds), {'fallback_mode': 'wisdom_clipped_at_full_hp_scenario_anchor',
+                                      'source_turns': [], 'scenario_key': key}
+        return None, {}
+
+
 def _menus(records,annotations,state,owned,expectation,capacity,scenario,K):
-    from core.auto_trainer.larc_training_forecast import project_gains
+    from core.auto_trainer.larc_training_forecast import abroad, project_gains
     from core.auto_trainer.larc_opportunity_forecast import display_gain,raw_gain
     from core.auto_trainer.larc_calendar import period_at
+    evidence = (annotations if isinstance(annotations, _PastMenuEvidence)
+                else _PastMenuEvidence.collect(records, annotations))
     out=[];audits=[]
     for rec in records:
         values=[]
@@ -125,16 +176,31 @@ def _menus(records,annotations,state,owned,expectation,capacity,scenario,K):
             oldlevels=rec.get('known_owned_levels')
             if not levels(oldlevels) or not number(old.get('expectation')):
                 raise ValueError('past_owned_or_expectation_unknown:T'+str(rec['turn_index']))
-            e=old.get('energy_observation') or {};es=e.get('source') or {}
-            if (e.get('status')!='accepted' or e.get('unit')!='points' or
-                es.get('run_session_id')!=rec['run_session_id'] or es.get('turn_index')!=rec['turn_index']):
+            e=old.get('energy_observation') or {}
+            if not _bound_energy(e, rec):
                 raise ValueError('past_energy_source_unknown:T'+str(rec['turn_index']))
             request=e.get('requested_delta_points')
             if request is None and e.get('clipped')is False:request=e.get('applied_delta_points')
-            before=e.get('before_points');ann=(annotations.get(str(rec['turn_index']),{}) or {}).get(t) or {}
-            if (not isinstance(request,(list,tuple)) or len(request)!=2 or not all(number(x)for x in request)
-                or not isinstance(before,(list,tuple)) or len(before)!=2 or not all(number(x)for x in before)):
-                raise ValueError('past_requested_or_anchor_HP_unknown:T'+str(rec['turn_index'])+':'+t)
+            before = e.get('before_points')
+            hp_error = f"past_requested_or_anchor_HP_unknown:T{rec['turn_index']}:{t}"
+            if not _points_range(before) or before[0] < 0:
+                raise ValueError(hp_error)
+            fallback = {}
+            if e.get('clipped') is True:
+                # A historical bar can have capacity bounds distinct from today's planning midpoint.
+                cap = e.get('capacity_points')
+                if cap is None:
+                    cap = capacity
+                if _points_range(cap) and cap[0] > 0:
+                    cap = cap[1]
+                if (t != 'wisdom' or not number(cap) or cap <= 0
+                        or not cap - 1.0 <= before[1] <= cap):
+                    raise ValueError(hp_error)
+                if request is None and abroad(rec.get('period')):
+                    request, fallback = evidence.wisdom_fallback(rec['run_session_id'], scenario)
+            if not _points_range(request):
+                raise ValueError(hp_error)
+            ann=(evidence.risk_annotations.get(str(rec['turn_index']),{}) or {}).get(t) or {}
             if (ann.get('run_session_id')!=rec['run_session_id'] or ann.get('turn_index')!=rec['turn_index']
                 or not number(ann.get('failure_rate'))):raise ValueError('past_bound_current_risk_missing:T'+str(rec['turn_index'])+':'+t)
             # Past raw_equivalent is a preview, transformed by formal161 projection.
@@ -152,10 +218,11 @@ def _menus(records,annotations,state,owned,expectation,capacity,scenario,K):
                 projected['skill_pt'],hp,p_percent=ann['failure_rate'],training_type=i,
                 anchor_hp=anchor,public_training_level=lvl,assumptions=(
                     'past_menu_not_future_layout','formal_project_gains_estimate','HP_request_conservative_range_endpoint',
-                    'past_anchor_HP_range_midpoint_scenario','future_JP_risk_curve_level_prior_not_current_observed_risk')))
+                    'past_anchor_HP_range_midpoint_scenario','future_JP_risk_curve_level_prior_not_current_observed_risk')
+                    + ((fallback['fallback_mode'],) if fallback else ())))
             audits.append({'source_turn':rec['turn_index'],'source_calendar':rec['calendar_ordinal'],'training':t,
                 'projection':report,'past_HP_request_range':request,'past_HP_anchor_range':before,
-                'risk_anchor_percent':ann['failure_rate'],'risk_public_level_or_prior':lvl})
+                'risk_anchor_percent':ann['failure_rate'],'risk_public_level_or_prior':lvl, **fallback})
         out.append(K.JointMenu('real-past-T'+str(rec['turn_index']),rec['calendar_ordinal'],tuple(values)))
     return tuple(out),audits
 
@@ -431,6 +498,7 @@ def evaluate_current(state,goal,*,baseline_rows,accepted_current_sample,phase_ar
         future=tuple(d for d in DAYS if d>day)
         if not owned_known:raise ValueError('current_owned_levels_unknown_terminal_and_projection_not_guessed')
         menus=();audits=[]
+        annotations = past_risk_annotations or {}
         growth=context.get('larc_growth_observation')or{}
         expectation=growth.get('expectation') if growth.get('status')=='accepted'and growth.get('turn_index')==state.turn else None
         if future:
@@ -438,10 +506,12 @@ def evaluate_current(state,goal,*,baseline_rows,accepted_current_sample,phase_ar
             expectation=growth.get('expectation') if growth.get('status')=='accepted'and growth.get('turn_index')==state.turn else None
             if not number(expectation):raise ValueError('current_expectation_unknown_past_projection_unavailable')
             if len(records)not in(4,5):raise ValueError('four_or_five_strict_past_first_camp_menus_required')
+            # Keep bound recovery evidence even if its source menu lacks an unrelated field.
+            annotations = _PastMenuEvidence.collect(records, annotations)
             valid=[];skipped=[]
             for rec in records:
                 try:
-                    new,detail=_menus([rec],past_risk_annotations or {},state,owned,expectation,cap,{**scenario,'calendar':day},K)
+                    new,detail=_menus([rec],annotations,state,owned,expectation,cap,{**scenario,'calendar':day},K)
                     valid.extend(new);audits.extend(detail)
                 except ValueError as exc:skipped.append({'turn':rec['turn_index'],'reason':str(exc)})
             result['coverage']['past_menu_skipped']=skipped
@@ -491,7 +561,7 @@ def evaluate_current(state,goal,*,baseline_rows,accepted_current_sample,phase_ar
         )
         experimental_tail = unified_larc_enabled(goal)
         research,joint=_joint_rank(current,state,owned,cash if cash_known else None,expectation,
-            records,past_risk_annotations or {},scenario,baseline_rows,purchase_options,current_conditional_incomes or {},K,F,S,max_ops,
+            records,annotations,scenario,baseline_rows,purchase_options,current_conditional_incomes or {},K,F,S,max_ops,
             cash182=cash182,prefer_current_facility_use=experimental_tail,
             reserve_reference_income=experimental_tail,
             next_facility_investment=next_investment_enabled(goal,current),

@@ -407,19 +407,22 @@ def _level_digit_mask(image, slot):
     return mask[y:y + h, x:x + w]
 
 
-def _read_levels_tesseract(image, target_slots, *, rarities=None):
+def _read_levels_tesseract(image, target_slots, *, rarities=None, miss_reasons=None):
     """Single-call stdin->stdout TSV digit OCR over native-resolution `NN` crops."""
     if image is None or image.ndim != 3 or not target_slots:
         return {}
     height, width = image.shape[:2]
     if width <= 0 or abs(height / width - 1280 / 720) > .01:
         return {}
+    miss_reasons = {} if miss_reasons is None else miss_reasons
     masks, cell_slots = [], []
     for slot in target_slots:
         mask = _level_digit_mask(image, slot)
         if mask is not None:
             masks.append(mask)
             cell_slots.append(slot)
+        else:
+            miss_reasons[slot] = 'no_digit_components'
     if not masks:
         return {}
     # Keep each word centered with a glyph-height gap between neighbors.
@@ -468,26 +471,31 @@ def _read_levels_tesseract(image, target_slots, *, rarities=None):
         if 0 <= idx < len(cell_slots):
             grouped.setdefault(idx, []).append((left, parts[11].strip()))
     levels = {}
-    for idx, items in grouped.items():
+    for idx, slot in enumerate(cell_slots):
+        items = grouped.get(idx, [])
         items.sort(key=lambda pair: pair[0])
         digits = ''.join(re.findall(r'\d+', ''.join(text for _, text in items)))
         if not digits:
+            miss_reasons[slot] = 'no_ocr_digits'
             continue
         # A single OCR digit cannot account for two separated glyphs.
         if len(digits) == 1 and not masks[idx].any(axis=0).all():
+            miss_reasons[slot] = 'partial_digit_read'
             continue
         value = int(digits)
-        slot = cell_slots[idx]
         rarity = (rarities or {}).get(slot)
         cap = LEVEL_CAPS[rarity][-1] if rarity in LEVEL_CAPS else 50
         if 1 <= value <= cap:
             levels[slot] = value
+        else:
+            miss_reasons[slot] = 'level_out_of_range'
     return levels
 
 
-def _read_levels(tokens, *, raw_image=None, frame=None, slots=None, line_reader=None):
+def _read_levels(tokens, *, raw_image=None, frame=None, slots=None, line_reader=None, miss_reasons=None):
     """Read `等级NN` from tokens, custom line_reader, or built-in native strip OCR."""
     levels = {}
+    miss_reasons = {} if miss_reasons is None else miss_reasons
     rarities = {row['slot']: row.get('rarity') for row in (slots or ()) if isinstance(row, dict)}
     occupied = [row['slot'] for row in (slots or ()) if isinstance(row, dict) and row.get('type')]
     if not occupied and frame is not None:
@@ -512,6 +520,7 @@ def _read_levels(tokens, *, raw_image=None, frame=None, slots=None, line_reader=
             try:
                 text, confidence = line_reader(crop)
             except Exception:
+                miss_reasons[slot] = 'line_reader_error'
                 continue
             match = re.search(r'(\d{1,2})', str(text)) if confidence >= .75 else None
             if match:
@@ -519,11 +528,15 @@ def _read_levels(tokens, *, raw_image=None, frame=None, slots=None, line_reader=
                 cap = LEVEL_CAPS[rarities[slot]][-1] if rarities.get(slot) in LEVEL_CAPS else 50
                 if 1 <= value <= cap:
                     levels[slot] = value
+                else:
+                    miss_reasons[slot] = 'level_out_of_range'
+            else:
+                miss_reasons[slot] = 'no_ocr_digits' if confidence >= .75 else 'low_confidence'
         return levels
     pending = [slot for slot in occupied if slot not in levels]
     if pending:
         source = raw_image if raw_image is not None else frame
-        levels.update(_read_levels_tesseract(source, pending, rarities=rarities))
+        levels.update(_read_levels_tesseract(source, pending, rarities=rarities, miss_reasons=miss_reasons))
     return levels
 
 
@@ -558,9 +571,10 @@ def parse_formation_info(image, *, tokens=None, line_reader=None, catalog_path=N
         row['art_match'] = {k: art[k] for k in ('status', 'reason', 'score', 'margin')}
         if row['rarity'] is None and art.get('rarity'):
             row['rarity'] = art['rarity']
+    miss_reasons = {}
     levels = _read_levels(
         tokens, raw_image=image, frame=frame if any(types) else None,
-        slots=slots, line_reader=line_reader,
+        slots=slots, line_reader=line_reader, miss_reasons=miss_reasons,
     )
     for row in slots:
         row['level'] = levels.get(row['slot']) if row['type'] else None
@@ -568,7 +582,7 @@ def parse_formation_info(image, *, tokens=None, line_reader=None, catalog_path=N
             read_slot_limit_breaks(frame, row['slot'], rarity=row.get('rarity'), level=row.get('level'))
             if row['type'] else None
         )
-    return {
+    result = {
         'status': 'complete' if complete else 'partial' if any(types) else 'missing',
         'types': types,
         'counts': counts,
@@ -579,6 +593,15 @@ def parse_formation_info(image, *, tokens=None, line_reader=None, catalog_path=N
         'slots': slots,
         'complete': complete,
     }
+    missing = [
+        {'slot': row['slot'], 'reader': 'line_reader' if line_reader is not None else 'tesseract',
+         'roi_720x1280': list(_level_box(row['slot'], include_label=line_reader is not None)),
+         'reason': miss_reasons.get(row['slot'], 'ocr_unavailable')}
+        for row in slots if row['type'] and row['level'] is None
+    ]
+    if missing:
+        result['level_diagnostics'] = missing
+    return result
 
 
 def classify_page(image, text=None):
@@ -790,6 +813,8 @@ def record_inspection(run_root, run_id, parsed, *, turn_index, source_sha256, ca
         'turn_index': turn_index,
         'source_sha256': source_sha256,
     }
+    if parsed.get('level_diagnostics'):
+        summary['level_diagnostics'] = deepcopy(parsed['level_diagnostics'])
     previous = load_profile(run_root, run_id)
     declaration_raw = None
     if previous:

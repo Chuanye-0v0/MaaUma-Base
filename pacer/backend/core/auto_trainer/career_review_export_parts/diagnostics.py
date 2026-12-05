@@ -211,20 +211,36 @@ def _departure18_diagnostic(hooks, value):
 
 
 def _strategy_identity(goal):
+    from math import isfinite
+    from types import SimpleNamespace
     from core.auto_trainer.larc_strategy_versions import (
         strategy_revision, policy_version_for_revision, preset_for_revision,
         behavior_base_revision,
     )
-    from types import SimpleNamespace
     try:
-        frozen=SimpleNamespace(scenario=goal.get('scenario'),larc_policy=goal.get('larc_policy',{}))
+        frozen=SimpleNamespace(**goal)
         revision=strategy_revision(frozen)
         if revision is None:return None
-        return {'revision':revision,'strategy_preset':preset_for_revision(revision),
-                'policy_version':policy_version_for_revision(revision),
-                'behavior_base_revision':behavior_base_revision(frozen)}
+        identity={'revision':revision,'strategy_preset':preset_for_revision(revision),
+                  'policy_version':policy_version_for_revision(revision),
+                  'behavior_base_revision':behavior_base_revision(frozen)}
     except (ValueError,TypeError):
         return None
+    try:
+        from core.auto_trainer.larc_strategy_params import params_for_goal
+        params = params_for_goal(frozen)
+        fallback = params.v292_preniel_fallback_only
+        scale = params.v292_first_camp_entry_band_scale
+        cliff_guard = params.v292_low_vit_cliff_guard
+        if type(fallback) is bool and type(scale) in (int, float) and isfinite(scale):
+            identity.update(v292_preniel_fallback_only=fallback, v292_first_camp_entry_band_scale=scale)
+            if cliff_guard is True:
+                identity['v292_low_vit_cliff_guard'] = True
+    except Exception:
+        # Optional providers and overrides from old goals may be unavailable.
+        # The revision metadata above is still valid for the saved goal.
+        pass
+    return identity
 
 
 def _joint192_low_diagnostic(hooks, value):

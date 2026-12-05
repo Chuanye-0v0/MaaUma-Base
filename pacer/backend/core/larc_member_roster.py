@@ -20,7 +20,7 @@ class LarcMemberRoster:
         self._members: list[dict[str, Any]] = []
         self._portraits: dict[tuple[str, str], np.ndarray] = {}
         self._last_turn = -1
-        self._information_scan = {"status": "never_scanned"}
+        self._information_scan = {"status": "never_scanned", "cycle_initialization_incomplete_attempts": 0}
         self._ss_executions: list[str] = []
         self._last_ss_preview = None
         self._ss_execution_participants: list[dict[str, Any]] = []
@@ -68,16 +68,33 @@ class LarcMemberRoster:
 
     @property
     def reward_cycles_initialized(self):
-        return (self._information_scan.get("cycle_initialization_attempted") is True
-                or any(member.get("reward_cycle") is not None for member in self._members))
+        if self._information_scan.get("cycle_initialization_attempted") is True:
+            return True
+        # A partial page can seed individual cycles before the roster is covered.
+        if self.cycle_initialization_incomplete_attempts and self.needs_ss_information:
+            return False
+        return any(member.get("reward_cycle") is not None for member in self._members)
+
+    @property
+    def cycle_initialization_incomplete_attempts(self):
+        return self._information_scan["cycle_initialization_incomplete_attempts"]
+
+    def record_cycle_initialization_incomplete(self, max_attempts=3):
+        attempts = min(self.cycle_initialization_incomplete_attempts + 1, max_attempts)
+        self._information_scan["cycle_initialization_incomplete_attempts"] = attempts
+        if attempts == max_attempts:
+            self.mark_cycle_initialization_attempted()
+        return {"cycle_initialization_incomplete_attempts": attempts,
+                "cycle_initialization_max_attempts": max_attempts}
 
     def mark_cycle_initialization_attempted(self):
         self._information_scan["cycle_initialization_attempted"] = True
 
     def mark_information_scan_complete(self, *, source):
         turn = self._check_source(source)
-        self._information_scan = {"status": "completed", "source": deepcopy(source),
-                                  "association_schema_version": "training_group.v1"}
+        self._information_scan.pop("reason", None)
+        self._information_scan.update(status="completed", source=deepcopy(source),
+                                      association_schema_version="training_group.v1")
         self._last_turn = turn
 
     def record_ss_execution(self, receipt):
@@ -128,7 +145,8 @@ class LarcMemberRoster:
                 member["reward_preview"]["freshness"] = "stale_after_ss_execution"
         if selected is None or tracked != set(selected):
             self._information_scan = {"status": "refresh_required", "reason": "ss_execution_observed",
-                                      "source": deepcopy(receipt), "cycle_initialization_attempted": initialized}
+                                      "source": deepcopy(receipt), "cycle_initialization_attempted": initialized,
+                                      "cycle_initialization_incomplete_attempts": self.cycle_initialization_incomplete_attempts}
         self._last_turn = turn
         return True
 
@@ -436,7 +454,7 @@ class LarcMemberRoster:
         result = cls(run_session_id)
         result._members = deepcopy(payload["members"])
         result._last_turn = payload["last_observed_turn"]
-        result._information_scan = deepcopy(payload.get("information_scan", {"status":"never_scanned"}))
+        result._information_scan.update(deepcopy(payload.get("information_scan", {})))
         result._ss_executions = list(payload.get("ss_executions", []))
         result._last_ss_preview = deepcopy(payload.get("last_ss_preview"))
         result._ss_execution_participants = deepcopy(payload.get("ss_execution_participants", []))

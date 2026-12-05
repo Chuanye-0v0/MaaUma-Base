@@ -493,6 +493,34 @@ def _preniel_continuation_covered(horizon, components):
             and abs(energy + continuity - delta) <= .001)
 
 
+def low_vit_cliff_adjustment(state: Any, goal: Any, valuation: dict[str, Any], candidate: Any) -> float:
+    """Conservative extra option-loss price when physical training crosses the low-HP cliff."""
+    from core.auto_trainer.larc_ss_phase import post_first_arc_free_action
+    from core.auto_trainer.larc_strategy_params import unified_larc_enabled
+
+    params = params_for_goal(goal)
+    if (not unified_larc_enabled(goal) or not params.v292_low_vit_cliff_guard
+            or state is None or not post_first_arc_free_action(state)
+            or getattr(candidate, "training_type", None) == "wisdom"):
+        return 0.0
+    planning = valuation.get("planning") or {}
+    horizon = planning.get("energy_horizon") or {}
+    before = getattr(state, "vitality", None)
+    delta = planning.get("training_vitality_percent")
+    cliff = params.v292_low_vit_cliff_percent
+    if (not _num(before) or not _num(delta) or delta >= 0
+            or planning.get("training_vitality_basis") == "policy_estimate"
+            or not horizon.get("active") or not horizon.get("steps", 0)
+            or before < cliff):
+        return 0.0
+    after = max(0.0, float(before) + float(delta))
+    fixed = horizon.get("initial_fixed_recovery_points", 0.0)
+    capacity = horizon.get("planning_capacity")
+    if _num(fixed) and _num(capacity) and capacity > 0:
+        after += max(0.0, float(fixed)) * 100.0 / float(capacity)
+    return round(-max(0.0, float(cliff) - after) * float(params.v292_low_vit_cliff_penalty_per_pct), 4)
+
+
 def pre_niel_vitality_adjustment(state: Any, goal: Any, valuation: dict[str, Any], candidate: Any, *, energy_horizon=None) -> float:
     """Prevent ordinal-39 low-HP crash into forced d41 overseas rest."""
     params = params_for_goal(goal)

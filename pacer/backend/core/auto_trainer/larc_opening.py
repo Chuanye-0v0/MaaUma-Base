@@ -284,13 +284,21 @@ class LarcOpeningStrategy:
             risk_flags.append("support_count_unknown")
 
         valuation = score_training_value(state, candidate, self.goal, future_reference=future_reference)
-        from core.auto_trainer.larc_strategy_rules import dynamic_risk_score_adjustment, pre_niel_vitality_adjustment
+        from core.auto_trainer.larc_strategy_rules import (
+            dynamic_risk_score_adjustment,
+            low_vit_cliff_adjustment,
+            pre_niel_vitality_adjustment,
+        )
         niel_adj = pre_niel_vitality_adjustment(
             state, self.goal, valuation, candidate,
             energy_horizon=(valuation.get("planning") or {}).get("energy_horizon"))
         if niel_adj:
             valuation['components']['pre_niel_vitality_safety'] = niel_adj
             valuation['score'] = round(valuation['score'] + niel_adj, 4)
+        cliff_adj = low_vit_cliff_adjustment(state, self.goal, valuation, candidate)
+        if cliff_adj:
+            valuation['components']['v292_low_vit_cliff'] = cliff_adj
+            valuation['score'] = round(valuation['score'] + cliff_adj, 4)
         dyn_risk_adj = dynamic_risk_score_adjustment(state, self.goal, valuation, candidate)
         if dyn_risk_adj:
             valuation['components']['dynamic_risk_posture'] = dyn_risk_adj

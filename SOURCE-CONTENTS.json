@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.7.4",
+  "based_on_version": "0.7.5",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2592,6 +2592,7 @@
     "tests/test_base_capture_transport.py",
     "tests/test_bridge_sync_guard.py",
     "tests/test_build_paths.py",
+    "tests/test_career_review_export_expectation_and_strategy.py",
     "tests/test_cn_official_naming_alignment.py",
     "tests/test_cut_restart_home_popup.py",
     "tests/test_daily_course_binding.py",
@@ -2619,8 +2620,10 @@
     "tests/test_larc_skill_opportunity_cache.py",
     "tests/test_larc_solo_leader_tactics.py",
     "tests/test_larc_ss_info_overseas_defer.py",
+    "tests/test_larc_ss_init_retry.py",
     "tests/test_larc_ss_preview_header_fallback.py",
     "tests/test_larc_tactic_modal_closing.py",
+    "tests/test_larc_tail263_clipped_wisdom.py",
     "tests/test_larc_weight_propagation.py",
     "tests/test_larc_year1_adaptation_reconnect.py",
     "tests/test_nemu_ipc_display_id.py",
@@ -2685,7 +2688,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.7.4",
+  "latest_ordinary_source_update": "0.7.5",
   "ordinary_updates": [
     {
       "version": "0.4.10",

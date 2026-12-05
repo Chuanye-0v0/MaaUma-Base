@@ -164,6 +164,39 @@ def _stats(value):
     return {key:_clean(value.get(key,value.get('intelligence') if key=='wisdom' else None)) for key in STATS}
 
 
+def _expectation_diagnostic(value, *fields):
+    result = {}
+    for key, item in _diagnostic_pick(value, *fields).items():
+        if key in ('read_mode', 'reason'):
+            if isinstance(item, str) and re.fullmatch(r'[a-z][a-z0-9_]{0,30}', item):
+                result[key] = item
+        elif key in ('text', 'raw_text') or (key == 'raw' and isinstance(item, str)):
+            # Keep the short percentage crop, including common misread glyphs.
+            if isinstance(item, str) and re.fullmatch(r'[0-9OoIlxX.,!?%％ +\-]{1,16}', item):
+                result['raw_text' if key == 'text' else key] = item
+        elif item is None or type(item) in (int, float):
+            result[key] = item
+    return result
+
+
+def _growth_review(value):
+    growth = _pick(value, 'status', 'supporter_points', 'expectation', 'expectation_percent', 'adaptation_points')
+    if not isinstance(value, dict):
+        return growth
+    quarantine = _expectation_diagnostic(value.get('expectation_quarantine'), 'reason', 'raw', 'high_water')
+    if quarantine:
+        growth['expectation_quarantine'] = quarantine
+    evidence = value.get('evidence')
+    if isinstance(evidence, dict):
+        read = _expectation_diagnostic(evidence.get('expectation'), 'read_mode', 'text', 'raw_text',
+                                       'confidence', 'attempts')
+        if read:
+            growth['expectation_evidence'] = read
+            if 'read_mode' in read:
+                growth['expectation_read_mode'] = read['read_mode']
+    return growth
+
+
 def _state(value):
     value=value if isinstance(value,dict) else {}
     scenario=value.get('scenario_state') or {}
@@ -172,8 +205,7 @@ def _state(value):
             'stats':_stats(value.get('current_stats',value.get('stats'))),
             'period':_clean(period),'mood':scenario.get('mood',value.get('mood')),
             'larc_remaining_turns':_clean(scenario.get('larc_remaining_turns')),
-            'growth':_pick(scenario.get('larc_growth_observation'),
-                'status','supporter_points','expectation','expectation_percent','adaptation_points')}
+            'growth':_growth_review(scenario.get('larc_growth_observation'))}
 
 
 def _participant(value):

@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 
 import numpy as np
@@ -17,7 +18,7 @@ def pacer_backend():
 
 
 def observe(tmp_path, monkeypatch, run, turn, value, day, *, cached=True, agreement=True, frame=0,
-            bind_session=True):
+            bind_session=True, pre_debut=None):
     from core.auto_trainer.larc_calendar import period_at
     from core.auto_trainer.larc_training_forecast import growth_snapshot
     from core.auto_trainer.career_review_export import _state
@@ -30,7 +31,10 @@ def observe(tmp_path, monkeypatch, run, turn, value, day, *, cached=True, agreem
     source = tmp_path / "menu.png"
     source.write_bytes(f"{run}-{turn}-{value}-{frame}".encode())
     sha = hashlib.sha256(source.read_bytes()).hexdigest()
-    period = {"status": "verified", "value": period_at(day), "source_frame_sha256": sha}
+    date = period_at(day) if day is not None else {"year_index": 1, "stage": "junior"}
+    if pre_debut is not None:
+        date["pre_debut"] = pre_debut
+    period = {"status": "verified", "value": date, "source_frame_sha256": sha}
     evidence = {"text": f"{value}%", "confidence": .99,
                 "read_mode": "same_frame_agreement" if agreement else "original_field"}
     growth = {"status": "accepted", "turn_index": turn, "source_frame_sha256": sha,
@@ -96,6 +100,74 @@ def test_high_water_and_new_run(tmp_path, monkeypatch):
                                             (67., 67.), (64.5, None), (75., 75.)], start=1):
         assert observe(tmp_path, monkeypatch, "first", turn, raw, 24 + turn).get("expectation") == expected
     assert observe(tmp_path, monkeypatch, "second", 1, 1.5, 12)["expectation"] == 1.5
+
+
+@pytest.mark.parametrize("dated", [False, True])
+def test_pre_debut_false_high_cannot_seed_or_raise_high_water(tmp_path, monkeypatch, dated):
+    def read(run, turn, raw, frame=0):
+        return observe(tmp_path, monkeypatch, run, turn, raw, turn if dated else None,
+                       pre_debut=None if dated else True, frame=frame)
+
+    assert read("first", 11, 54.)["expectation_quarantine"]["high_water"] is None
+    assert observe(tmp_path, monkeypatch, "first", 12, 17., 12)["expectation"] == 17.
+    assert read("career", 9, 13.1)["expectation"] == 13.1
+    for turn, frame in [(10, 0), (10, 1), (11, 0)]:
+        rejected = read("career", turn, 54., frame)
+        assert "expectation" not in rejected
+        assert rejected["expectation_quarantine"]["high_water"] == 13.1
+    assert observe(tmp_path, monkeypatch, "career", 12, 16., 12)["expectation"] == 16.
+    # A 34-point jump would otherwise be eligible for next-turn confirmation.
+    assert read("repeat", 9, 20.)["expectation"] == 20.
+    for turn in (10, 11):
+        assert read("repeat", turn, 54.)["expectation_quarantine"] == {
+            "reason": "above_pre_debut_ceiling", "raw": 54., "high_water": 20.}
+
+
+@pytest.mark.parametrize(("day", "special"), [(28, False), (34, True), (36, True)])
+def test_forty_point_jump_requires_a_special_interval(tmp_path, monkeypatch, day, special):
+    def read(turn, raw, date, frame=0):
+        return observe(tmp_path, monkeypatch, "career", turn, raw, date, frame=frame)
+
+    assert read(1, 41., day - 1)["expectation"] == 41.
+    assert read(2, 81., day)["expectation_quarantine"]["high_water"] == 41.
+    assert read(2, 81., day, 1).get("expectation") == (81. if special else None)
+    if not special:
+        assert read(3, 81., day + 1)["expectation_quarantine"]["high_water"] == 41.
+        assert read(4, 45., day + 2)["expectation"] == 45.
+
+
+def test_migrated_false_high_recovers_after_two_agreeing_turns(tmp_path, monkeypatch):
+    from contextlib import closing
+    from core.auto_trainer.larc_expectation_history import EXPECTATION_FILE
+
+    session = tmp_path / "session"
+    session.mkdir()
+    with closing(sqlite3.connect(session / EXPECTATION_FILE)) as db, db:
+        db.execute("CREATE TABLE expectation (run TEXT PRIMARY KEY, turn INTEGER, day INTEGER, "
+                   "frame TEXT, high_water REAL, pending REAL)")
+        db.execute("INSERT INTO expectation VALUES ('career', 11, NULL, 'prior', 54.0, NULL)")
+        db.execute("INSERT INTO expectation VALUES ('other', 11, 25, 'prior', 40.0, 72.0)")
+    for frame in (0, 0, 1):
+        low = observe(tmp_path, monkeypatch, "career", 12, 18.5, 12, frame=frame)
+        assert low["expectation_quarantine"] == {"reason": "below_high_water", "raw": 18.5,
+                                                 "high_water": 54.}
+    assert observe(tmp_path, monkeypatch, "career", 13, 20., 13)["expectation"] == 20.
+    assert observe(tmp_path, monkeypatch, "career", 14, 20.5, 14)["expectation"] == 20.5
+    # The second career's pending jump survives the migration, too.
+    assert observe(tmp_path, monkeypatch, "other", 12, 72., 26)["expectation"] == 72.
+
+
+def test_recovery_needs_consecutive_turns_and_preserves_isolated_drop(tmp_path, monkeypatch):
+    def read(turn, raw, agreement):
+        return observe(tmp_path, monkeypatch, "career", turn, raw, 24 + turn, agreement=agreement)
+
+    assert read(1, 67.1, True)["expectation"] == 67.1
+    assert read(2, 7.1, True)["expectation_quarantine"]["reason"] == "below_high_water"
+    assert read(3, 68., True)["expectation"] == 68.
+    for turn, raw, agreement in [(4, 12., True), (6, 13., True), (7, 15., False)]:
+        assert read(turn, raw, agreement)["expectation_quarantine"]["high_water"] == 68.
+    assert read(8, 15., False)["expectation"] == 15.
+    assert read(9, 8., True)["expectation_quarantine"]["high_water"] == 15.
 
 
 def test_unbound_live_read_preserves_only_the_independent_balance(tmp_path, monkeypatch):

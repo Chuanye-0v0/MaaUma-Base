@@ -13,52 +13,87 @@ TRANSITION_SCHEMA = 'larc.expectation_transition.v1'
 EXPECTATION_FILE = 'larc_expectation.sqlite3'
 DROP_TOLERANCE = 3.
 ORDINARY_JUMP_LIMIT = 30.
+PRE_DEBUT_CEILING = 40.
+IMPLAUSIBLE_DOMESTIC_JUMP = 40.
 
 
 class _Checkpoint(NamedTuple):
     turn: int
     day: int | None
     frame: str
-    high_water: float
+    high_water: float | None
     pending: float | None
+    low_anchor: float | None = None
+    low_count: int = 0
+    low_agreement: bool = False
 
 
 def _number(value):
     return type(value) in {int, float} and isfinite(value) and 0 <= value <= 200
 
 
-def _classify(value, turn, day, frame, agreement, previous):
-    if previous is None:
-        return None
-    old_turn, old_day, old_frame, high_water, pending = previous
-    if turn < old_turn:
+def _classify(value, turn, day, frame, agreement, previous, pre_debut):
+    if previous is not None and turn < previous.turn:
         return 'older_turn'
+    if pre_debut is None:
+        pre_debut = day is not None and day < 12
+    if pre_debut and value > PRE_DEBUT_CEILING:
+        return 'above_pre_debut_ceiling'
+    if previous is None or previous.high_water is None:
+        return None
+    high_water = previous.high_water
     if value < high_water - DROP_TOLERANCE:
         return 'below_high_water'
     if value <= high_water + ORDINARY_JUMP_LIMIT:
         return None
-    if pending is not None and frame != old_frame:
-        if (turn == old_turn + 1 and (day is None or old_day is None or day > old_day)
+    special_interval = day is not None and (is_overseas(day) or day - 1 in FORCED_RACES)
+    if not special_interval and value >= high_water + IMPLAUSIBLE_DOMESTIC_JUMP:
+        return 'implausible_domestic_jump'
+    pending = previous.pending
+    if pending is not None and frame != previous.frame:
+        if (turn == previous.turn + 1 and (day is None or previous.day is None or day > previous.day)
                 and pending - DROP_TOLERANCE <= value <= pending + ORDINARY_JUMP_LIMIT):
             return None
         # An already available second home frame can settle an expedition or
         # major-race gain immediately. Two OCR crops of one frame can share
         # the same digit error, even on those dates.
-        if (turn == old_turn and day is not None and day == old_day and agreement
-                and value == pending and (is_overseas(day) or day - 1 in FORCED_RACES)):
+        if (turn == previous.turn and special_interval and day == previous.day and agreement
+                and value == pending):
             return None
     return 'unconfirmed_jump'
 
 
-def _advance(previous, turn, day, frame, value, agreement=False):
-    reason = _classify(value, turn, day, frame, agreement, previous)
+def _track_lower_read(previous, current, value, agreement):
+    # low_anchor belongs to the checkpoint's turn. Replaying that turn cannot
+    # supply a second vote, and conflicting reads break the streak.
+    count = 1
+    if previous.low_anchor is not None and current.turn == previous.turn:
+        if value == previous.low_anchor:
+            return previous._replace(low_agreement=previous.low_agreement or agreement), 'below_high_water'
+        count = 0
+    elif previous.low_count and current.turn == previous.turn + 1:
+        if previous.low_anchor - DROP_TOLERANCE <= value <= previous.low_anchor + ORDINARY_JUMP_LIMIT:
+            count = previous.low_count + 1
+            if count >= 3 or (previous.low_agreement and agreement):
+                return current._replace(high_water=value), None
+        else:
+            # The conflicting reading cannot also seed the next streak.
+            count = 0
+    return current._replace(low_anchor=value, low_count=count, low_agreement=agreement), 'below_high_water'
+
+
+def _advance(previous, turn, day, frame, value, agreement=False, pre_debut=None):
+    reason = _classify(value, turn, day, frame, agreement, previous, pre_debut)
     if reason == 'older_turn':
         return previous, reason
-    high_water = previous.high_water if previous else value
+    high_water = previous.high_water if previous else None
     if not reason:
-        high_water = max(high_water, value)
+        high_water = value if high_water is None else max(high_water, value)
     pending = value if reason == 'unconfirmed_jump' else None
-    return _Checkpoint(turn, day, frame, high_water, pending), reason
+    current = _Checkpoint(turn, day, frame, high_water, pending)
+    if reason == 'below_high_water':
+        return _track_lower_read(previous, current, value, agreement)
+    return current, reason
 
 
 def _legacy_anchor(session, run, turn):
@@ -89,23 +124,29 @@ def _legacy_anchor(session, run, turn):
             index = sample['turn_index']
             day = period_ordinal(sample['period'])
             frame = f'legacy-turn-{index}'
-            previous, _ = _advance(previous, index, day, frame, value)
+            previous, _ = _advance(previous, index, day, frame, value,
+                                   pre_debut=sample['period'].get('pre_debut'))
     return previous
 
 
-def _record_read(session, run, turn, day, frame, value, agreement):
+def _record_read(session, run, turn, day, frame, value, agreement, pre_debut=None):
     # A retry in another process must see the same high-water mark. A single
     # transaction also prevents an older turn from overwriting a newer one.
     with closing(sqlite3.connect(session / EXPECTATION_FILE, timeout=.5)) as db, db:
         db.execute('BEGIN IMMEDIATE')
         db.execute('CREATE TABLE IF NOT EXISTS expectation (run TEXT PRIMARY KEY, turn INTEGER, '
                    'day INTEGER, frame TEXT, high_water REAL, pending REAL)')
-        row = db.execute('SELECT turn, day, frame, high_water, pending FROM expectation WHERE run=?',
-                         (run,)).fetchone()
+        columns = {info[1] for info in db.execute('PRAGMA table_info(expectation)')}
+        for name, kind in (('low_anchor', 'REAL'), ('low_count', 'INTEGER NOT NULL DEFAULT 0'),
+                           ('low_agreement', 'INTEGER NOT NULL DEFAULT 0')):
+            if name not in columns:
+                db.execute(f'ALTER TABLE expectation ADD COLUMN {name} {kind}')
+        fields = ', '.join(_Checkpoint._fields)
+        row = db.execute(f'SELECT {fields} FROM expectation WHERE run=?', (run,)).fetchone()
         previous = _Checkpoint(*row) if row else _legacy_anchor(session, run, turn)
-        current, reason = _advance(previous, turn, day, frame, value, agreement)
+        current, reason = _advance(previous, turn, day, frame, value, agreement, pre_debut)
         if current != previous or row is None:
-            db.execute('INSERT OR REPLACE INTO expectation VALUES (?, ?, ?, ?, ?, ?)',
+            db.execute(f'INSERT OR REPLACE INTO expectation (run, {fields}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
                        (run, *current))
     return reason, current.high_water
 
@@ -127,12 +168,14 @@ def guard_menu_expectation(report, session, run, turn):
             and growth.get('status') == 'accepted' and frame and growth.get('source_frame_sha256') == frame
             and growth.get('run_session_id', run) == run):
         period = scenario.get('larc_period') or {}
-        day = (period_ordinal(period.get('value') or {}) if period.get('status') == 'verified'
-               and period.get('source_frame_sha256') == frame else None)
+        date = ((period.get('value') or {}) if period.get('status') == 'verified'
+                and period.get('source_frame_sha256') == frame else {})
+        day = period_ordinal(date)
         evidence = (growth.get('evidence') or {}).get('expectation') or {}
         try:
             reason, high_water = _record_read(Path(session), run, turn, day, frame, value,
-                                              evidence.get('read_mode') == 'same_frame_agreement')
+                                              evidence.get('read_mode') == 'same_frame_agreement',
+                                              pre_debut=date.get('pre_debut'))
         except (OSError, sqlite3.Error):
             reason = 'history_unavailable'
     if reason:

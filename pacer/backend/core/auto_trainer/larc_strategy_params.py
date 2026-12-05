@@ -97,6 +97,9 @@ class LarcStrategyParams:
     pre_niel_low_hp_penalty_per_pct: float = 1.10
     v292_preniel_fallback_only: bool = False
     v292_first_camp_entry_band_scale: float = 1.0
+    v292_low_vit_cliff_guard: bool = False
+    v292_low_vit_cliff_percent: float = 35.0
+    v292_low_vit_cliff_penalty_per_pct: float = 2.0
 
     # 6. SS Choice & Matched Stock
     full_group_min_count: int = 5

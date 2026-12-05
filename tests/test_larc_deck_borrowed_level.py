@@ -132,3 +132,26 @@ def test_partial_ocr_word_does_not_become_a_level(deck, monkeypatch):
     for level, expected in [(50, {}), (5, {5: 5})]:
         image = formation([40, 35, 50, 45, 35, level])
         assert deck._read_levels_tesseract(image, [5]) == expected
+
+
+@pytest.mark.parametrize("line_reader,reason,roi", [
+    (None, "no_digit_components", [544, 755, 570, 777]),
+    (lambda crop: ("50", .74), "low_confidence", [508, 755, 570, 777]),
+])
+def test_slot_four_level_miss_persists_diagnostic(deck, tmp_path, line_reader, reason, roi):
+    levels = [40, 35, 50, 45, None, 50]
+    image = formation(levels)
+    tokens = [
+        {"text": f"等级{level}", "bbox": [x + 40, 745, x + 96, 755]}
+        for x, level in zip((35, 144, 253, 362, 470, 579), levels) if level is not None
+    ]
+    parsed = deck.parse_formation_info(image, tokens=tokens, line_reader=line_reader,
+                                       catalog_path=tmp_path / "absent-catalog.json")
+    assert parsed["levels"] == levels
+    assert parsed["limit_breaks"][4:] == [4, 4]
+    assert parsed["level_diagnostics"] == [
+        {"slot": 4, "reader": "tesseract" if line_reader is None else "line_reader",
+         "reason": reason, "roi_720x1280": roi}
+    ]
+    saved = deck.record_inspection(tmp_path, "test-deck", parsed, turn_index=3, source_sha256="a" * 64)
+    assert saved["deck_inspect"]["level_diagnostics"] == parsed["level_diagnostics"]
