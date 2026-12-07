@@ -1,5 +1,7 @@
 """Build the career review bundle and export its saved artifacts."""
 
+from .turn_review import _training
+
 
 def _build_career_review(hooks, run_root, *, package_root=None):
     from core.auto_trainer.run_support_profile import evidence as support_evidence
@@ -53,7 +55,14 @@ def _build_career_review(hooks, run_root, *, package_root=None):
         selected_state=decision_state or (ss_snapshot.get('state') if ss.get('selected') else None) or {}
         options=selected_state.get('training_options') or sidecar.get('training_options') or []
         if isinstance(options,dict):options=list(options.values())
-        previews=[hooks._training(o) for o in options if isinstance(o,dict)]
+        state_before=hooks._state(selected_state or sidecar.get('state_context') or row.get('before'))
+        page=stages.get('training_page_observation') or {}
+        current_stats=state_before['stats']
+        if (page.get('is_valid') is True and page.get('consensus_complete') is True
+                and page.get('turn_index')==turn and page.get('run_session_id',run.name)==run.name
+                and isinstance(page.get('current_stats'),dict)):
+            current_stats={**page['current_stats'], **{key: value for key,value in current_stats.items() if value is not None}}
+        previews=[_training(hooks,o,current_stats=current_stats) for o in options if isinstance(o,dict)]
         existing={o.get('training_type') for o in previews}
         missing=[tab for tab in hooks.TABS if tab not in existing]
         execution=row.get('execution') or live.get('execution') or {}
@@ -64,7 +73,7 @@ def _build_career_review(hooks, run_root, *, package_root=None):
         observations.append({'observation_id':path.parent.relative_to(run).as_posix(),
             'turn_index':turn,'status':report.get('status'),'pipeline_code':wrapper.get('code'),
             'policy_version':row.get('policy_version') or ss.get('policy_version') or next((s.get('policy_version') for s in scored if s.get('policy_version')),None),
-            'state_before':hooks._state(selected_state or sidecar.get('state_context') or row.get('before')),
+            'state_before':state_before,
             'training_basis':('decision_state' if decision_state.get('training_options') else
                 'ss_comparison_snapshot' if selected_state.get('training_options') else 'capture_sidecar'),
             'trainings':previews,'missing_training_tabs':missing,
@@ -85,7 +94,7 @@ def _build_career_review(hooks, run_root, *, package_root=None):
                         'capture_seconds','text_seconds','planning_seconds','text_source')}
                     for step in (stages.get('larc_ss') or {}).get('step_reports',[])]},
             'capture':hooks._pick(stages.get('capture'),'capture_transport','capture_backend_details','capture_timings',
-                'candidate_quality_refresh','is_valid','errors','reason','stop_reason')})
+                'candidate_quality_refresh','primary_gain_occlusion','is_valid','errors','reason','stop_reason')})
     choices=[]
     for path in sorted(run.glob('autonomous_*/**/event_*/report.json')):
         report=read(path,issues)
@@ -165,6 +174,12 @@ def _build_career_review(hooks, run_root, *, package_root=None):
             'event_choices':len(choices),'ss_receipts':len(ss_matches),'issues':issues}}
     diagnostic,_=hooks._review_diagnostic(run)
     if diagnostic:result['stop_diagnostic']=hooks._clean(diagnostic)
+    from core.auto_trainer.larc_candidate_quality import OCCLUSION_FILE
+    tracker=read(run/'session'/OCCLUSION_FILE)
+    if tracker.get('run_session_id')!=run.name:
+        tracker=latest.get('primary_gain_occlusion') or next((o['capture']['primary_gain_occlusion']
+            for o in reversed(observations) if o['capture'].get('primary_gain_occlusion')),None)
+    if tracker:result['primary_gain_occlusion']=hooks._clean(tracker)
     from core.auto_trainer.candidate_failure_archive import review_candidate_failures
     failures,_=review_candidate_failures(run)
     if failures['records']:result['candidate_failure_evidence']=hooks._clean(failures)

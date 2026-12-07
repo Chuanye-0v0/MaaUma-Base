@@ -101,11 +101,11 @@ def training_hard_issues(candidate, failure_limit):
     return []
 
 
-def training_soft_issues(candidate, *, min_confidence=.65, strategy_v4=False):
+def training_soft_issues(candidate, *, min_confidence=.65, strategy_v4=False, current_stats=None):
     issues = []
     if strategy_v4:
         from core.auto_trainer.larc_candidate_quality import usable_numeric_evidence
-        if not usable_numeric_evidence(candidate):
+        if not usable_numeric_evidence(candidate, current_stats=current_stats):
             issues.append('numeric_gain_unreliable')
         if candidate.failure_rate is None:
             issues.append('failure_rate_unreadable')
@@ -114,8 +114,10 @@ def training_soft_issues(candidate, *, min_confidence=.65, strategy_v4=False):
         issues.append("candidate_confidence_below_minimum")
     if candidate.failure_rate is None:
         issues.append("failure_rate_unreadable")
-    if not any(type(value) is int and value > 0 for key, value in candidate.stats_gain.items()
-               if key in STAT_KEYS and key != "skill_pt"):
+    from core.auto_trainer.larc_candidate_quality import detect_primary_gain_occlusion
+    if (detect_primary_gain_occlusion(candidate, current_stats)
+            or not any(type(value) is int and value > 0 for key, value in candidate.stats_gain.items()
+                       if key in STAT_KEYS and key != "skill_pt")):
         issues.append("numeric_gain_unreliable")
     if gain_evidence(candidate)['unverified_used_attributes']:
         issues.append("larc_visible_gain_unresolved")
@@ -193,7 +195,7 @@ def _future_numeric_values(state, goal, *, consumed_progress=None):
         if v4:
             metadata['risk_metadata'] = {'failure_rate': item.failure_rate,
                 'vitality_percent': state.vitality, 'basis': 'observed_training_layout'}
-        issues = training_soft_issues(item, strategy_v4=v4)
+        issues = training_soft_issues(item, strategy_v4=v4, current_stats=getattr(state, 'current_stats', None))
         gains = item.stats_gain
         if issues:
             unverified = set(gain_evidence(item)['unverified_used_attributes'])
@@ -366,7 +368,8 @@ def energy_continuity(state, goal, delta_percent, *, include_held_ss=True, consu
     from core.auto_trainer.larc_risk import strategy_v4_enabled, expected_success_value
     v4 = strategy_v4_enabled(state, goal)
     wisdom = next((item for item in state.training_options
-                   if item.training_type == "wisdom" and not training_numeric_issues(item, strategy_v4=v4)), None)
+                   if item.training_type == "wisdom" and not training_numeric_issues(
+                       item, strategy_v4=v4, current_stats=getattr(state, 'current_stats', None))), None)
     if wisdom is not None:
         source = _capture(state, wisdom)
         larc = wisdom.scenario_mechanics.get("larc")

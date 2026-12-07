@@ -18,6 +18,7 @@ public sealed partial class TeamPlanningView : UserControl
 {
     private sealed record Choice(string Id,string Label,JObject? Row=null){public override string ToString()=>Label;}
     private readonly Func<JObject,Task<JObject>> request;
+    private readonly Action<string,string>? openEmbeddedToolbox;
     private readonly TextBox description=new(){Name="TeamPlanningDescription",AcceptsReturn=true,MinHeight=76,MaxLength=2000,TextWrapping=TextWrapping.Wrap,Watermark="例如：国服大赛，东京草地 2400 米，优先已有角色。"};
     private readonly TeamPlanningRequirementsEditor requirementsEditor=new();
     private readonly TextBlock status=TeamPlanningUi.Note("写下比赛目标，或选一个示例开始。"),clarifications=TeamPlanningUi.Note(""),contextStatus=TeamPlanningUi.Note("正在读取本地规划账号…");
@@ -29,6 +30,7 @@ public sealed partial class TeamPlanningView : UserControl
     private readonly StackPanel sources=new(){Name="TeamResearchSources",Spacing=7},seedCandidates=new(){Name="TeamMemberSeedCandidates",Spacing=7};
     private readonly TextBlock teamSummary=TeamPlanningUi.Note("尚未生成团队方案。"),memberHeading=TeamPlanningUi.Title("选择成员后，在这里匹配种马",17);
     private readonly Button match=new(){Name="TeamMemberSeed",Content="为此成员匹配种马"};
+    private readonly Button sendToDeckToolbox=new(){Name="TeamMemberSendToDeckToolbox",Content="→ 送入配卡与 SP 预算"};
     private readonly Border memberWorkspace=new(){Name="TeamMemberWorkspace",IsVisible=false};
     // The unchanged persistence/member partials still call the former two-tab
     // navigation API. Keep a non-visual adapter until those callers are migrated.
@@ -53,14 +55,14 @@ public sealed partial class TeamPlanningView : UserControl
     private int generation,teamRevision;
     private bool busy,loading,loaded,suppressRoute,refreshingAccounts;
     private string researchContext="",displayedDescription="",displayedGuideUrls="";
-    public TeamPlanningView(Func<JObject,Task<JObject>> request,UmaKnowledgeToolsClient? toolboxClient=null)
+    public TeamPlanningView(Func<JObject,Task<JObject>> request,UmaKnowledgeToolsClient? toolboxClient=null,Action<string,string>? openEmbeddedToolbox=null)
     {
-        this.request=request;this.toolboxClient=toolboxClient;Name="TeamPlanningView";
+        this.request=request;this.toolboxClient=toolboxClient;this.openEmbeddedToolbox=openEmbeddedToolbox;Name="TeamPlanningView";
         workspaces=new LegacyWorkspaceNavigation(this);
         PacerPolishTheme.Install(this);
         PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
         PacerPolishTheme.Primary(propose);
-        foreach(var button in new[]{parse,localResearch,networkResearch,refresh,save,load,match,restoreDraft})PacerPolishTheme.Secondary(button);
+        foreach(var button in new[]{parse,localResearch,networkResearch,refresh,save,load,match,sendToDeckToolbox,restoreDraft})PacerPolishTheme.Secondary(button);
         inventory=new TeamPlanningInventoryEditor(request,()=>AccountId);inventory.Changed+=()=>Invalidate("账号持有资料已变化，已有建议需要重新生成。",true);
         route=new ParentLocalRouteView(request,MemberContext,()=>[],RecordsSaved,memberMode:true);
         route.DraftChanged+=()=>{if(suppressRoute||selectedMember==null)return;StoreMemberRoute();Invalidate("成员系谱草稿已修改。",false);};
@@ -138,7 +140,8 @@ public sealed partial class TeamPlanningView : UserControl
         teamSummary.MaxLines=2;teamSummary.TextTrimming=TextTrimming.CharacterEllipsis;memberHeading.MaxLines=2;
         teamBody.Children.Add(teamSummary);teamBody.Children.Add(members);
         var memberBody=new StackPanel{Spacing=8};var memberBar=new WrapPanel();memberHeading.MaxWidth=500;memberHeading.Margin=new Thickness(0,0,12,5);
-        memberBar.Children.Add(memberHeading);match.Content="为这个成员匹配种马";memberBar.Children.Add(match);memberBody.Children.Add(memberBar);
+        match.Margin=new Thickness(0,0,8,5);sendToDeckToolbox.Margin=new Thickness(0,0,0,5);
+        memberBar.Children.Add(memberHeading);match.Content="为这个成员匹配种马";memberBar.Children.Add(match);memberBar.Children.Add(sendToDeckToolbox);memberBody.Children.Add(memberBar);
         memberBody.Children.Add(TeamPlanningUi.Note("点击节点可编辑已有、可借和待培养种马。每位成员单独保存系谱。"));
         candidatePanel.Content=seedCandidates;memberBody.Children.Add(candidatePanel);memberBody.Children.Add(route);memberBody.Children.Add(memberDetails);memberWorkspace.Child=memberBody;teamBody.Children.Add(memberWorkspace);
         var resultSection=PacerPolishTheme.Card(teamBody,12);resultSection.Name="TeamResultSection";
@@ -151,7 +154,7 @@ public sealed partial class TeamPlanningView : UserControl
         RefreshPlanningSteps();
         description.TextChanged+=(_,_)=>{var value=description.Text??"";if(loading||value==displayedDescription)return;displayedDescription=value;Invalidate("描述已修改；可直接检索，会一起整理需求卡。",true);};requirementsEditor.Changed+=()=>{requirements=requirementsEditor.Read();Invalidate("需求卡已修改；可继续检索，待定项稍后补充。",true);};guideUrls.TextChanged+=(_,_)=>{var value=guideUrls.Text??"";if(loading||value==displayedGuideUrls)return;displayedGuideUrls=value;Invalidate("链接已修改，可直接读取链接；不必先填完需求卡。",true);};
         account.SelectionChanged+=async(_,_)=>{if(loading)return;StoreMemberRoute();selectedMember=null;memberWorkspace.IsVisible=false;FocusDescription();RefreshRouteEntries();Invalidate("规划账号已变化，请重新生成此账号的建议。",true);await inventory.Load();};
-        parse.Click+=async(_,_)=>await ParseRequirements();localResearch.Click+=async(_,_)=>await RetrieveGuides(false);networkResearch.Click+=async(_,_)=>await RetrieveGuides(true);propose.Click+=async(_,_)=>await ProposeTeam();match.Click+=async(_,_)=>await MatchMember();refresh.Click+=async(_,_)=>await LoadContext();save.Click+=async(_,_)=>await SaveTeam();load.Click+=async(_,_)=>await LoadTeam();
+        parse.Click+=async(_,_)=>await ParseRequirements();localResearch.Click+=async(_,_)=>await RetrieveGuides(false);networkResearch.Click+=async(_,_)=>await RetrieveGuides(true);propose.Click+=async(_,_)=>await ProposeTeam();match.Click+=async(_,_)=>await MatchMember();sendToDeckToolbox.Click+=async(_,_)=>await SendPlanningToToolbox("sp");refresh.Click+=async(_,_)=>await LoadContext();save.Click+=async(_,_)=>await SaveTeam();load.Click+=async(_,_)=>await LoadTeam();
         Loaded+=async(_,_)=>{if(!loaded)await LoadContext();};
         account.ItemsSource=new[]{new Choice("","所有资料（参考方案，持有状态未知）")};account.SelectedIndex=0;
     }

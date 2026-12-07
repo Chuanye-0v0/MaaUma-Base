@@ -59,7 +59,8 @@ def complete_current_sample(hooks, state, sample):
             for key in hooks.TRAINING_TYPES
             if key not in candidate.stats_gain and _has_verified_zero_column(data, columns, key)
         ]
-        partial = hooks.lower_bound(tab, candidate.stats_gain, state.current_stats, numeric_evidence(candidate), unread, zeros)
+        numeric = numeric_evidence(candidate, current_stats=getattr(state, 'current_stats', None))
+        partial = hooks.lower_bound(tab, candidate.stats_gain, state.current_stats, numeric, unread, zeros)
         if partial is not None:
             raw[tab], points[tab], evidence[tab] = partial
     if not evidence:

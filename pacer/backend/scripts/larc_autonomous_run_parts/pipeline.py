@@ -116,6 +116,14 @@ def resolve_pipeline(career, turn_state):
     hooks._atomic_write_json(turn_root / "pipeline_report.json", {"code": code, "report": report}, buffered_diagnostic=True)
     row.update(pipeline_status=report.get("status"), pipeline_code=code)
     hooks._record_pipeline_growth_failure(summary, row, report, turn)
+    if report.get("status") == "primary_gain_occluded_suspected" and report.get("turn_consumed") is False:
+        row["primary_gain_occlusion"] = summary["primary_gain_occlusion"] = report["primary_gain_occlusion"]
+        summary["error"] = report.get("operator_alert")
+        career.reason = "primary_gain_occluded_suspected"
+        ctx.pending.unlink(missing_ok=True)
+        hooks._stop(summary, career.reason)
+        save_summary()
+        return TurnFlow.STOP
     if code == 0 and report.get('status') == 'ss_sieve_return_home' and report.get('turn_consumed') is False:
         career.source, career.reason = hooks._ss_sieve_return_home(ctx, turn_root, report['ss_sieve_evidence'],
             summary, save_summary)

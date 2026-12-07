@@ -272,7 +272,7 @@ class LarcOpeningStrategy:
         self, state: TrainingTurnState, candidate: TrainingCandidate, *, future_reference=None
     ) -> dict[str, Any]:
         soft_flags = training_soft_issues(candidate, min_confidence=self.MIN_CONFIDENCE,
-            strategy_v4=strategy_v4_enabled(self.goal))
+            strategy_v4=strategy_v4_enabled(self.goal), current_stats=getattr(state, 'current_stats', None))
         source_confidence = candidate.confidence
         failure_limit = self.failure_limit(self.goal, state)
         hard_flags = training_hard_issues(candidate, failure_limit)
@@ -357,7 +357,8 @@ class LarcOpeningStrategy:
                 cost = 5 if option.training_type == 'wisdom' else -20
             energy = recovery_value(state, points_to_percent(state, cost))
             hard = training_hard_issues(option, failure_limit)
-            soft = ['current_attributes_unreadable', *training_soft_issues(option)]
+            soft = ['current_attributes_unreadable',
+                    *training_soft_issues(option, current_stats=getattr(state, 'current_stats', None))]
             score = discount_soft_score(round(numeric + energy, 4), True)
             rows.append({'action_id': option.action_id, 'action': 'train', 'target': option.training_type,
                 'training_type': option.training_type, 'score': score, 'failure_rate': rate,

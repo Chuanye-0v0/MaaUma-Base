@@ -42,7 +42,7 @@ public sealed partial class ParentLocalRouteView : StackPanel
     public bool HasManualReferences=>slots.Any(s=>s.IsManualReference);
     public event Action? DraftChanged;
     public ParentLocalRouteView(Func<JObject,Task<JObject>> request,Func<JObject> context,Func<string?[]> familyParents,
-        Func<Task> recordsSaved,bool memberMode=false,Func<JObject>? externalGoals=null)
+        Func<Task> recordsSaved,bool memberMode=false,Func<JObject>? externalGoals=null,Func<string[],Task>? sendWhiteSkillsToDeck=null)
     {
         this.request=request;this.context=context;this.familyParents=familyParents;this.recordsSaved=recordsSaved;this.memberMode=memberMode;
         this.externalGoals=externalGoals;
@@ -97,7 +97,7 @@ public sealed partial class ParentLocalRouteView : StackPanel
             OnExternalPoolChanged);
         autoPairPanel=new AutoPairPanel(request,ExternalContext,
             (draft,review)=>{ApplyDraft(draft);Render(review);},
-            OnAutoPairPoolMutated,DescribeLockedSlots);
+            OnAutoPairPoolMutated,DescribeLockedSlots,sendWhiteSkillsToDeck);
         PacerPolishTheme.Primary(evaluate);
         var review=new StackPanel{Spacing=8,Children={Heading("路线与缺星核对"),evaluate,status,aptitude,ready}};
         PacerPolishTheme.Bind(aptitude,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
@@ -275,6 +275,19 @@ public sealed partial class ParentLocalRouteView : StackPanel
         generation++;bindings.Clear();foreach(var slot in slots)slot.ClearEvidence();graph?.SetAffinityHeader(null,null);ApplyLocks();RefreshBudgetSummary();RefreshTargetCard();RefreshVisualCards();aiPanel.ContextChanged();externalPanel.ContextChanged();autoPairPanel?.ContextChanged();autoPairPanel?.RefreshLockLabel();results.Children.Clear();aptitude.Text="已载入本地路线草稿，尚未核对。";ready.Text="";
     }
     public void ApplyDraft(JObject value){LoadDraft(value);DraftChanged?.Invoke();}
+    public void AssignParentEntry(int side,string entryId)
+    {
+        var slotIndex=side==0?0:3;
+        var draft=ReadDraft();
+        var nodesArray=draft["nodes"] as JArray??new JArray(Enumerable.Repeat<JToken>(JValue.CreateNull(),6));
+        while(nodesArray.Count<6)nodesArray.Add(JValue.CreateNull());
+        nodesArray[slotIndex]=new JObject{["kind"]="entry",["entry_id"]=entryId};
+        nodesArray[slotIndex+1]=JValue.CreateNull();
+        nodesArray[slotIndex+2]=JValue.CreateNull();
+        draft["nodes"]=nodesArray;
+        ApplyDraft(draft);
+        status.Text=$"已填入{(side==0?"亲代 A":"亲代 B")}；可直接点「一键推演三档方案」或「核对路线与缺星」。";
+    }
     private static JObject CloneWithNodes(JObject currentDraft,JArray nodes)
     {
         var copy=(JObject)currentDraft.DeepClone();

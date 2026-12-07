@@ -18,7 +18,8 @@ namespace MFAAvalonia.Helper;
 public sealed class UmaParentLibraryPage : UserControl
 {
     private Dictionary<string,JObject> knownDevices=new(StringComparer.Ordinal);
-    public UmaParentLibraryPage()=>Content=new UmaParentLibraryView(Send,explicitDeviceSelection:true);
+    public UmaParentLibraryPage() : this(null) { }
+    internal UmaParentLibraryPage(Action<int,string,string>? assignParent)=>Content=new UmaParentLibraryView(Send,explicitDeviceSelection:true,assignParent:assignParent);
 
     internal static string NormalizeEndpoint(string? value)
     {

@@ -2,7 +2,13 @@
 from __future__ import annotations
 
 import json
+import logging
+from pathlib import Path
+
 from core.auto_trainer.config import load_goal_config
+from core.auto_trainer.larc_candidate_quality import (
+    OCCLUSION_REASON, STAT_LABELS_ZH, assess_turn_primary_gain_occlusion, record_turn_primary_gain_occlusion,
+)
 from core.auto_trainer.pacer_storage import _io
 from core.auto_trainer.parser_sidecar import build_training_options_sidecar
 from core.auto_trainer.pipeline_timing import timed_call
@@ -140,7 +146,8 @@ def _compare_ss_action(turn: PipelineTurn):
                     training_page_observation_path=turn.training_page_observation_path, state_context=state_context)
                 diagnostic = capture_report['candidate_quality_refresh']
                 diagnostic['requests'] = requests
-                diagnostic['after'] = [row_diagnostics(candidate) for candidate in state.training_options
+                diagnostic['after'] = [row_diagnostics(candidate, current_stats=getattr(state, 'current_stats', None))
+                                       for candidate in state.training_options
                                        if candidate.training_type in {r['training_type'] for r in requests}]
                 refreshed_decision = LarcOpeningStrategy(quality_goal).evaluate(state)
                 diagnostic['recomputed_selection'] = {'action': refreshed_decision.action,
@@ -149,7 +156,25 @@ def _compare_ss_action(turn: PipelineTurn):
                 diagnostic['failure_evidence'] = archive_pipeline_refresh_failures(args, execution_root, diagnostic)
                 _atomic_write_json(execution_root / 'candidate_quality_refresh.json', diagnostic)
                 turn.attribute_state = state
+        assessment = assess_turn_primary_gain_occlusion(state)
+        session_dir = turn.attribute_session
+        if session_dir is None and args.transition_session_json:
+            session_dir = Path(args.transition_session_json).parent
+        tracker = record_turn_primary_gain_occlusion(session_dir, args.run_session_id, args.turn_index, assessment)
+        stages = {"capture": capture_report, "sidecar": turn.sidecar_report,
+                  "training_page_observation": turn.training_page_observation_report,
+                  "state_context_provider": turn.provider_stage}
+        if tracker['suspected_attributes']:
+            capture_report['primary_gain_occlusion'] = tracker
+            if tracker['should_stop']:
+                return {"is_valid": False, "status": OCCLUSION_REASON, "stop_reason": OCCLUSION_REASON,
+                        "turn_consumed": False, "primary_gain_occlusion": tracker,
+                        "operator_alert": tracker['alert_message'], "stages": stages}, 2
+            labels = '、'.join(STAT_LABELS_ZH[key] for key in tracker['suspected_attributes'])
+            logging.getLogger(__name__).warning("第 %s 回合未读出【%s】训练主增益，疑似被模拟器按键提示浮层遮挡。",
+                                                args.turn_index, labels)
         turn.ss_report, ss_code = timed_call('ss_compare_and_execute',_run_larc_ss_comparison,args, training_parser, capture_report, state)
+        stages['larc_ss'] = turn.ss_report
         if turn.ss_report.get('strategy18_plan') is not None:
             state_context['scenario_state']['larc_strategy18_plan'] = turn.ss_report['strategy18_plan']
             changed = True
@@ -164,9 +189,6 @@ def _compare_ss_action(turn: PipelineTurn):
         ss_steps = [row["result"] for row in turn.ss_report.get("step_reports", [])]
         consumed = any(row.get("tap_performed") is True and
                        row.get("decision", {}).get("reason") == "larc_ss_confirm" for row in ss_steps)
-        stages = {"capture": capture_report, "larc_ss": turn.ss_report, "sidecar": turn.sidecar_report,
-                  "training_page_observation": turn.training_page_observation_report,
-                  "state_context_provider": turn.provider_stage}
         if any(row.get("larc_ss_execution_receipt", {}).get("status") == "persistence_failed" for row in ss_steps):
             return {"is_valid": False, "status": "larc_ss_receipt_persistence_failed",
                     "turn_consumed": consumed, "stages": stages}, 2

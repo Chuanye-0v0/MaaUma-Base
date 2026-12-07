@@ -1,6 +1,6 @@
 "use strict";
 const $=(id)=>document.getElementById(id);
-const state={server:"cn",characters:[],sp:[],deck:[],sources:{},libraryId:"",nodes:{},page:"search",courseRows:[],integration:null};
+const state={server:"cn",characters:[],sp:[],deck:[],recommendedDeck:[],simBatchSkills:[],simBatchResult:null,sources:{},libraryId:"",nodes:{},page:"search",courseRows:[],coursePresetCat:"sprint",integration:null};
 const pages={search:["资料查询","按名字或编号查技能、角色与支援卡。"],parents:["继承系谱","把目标、亲代、祖辈和马库放在同一张图里。"],sp:["SP 与配卡","先列技能清单，再按启发、切者和已学技能计算费用。"],simulation:["赛道与技能收益","在明确的面板与机制模型下，比较一项技能的参考收益。"],inventory:["我的马库","导入自己的成品，再区分已有、可借与待培养。"],chat:["打字问工具箱","先查已知资料，再补需要的计算条件。"]};
 const slots=[["target","育成目标"],["parent_a","亲代 A"],["parent_b","亲代 B"],["gp_a1","A 的祖辈 1"],["gp_a2","A 的祖辈 2"],["gp_b1","B 的祖辈 1"],["gp_b2","B 的祖辈 2"]];
 function el(tag,text,className){const node=document.createElement(tag);if(text!==undefined&&text!==null)node.textContent=String(text);if(className)node.className=className;return node;}
@@ -11,6 +11,7 @@ function status(text,error=false){$("global-status").textContent=text;$("global-
 function changePage(id){state.page=id;document.querySelectorAll(".page").forEach(p=>p.classList.toggle("active",p.id==="page-"+id));document.querySelectorAll(".nav").forEach(p=>p.classList.toggle("active",p.dataset.page===id));$("page-title").textContent=pages[id][0];$("page-intro").textContent=pages[id][1];if(id==="parents")requestAnimationFrame(drawPedigree);}
 window.__maaumaSetTheme=(t)=>{if(t==="dark"||t==="light"){document.documentElement.dataset.theme=t;if(state.page==="parents")requestAnimationFrame(drawPedigree);}};
 window.__maaumaSetPage=(p)=>{if(Object.hasOwn(pages,p))changePage(p);};
+window.__maaumaLoadContext=(contextId)=>{if(typeof contextId==="string"&&contextId.trim())return loadIntegrationContext(contextId.trim());};
 function browserSimulation(request){return new Promise((resolve,reject)=>{const ruleset=request.ruleset==="global"?"global":"jp";const worker=new Worker(`/engine/${ruleset}.worker.js`);const id=Date.now();const timer=setTimeout(()=>{worker.terminate();reject(new Error("本地模拟超时，可减少样本后重试。"));},45000);worker.onmessage=event=>{if(event.data.id!==id)return;clearTimeout(timer);worker.terminate();const packet=event.data.result;if(!packet.ok)return reject(new Error(packet.message||packet.error||"参考计算未完成。"));resolve({...packet.result,metadata:{...packet.metadata,execution_transport:"browser_worker"}});};worker.onerror=()=>{clearTimeout(timer);worker.terminate();reject(new Error("浏览器参考引擎未能载入。"));};worker.postMessage({id,request});});}
 async function api(request){const payload={server:state.server,...request};const response=await fetch("/api/tool",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});const packet=await response.json();if(!packet.ok){if(String(request.action).startsWith("simulation.")&&packet.result?.error==="simulation_runtime_unavailable")return browserSimulation(payload);throw new Error(packet.error||packet.result?.error||"这次计算未完成，输入仍保留。");}return packet.result;}
 function bind(id,fn){$(id).addEventListener("click",async()=>{const button=$(id);button.disabled=true;status("正在处理…");try{await fn();if($("global-status").textContent==="正在处理…")status("已完成。");}catch(error){status(error.message,true);}finally{button.disabled=false;}});}
@@ -64,6 +65,21 @@ async function detail(kind,item){
       addButton(tools,"加入 SP 清单",()=>{addSp({...item,...value});changePage("sp");});
       addButton(tools,"拿去模拟比较",async()=>{changePage("simulation");await chooseSimulationSkill({...item,...value});});target.append(tools);
       if(value.relations?.lower?.length){const related=el("div",null,"chips");related.append(el("span","下位 / 前置技能：","hint"));for(const id of value.relations.lower)addButton(related,"查看 "+id,()=>detail("skill.search",{id}),"chip");target.append(related);}
+    }
+    if(kind==="support.search"&&(value.effects_max_reference||value.unique_effect_summary)){
+      target.append(el("h3","关键面板（满破参考）"));
+      const eff=value.effects_max_reference||{};
+      const effLabels=[["race_bonus","赛后加成","%"],["hint_levels","启发等级","Lv"],["hint_frequency","启发发生率","%"],["training_effectiveness","训练效果","%"],["friendship_bonus","友情加成","%"],["specialty_priority","得意率",""],["mood_effect","干劲效果","%"],["fan_bonus","粉丝加成","%"],["skill_pt_bonus","技能Pt加成",""]];
+      const edl=el("dl",null,"key-values");let anyEff=false;
+      for(const [k,label,unit]of effLabels){if(typeof eff[k]==="number"){edl.append(el("dt",label),el("dd",k==="hint_levels"?`+${eff[k]} ${unit}`:`+${eff[k]}${unit}`));anyEff=true;}}
+      if(anyEff)target.append(edl);
+      const u=value.unique_effect_summary;
+      if(u){
+        const uParts=(u.unconditional_effects||[]).map(e=>`${e.label} +${e.value}${e.unit||""}`);
+        if(u.has_conditional_unique)uParts.push("含条件触发固有");
+        if(uParts.length)target.append(el("p",`固有效果（Lv${u.level??"?"}）：${uParts.join("、")}`,"hint"));
+      }
+      target.append(el("p",value.effects_reference_note||"满破基础效果参考（不含固有合并，实际按持有突破为准）。","hint"));
     }
     warnings(target,result);sourceBlock(target,result);
   }catch(error){status(error.message,true);}
@@ -125,10 +141,202 @@ async function supportSearch(){const result=await api({action:"support.search",q
 function supportCardId(card){const id=card.card_id??card.db_id??card.id;return /^\d+$/.test(String(id??""))&&Number(id)>0?String(id):"";}
 function supportLabel(card,index){const types={speed:"速度",stamina:"耐力",power:"力量",guts:"毅力",wisdom:"智力",intelligence:"智力",friend:"友人",group:"团队",unknown:"类型未知"};const id=supportCardId(card);const label=card.name||card.display_name||(id?`支援卡 #${id}`:`${types[card.type||card.support_type]||card.type||card.support_type||"类型未知"}卡`);const level=typeof card.level==="number"?`Lv ${card.level}`:"等级未知";const breaks=typeof card.limit_breaks==="number"?`${card.limit_breaks} 破`:"突破未知";return `${Number.isInteger(card.slot)?card.slot+1:index+1} · ${label} · ${level} / ${breaks}`;}
 function renderDeck(){const target=$("deck");target.replaceChildren();state.deck.forEach((card,index)=>addButton(target,supportLabel(card,index)+" ×",()=>{state.deck=state.deck.filter(row=>row!==card);renderDeck();},"chip"));}
+function formatCardEffects(card){
+  const eff=card?.effects_max_reference,u=card?.unique_effect_summary;
+  const parts=[];
+  if(eff&&typeof eff==="object"){
+    if(typeof eff.race_bonus==="number"&&eff.race_bonus>0)parts.push(`赛后 +${eff.race_bonus}%`);
+    const hasHintLv=typeof eff.hint_levels==="number"&&eff.hint_levels>0;
+    const hasHintFreq=typeof eff.hint_frequency==="number"&&eff.hint_frequency>0;
+    if(hasHintLv&&hasHintFreq)parts.push(`启发 +${eff.hint_levels}Lv/${eff.hint_frequency}%`);
+    else if(hasHintLv)parts.push(`启发 +${eff.hint_levels}Lv`);
+    else if(hasHintFreq)parts.push(`启发发生 +${eff.hint_frequency}%`);
+    if(typeof eff.training_effectiveness==="number"&&eff.training_effectiveness>0)parts.push(`训效 +${eff.training_effectiveness}%`);
+    if(typeof eff.friendship_bonus==="number"&&eff.friendship_bonus>0)parts.push(`友情 +${eff.friendship_bonus}%`);
+    if(typeof eff.specialty_priority==="number"&&eff.specialty_priority>0)parts.push(`得意 ${eff.specialty_priority}`);
+    if(typeof eff.fan_bonus==="number"&&eff.fan_bonus>0)parts.push(`粉丝 +${eff.fan_bonus}%`);
+    if(typeof eff.skill_pt_bonus==="number"&&eff.skill_pt_bonus>0)parts.push(`SP +${eff.skill_pt_bonus}`);
+  }
+  if(u){
+    const uList=(u.unconditional_effects||[]).map(e=>`${e.label}+${e.value}${e.unit||""}`);
+    if(u.has_conditional_unique)uList.push("条件固有");
+    if(uList.length)parts.push(`固有(${uList.join("/")})`);
+  }
+  return parts.length?parts.join(" · "):"—";
+}
+async function recommendSupportDeck(){
+  const target=$("recommend-result");
+  const skills=state.sp.map(row=>row.db_id||row.target_skill_id||row.id).filter(Boolean);
+  if(!skills.length){target.replaceChildren(el("div","请先在上方「技能费用清单」加入至少 1 个目标技能。","notice warning"));return;}
+  const purpose=$("recommend-purpose").value||"parent";
+  const preferRaceBonus=$("recommend-prefer-race-bonus")?.checked===true;
+  const excludeCharIds=Number(state.nodes?.target?.character_id)>0?[String(state.nodes.target.character_id)]:[];
+  const result=await api({action:"support.recommend",skills,deck_purpose:purpose,prefer_race_bonus:preferRaceBonus,max_cards:6,exclude_character_ids:excludeCharIds});
+  state.recommendedDeck=result.recommended_cards||[];
+  $("recommend-apply-deck").disabled=state.recommendedDeck.length===0;
+  target.replaceChildren();
+  const ratio=typeof result.coverage_ratio==="number"?`${Math.round(result.coverage_ratio*100)}%`:"—";
+  target.append(el("h3",`推荐 ${state.recommendedDeck.length} 张卡 · 目标技能覆盖 ${result.covered_skills?.length??0}/${result.target_skills?.length??0}（${ratio}）`));
+  const summary=result.deck_effects_summary;
+  if(summary&&typeof summary.base_race_bonus_max_sum==="number"){
+    target.append(el("p",`满破基础赛后加成参考合计 +${summary.base_race_bonus_max_sum}%（${summary.cards_with_known_effects??0}/${state.recommendedDeck.length} 张有面板资料，未合并固有效果；实际按持有突破为准）`,"hint"));
+  }
+  if(state.recommendedDeck.length){
+    const table=el("table"),head=el("tr");
+    head.append(el("th","推荐支援卡"),el("th","类型 / 稀有度"),el("th","关键面板（满破参考）"),el("th","新增覆盖目标技能"),el("th","持有状态"));
+    table.append(head);
+    for(const row of state.recommendedDeck){
+      const card=row.card||{};
+      const tr=el("tr");
+      tr.append(el("td",itemName(card)));
+      const typeMap={speed:"速",stamina:"耐",power:"力",guts:"根",wisdom:"智",intelligence:"智",friend:"友",group:"团"};
+      tr.append(el("td",`${card.rarity||""} ${typeMap[card.type]||card.type||""}`.trim()));
+      tr.append(el("td",formatCardEffects(card)));
+      const cov=(row.marginal_covered||[]).map(s=>{
+        const tags=(s.source_kinds||[]).map(k=>k==="training_hint_pool"?"启发":"事件").join("/");
+        return `${s.name}${tags?`(${tags})`:""}`;
+      }).join("、");
+      tr.append(el("td",cov||"—"));
+      const ownLabel={owned:"持有",not_owned:"未持有",unknown:"持有未知"}[row.ownership]||row.ownership||"持有未知";
+      tr.append(el("td",ownLabel));
+      table.append(tr);
+    }
+    target.append(table);
+  }
+  if(result.uncovered_skills?.length){
+    target.append(el("div","未覆盖技能（可留作本体/种马白因子补齐）："+result.uncovered_skills.map(s=>s.name).join("、"),"notice warning"));
+  }
+  warnings(target,result);sourceBlock(target,result);
+}
+function applyRecommendedDeck(){
+  if(!state.recommendedDeck.length)return;
+  state.deck=state.recommendedDeck.slice(0,6).map((row,idx)=>({...row.card,slot:idx}));
+  renderDeck();
+  status(`已将推荐的 ${state.deck.length} 张卡填入下方已选卡组；可点击「查看已选卡组来源」或保存草稿。`);
+}
 async function deckSources(){const ids=[...new Set(state.deck.map(supportCardId).filter(Boolean))],target=$("support-result");if(!ids.length){target.replaceChildren(el("div","这份卡组还没有具体支援卡编号。已保留卡片类型、未知等级和突破；确认具体卡片后即可查技能来源。","notice"));return;}renderSupportSources(await api({action:"support.skill_sources",card_ids:ids,support_ids:ids}));if(state.deck.some(card=>!supportCardId(card)))target.prepend(el("div","仅查询有具体编号的卡片；其余卡位仍是类型声明，技能与事件池待确认。","notice warning"));}
 function renderSupportSources(result){const target=$("support-result");target.replaceChildren(el("h3",`找到 ${result.total??result.items?.length??0} 种技能机会`));if(result.message)target.append(el("p",result.message,"hint"));if(result.unconfirmed_card_ids?.length)target.append(el("div","部分所选卡片暂只有名称资料，未把缺少的技能来源当作零。","notice warning"));const table=el("table");const head=el("tr");head.append(el("th","技能"),el("th","来源卡与机会"),el("th","加入费用清单"));table.append(head);for(const item of result.items||[]){const row=el("tr");row.append(el("td",itemName(item)));const sources=(item.sources||[]).map(source=>`${itemName(source.card||{id:source.card_id})} · ${{training_hint_pool:"训练启发",event:"事件",support_event:"事件"}[source.source_kind]||"技能机会"}`);row.append(el("td",sources.join("；")));const control=el("td");addButton(control,"加入",()=>addSp(item));row.append(control);table.append(row);}target.append(table);sourceBlock(target,result);}
 
-async function courses(){const result=await api({action:"simulation.courses",query:$("course-query").value,ruleset:$("ruleset").value,limit:250});const select=$("course-id");const before=select.value;select.replaceChildren();state.courseRows=result.items||result.courses||[];for(const row of state.courseRows){const option=el("option",row.name||row.label||`${row.track||row.race_track||"赛道"} ${row.distance||""}m`);option.value=row.course_id||row.id;select.append(option);}if([...select.options].some(row=>row.value===before))select.value=before;else if([...select.options].some(row=>row.value==="10810"))select.value="10810";state.sources.simulation=result.metadata||result;}
+const COURSE_PRESET_CATS=[
+  ["sprint","短距离"],["mile","英里"],["medium","中距离"],["long","长距离"],["dirt","泥地"]
+];
+const COURSE_PRESETS=[
+  // 短距离
+  {cat:"sprint",label:"短途马锦标 · 中山草1200",venue:"中山",surface:"turf",distance:1200,season:"autumn"},
+  {cat:"sprint",label:"高松宫纪念 · 中京草1200",venue:"中京",surface:"turf",distance:1200,season:"spring"},
+  {cat:"sprint",label:"千直 · 新潟草1000",venue:"新潟",surface:"turf",distance:1000,season:"summer"},
+  {cat:"sprint",label:"函馆草1200",venue:"函馆",surface:"turf",distance:1200,season:"summer"},
+  {cat:"sprint",label:"札幌草1200",venue:"札幌",surface:"turf",distance:1200,season:"summer"},
+  {cat:"sprint",label:"小仓草1200",venue:"小仓",surface:"turf",distance:1200,season:"summer"},
+  {cat:"sprint",label:"京都草1200",venue:"京都",surface:"turf",distance:1200},
+  {cat:"sprint",label:"阪神草1200",venue:"阪神",surface:"turf",distance:1200},
+  {cat:"sprint",label:"东京草1400",venue:"东京",surface:"turf",distance:1400},
+  {cat:"sprint",label:"京都草1400",venue:"京都",surface:"turf",distance:1400},
+  {cat:"sprint",label:"阪神草1400",venue:"阪神",surface:"turf",distance:1400},
+  // 英里
+  {cat:"mile",label:"安田/维多利亚 · 东京草1600",venue:"东京",surface:"turf",distance:1600,season:"spring"},
+  {cat:"mile",label:"樱花赏/阪神JF · 阪神草1600",venue:"阪神",surface:"turf",distance:1600,season:"spring"},
+  {cat:"mile",label:"英里冠军赛 · 京都草1600",venue:"京都",surface:"turf",distance:1600,season:"autumn"},
+  {cat:"mile",label:"中山草1600",venue:"中山",surface:"turf",distance:1600},
+  {cat:"mile",label:"中京草1600",venue:"中京",surface:"turf",distance:1600},
+  {cat:"mile",label:"新潟草1600",venue:"新潟",surface:"turf",distance:1600},
+  {cat:"mile",label:"东京草1800",venue:"东京",surface:"turf",distance:1800},
+  {cat:"mile",label:"中山草1800",venue:"中山",surface:"turf",distance:1800},
+  // 中距离
+  {cat:"medium",label:"日本德比/橡树 · 东京草2400",venue:"东京",surface:"turf",distance:2400,season:"spring"},
+  {cat:"medium",label:"秋天皇赏 · 东京草2000",venue:"东京",surface:"turf",distance:2000,season:"autumn"},
+  {cat:"medium",label:"皋月赏 · 中山草2000",venue:"中山",surface:"turf",distance:2000,season:"spring"},
+  {cat:"medium",label:"宝冢纪念 · 阪神草2200",venue:"阪神",surface:"turf",distance:2200,season:"summer"},
+  {cat:"medium",label:"大阪杯 · 阪神草2000",venue:"阪神",surface:"turf",distance:2000,season:"spring"},
+  {cat:"medium",label:"秋华赏 · 京都草2000",venue:"京都",surface:"turf",distance:2000,season:"autumn"},
+  {cat:"medium",label:"女王杯 · 京都草2200",venue:"京都",surface:"turf",distance:2200,season:"autumn"},
+  {cat:"medium",label:"京都草2400",venue:"京都",surface:"turf",distance:2400},
+  {cat:"medium",label:"凯旋门赏 · 隆尚草2400",venue:"隆尚",surface:"turf",distance:2400,season:"autumn"},
+  {cat:"medium",label:"札幌草2000",venue:"札幌",surface:"turf",distance:2000,season:"summer"},
+  // 长距离
+  {cat:"long",label:"有马纪念 · 中山草2500",venue:"中山",surface:"turf",distance:2500,season:"winter"},
+  {cat:"long",label:"菊花赏 · 京都草3000",venue:"京都",surface:"turf",distance:3000,season:"autumn"},
+  {cat:"long",label:"春天皇赏 · 京都草3200",venue:"京都",surface:"turf",distance:3200,season:"spring"},
+  {cat:"long",label:"阪神大赏典 · 阪神草3000",venue:"阪神",surface:"turf",distance:3000,season:"spring"},
+  {cat:"long",label:"长途马锦标 · 中山草3600",venue:"中山",surface:"turf",distance:3600,season:"winter"},
+  {cat:"long",label:"钻石锦标 · 东京草3400",venue:"东京",surface:"turf",distance:3400,season:"winter"},
+  {cat:"long",label:"目黑纪念 · 东京草2500",venue:"东京",surface:"turf",distance:2500,season:"spring"},
+  // 泥地
+  {cat:"dirt",label:"二月锦标 · 东京泥1600",venue:"东京",surface:"dirt",distance:1600,season:"winter"},
+  {cat:"dirt",label:"东京大赏典 · 大井泥2000",venue:"大井",surface:"dirt",distance:2000,season:"winter"},
+  {cat:"dirt",label:"大井泥1200",venue:"大井",surface:"dirt",distance:1200},
+  {cat:"dirt",label:"冠军杯 · 中京泥1800",venue:"中京",surface:"dirt",distance:1800,season:"winter"},
+  {cat:"dirt",label:"川崎纪念 · 川崎泥2100",venue:"川崎",surface:"dirt",distance:2100,season:"winter"},
+  {cat:"dirt",label:"柏纪念 · 船桥泥1600",venue:"船桥",surface:"dirt",distance:1600,season:"spring"},
+  {cat:"dirt",label:"盛冈泥1600",venue:"盛冈",surface:"dirt",distance:1600,season:"autumn"},
+  {cat:"dirt",label:"盛冈泥2000",venue:"盛冈",surface:"dirt",distance:2000},
+  {cat:"dirt",label:"中山泥1800",venue:"中山",surface:"dirt",distance:1800},
+  {cat:"dirt",label:"阪神泥1800",venue:"阪神",surface:"dirt",distance:1800}
+];
+function displayVenue(venue){return venue==="10202"?"圣安妮塔":(venue||"赛道");}
+function courseDistanceCategory(d){const n=Number(d);if(n<=1400)return "sprint";if(n<=1800)return "mile";if(n<=2400)return "medium";return "long";}
+function courseOptionLabel(row,dupCount){
+  const venue=displayVenue(row.venue),surf=row.surface_label||(row.surface==="turf"?"草地":"泥地"),dir=row.direction_label||"";
+  const base=`${venue} ${surf}${row.distance||""}米${dir?" "+dir:""}`;
+  return dupCount>1?`${base} (#${row.course_id||row.id})`:base;
+}
+function renderCoursePresets(){
+  const tabs=$("course-preset-tabs"),host=$("course-presets");if(!host)return;
+  if(tabs){
+    tabs.replaceChildren();
+    for(const [key,label] of COURSE_PRESET_CATS){
+      const btn=addButton(tabs,label,()=>{state.coursePresetCat=key;renderCoursePresets();},"chip"+(state.coursePresetCat===key?" active":""));
+      if(state.coursePresetCat===key){btn.style.background="var(--bluebg)";btn.style.color="var(--blue)";btn.style.fontWeight="600";}
+    }
+  }
+  host.replaceChildren();
+  for(const preset of COURSE_PRESETS){
+    if(preset.cat!==state.coursePresetCat)continue;
+    const match=state.courseRows.find(row=>[row.venue,row.venue_ja,row.venue_en].some(n=>normalizedText(n)===normalizedText(preset.venue))&&row.surface===preset.surface&&Number(row.distance)===preset.distance);
+    if(!match)continue;
+    const cid=String(match.course_id||match.id);
+    addButton(host,preset.label,()=>{
+      if($("course-filter-surface"))$("course-filter-surface").value="";
+      if($("course-filter-distance"))$("course-filter-distance").value="";
+      if($("course-filter-venue"))$("course-filter-venue").value="";
+      applyCourseFilters(cid);
+      if(preset.season&&$("sim-season"))$("sim-season").value=preset.season;
+      status(`已切换赛道：${preset.label}`);
+    },"chip");
+  }
+}
+function populateCourseVenueFilter(){
+  const select=$("course-filter-venue");if(!select)return;
+  const prev=select.value;
+  const counts=new Map();
+  for(const row of state.courseRows){const v=String(row.venue||"");if(v)counts.set(v,(counts.get(v)||0)+1);}
+  select.replaceChildren(el("option","全部赛场"));select.options[0].value="";
+  for(const [venue,cnt] of [...counts.entries()].sort((a,b)=>displayVenue(a[0]).localeCompare(displayVenue(b[0]),"zh-Hans-CN"))){
+    const opt=el("option",`${displayVenue(venue)} (${cnt})`);opt.value=venue;select.append(opt);
+  }
+  select.value=counts.has(prev)?prev:"";
+}
+function applyCourseFilters(preferId){
+  const select=$("course-id");if(!select)return;
+  const before=preferId||select.value;
+  const surf=$("course-filter-surface")?.value||"";
+  const dist=$("course-filter-distance")?.value||"";
+  const venue=$("course-filter-venue")?.value||"";
+  const filtered=state.courseRows.filter(row=>(!surf||row.surface===surf)&&(!dist||courseDistanceCategory(row.distance)===dist)&&(!venue||String(row.venue||"")===venue));
+  const keyCounts=new Map();
+  for(const row of filtered){const k=`${row.venue}|${row.surface}|${row.distance}|${row.direction}`;keyCounts.set(k,(keyCounts.get(k)||0)+1);}
+  select.replaceChildren();
+  for(const row of filtered){
+    const k=`${row.venue}|${row.surface}|${row.distance}|${row.direction}`;
+    const option=el("option",courseOptionLabel(row,keyCounts.get(k)||1));
+    option.value=row.course_id||row.id;select.append(option);
+  }
+  if([...select.options].some(row=>row.value===before))select.value=before;
+  else if([...select.options].some(row=>row.value==="10810"))select.value="10810";
+  const hint=$("course-filter-count");
+  if(hint)hint.textContent=`共 ${state.courseRows.length} 条官方赛道，当前筛选 ${filtered.length} 条`;
+}
+async function courses(){const result=await api({action:"simulation.courses",query:$("course-query").value,ruleset:$("ruleset").value,limit:500});state.courseRows=result.items||result.courses||[];populateCourseVenueFilter();applyCourseFilters();renderCoursePresets();state.sources.simulation=result.metadata||result;}
 async function chooseSimulationSkill(item){const result=await api({action:"simulation.skills",query:itemName(item),ids:[itemId(item)],ruleset:$("ruleset").value,limit:20});renderSimulationSkills(result);}
 function renderSimulationSkills(result){const select=$("compare-skill");select.replaceChildren();for(const row of result.items||result.skills||[]){const option=el("option",`${row.name||row.name_ja||row.name_en||row.db_id} ${row.variant?"· "+kindName(row.variant):""}`);option.value=row.db_id||row.id;select.append(option);}}
 async function searchSimulationSkills(){const query=$("simulation-skill-query").value;let result=await api({action:"simulation.skills",query,ruleset:$("ruleset").value,limit:30});if(!(result.items||result.skills||[]).length){const found=await api({action:"skill.search",query,limit:12});const items=listItems(found);if(items.length){const name=items[0].names?.ja;result=await api({action:"simulation.skills",query:name||undefined,ids:name?undefined:items.map(itemId),ruleset:$("ruleset").value,limit:30});}}renderSimulationSkills(result);if(!(result.items||result.skills||[]).length)status("资料中可能有这条技能，当前模拟快照暂未覆盖；可先在资料查询中查看。",false);}
@@ -136,6 +344,7 @@ async function simulation(){
   const stats={};
   for(const key of ["speed","stamina","power","guts","wisdom"])stats[key]=Number($("stat-"+key).value);
   const result=await api({action:"simulation.run",...(state.integration?.simulationConditions||{}),course_id:$("course-id").value,stats,strategy:$("strategy").value,
+    season:$("sim-season")?.value||"autumn",weather:$("sim-weather")?.value||"sunny",ground:$("sim-ground")?.value||"good",
     ruleset:$("ruleset").value,compare_skill_id:$("compare-skill").value||undefined,
     skills:$("use-sp-skills").checked?state.sp.map(row=>row.id):[],samples:Number($("samples").value),seed:Number($("seed").value)});
   const target=$("simulation-result");target.replaceChildren(el("h2","模拟参考结果"));
@@ -168,6 +377,176 @@ async function simulation(){
   }
   warnings(target,result);sourceBlock(target,result);
 }
+function renderSimBatchChips(){
+  const host=$("sim-batch-chips");if(!host)return;
+  host.replaceChildren();
+  for(const item of state.simBatchSkills){
+    addButton(host,`${item.name} ×`,()=>{state.simBatchSkills=state.simBatchSkills.filter(x=>x!==item);renderSimBatchChips();},"chip");
+  }
+}
+function addBatchSkill(){
+  const select=$("compare-skill");
+  const id=select?.value;if(!id)return;
+  const name=select.options[select.selectedIndex]?.textContent||id;
+  if(!state.simBatchSkills.some(x=>x.skill_id===id)){
+    if(state.simBatchSkills.length>=12){status("批量对比最多支持 12 个候选技能。",true);return;}
+    state.simBatchSkills.push({skill_id:id,name});
+    renderSimBatchChips();
+  }
+}
+function importSpToBatch(){
+  if(!state.sp.length){status("上方 SP 清单为空。",false);return;}
+  for(const row of state.sp){
+    const id=row.db_id||row.target_skill_id||row.id;
+    if(!id||state.simBatchSkills.some(x=>x.skill_id===id))continue;
+    if(state.simBatchSkills.length>=12)break;
+    state.simBatchSkills.push({skill_id:String(id),name:row.name,hint_level:row.hint_level||0,learned:Boolean(row.learned)});
+  }
+  renderSimBatchChips();
+}
+function renderSimulationBatchResult(){
+  const card=$("simulation-batch-result"),res=state.simBatchResult;
+  if(!card||!res){if(card)card.hidden=true;return;}
+  card.hidden=false;
+  card.replaceChildren(el("h2",`批量技能边际收益排行榜（成功 ${res.succeeded_count??0} / 失败 ${res.failed_count??0}）`));
+  const mode=$("sim-batch-sort")?.value||"mean";
+  const rows=[...(res.results||[])].sort((a,b)=>{
+    if(a.status!=="ok"&&b.status==="ok")return 1;
+    if(a.status==="ok"&&b.status!=="ok")return -1;
+    if(mode==="efficiency"){
+      const ea=typeof a.bashin_per_100_sp==="number"?a.bashin_per_100_sp:-9999;
+      const eb=typeof b.bashin_per_100_sp==="number"?b.bashin_per_100_sp:-9999;
+      return eb-ea;
+    }
+    return (b.bashin_mean??-9999)-(a.bashin_mean??-9999);
+  });
+  const table=el("table"),head=el("tr");
+  head.append(el("th","#"),el("th","技能"),el("th","平均马身"),el("th","中位 / 区间"),el("th","发动次数"),el("th","参考 SP"),el("th","每 100 SP 马身"));
+  table.append(head);
+  rows.forEach((row,idx)=>{
+    const tr=el("tr");
+    tr.append(el("td",idx+1),el("td",row.name||row.skill_id));
+    if(row.status!=="ok"){
+      const err=el("td",row.error||"未完成");err.colSpan=5;tr.append(err);
+    }else{
+      tr.append(el("td",number(row.bashin_mean,3)));
+      const span=row.bashin_min!==undefined&&row.bashin_max!==undefined?`${number(row.bashin_median,3)} (${number(row.bashin_min,2)}~${number(row.bashin_max,2)})`:number(row.bashin_median,3);
+      tr.append(el("td",span));
+      tr.append(el("td",row.activated_samples??"—"));
+      const spText=typeof row.sp_cost_low==="number"?(row.sp_cost_low===row.sp_cost_high?`${row.sp_cost_low}`:`${row.sp_cost_low}~${row.sp_cost_high}`):"—";
+      tr.append(el("td",spText));
+      tr.append(el("td",typeof row.bashin_per_100_sp==="number"?number(row.bashin_per_100_sp,3):"—"));
+    }
+    table.append(tr);
+  });
+  card.append(table);
+  warnings(card,res);sourceBlock(card,res);
+}
+async function runSimulationBatch(){
+  if(!state.simBatchSkills.length){status("请先点击「加入批量对比」或「导入 SP 清单技能」。",true);return;}
+  const stats={};
+  for(const key of ["speed","stamina","power","guts","wisdom"])stats[key]=Number($("stat-"+key).value);
+  const payload={action:"simulation.batch",...(state.integration?.simulationConditions||{}),course_id:$("course-id").value,stats,strategy:$("strategy").value,season:$("sim-season")?.value||"autumn",weather:$("sim-weather")?.value||"sunny",ground:$("sim-ground")?.value||"good",ruleset:$("ruleset").value,skills:$("use-sp-skills").checked?state.sp.map(row=>row.id):[],candidate_skills:state.simBatchSkills,cutting_edge:$("cutting-edge")?.checked===true,samples:Number($("samples").value),seed:Number($("seed").value)};
+  try{
+    state.simBatchResult=await api(payload);
+  }catch(err){
+    // Fallback to browser worker loop when local Node runtime is absent.
+    const results=[];let succeeded=0,failed=0;
+    for(const cand of state.simBatchSkills.slice(0,12)){
+      try{
+        const single=await browserSimulation({...payload,action:"simulation.run",compare_skill_id:cand.skill_id});
+        const quote=await api({action:"sp.quote",cutting_edge:payload.cutting_edge,skills:[{skill_id:cand.skill_id,hint_level:cand.hint_level||0,learned:Boolean(cand.learned)}]});
+        const item=(quote.items||[])[0]||{},cost=item.cost||{},mean=single.skill_delta?.bashin?.mean;
+        const per100=(typeof mean==="number"&&typeof cost.low==="number"&&typeof cost.high==="number"&&cost.low>0&&cost.high>0)?(mean/((cost.low+cost.high)/2))*100:null;
+        succeeded++;
+        results.push({skill_id:cand.skill_id,name:cand.name||item.name||cand.skill_id,status:"ok",bashin_mean:mean,bashin_median:single.skill_delta?.bashin?.median,bashin_min:single.skill_delta?.bashin?.min,bashin_max:single.skill_delta?.bashin?.max,activated_samples:single.skill_delta?.activated_samples,sp_cost_low:cost.low,sp_cost_high:cost.high,bashin_per_100_sp:per100});
+      }catch(e){
+        failed++;results.push({skill_id:cand.skill_id,name:cand.name||cand.skill_id,status:"error",error:e.message});
+      }
+    }
+    state.simBatchResult={ok:true,results,succeeded_count:succeeded,failed_count:failed,assumptions:["每项均为「单技能边际收益」，不可直接相加当作组合总收益。"]};
+  }
+  renderSimulationBatchResult();
+}
+function staminaVerdictClient(baseline){
+  const hpPos=baseline?.hp_positive_finish_rate,spurt=baseline?.full_spurt_rate;
+  if(typeof hpPos!=="number"||typeof spurt!=="number")return {status:"unknown",label:"耐力状态未知",reason:"缺少有效模拟样本。"};
+  if(hpPos>=0.95&&spurt>=0.90)return {status:"sufficient",label:"耐力充裕",reason:"终点HP为正率 ≥ 95% 且全力冲刺率 ≥ 90%（经验参考阈值）。"};
+  if(hpPos>=0.70)return {status:"borderline",label:"耐力临界",reason:"终点HP为正率 ≥ 70%，但未达充裕线，建议适当补耐或增加回复技能（经验参考阈值）。"};
+  return {status:"insufficient",label:"明显缺耐",reason:"终点HP为正率 < 70%，高概率失速，建议显著补耐或配置金回/白回（经验参考阈值）。"};
+}
+function renderSimulationCheckupResult(res){
+  const card=$("simulation-checkup-result");if(!card)return;
+  card.hidden=false;card.replaceChildren();
+  const v=res.stamina_verdict||staminaVerdictClient(res.with_skills);
+  const heading=el("div",null,"section-heading");
+  heading.append(el("h2",`整套技能合跑耐力体检 · ${v.label}`));
+  const badge=el("span",v.label,"badge "+(v.status==="sufficient"?"owned":v.status==="borderline"?"planned":"borrowable"));
+  heading.append(badge);
+  card.append(heading);
+  card.append(el("p",v.reason||"","hint"));
+
+  const applied=res.applied_skills||[],reqCount=res.requested_skill_count??applied.length;
+  const spTotal=res.sp_summary?.total;
+  const spLabel=spTotal?(spTotal.low===null?` · 参考 SP 小计 ${number(spTotal.known_subtotal?.low)}～${number(spTotal.known_subtotal?.high)}`:` · 参考 SP 合计 ${number(spTotal.low)}～${number(spTotal.high)}`):"";
+  card.append(el("p",reqCount>0?`合跑技能：已纳入 ${applied.length} / ${reqCount} 个技能${spLabel}`:"当前无技能清单，按裸属性进行耐力体检","hint"));
+  if(res.unavailable_skills?.length)card.append(el("div",`以下技能未在模拟快照中找到，体检结果不完整：${res.unavailable_skills.join("、")}`,"notice warning"));
+
+  const w=res.with_skills||{},e=res.without_skills||{},cmp=res.comparison||{};
+  const fmtPp=val=>typeof val==="number"?` (${val>=0?"+":""}${number(val,1)} pp)`:"";
+  const strip=el("div",null,"score-strip");
+  const tiles=[
+    ["全力冲刺率",typeof w.full_spurt_rate==="number"?`${number(w.full_spurt_rate*100,1)}%${reqCount>0?fmtPp(cmp.delta_full_spurt_pp):""}`:"—"],
+    ["终点HP为正率",typeof w.hp_positive_finish_rate==="number"?`${number(w.hp_positive_finish_rate*100,1)}%${reqCount>0?fmtPp(cmp.delta_hp_positive_pp):""}`:"—"],
+    ["终点剩余HP均值",w.remaining_hp?`${number(w.remaining_hp.mean,1)} (最小 ${number(w.remaining_hp.min,1)})`:"—"],
+    ["较白板节省时间",typeof cmp.finish_time_saved_seconds==="number"?`${cmp.finish_time_saved_seconds>=0?"+":""}${number(cmp.finish_time_saved_seconds,3)} 秒`:"—"],
+  ];
+  for(const [label,val]of tiles){const tile=el("div",null,"score-tile");tile.append(el("small",label),el("strong",val));strip.append(tile);}
+  card.append(strip);
+
+  const table=el("table"),head=el("tr");
+  head.append(el("th","参考指标"),el("th","裸属性白板"),el("th","装入整套技能"),el("th","差值"));
+  table.append(head);
+  const rows=[
+    ["完赛时间均值（秒）",number(e.finish_time_seconds?.mean,3),number(w.finish_time_seconds?.mean,3),typeof cmp.finish_time_saved_seconds==="number"?`省 ${number(cmp.finish_time_saved_seconds,3)} 秒`:"—"],
+    ["终点剩余HP均值",number(e.remaining_hp?.mean,1),number(w.remaining_hp?.mean,1),typeof cmp.delta_remaining_hp_mean==="number"?`${cmp.delta_remaining_hp_mean>=0?"+":""}${number(cmp.delta_remaining_hp_mean,1)}`:"—"],
+    ["全力冲刺样本比例",typeof e.full_spurt_rate==="number"?`${number(e.full_spurt_rate*100,1)}%`:"—",typeof w.full_spurt_rate==="number"?`${number(w.full_spurt_rate*100,1)}%`:"—",reqCount>0?fmtPp(cmp.delta_full_spurt_pp).trim():"—"],
+    ["终点HP为正样本比例",typeof e.hp_positive_finish_rate==="number"?`${number(e.hp_positive_finish_rate*100,1)}%`:"—",typeof w.hp_positive_finish_rate==="number"?`${number(w.hp_positive_finish_rate*100,1)}%`:"—",reqCount>0?fmtPp(cmp.delta_hp_positive_pp).trim():"—"],
+  ];
+  for(const r of rows){const tr=el("tr");r.forEach(c=>tr.append(el("td",c)));table.append(tr);}
+  card.append(table);
+  warnings(card,res);sourceBlock(card,res);
+}
+async function runSimulationCheckup(){
+  const stats={};
+  for(const key of ["speed","stamina","power","guts","wisdom"])stats[key]=Number($("stat-"+key).value);
+  const skillEntries=state.sp.length
+    ?state.sp.map(row=>({skill_id:String(row.db_id||row.target_skill_id||row.id),name:row.name,hint_level:row.hint_level||0,learned:Boolean(row.learned)}))
+    :state.simBatchSkills.map(row=>({skill_id:String(row.skill_id),name:row.name,hint_level:row.hint_level||0,learned:Boolean(row.learned)}));
+  const payload={action:"simulation.checkup",...(state.integration?.simulationConditions||{}),course_id:$("course-id").value,stats,strategy:$("strategy").value,season:$("sim-season")?.value||"autumn",weather:$("sim-weather")?.value||"sunny",ground:$("sim-ground")?.value||"good",ruleset:$("ruleset").value,skills:skillEntries,cutting_edge:$("cutting-edge")?.checked===true,samples:Number($("samples").value),seed:Number($("seed").value)};
+  let res;
+  try{
+    res=await api(payload);
+  }catch(_err){
+    const skillIds=skillEntries.map(s=>s.skill_id);
+    const withRun=await browserSimulation({...payload,action:"simulation.run",skills:skillIds,compare_skill_id:undefined});
+    const emptyRun=skillIds.length?await browserSimulation({...payload,action:"simulation.run",skills:[],compare_skill_id:undefined}):withRun;
+    const wb=withRun.baseline||{},eb=emptyRun.baseline||{};
+    res={
+      ok:true,requested_skill_count:skillIds.length,applied_skills:withRun.inputs?.skills||[],unavailable_skills:withRun.unavailable_skills||[],
+      with_skills:wb,without_skills:eb,
+      comparison:{
+        finish_time_saved_seconds:(eb.finish_time_seconds?.mean??0)-(wb.finish_time_seconds?.mean??0),
+        delta_remaining_hp_mean:(wb.remaining_hp?.mean??0)-(eb.remaining_hp?.mean??0),
+        delta_full_spurt_pp:((wb.full_spurt_rate??0)-(eb.full_spurt_rate??0))*100,
+        delta_hp_positive_pp:((wb.hp_positive_finish_rate??0)-(eb.hp_positive_finish_rate??0))*100,
+      },
+      stamina_verdict:staminaVerdictClient(wb),
+      assumptions:["耐力判定为经验参考阈值，非游戏官方判定；仅报告精确时间差与比例差，不近似换算马身。"],
+    };
+  }
+  renderSimulationCheckupResult(res);
+}
 
 function renderInventory(result){const target=$("inventory-result");target.replaceChildren(el("h3",result.name||"已导入成品"));const table=el("table"),head=el("tr");head.append(el("th","成品 / 角色"),el("th","状态"),el("th","红因子资料"),el("th","胜场记录"));table.append(head);for(const item of result.entries||[]){const row=el("tr");row.append(el("td",item.name||item.character_name||characterLabel(item.character_id)));const statusCell=el("td");statusCell.append(el("span",{owned:"已有",borrowable:"可借",planned:"待培养",unknown:"持有情况未知"}[item.status]||item.status,"badge "+item.status));row.append(statusCell);const reds=Object.entries(item.red_factors||{}).map(([key,value])=>`${{dirt:"泥地",turf:"草地",sprint:"短距离",mile:"英里",medium:"中距离",long:"长距离"}[key]||key} ${value===null?"未知":value+"★"}`).join("、");row.append(el("td",reds||"尚未记录"));const wins=item.wins||[];row.append(el("td",wins.length?`${wins.filter(win=>win.status==="confirmed").length} 项已确认，${wins.length} 项已记录`:"尚未记录"));table.append(row);}target.append(table);if(result.library_id)addButton(target,"在系谱中使用这份马库",()=>{$("parent-library").value=result.library_id;state.libraryId=result.library_id;changePage("parents");},"primary");sourceBlock(target,result);}
 async function refreshInventory(){const result=await api({action:"inventory.list"});const items=result.items||result.libraries||[];const select=$("parent-library");const previous=select.value||state.libraryId;select.replaceChildren(el("option","角色参考（尚未使用马库）"));select.options[0].value="";for(const row of items){const option=el("option",row.name||row.label||row.library_id);option.value=row.library_id||row.id;select.append(option);}if([...select.options].some(row=>row.value===previous))select.value=previous;else if(state.integration&&previous===state.integration.libraryId){const option=el("option","面板带入的本地马库副本");option.value=previous;select.append(option);select.value=previous;}state.libraryId=select.value;renderList($("library-list"),items,async row=>{try{renderInventory(await api({action:"inventory.list",library_id:row.library_id||row.id}));}catch(error){status(error.message,true);}});}
@@ -188,10 +567,10 @@ function venueName(value){return {tokyo:"东京",nakayama:"中山",kyoto:"京都
 function raceConditions(req){const result={};for(const [key,input,choices]of [["season","season",["spring","summer","autumn","winter"]],["weather","weather",["sunny","cloudy","rainy","snowy"]],["ground","track_condition",["good","yielding","soft","heavy"]]])if(choices.includes(req[input]))result[key]=req[input];return result;}
 function raceConditionNote(req){const labels={spring:"春",summer:"夏",autumn:"秋",winter:"冬",sunny:"晴",cloudy:"阴",rainy:"雨",snowy:"雪",good:"良",yielding:"稍重",soft:"重",heavy:"不良"};const conditions=raceConditions(req),declared=Object.values(conditions).map(value=>labels[value]);return (declared.length?`带入赛况：${declared.join(" / ")}。`:"")+(Object.keys(conditions).length<3?"未提供的季节、天气或场地条件仍采用模型参考默认值。":"");}
 function runningStyleCandidates(req){if(req.running_styles!==undefined)return req.running_styles;if(req.running_style!==undefined)return req.running_style;if(req.styles?.preferred?.length)return req.styles.preferred;if(req.styles?.allowed?.length===1)return req.styles.allowed;return req.strategy;}
-function applyRaceRequirements(context){const req=raceRequirements(context),notes=[];state.integration.simulationConditions=raceConditions(req);let rows=state.courseRows,hasCourse=false;const courseId=req.course_id??context.course_id;if(known(courseId)){rows=rows.filter(row=>String(row.course_id||row.id)===String(courseId));hasCourse=true;}else{const venue=venueName(req.venue??req.track),surface=req.surface,distance=req.distance_m??req.distance,direction={left:"counterclockwise",right:"clockwise"}[req.direction]||req.direction;const surfaceValue={"草地":"turf","芝":"turf","泥地":"dirt","ダート":"dirt",turf:"turf",dirt:"dirt"}[surface];if(known(venue)&&surfaceValue&&Number(distance)>0){rows=rows.filter(row=>[row.venue,row.venue_ja,row.venue_en].some(name=>normalizedText(name)===normalizedText(venue))&&row.surface===surfaceValue&&Number(row.distance)===Number(distance));if(known(direction))rows=rows.filter(row=>[row.direction,row.direction_label].includes(direction));hasCourse=true;}}if(hasCourse&&rows.length===1){$("course-id").value=String(rows[0].course_id||rows[0].id);notes.push("赛道已按带入条件唯一匹配。");}else notes.push("赛道仍为页面参考选择；带入条件未能唯一确定赛道。");const styles=runningStyleCandidates(req);const styleList=Array.isArray(styles)?styles:[styles];const styleMap={nige:"nige",front_runner:"nige","逃":"nige","领跑":"nige",senko:"senkou",senkou:"senkou",pace_chaser:"senkou","先行":"senkou","前列":"senkou",sashi:"sashi",late_surger:"sashi","差":"sashi","居中":"sashi",oikomi:"oikomi",end_closer:"oikomi","追":"oikomi","后追":"oikomi"};if(styleList.length===1&&styleMap[styleList[0]]){$("strategy").value=styleMap[styleList[0]];notes.push("跑法采用带入目标。");}else notes.push("跑法仍为页面参考选择。");const knownTargets=targetKeys.filter(key=>state.integration.knownTargets.has(key)).map(key=>targetLabels[key]);notes.push(raceConditionNote(req));notes.push(knownTargets.length?`${knownTargets.join("、")}采用带入目标，其他面板数值为参考默认值。`:"五维面板数值均为参考默认值，编辑后才会作为目标草稿保存。");$("simulation-context-note").textContent=notes.join(" ");$("simulation-context-note").hidden=false;}
+function applyRaceRequirements(context){const req=raceRequirements(context),notes=[];state.integration.simulationConditions=raceConditions(req);if(state.integration.simulationConditions.season&&$("sim-season"))$("sim-season").value=state.integration.simulationConditions.season;if(state.integration.simulationConditions.weather&&$("sim-weather"))$("sim-weather").value=state.integration.simulationConditions.weather;if(state.integration.simulationConditions.ground&&$("sim-ground"))$("sim-ground").value=state.integration.simulationConditions.ground;let rows=state.courseRows,hasCourse=false;const courseId=req.course_id??context.course_id;if(known(courseId)){rows=rows.filter(row=>String(row.course_id||row.id)===String(courseId));hasCourse=true;}else{const venue=venueName(req.venue??req.track),surface=req.surface,distance=req.distance_m??req.distance,direction={left:"counterclockwise",right:"clockwise"}[req.direction]||req.direction;const surfaceValue={"草地":"turf","芝":"turf","泥地":"dirt","ダート":"dirt",turf:"turf",dirt:"dirt"}[surface];if(known(venue)&&surfaceValue&&Number(distance)>0){rows=rows.filter(row=>[row.venue,row.venue_ja,row.venue_en].some(name=>normalizedText(name)===normalizedText(venue))&&row.surface===surfaceValue&&Number(row.distance)===Number(distance));if(known(direction))rows=rows.filter(row=>[row.direction,row.direction_label].includes(direction));hasCourse=true;}}if(hasCourse&&rows.length===1){$("course-id").value=String(rows[0].course_id||rows[0].id);notes.push("赛道已按带入条件唯一匹配。");}else notes.push("赛道仍为页面参考选择；带入条件未能唯一确定赛道。");const styles=runningStyleCandidates(req);const styleList=Array.isArray(styles)?styles:[styles];const styleMap={nige:"nige",front_runner:"nige","逃":"nige","领跑":"nige",senko:"senkou",senkou:"senkou",pace_chaser:"senkou","先行":"senkou","前列":"senkou",sashi:"sashi",late_surger:"sashi","差":"sashi","居中":"sashi",oikomi:"oikomi",end_closer:"oikomi","追":"oikomi","后追":"oikomi"};if(styleList.length===1&&styleMap[styleList[0]]){$("strategy").value=styleMap[styleList[0]];notes.push("跑法采用带入目标。");}else notes.push("跑法仍为页面参考选择。");const knownTargets=targetKeys.filter(key=>state.integration.knownTargets.has(key)).map(key=>targetLabels[key]);notes.push(raceConditionNote(req));notes.push(knownTargets.length?`${knownTargets.join("、")}采用带入目标，其他面板数值为参考默认值。`:"五维面板数值均为参考默认值，编辑后才会作为目标草稿保存。");$("simulation-context-note").textContent=notes.join(" ");$("simulation-context-note").hidden=false;}
 function renderIntegrationSummary(result){const integration=state.integration,context=integration.context,target=$("integration-summary");target.replaceChildren();const account=context.account||{},library=context.library||{},cards=context.support_profile?.cards||[];const accountName=account.label||account.name||account.id||"未提供账号名称";const entries=library.entries||library.projected_entries||library.project_entries;const count=Array.isArray(entries)?entries.length:result.summary?.entry_count;target.append(el("strong",`已从面板带入：${accountName}`));const facts=[integration.libraryId?`马库本地副本${count!==undefined?` · ${count} 条可用资料`:""}`:"未带入马库",`${cards.length} 张卡片声明（${cards.filter(supportCardId).length} 张有具体编号）`,`${skillInputRows(context.skill_targets).length} 项目标技能`,context.target_character_id?`目标角色 #${context.target_character_id}`:"目标角色未提供"];target.append(el("p",facts.join(" · "),"hint"));const targets=targetKeys.filter(key=>integration.knownTargets.has(key)).map(key=>`${targetLabels[key]} ${context.targets[key]}`);target.append(el("p",targets.length?`五维目标：${targets.join(" / ")}`:"未提供五维目标；模拟页面保留标注的参考默认值。","hint"));const details=$("integration-details");details.replaceChildren();if(context.requirements)details.append(el("p","比赛条件已尝试对应赛道；只有唯一匹配才会替换参考选择。"));details.append(el("p","卡片等级、突破、持有状态与胜场缺项仍为未知。系谱中的计划只作规划，不表示游戏中已更换父母。"));const list=el("dl",null,"key-values");list.append(el("dt","资料区服"),el("dd",{cn:"国服／简中",tw:"繁中服",jp:"日服"}[state.server]||state.server),el("dt","资料版本"),el("dd",Object.keys(context.source_revisions||{}).length?Object.entries(context.source_revisions).map(([key,value])=>`${key}: ${typeof value==="object"?JSON.stringify(value):value}`).join("；"):"未提供"));details.append(list);}
 function selectContextLibrary(id){state.libraryId=id||"";if(!id)return;const select=$("parent-library");if(![...select.options].some(option=>option.value===id)){const option=el("option","面板带入的本地马库副本");option.value=id;select.append(option);}select.value=id;}
-async function loadIntegrationContext(){const contextId=new URLSearchParams(location.hash.replace(/^#/,"")).get("context");if(!contextId)return;$("integration-panel").hidden=false;$("integration-summary").textContent="正在读取面板带入资料…";try{const result=await api({action:"integration.context.get",context_id:contextId});const context=result.context||{};const libraryId=String(result.normalized_library_id||result.library_id||context.normalized_library_id||context.library_id||"");state.integration={id:contextId,context,libraryId,knownTargets:new Set(),editedTargets:new Set(),unresolvedSkills:[]};if(["cn","tw","jp"].includes(context.server)&&context.server!==state.server){state.server=context.server;$("server").value=context.server;await parentProfiles();}selectContextLibrary(libraryId);for(const key of targetKeys){const value=context.targets?.[key];if(typeof value==="number"&&Number.isFinite(value)&&value>=0){$("stat-"+key).value=value;state.integration.knownTargets.add(key);}}if(Number(context.target_character_id)>0){state.nodes.target={character_id:Number(context.target_character_id),status:"unknown",locked:true};renderPedigree();}state.deck=Array.isArray(context.support_profile?.cards)?context.support_profile.cards.map(card=>({...card})):[];renderDeck();await importSkillTargets(context.skill_targets);renderIntegrationSummary(result);applyRaceRequirements(context);$("draft-targets").checked=state.integration.knownTargets.size>0;$("draft-support").checked=state.deck.length>0;$("draft-skills").checked=skillInputRows(context.skill_targets).length>0;$("draft-lineage").checked=false;$("integration-save").disabled=false;status("面板资料已带入；编辑后可保存本地草稿供面板取回。");}catch(error){$("integration-summary").replaceChildren(el("strong","面板带入资料暂不可用"),el("p",error.message,"hint"));$("integration-save").disabled=true;status("这份带入资料未能读取；工具箱其他功能仍可使用。",true);}}
+async function loadIntegrationContext(explicitContextId){const contextId=explicitContextId||new URLSearchParams(location.hash.replace(/^#/,"")).get("context");if(!contextId)return;if(explicitContextId)location.hash="context="+encodeURIComponent(contextId);$("integration-panel").hidden=false;$("integration-summary").textContent="正在读取面板带入资料…";try{const result=await api({action:"integration.context.get",context_id:contextId});const context=result.context||{};const libraryId=String(result.normalized_library_id||result.library_id||context.normalized_library_id||context.library_id||"");state.integration={id:contextId,context,libraryId,knownTargets:new Set(),editedTargets:new Set(),unresolvedSkills:[]};if(["cn","tw","jp"].includes(context.server)&&context.server!==state.server){state.server=context.server;$("server").value=context.server;await parentProfiles();}selectContextLibrary(libraryId);for(const key of targetKeys){const value=context.targets?.[key];if(typeof value==="number"&&Number.isFinite(value)&&value>=0){$("stat-"+key).value=value;state.integration.knownTargets.add(key);}}if(Number(context.target_character_id)>0){state.nodes.target={character_id:Number(context.target_character_id),status:"unknown",locked:true};renderPedigree();}state.deck=Array.isArray(context.support_profile?.cards)?context.support_profile.cards.map(card=>({...card})):[];renderDeck();await importSkillTargets(context.skill_targets);renderIntegrationSummary(result);applyRaceRequirements(context);$("draft-targets").checked=state.integration.knownTargets.size>0;$("draft-support").checked=state.deck.length>0;$("draft-skills").checked=skillInputRows(context.skill_targets).length>0;$("draft-lineage").checked=false;$("integration-save").disabled=false;if(state.page==="sp"&&state.sp.length>0&&state.deck.length===0)await recommendSupportDeck();status("面板资料已带入；编辑后可保存本地草稿供面板取回。");}catch(error){$("integration-summary").replaceChildren(el("strong","面板带入资料暂不可用"),el("p",error.message,"hint"));$("integration-save").disabled=true;status("这份带入资料未能读取；工具箱其他功能仍可使用。",true);}}
 function lineageDraft(){const nodes=readNodes(),result={};const fields=["character_id","entry_id","entry_character_id","recipe_from_entry_id","status","source_kind","locked","red_factors","red_observed","red_target","wins","planned_wins","wins_coverage","ancestry_bound_to_entry","source_server","cross_server_reference","identity_reference"];for(const [key]of slots){const node=nodes[key]||{};if(!known(node.character_id)&&!known(node.entry_id))continue;const copy=Object.fromEntries(fields.filter(field=>known(node[field])).map(field=>[field,knownCopy(node[field])]));if(node.status==="unknown")copy.status="unknown";if(node.wins_coverage==="unknown")copy.wins_coverage="unknown";result[key]=copy;}return {nodes:result};}
 function explicitCardSlot(card){return Number.isInteger(card.slot)&&card.slot>=0&&card.slot<=5?card.slot:null;}
 function supportDraftCards(cards){const fields=["card_id","type","name","level","limit_breaks","is_friend","friend","borrowed","rarity"],used=new Set(cards.map(explicitCardSlot).filter(slot=>slot!==null));return cards.map(card=>{const copy=Object.fromEntries(fields.filter(field=>known(card[field])).map(field=>[field,card[field]]));let slot=explicitCardSlot(card);if(slot===null){slot=[0,1,2,3,4,5].find(value=>!used.has(value));if(slot!==undefined)used.add(slot);}if(slot!==undefined)copy.slot=slot;const id=supportCardId(card);if(id&&!copy.card_id)copy.card_id=Number(id);return copy;});}
@@ -207,8 +586,11 @@ bind("parents-evaluate",()=>parentAction("parents.evaluate"));bind("parents-sugg
 bind("races-plan",async()=>{const result=await api({...parentRequest("races.plan"),limit:12});const target=$("races-result");target.replaceChildren(el("p",result.message));const table=el("table");const heading=el("tr");heading.append(el("th","比赛"),el("th","已确认胜场节点"),el("th","还需确认 / 规划"));table.append(heading);for(const row of result.races||[]){const tr=el("tr");tr.append(el("td",row.name),el("td",(row.confirmed_nodes||[]).map(key=>slots.find(s=>s[0]===key)?.[1]||key).join("、")||"暂无记录"),el("td",(row.not_confirmed_nodes||[]).map(key=>slots.find(s=>s[0]===key)?.[1]||key).join("、")));table.append(tr);}target.append(table);sourceBlock(target,result);});
 bind("aptitude-button",async()=>summarize($("aptitude-result"),await api({action:"aptitude.gap",baseline_rank:$("aptitude-from").value,target_rank:$("aptitude-to").value,known_stars:Number($("aptitude-stars").value)})));
 bind("sp-search",spSearch);bind("sp-quote",spQuote);bind("support-search",supportSearch);bind("deck-sources",deckSources);
+bind("recommend-from-sp",recommendSupportDeck);$("recommend-apply-deck").addEventListener("click",applyRecommendedDeck);
 bind("course-search",courses);bind("simulation-skill-search",searchSimulationSkills);bind("simulation-run",simulation);
+$("sim-batch-add").addEventListener("click",addBatchSkill);$("sim-batch-from-sp").addEventListener("click",importSpToBatch);$("sim-batch-clear").addEventListener("click",()=>{state.simBatchSkills=[];renderSimBatchChips();});$("sim-batch-sort").addEventListener("change",renderSimulationBatchResult);bind("sim-batch-run",runSimulationBatch);bind("sim-checkup-run",runSimulationCheckup);
 $("ruleset").addEventListener("change",()=>courses().catch(error=>status(error.message,true)));
+for(const id of ["course-filter-surface","course-filter-distance","course-filter-venue"])$(id)?.addEventListener("change",()=>applyCourseFilters());
 bind("refresh-inventory",refreshInventory);bind("load-demo",async()=>importInventory(await(await fetch("/api/demo-inventory")).json()));
 $("inventory-file").addEventListener("change",async event=>{try{const file=event.target.files[0];if(file)await importInventory(JSON.parse(await file.text()));}catch(error){status(error.message,true);}});
 $("chat-form").addEventListener("submit",async event=>{event.preventDefault();const input=$("chat-text");const text=input.value.trim();if(text){input.value="";await chat(text);}});document.querySelectorAll("[data-example]").forEach(button=>button.addEventListener("click",()=>chat(button.dataset.example)));

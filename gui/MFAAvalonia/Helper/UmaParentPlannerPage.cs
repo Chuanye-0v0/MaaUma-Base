@@ -17,6 +17,9 @@ public sealed class UmaParentPlannerPage : UserControl
         => new UmaParentPlannerView(Send,navigateSection).GetWorkspaceSections();
     internal static UmaParentPlannerView.WorkspaceSections CreateDetachedWorkspaceSections(Action<string> navigateSection)
         => new UmaParentPlannerView(Send, navigateSection).GetWorkspaceSections();
+    internal static UmaParentPlannerView.WorkspaceSections CreateDetachedWorkspaceSections(
+        Action<string> navigateSection, Action<string, string>? openEmbeddedToolbox)
+        => new UmaParentPlannerView(Send, navigateSection, openEmbeddedToolbox: openEmbeddedToolbox).GetWorkspaceSections();
     internal static string ModuleFor(string? action)=>action switch
     {
         "parent_planner_catalog" or "parent_planner_evaluate" or "parent_planner_skill_search" or "parent_planner_skill_detail" => "desktop.parent_planner_api",

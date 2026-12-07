@@ -62,17 +62,20 @@ def _abroad(period):
     return period.get("year_index") in {2, 3} and type(month) is int and 7 <= month <= 9
 
 
-def _usable(candidate):
+def _usable(candidate, *, current_stats=None):
+    from core.auto_trainer.larc_candidate_quality import detect_primary_gain_occlusion, usable_numeric_evidence
     if candidate.failure_rate is None:
         return False
     gains = candidate.stats_gain
     legacy_usable = candidate.confidence >= .65 and any(
         type(gains.get(key)) is int and gains[key] > 0 for key in TRAINING_TYPES)
-    if not legacy_usable:
-        from core.auto_trainer.larc_candidate_quality import usable_numeric_evidence
+    if legacy_usable:
+        if detect_primary_gain_occlusion(candidate, current_stats):
+            return False
+    else:
         # History writes a complete five-attribute vector. Omitted columns
         # must be verified zero when admitting a page through numeric evidence.
-        if not usable_numeric_evidence(candidate, require_complete_attributes=True):
+        if not usable_numeric_evidence(candidate, require_complete_attributes=True, current_stats=current_stats):
             return False
     return not any(row.get("occupancy") == "present" and row.get("status") != "accepted"
                    for column in candidate.raw_data.get("stats_gain_ocr", {}).get("columns", [])
@@ -213,7 +216,8 @@ def remaining_rewards(state, inputs):
 def _opportunity_data(state, inputs):
     """Keep joint layouts; averaging each tab first invents a new layout."""
     period = period_value(state)
-    current = {candidate.training_type: candidate for candidate in state.training_options if _usable(candidate)}
+    current = {candidate.training_type: candidate for candidate in state.training_options
+               if _usable(candidate, current_stats=getattr(state, 'current_stats', None))}
     now = {tab: {key: _raw_gain(state.current_stats.get(key, 0), max(0., candidate.stats_gain.get(key, 0)))
                  for key in TRAINING_TYPES} for tab, candidate in current.items()}
     points = {tab: max(0., candidate.stats_gain.get("skill_pt", 0) or 0.) for tab, candidate in current.items()}
@@ -488,19 +492,20 @@ def score_attribute_gains(state, gains, goal, *, project=True):
 def history_sample(state):
     """Compact natural collection record; no outcomes or invented observations."""
     rows = {}
-    for candidate in state.training_options:
-        if _usable(candidate):
-            rows[candidate.training_type] = {
-                key: _raw_gain(state.current_stats.get(key, 0), max(0., candidate.stats_gain.get(key, 0)))
-                for key in TRAINING_TYPES}
+    candidates = [candidate for candidate in state.training_options
+                  if _usable(candidate, current_stats=getattr(state, 'current_stats', None))]
+    for candidate in candidates:
+        rows[candidate.training_type] = {
+            key: _raw_gain(state.current_stats.get(key, 0), max(0., candidate.stats_gain.get(key, 0)))
+            for key in TRAINING_TYPES}
     from core.auto_trainer.larc_training_value import score_training_progress
     progress = {candidate.training_type: score_training_progress(state, candidate)["forecast_units"]
-                for candidate in state.training_options if _usable(candidate)}
+                for candidate in candidates}
     from core.auto_trainer.larc_expedition_forecast import forecast_metadata
     from core.auto_trainer.larc_mei_contact import mei_present
     return {"turn_index": state.turn, "period": period_value(state), "raw_gains": rows,
-            "mei_available": any(mei_present(candidate) for candidate in state.training_options if _usable(candidate)),
+            "mei_available": any(mei_present(candidate) for candidate in candidates),
             "forecast_metadata": {candidate.training_type: forecast_metadata(candidate, state)
-                                  for candidate in state.training_options if _usable(candidate)},
+                                  for candidate in candidates},
             "progress_units": progress, "skill_points": {candidate.training_type: candidate.stats_gain.get("skill_pt")
-                             for candidate in state.training_options if _usable(candidate)}}
+                             for candidate in candidates}}

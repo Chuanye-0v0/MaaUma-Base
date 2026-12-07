@@ -188,6 +188,10 @@ def annotate(snapshot,root):
             pause_source='manual_handoff'
             message=manual_message+'后台心跳中断，尚不能确认运行状态；保持本局。'
     if normal and source=='control' and reason==segment_reason:reason=None;reportable=False
+    if reason=='primary_gain_occluded_suspected':
+        message=(_text(record.get('error'),1000) or '训练主增益栏连续未读出，疑似被模拟器按键提示浮层'
+                 '（如 Q/W/E/1~5）遮挡，请在模拟器中关闭按键提示后继续。')
+        reportable=True
     if source=='control' and reason=='runner_heartbeat_failed' and not message:
         message=('后台运行心跳更新失败，已停止脚本并保留当前育成。'
             if state=='stopped' else '后台运行心跳更新失败，已请求停止脚本；请等待后台确认。')

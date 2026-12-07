@@ -56,6 +56,7 @@ public sealed partial class UmaParentCompatibilityView : UserControl
     private readonly Func<JObject,Task<JObject>> request;
     private readonly Func<JObject> planningGoals;
     private readonly Action<JObject>? restoreGoals;
+    private readonly Action<string,string>? openEmbeddedToolbox;
     private readonly ComboBox account=new(){Name="CompatAccount",HorizontalAlignment=HorizontalAlignment.Stretch};
     private readonly CheckBox includeUnassigned=new(){Name="CompatIncludeUnassigned",Content="包含未关联成品（仅作参考）",IsChecked=true};
     private readonly Button bindAllUnassigned=new(){Name="CompatBindAllUnassigned",Content="一键将未关联成品归入当前账号"};
@@ -107,9 +108,9 @@ public sealed partial class UmaParentCompatibilityView : UserControl
     private string? activePlanId,libraryId,planLibraryId;private string?[] unresolvedParentIds=[];private JObject? lastMutation;
     private string? AccountId=>(account.SelectedItem as AccountChoice)?.Id;
     private JToken? evaluatedGoals,suggestedGoals;private int? suggestedTarget;
-    public UmaParentCompatibilityView(Func<JObject,Task<JObject>> request,Func<JObject> planningGoals,Action<JObject>? restoreGoals=null)
+    public UmaParentCompatibilityView(Func<JObject,Task<JObject>> request,Func<JObject> planningGoals,Action<JObject>? restoreGoals=null,Action<string,string>? openEmbeddedToolbox=null)
     {
-        this.request=request;this.planningGoals=planningGoals;this.restoreGoals=restoreGoals;
+        this.request=request;this.planningGoals=planningGoals;this.restoreGoals=restoreGoals;this.openEmbeddedToolbox=openEmbeddedToolbox;
         PacerPolishTheme.Install(this);
         PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
         PacerPolishTheme.Bind(this,Avalonia.Controls.Documents.TextElement.ForegroundProperty,PacerPolishTheme.Text);

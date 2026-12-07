@@ -122,4 +122,4 @@ def fan_action_reference(state, goal):
     from core.auto_trainer.larc_training_value import gain_value, training_numeric_issues
     return max((gain_value(state, option.stats_gain, goal, project=False)["score"]
                 * (1 - option.failure_rate / 100) for option in state.training_options
-                if not training_numeric_issues(option)), default=0.)
+                if not training_numeric_issues(option, current_stats=getattr(state, 'current_stats', None))), default=0.)

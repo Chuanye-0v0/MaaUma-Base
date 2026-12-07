@@ -142,6 +142,21 @@ public sealed partial class UmaParentLibraryView
         var readExplanation = complete ? "已读取本体与两亲代的完整范围。" : "合计只含已确认星数，未知项以问号显示。";
         ToolTip.SetTip(readBadge, readExplanation);
         headline.Children.Add(readBadge);
+        var entryId = Value(selected, "entry_id", "");
+        if (assignParent != null && entryId.Length > 0)
+        {
+            var routeBar = new WrapPanel { Orientation = Orientation.Horizontal };
+            var toA = new Button { Name = "ParentLibraryAssignParentA", Content = "→ 设为亲代 A（去配种）", Margin = new Thickness(0, 0, 8, 2) };
+            var toB = new Button { Name = "ParentLibraryAssignParentB", Content = "→ 设为亲代 B（去配种）", Margin = new Thickness(0, 0, 0, 2) };
+            CompactSecondary(toA);
+            CompactSecondary(toB);
+            var titleText = EntryTitle(selected);
+            toA.Click += (_, _) => assignParent(0, entryId, titleText);
+            toB.Click += (_, _) => assignParent(1, entryId, titleText);
+            routeBar.Children.Add(toA);
+            routeBar.Children.Add(toB);
+            header.Children.Add(routeBar);
+        }
         var portraitRow=new Grid{ColumnDefinitions=new("*,*,*"),ColumnSpacing=8};
         var portraits=result["portraits"] as JObject;
         var titles=new[]{"本体","亲代 1","亲代 2"};var portraitKeys=new[]{"self","parent_1","parent_2"};

@@ -24,7 +24,7 @@ public sealed partial class TeamPlanningView
         return new Expander{Name="TeamToolboxBridgeExpander",Header="与工具箱同步草稿",IsExpanded=false,FontSize=12,
             Padding=new Thickness(8,3),MaxWidth=330,VerticalAlignment=Avalonia.Layout.VerticalAlignment.Top,Content=row};
     }
-    public async Task SendPlanningToToolbox()
+    public async Task SendPlanningToToolbox(string targetPage="sp")
     {
         if(!loaded)await LoadContext();
         StoreMemberRoute();var snapshot=Snapshot();var at=generation;
@@ -32,7 +32,9 @@ public sealed partial class TeamPlanningView
         toolboxClient??=new();var id=await toolboxClient.ImportAsync(context);
         if(!Current(snapshot,at)){status.Text="账号或规划已变化；旧资料副本未绑定到当前草稿，请重新带入。";return;}
         toolboxContextId=id;toolboxPlanningSnapshot=snapshot;toolboxGeneration=at;
-        await toolboxClient.OpenAsync(id);status.Text="已带入当前账号可用资料与目标；未选账号时所有条目仅作持有状态未知的参考。";
+        if(openEmbeddedToolbox!=null)openEmbeddedToolbox(targetPage,id);
+        else await toolboxClient.OpenAsync(id);
+        status.Text="已带入当前账号可用资料与目标；未选账号时所有条目仅作持有状态未知的参考。";
     }
     public async Task TakePlanningFromToolbox()
     {

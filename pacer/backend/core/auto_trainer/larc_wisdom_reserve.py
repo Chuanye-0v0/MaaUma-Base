@@ -121,7 +121,7 @@ def wisdom_reserve_value(state, candidate, goal, plan, *, numeric_value):
     if not _number(gain) or gain <= 0:
         return {**result, 'status': 'current_wisdom_unknown'}
     from core.auto_trainer.larc_candidate_quality import usable_numeric_evidence
-    if not usable_numeric_evidence(candidate):
+    if not usable_numeric_evidence(candidate, current_stats=getattr(state, 'current_stats', None)):
         return {**result, 'status': 'current_wisdom_unverified'}
     if candidate.failure_rate != 0:
         return {**result, 'status': 'risky_wisdom_no_extra_preference'}

@@ -26,7 +26,7 @@ public sealed partial class UmaParentPlannerBrowser
             }
     }
 
-    internal async Task TryApplyToolboxUiAsync(string? theme = null, string? page = null)
+    internal async Task TryApplyToolboxUiAsync(string? theme = null, string? page = null, string? contextId = null)
     {
         if (!IsToolbox || disposed || controller == null || !documentReady) return;
         try
@@ -38,6 +38,8 @@ public sealed partial class UmaParentPlannerBrowser
                 script.Append("window.__maaumaSetTheme?.(").Append(JsonConvert.SerializeObject(theme)).Append(");");
             if (page is "search" or "parents" or "sp" or "simulation" or "inventory" or "chat")
                 script.Append("window.__maaumaSetPage?.(").Append(JsonConvert.SerializeObject(page)).Append(");");
+            if (!string.IsNullOrWhiteSpace(contextId) && contextId.Length <= 128 && IsSafeContextId(contextId))
+                script.Append("window.__maaumaLoadContext?.(").Append(JsonConvert.SerializeObject(contextId)).Append(");");
             if (script.Length == 0) return;
             // Check again in the document in case navigation races script execution.
             await current.CoreWebView2.ExecuteScriptAsync("(() => { if (location.origin !== " +
@@ -48,6 +50,14 @@ public sealed partial class UmaParentPlannerBrowser
         {
             LoggerHelper.Warning($"Could not apply toolbox settings to the embedded browser: {failure.GetType().Name}");
         }
+    }
+
+    private static bool IsSafeContextId(string value)
+    {
+        foreach (var ch in value)
+            if (!char.IsLetterOrDigit(ch) && ch is not ('-' or '_'))
+                return false;
+        return true;
     }
 
     // The caller supplies a fixed, reviewed C# script, never website/user text.

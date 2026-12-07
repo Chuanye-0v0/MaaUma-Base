@@ -21,6 +21,12 @@ FOLDER='session/stop_diagnostic'
 MAX_RECENT_AGE_SECONDS=120
 
 
+def _occlusion_summary(record):
+    from core.auto_trainer.career_review_export import _pick
+    return _pick(record,'turn_index','suspected_attributes','evidence','streaks','confirmed_occlusions',
+                 'should_stop','stop_attribute','alert_message')
+
+
 def preview_jpeg(frame, *, max_bytes=MAX_IMAGE_BYTES):
     """Compress an already saved game frame; no capture or device access."""
     h,w=frame.shape[:2];scale=min(1.,1600/max(h,w))
@@ -205,6 +211,12 @@ def save_stop_diagnostic(run,port,reason,*,capture=None,now=None,saved_frame=Non
     from core.auto_trainer.stop_screenshot_evidence import safe_capture_failure
     failure=safe_capture_failure(capture_failure)
     if failure:metadata['capture_failure']=failure
+    if reason=='primary_gain_occluded_suspected':
+        from core.auto_trainer.career_review_export import _read_run
+        from core.auto_trainer.larc_candidate_quality import OCCLUSION_FILE
+        tracker=_read_run(run/'session'/OCCLUSION_FILE,run)
+        if tracker.get('run_session_id')==run.name:
+            metadata['primary_gain_occlusion']=_occlusion_summary(tracker)
     try:
         if saved_only:
             metadata.update(capture_performed=False,scope='game_screen_before_abnormal_stop',captured_at=None)
@@ -459,6 +471,9 @@ def read_stop_diagnostic(run):
             'cache_rejection_reason','frame_age_seconds','capture_time_source','note',
             'width','height','original_width','original_height','size_bytes','jpeg_quality')
         info={key:metadata[key] for key in fields if key in metadata}
+        if metadata.get('reason')=='primary_gain_occluded_suspected':
+            occlusion=_occlusion_summary(metadata.get('primary_gain_occlusion'))
+            if occlusion:info['primary_gain_occlusion']=occlusion
         from core.auto_trainer.stop_screenshot_evidence import safe_capture_failure,safe_technical_wait
         for key,sanitize in (('capture_failure',safe_capture_failure),('technical_wait',safe_technical_wait)):
             clean=sanitize(metadata.get(key))

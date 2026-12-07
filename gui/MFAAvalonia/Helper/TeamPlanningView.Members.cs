@@ -9,6 +9,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using MFAAvalonia.Views.UserControls;
 using Newtonsoft.Json.Linq;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
@@ -42,14 +43,66 @@ public sealed partial class TeamPlanningView
     private void RenderMemberDetails()
     {
         var member=selectedMember;if(member==null){memberDetails.Content=null;return;}
+        memberDetails.IsExpanded=true;
         var body=new StackPanel{Spacing=9};body.Children.Add(TeamPlanningUi.Note(TeamPlanningData.Summary(team)));
         var supportSummary=TeamPlanningUi.Note(SupportSummary(member));supportSummary.Name="TeamCurrentSupportSummary";body.Children.Add(supportSummary);
         foreach(var notice in SupportNotices(member)){var warning=TeamPlanningUi.Note(notice);warning.Name="TeamMemberSupportNotice";body.Children.Add(warning);}
         var role=new TextBox{Name="TeamMemberRole",Text=TeamPlanningUi.Str(member["role"]),Width=240,Watermark="主力、领跑、辅助等分工"};role.TextChanged+=(_,_)=>{var value=role.Text??"";if(value==TeamPlanningUi.Str(member["role"]))return;member["role"]=value;RefreshMemberLabel(member);Invalidate("当前成员分工已修改，重新匹配时采用当前方案。",false);};
         var styles=new[]{new Choice("nige","逃"),new Choice("senko","先行"),new Choice("sashi","差"),new Choice("oikomi","追")};var style=new ComboBox{Name="TeamMemberStyle",ItemsSource=styles,Width=130};style.SelectedItem=styles.FirstOrDefault(x=>x.Id==TeamPlanningUi.Str(member["running_style"]));style.SelectionChanged+=(_,_)=>{var value=(style.SelectedItem as Choice)?.Id;if(value==null||value==TeamPlanningUi.Str(member["running_style"]))return;member["running_style"]=value;RefreshMemberLabel(member);Invalidate("当前成员跑法已修改，重新匹配时采用当前方案。",false);};var edit=new WrapPanel();edit.Children.Add(TeamPlanningUi.Field("分工",role));edit.Children.Add(TeamPlanningUi.Field("跑法",style));body.Children.Add(edit);
-        var aptitudes=(member["target_aptitudes"] as JArray??new()).OfType<JObject>().Select(x=>TeamPlanningUi.Str(x["factor_key"]).Replace("red:","")+" "+TeamPlanningUi.Str(x["target_rank"]));body.Children.Add(TeamPlanningUi.Note("适性目标："+string.Join("、",aptitudes)));
-        var skills=(member["core_skills"] as JArray??new()).OfType<JObject>().Select(x=>(TeamPlanningUi.Str(x["name"]) is string name&&name.Length>0?name:TeamPlanningUi.Str(x["raw_name"]))+"（"+SkillAcquisitionLabel(TeamPlanningUi.Str(x["acquisition"]))+"）");body.Children.Add(TeamPlanningUi.Note("核心技能："+string.Join("、",skills)));
-        body.Children.Add(TeamPlanningUi.Note("配卡参考："+string.Join("；",(member["support_cards"] as JArray??new()).OfType<JObject>().Select(CardLabel))));var gaps=string.Join("\n",(member["missing_data"] as JArray??new()).Select(TeamPlanningUi.Str).Where(x=>!x.Contains("配卡待补：",StringComparison.Ordinal)));if(gaps.Length>0)body.Children.Add(TeamPlanningUi.Note("缺口 / 未知："+gaps));var notes=TeamPlanningUi.Lines(member["notes"]);if(notes.Length>0)body.Children.Add(TeamPlanningUi.Note(notes));memberDetails.Content=body;
+
+        var aptitudes=(member["target_aptitudes"] as JArray??new()).OfType<JObject>().Select(x=>TeamPlanningUi.Str(x["factor_key"]).Replace("red:","")+" "+TeamPlanningUi.Str(x["target_rank"])).Where(x=>!string.IsNullOrWhiteSpace(x)).ToArray();
+        if(aptitudes.Length>0)
+        {
+            var aptWrap=new WrapPanel();
+            foreach(var apt in aptitudes)aptWrap.Children.Add(MemberPill(apt,PacerPolishTheme.AccentSoft,PacerPolishTheme.Accent));
+            body.Children.Add(new StackPanel{Spacing=4,Children={TeamPlanningUi.Title("适性目标",13),aptWrap}});
+        }
+
+        var skills=(member["core_skills"] as JArray??new()).OfType<JObject>().ToArray();
+        if(skills.Length>0)
+        {
+            var skillWrap=new WrapPanel();
+            foreach(var sk in skills)
+            {
+                var skName=TeamPlanningUi.Str(sk["name"]) is string n&&n.Length>0?n:TeamPlanningUi.Str(sk["raw_name"]);
+                var acq=SkillAcquisitionLabel(TeamPlanningUi.Str(sk["acquisition"]));
+                skillWrap.Children.Add(MemberPill($"{skName} · {acq}",PacerPolishTheme.Panel2,PacerPolishTheme.Text));
+            }
+            body.Children.Add(new StackPanel{Spacing=4,Children={TeamPlanningUi.Title("核心技能",13),skillWrap}});
+        }
+
+        var cards=(member["support_cards"] as JArray??new()).OfType<JObject>().ToArray();
+        if(cards.Length>0)
+        {
+            var deckGrid=new WrapPanel();
+            for(var idx=0;idx<cards.Length;idx++)
+            {
+                var card=cards[idx];
+                var cName=TeamPlanningUi.Str(card["name"]);if(cName.Length==0)cName=TeamPlanningUi.Str(card["raw_name"]);if(cName.Length==0)cName="支援卡 #"+TeamPlanningUi.Str(card["card_id"]);
+                var avail=TeamPlanningUi.Str(card["availability"]) switch{"owned"=>"持有","borrowable"=>"可借","not_owned"=>"未持有",_=>"持有未知"};
+                var borrowed=(bool?)card["borrowed"]==true?"借卡 · ":"";
+                var lv=TeamPlanningUi.Int(card["level"])?.ToString()??"?";
+                var lb=TeamPlanningUi.Int(card["limit_breaks"])?.ToString()??"?";
+                var cardBox=new StackPanel{Spacing=2,Children={
+                    TeamPlanningUi.Title($"{idx+1}. {cName}",12),
+                    TeamPlanningUi.Note($"{borrowed}{avail} · Lv.{lv} / {lb}破")
+                }};
+                var cardBorder=PacerPolishTheme.Card(cardBox,8);
+                cardBorder.MinWidth=175;cardBorder.MaxWidth=225;cardBorder.Margin=new Thickness(0,0,6,6);
+                deckGrid.Children.Add(cardBorder);
+            }
+            body.Children.Add(new StackPanel{Spacing=4,Children={TeamPlanningUi.Title("参考配卡（6 卡位）",13),deckGrid}});
+        }
+
+        var gaps=string.Join("\n",(member["missing_data"] as JArray??new()).Select(TeamPlanningUi.Str).Where(x=>!x.Contains("配卡待补：",StringComparison.Ordinal)));if(gaps.Length>0)body.Children.Add(TeamPlanningUi.Note("缺口 / 未知："+gaps));var notes=TeamPlanningUi.Lines(member["notes"]);if(notes.Length>0)body.Children.Add(TeamPlanningUi.Note(notes));memberDetails.Content=body;
+    }
+
+    private static Border MemberPill(string text,string background,string foreground)
+    {
+        var label=PacerPolishTheme.TextBlock(text,12,foreground);
+        var border=new Border{Child=label,CornerRadius=new CornerRadius(12),Padding=new Thickness(8,3),Margin=new Thickness(0,0,6,5)};
+        PacerPolishTheme.Bind(border,Border.BackgroundProperty,background);
+        return border;
     }
     private void RefreshMemberLabel(JObject member)
     {

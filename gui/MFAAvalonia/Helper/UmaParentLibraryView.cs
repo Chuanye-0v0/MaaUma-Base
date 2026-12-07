@@ -23,6 +23,7 @@ public sealed partial class UmaParentLibraryView : UserControl
     private sealed record CatalogChoice(string? Key,string Kind,string Name){public override string ToString()=>Name;}
     private readonly Func<JObject,Task<JObject>> request;
     private readonly bool explicitDeviceSelection;
+    private readonly Action<int,string,string>? assignParent;
     private readonly ComboBox devices=new(){Name="ParentLibraryDevices",HorizontalAlignment=HorizontalAlignment.Stretch};
     private readonly Button refreshDevices=new(){Name="ParentLibraryRefreshDevices",Content="刷新设备"};
     private readonly TextBlock selectedTarget=Text("请选择本次扫描设备",13);
@@ -76,10 +77,11 @@ public sealed partial class UmaParentLibraryView : UserControl
     private bool scanAvailable,scanRunning,scanPolling;
     private string? scanId;
 
-    public UmaParentLibraryView(Func<JObject,Task<JObject>> request,bool explicitDeviceSelection=false)
+    public UmaParentLibraryView(Func<JObject,Task<JObject>> request,bool explicitDeviceSelection=false,Action<int,string,string>? assignParent=null)
     {
         this.request=request;
         this.explicitDeviceSelection=explicitDeviceSelection;
+        this.assignParent=assignParent;
         PacerPolishTheme.Install(this);
         PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
         PacerPolishTheme.Bind(this,Avalonia.Controls.Documents.TextElement.ForegroundProperty,PacerPolishTheme.Text);

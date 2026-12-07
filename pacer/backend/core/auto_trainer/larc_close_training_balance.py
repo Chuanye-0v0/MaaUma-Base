@@ -82,11 +82,11 @@ def _profile(state, goal, row, candidates):
     return detail
 
 
-def _verified_axis_gains(candidate):
+def _verified_axis_gains(candidate, *, current_stats=None):
     from core.auto_trainer.larc_candidate_quality import numeric_evidence, _has_verified_zero_column
     if candidate is None:
         return None
-    evidence = numeric_evidence(candidate)
+    evidence = numeric_evidence(candidate, current_stats=current_stats)
     if evidence.get('usable') is not True:
         return None
     verified = evidence.get('verified_gains') or {}
@@ -121,8 +121,9 @@ def _r53_speed_stamina(state, goal, period, eligible, candidates):
     after = _profile(state, goal, stamina, candidates)
     if before is None or after is None or (before['kind'], before['steps']) != (after['kind'], after['steps']) or after['after_vitality_percent'] < before['after_vitality_percent'] or after['dedicated_recoveries'] > before['dedicated_recoveries']:
         return None
-    s_gain = _verified_axis_gains(candidates.get('speed'))
-    t_gain = _verified_axis_gains(candidates.get('stamina'))
+    current_stats = getattr(state, 'current_stats', None)
+    s_gain = _verified_axis_gains(candidates.get('speed'), current_stats=current_stats)
+    t_gain = _verified_axis_gains(candidates.get('stamina'), current_stats=current_stats)
     raw_targets = getattr(goal, 'target_stats', {})
     if s_gain is None or t_gain is None or not all(_number(raw_targets.get(k)) and raw_targets[k] > 0 for k in ('speed','stamina')):
         return None

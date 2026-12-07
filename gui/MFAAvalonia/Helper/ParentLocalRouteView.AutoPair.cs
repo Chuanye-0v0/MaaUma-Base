@@ -43,6 +43,8 @@ public sealed partial class ParentLocalRouteView
         private readonly TextBox whiteSkillsInput=new(){Name="AutoPairWhiteSkills",Watermark="祖辈/借马白技能偏好（可选，逗号分隔，如 地固、弯道加速、川崎赛场、逆时针）"};
         private readonly Button runButton=new(){Name="AutoPairRunButton",Content="一键推演三档方案"};
         private readonly Button openMaliTool=new(){Name="AutoPairOpenMaliTool",Content="🌐 内嵌吗哩查借马"};
+        private readonly Button sendToDeckButton=new(){Name="AutoPairSendWhiteSkillsToDeck",Content="→ 按白因子去反推种马卡"};
+        private readonly Func<string[],Task>? sendWhiteSkillsToDeck;
         private readonly TextBox quickPoolInput=new(){Name="AutoPairQuickPoolInput",Watermark="粘贴吗哩吗哩种马卡片文字或官方搜索结果 JSON，存入后即可参与全局自动配对",AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,MaxLength=262144,MinHeight=60,MaxHeight=150};
         private readonly Button quickSave=new(){Name="AutoPairQuickPoolSave",Content="存入吗哩候选池",FontSize=12};
         private readonly Button quickRefresh=new(){Name="AutoPairQuickPoolRefresh",Content="刷新池数量",FontSize=12};
@@ -59,18 +61,20 @@ public sealed partial class ParentLocalRouteView
         private bool syncingWhiteInput;
         private string? renderedSpecKey;
 
-        public AutoPairPanel(Func<JObject,Task<JObject>> request,Func<JObject> context,Action<JObject,JObject> apply,Func<Task> poolMutated,Func<string> lockedSlotSummary)
+        public AutoPairPanel(Func<JObject,Task<JObject>> request,Func<JObject> context,Action<JObject,JObject> apply,Func<Task> poolMutated,Func<string> lockedSlotSummary,Func<string[],Task>? sendWhiteSkillsToDeck=null)
         {
-            this.request=request;this.context=context;this.apply=apply;this.poolMutated=poolMutated;this.lockedSlotSummary=lockedSlotSummary;
+            this.request=request;this.context=context;this.apply=apply;this.poolMutated=poolMutated;this.lockedSlotSummary=lockedSlotSummary;this.sendWhiteSkillsToDeck=sendWhiteSkillsToDeck;
             Name="ParentAutoPairPanel";
             PacerPolishTheme.Install(this);
             PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Panel);
             PacerPolishTheme.Bind(this,ForegroundProperty,PacerPolishTheme.Text);
             PacerPolishTheme.Primary(runButton);
             PacerPolishTheme.Secondary(openMaliTool);
+            PacerPolishTheme.Secondary(sendToDeckButton);
+            sendToDeckButton.IsVisible=sendWhiteSkillsToDeck!=null;
             foreach(var button in new[]{quickSave,quickRefresh,quickClear})CompactSecondary(button);
             Header="全局自动配对与多代拆解（0代直出 / 1代现养 / 2代精养）";
-            IsExpanded=false;
+            IsExpanded=true;
 
             var topControls=new WrapPanel();
             includePool.Margin=new Thickness(0,0,12,4);
@@ -78,11 +82,13 @@ public sealed partial class ParentLocalRouteView
             preferWhiteSkills.Margin=new Thickness(0,0,12,4);
             runButton.Margin=new Thickness(0,0,8,4);
             openMaliTool.Margin=new Thickness(0,0,8,4);
+            sendToDeckButton.Margin=new Thickness(0,0,8,4);
             topControls.Children.Add(includePool);
             topControls.Children.Add(respectLocks);
             topControls.Children.Add(preferWhiteSkills);
             topControls.Children.Add(runButton);
             topControls.Children.Add(openMaliTool);
+            topControls.Children.Add(sendToDeckButton);
 
             var quickActions=new WrapPanel();
             foreach(var btn in new[]{quickSave,quickRefresh,quickClear})
@@ -117,6 +123,7 @@ public sealed partial class ParentLocalRouteView
                 ContextChanged();
             };
             runButton.Click+=async(_,_)=>await RunAutoPair();
+            sendToDeckButton.Click+=async(_,_)=>await SendWhiteSkillsAsync();
             openMaliTool.Click+=(_,_)=>MaliSeedSearchBridge.OpenOrActivate(
                 TopLevel.GetTopLevel(this) as Window,
                 request,
@@ -481,6 +488,50 @@ public sealed partial class ParentLocalRouteView
             if((bool?)anti["polluted"]==true||issues.Length>0)
                 PacerPolishTheme.Bind(card,Border.BorderBrushProperty,PacerPolishTheme.Warn);
             return card;
+        }
+
+        private async Task SendWhiteSkillsAsync()
+        {
+            if(sendWhiteSkillsToDeck==null)return;
+            var collected=new List<string>();
+            void AddSkillName(string? raw)
+            {
+                var trimmed=(raw??"").Trim();
+                if(trimmed.Length>0&&!collected.Contains(trimmed,StringComparer.Ordinal))
+                    collected.Add(trimmed);
+            }
+            foreach(var token in (whiteSkillsInput.Text??"").Split([',','，','、','\n','\r'],StringSplitOptions.RemoveEmptyEntries))
+                AddSkillName(token);
+            var ctx=context();
+            foreach(var key in new[]{"targets","raw_targets"})
+            {
+                foreach(var row in (ctx[key] as JArray??new()).OfType<JObject>())
+                {
+                    var name=Str(row["display_name"]).Length>0?Str(row["display_name"]):Str(row["name"]);
+                    if(name.Length==0)name=Str(row["target_id"]);
+                    if(name.StartsWith("skill:",StringComparison.Ordinal))name=name["skill:".Length..];
+                    AddSkillName(name);
+                }
+            }
+            if(collected.Count==0)
+            {
+                status.Text="请先在下方白技能框输入目标白因子/技能（逗号分隔），再送入反推种马卡。";
+                return;
+            }
+            sendToDeckButton.IsEnabled=false;
+            try
+            {
+                await sendWhiteSkillsToDeck(collected.ToArray());
+                status.Text=$"已将 {collected.Count} 项白因子/技能送入「配卡反推 / SP 预算」。";
+            }
+            catch(Exception error)
+            {
+                status.Text="送入配卡反推未完成："+error.Message;
+            }
+            finally
+            {
+                sendToDeckButton.IsEnabled=true;
+            }
         }
     }
 }

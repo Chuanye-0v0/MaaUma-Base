@@ -36,11 +36,20 @@ public sealed class UmaParentWorkspacePage : UserControl
     private readonly StackPanel footer = new() { Spacing = 2 };
     private readonly List<Control> expandedLabels = new();
     private readonly Dictionary<string, Button> buttons = new();
+    private readonly Dictionary<string, Button> workflowPills = new();
     private bool? narrow;
     private bool collapsed;
 
-    public UmaParentWorkspacePage() : this(() => new UmaParentLibraryPage(),
-        UmaParentPlannerPage.CreateDetachedWorkspaceSections, () => new UmaKnowledgeToolsPage()) { }
+    public UmaParentWorkspacePage() : this(null) { }
+
+    private UmaParentWorkspacePage(object? _)
+    {
+        createLibrary = () => new UmaParentLibraryPage(AssignParentFromLibrary);
+        createSections = nav => UmaParentPlannerPage.CreateDetachedWorkspaceSections(nav, OpenToolboxContext);
+        createPlanner = null;
+        createToolbox = () => new UmaKnowledgeToolsPage();
+        BuildWorkspaceUi();
+    }
 
     internal UmaParentWorkspacePage(Func<Control> createLibrary, Func<Control> createPlanner, Func<Control>? createToolbox = null)
         : this(createLibrary, null, createPlanner, createToolbox) { }
@@ -57,6 +66,11 @@ public sealed class UmaParentWorkspacePage : UserControl
         this.createSections = createSections;
         this.createPlanner = createPlanner;
         this.createToolbox = createToolbox ?? (() => new UmaKnowledgeToolsPage());
+        BuildWorkspaceUi();
+    }
+
+    private void BuildWorkspaceUi()
+    {
         PacerPolishTheme.Install(this);
         PacerPolishTheme.Bind(this, BackgroundProperty, PacerPolishTheme.Bg);
         InstallNavStyles();
@@ -64,23 +78,23 @@ public sealed class UmaParentWorkspacePage : UserControl
         var title = PacerPolishTheme.TextBlock("资料与规划", 22);
         title.FontWeight = FontWeight.Bold;
         var titleBlock = new StackPanel { Spacing = 2, Children = { title,
-            PacerPolishTheme.TextBlock("种马 · 配种 · 收益计算", 12, PacerPolishTheme.Sub) } };
+            PacerPolishTheme.TextBlock("种马 · 配队 · 配种 · 配卡", 12, PacerPolishTheme.Sub) } };
         expandedLabels.Add(titleBlock);
         var header = new Grid { ColumnDefinitions = new("*,Auto"), Children = { titleBlock, collapseBtn } };
         Grid.SetColumn(collapseBtn, 1);
         collapseBtn.Click += (_, _) => SetCollapsed(!collapsed);
 
         var nav = new StackPanel { Spacing = 2 };
-        AddGroupHeader(nav, "种马与配种");
-        AddNavItem(nav, "library", "▦", "我的种马库", "浏览、筛选与扫描成品");
-        AddNavItem(nav, "materials", "◎", "按因子找素材", "填目标技能/因子找种马");
-        AddNavItem(nav, "compat", "☍", "配种与相性", "系谱推演、红星与追S");
-        AddNavItem(nav, "team", "★", "大赛团队规划", "按比赛目标生成阵容");
+        AddGroupHeader(nav, "种马与配种主线");
+        AddNavItem(nav, "library", "▦", "① 我的种马库", "浏览、筛选与扫描成品");
+        AddNavItem(nav, "team", "★", "② 大赛团队规划", "定比赛目标、配队与配卡");
+        AddNavItem(nav, "compat", "☍", "③ 配种与相性", "自动配对、红星与追S");
+        AddNavItem(nav, "materials", "◎", "④ 按因子找素材", "填目标技能/因子找种马");
         nav.Children.Add(Divider());
         AddGroupHeader(nav, "本机资料与计算");
+        AddNavItem(nav, "toolbox:sp", "▤", "SP 与配卡反推", "技能费用与白因子反推种马卡");
+        AddNavItem(nav, "toolbox:simulation", "▶", "赛道收益模拟", "批量技能马身差与性价比");
         AddNavItem(nav, "toolbox:search", "⌕", "资料与技能查", "技能条件、角色与支援卡");
-        AddNavItem(nav, "toolbox:sp", "▤", "SP 与配卡预算", "技能费用与六卡启发源");
-        AddNavItem(nav, "toolbox:simulation", "▶", "赛道收益模拟", "同赛道比对技能马身差");
         AddNavItem(nav, "toolbox:chat", "✎", "打字问工具箱", "直接提问查资料与缺星");
         footer.Children.Add(Divider());
         AddNavItem(footer, "skills", "◈", "离线技能速查");
@@ -93,8 +107,12 @@ public sealed class UmaParentWorkspacePage : UserControl
         Grid.SetRow(navArea, 1);
         PacerPolishTheme.Bind(sidebar, Border.BackgroundProperty, PacerPolishTheme.Side);
         PacerPolishTheme.Bind(sidebar, Border.BorderBrushProperty, PacerPolishTheme.Line);
-        Content = new Grid { ColumnDefinitions = new("Auto,*"), Children = { sidebar, host } };
-        Grid.SetColumn(host, 1);
+
+        var workflowStrip = BuildWorkflowStrip();
+        var mainArea = new Grid { RowDefinitions = new("Auto,*"), Children = { workflowStrip, host } };
+        Grid.SetRow(host, 1);
+        Content = new Grid { ColumnDefinitions = new("Auto,*"), Children = { sidebar, mainArea } };
+        Grid.SetColumn(mainArea, 1);
 
         SetCollapsed(false);
         SizeChanged += (_, e) =>
@@ -111,6 +129,49 @@ public sealed class UmaParentWorkspacePage : UserControl
         {
             if (host.Children.Count == 0) OpenSection("library");
         };
+    }
+
+    private Control BuildWorkflowStrip()
+    {
+        var row = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var steps = new[]
+        {
+            ("library", "① 种马库选马"),
+            ("team", "② 大赛配队"),
+            ("compat", "③ 配种与自动配对"),
+            ("toolbox:sp", "④ 配卡反推 / SP 预算"),
+        };
+        for (var i = 0; i < steps.Length; i++)
+        {
+            var (key, label) = steps[i];
+            var pill = new Button
+            {
+                Name = "WorkflowStrip_" + key.Replace(':', '_'),
+                Content = label,
+                FontSize = 12,
+                MinHeight = 28,
+                Padding = new Thickness(10, 3),
+                CornerRadius = new CornerRadius(14),
+                Margin = new Thickness(0, 2, 0, 2),
+                VerticalContentAlignment = VerticalAlignment.Center,
+            };
+            pill.Classes.Add("workspace-nav-btn");
+            pill.Click += (_, _) => OpenSection(key);
+            workflowPills[key] = pill;
+            row.Children.Add(pill);
+            if (i + 1 < steps.Length)
+            {
+                var arrow = PacerPolishTheme.TextBlock("→", 12, PacerPolishTheme.Mute);
+                arrow.VerticalAlignment = VerticalAlignment.Center;
+                arrow.Margin = new Thickness(6, 0);
+                row.Children.Add(arrow);
+            }
+        }
+        var strip = PacerPolishTheme.Card(row, 8);
+        strip.Name = "WorkspaceWorkflowStrip";
+        strip.Padding = new Thickness(10, 4);
+        strip.Margin = new Thickness(12, 8, 12, 0);
+        return strip;
     }
 
     private void AddGroupHeader(StackPanel parent, string text)
@@ -232,6 +293,8 @@ public sealed class UmaParentWorkspacePage : UserControl
 
         foreach (var (key, button) in buttons)
             button.Classes.Set("workspace-active", key == section);
+        foreach (var (key, pill) in workflowPills)
+            pill.Classes.Set("workspace-active", key == section);
         if (host.Children.Count == 0 || !ReferenceEquals(host.Children[0], content))
         {
             host.Children.Clear();
@@ -245,6 +308,22 @@ public sealed class UmaParentWorkspacePage : UserControl
             if (section == "team")
                 _ = sections.RefreshTeamAccountsAsync();
         }
+    }
+
+    public void OpenToolboxContext(string page, string contextId)
+    {
+        var targetPage = page is "search" or "sp" or "simulation" or "chat" ? page : "sp";
+        OpenSection("toolbox:" + targetPage);
+        if (toolbox is UmaKnowledgeToolsPage tools)
+            tools.OpenContext(targetPage, contextId);
+    }
+
+    public void AssignParentFromLibrary(int side, string entryId, string entryTitle)
+    {
+        if (string.IsNullOrWhiteSpace(entryId)) return;
+        OpenSection("compat");
+        if (sections?.CompatibilityView is UmaParentCompatibilityView compat)
+            _ = compat.AssignParentEntryAsync(side, entryId, entryTitle);
     }
 
     private void InstallNavStyles()

@@ -175,12 +175,12 @@ def _ss_review(hooks, value, snapshot):
     return result
 
 
-def _training(hooks, value):
+def _training(hooks, value, *, current_stats=None):
     larc=(value.get('scenario_mechanics') or {}).get('larc') or {}
     observed=larc.get('training_participants') or {}
     from core.auto_trainer.state import TrainingCandidate
     from core.auto_trainer.larc_candidate_quality import row_diagnostics
-    diagnostic=(row_diagnostics(TrainingCandidate.from_dict(value))
+    diagnostic=(row_diagnostics(TrainingCandidate.from_dict(value), current_stats=current_stats)
         if value.get('training_type') in hooks.TABS else {'failure_rate_ocr':None,'gain_rows':[]})
     return {**hooks._pick(value.get('raw_data'),'visible_portrait_count','effective_support_count',
                     'non_support_npc_count','unresolved_portrait_count','unknown_fields'),
@@ -193,7 +193,7 @@ def _training(hooks, value):
         'failure_rate_ocr':hooks._clean(diagnostic['failure_rate_ocr']),
         'gain_row_diagnostics':hooks._clean(diagnostic['gain_rows']),
         'numeric_evidence':hooks._pick(diagnostic,'usable','reasons','verified_gains','unverified_used_attributes',
-            'primary_gain','failure_rate_verified','basis'),
+            'primary_gain','primary_gain_occlusion','failure_rate_verified','basis'),
         'vitality_preview':hooks._pick(larc.get('vitality_preview'),'status','reason','delta_percent','before_percent','after_percent'),
         'training_effects':hooks._pick(larc.get('training_effects'),'status','certainty','vitality_delta','vitality_cost_reduction')}
 

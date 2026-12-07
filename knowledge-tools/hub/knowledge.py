@@ -13,6 +13,17 @@ LOCALES={'cn':'zh_cn','tw':'zh_tw','jp':'ja'}
 SERVER_ALIASES={'国服':'cn','简中':'cn','简中服':'cn','zh_cn':'cn','繁中':'tw','繁中服':'tw','台服':'tw','zh_tw':'tw','日服':'jp','ja':'jp','global':'global','国际服':'global'}
 RARITIES={1:'normal',2:'gold',3:'unique',4:'unique',5:'unique',6:'evolved'}
 REFERENCE_NOTICE='资料存在不表示该服当前已实装或本局必定可学；效果与费用保留各自快照来源。'
+KEY_SUPPORT_EFFECTS={
+    1:('friendship_bonus','友情加成','%'),
+    2:('mood_effect','干劲效果','%'),
+    8:('training_effectiveness','训练效果','%'),
+    15:('race_bonus','赛后加成','%'),
+    16:('fan_bonus','粉丝加成','%'),
+    17:('hint_levels','启发等级','Lv'),
+    18:('hint_frequency','启发发生率','%'),
+    19:('specialty_priority','得意率',''),
+    30:('skill_pt_bonus','技能Pt加成',''),
+}
 
 def _load(name):return json.loads((DATA/name).read_text('utf-8-sig'))
 def normalize(value):return ''.join(unicodedata.normalize('NFKC',str(value or'')).split()).casefold()
@@ -225,10 +236,48 @@ class Catalog:
                         rows.append(dict(id=outfit['costume_id'],character_id=e['character_id'],costume_id=outfit['costume_id'],kind='costume',name=(title+' '+name).strip(),names=deepcopy(e['names']),costume_names=deepcopy(outfit['names']),name_sources=deepcopy(e['name_sources']),costume_name_sources=deepcopy(outfit['name_sources']),server=server,live_availability_verified=False))
         return dict(ok=True,items=rows[:_limit(request.get('limit'))],total=len(rows),dataset=self.metadata())
 
+    def card_effects_max_reference(self,cid):
+        row=self.cards.get(cid)or{}
+        rows=row.get('support_effects_reference')
+        if row.get('coverage')=='names_only'or not isinstance(rows,list)or not rows:
+            return None
+        out={}
+        for eff in rows:
+            if not isinstance(eff,list)or len(eff)<2:
+                continue
+            eid=_int(eff[0])
+            if eid not in KEY_SUPPORT_EFFECTS:
+                continue
+            vals=[v for v in eff[1:]if isinstance(v,(int,float))and v>=0]
+            if vals:
+                out[KEY_SUPPORT_EFFECTS[eid][0]]=int(vals[-1])
+        return out
+
+    def card_unique_effect_summary(self,cid):
+        u=(self.cards.get(cid)or{}).get('unique_effect_reference')
+        if not isinstance(u,dict):
+            return None
+        unconditional=[]
+        has_cond=False
+        for eff in u.get('effects')or[]:
+            if not isinstance(eff,dict):
+                continue
+            eid=_int(eff.get('type'))
+            val=eff.get('value')
+            if eid in KEY_SUPPORT_EFFECTS and isinstance(val,(int,float))and val>=0 and not any(k.startswith('value_')for k in eff):
+                key,label,unit=KEY_SUPPORT_EFFECTS[eid]
+                unconditional.append(dict(effect_id=eid,key=key,label=label,value=int(val),unit=unit))
+            else:
+                has_cond=True
+        return dict(level=u.get('level'),unconditional_effects=unconditional,has_conditional_unique=has_cond)
+
     def card_item(self,cid,server='cn'):
         row=self.cards[cid];names=dict(zh_cn=self.entities['support_names'].get('cn',{}).get(cid)or row.get('name_zh_cn'),zh_tw=self.entities['support_names'].get('tw',{}).get(cid),ja=row.get('name_ja'))
         name=names.get(LOCALES.get(server,'zh_cn'))or names.get('zh_cn')or names.get('ja')or names.get('zh_tw')or('支援卡 '+cid)
-        return dict(id=cid,card_id=cid,name=name,names=names,rarity=row.get('rarity'),type=row.get('type'),coverage=row.get('coverage','historical_opportunities'),cn_release_status=row.get('cn_release_status','unknown'),sources=row.get('sources',[]),skill_opportunities=None if row.get('coverage')=='names_only'else len(self.card_skill_ids[cid]),guaranteed_skills=False)
+        return dict(id=cid,card_id=cid,character_id=row.get('character_id'),name=name,names=names,rarity=row.get('rarity'),type=row.get('type'),coverage=row.get('coverage','historical_opportunities'),cn_release_status=row.get('cn_release_status','unknown'),sources=row.get('sources',[]),skill_opportunities=None if row.get('coverage')=='names_only'else len(self.card_skill_ids[cid]),guaranteed_skills=False,
+            effects_max_reference=self.card_effects_max_reference(cid),
+            unique_effect_summary=self.card_unique_effect_summary(cid),
+            effects_reference_note='满破基础效果参考（不含固有合并，实际按持有突破为准）'if row.get('support_effects_reference')else None)
 
     def support_search(self,request):
         server=server_id(request.get('server'));query=normalize(request.get('query',request.get('q','')));rows=[]
@@ -237,6 +286,182 @@ class Catalog:
             if not query or query in normalize(' '.join([cid,*filter(None,item['names'].values())])):rows.append(item)
         rows.sort(key=lambda r:(r['coverage']=='names_only',r['card_id']))
         return dict(ok=True,items=rows[:_limit(request.get('limit'))],total=len(rows),dataset=self.metadata())
+
+    def support_recommend(self,request):
+        server=server_id(request.get('server'))
+        raw_skills=request.get('skills',request.get('target_skills',[]))
+        if not isinstance(raw_skills,list) or not raw_skills:
+            return dict(ok=False,error='skills_must_be_nonempty_list',message='请至少提供 1 个目标技能。')
+        try:
+            max_cards=max(1,min(6,int(request.get('max_cards',6))))
+        except (ValueError,TypeError):
+            max_cards=6
+        deck_purpose=str(request.get('deck_purpose') or 'parent').lower()
+        if deck_purpose not in {'parent','race'}:
+            deck_purpose='parent'
+        prefer_hint=request.get('prefer_hint_pool')
+        if type(prefer_hint) is not bool:
+            prefer_hint=(deck_purpose=='parent')
+        prefer_race_bonus=request.get('prefer_race_bonus')is True
+
+        resolved_targets=[];unresolved_skills=[];seen_target_ids=set()
+        for entry in raw_skills:
+            identity=entry.get('skill_id',entry.get('db_id',entry.get('id',entry.get('name','')))) if isinstance(entry,dict) else entry
+            ids=self.resolve_skills(identity)
+            if len(ids)==1:
+                sid=ids[0]
+                if sid not in seen_target_ids:
+                    seen_target_ids.add(sid)
+                    resolved_targets.append(self.skill_item(sid,server))
+            else:
+                unresolved_skills.append(dict(input=identity,status='ambiguous' if ids else 'not_found',candidates=[self.skill_item(sid,server) for sid in ids[:5]]))
+
+        if not seen_target_ids:
+            return dict(ok=True,deck_purpose=deck_purpose,prefer_race_bonus=prefer_race_bonus,server=server,ownership_known=False,
+                target_skills=[],unresolved_skills=unresolved_skills,recommended_cards=[],
+                covered_skills=[],uncovered_skills=[],coverage_ratio=0.0,
+                deck_effects_summary=None,
+                same_character_constraint_enforced=True,
+                warnings=['目标技能未能唯一匹配本地目录，未生成配卡推荐。'],dataset=self.metadata())
+
+        owned_raw=request.get('owned_card_ids')
+        ownership_known=isinstance(owned_raw,list)
+        owned_set={_id(x) for x in owned_raw} if ownership_known else set()
+        owned_only=request.get('owned_only') is True and ownership_known
+        exclude_cards={_id(x) for x in (request.get('exclude_card_ids') or []) if _id(x)}
+        exclude_chars={_id(x) for x in (request.get('exclude_character_ids') or []) if _id(x)}
+        locked_raw=[_id(x) for x in (request.get('locked_card_ids') or []) if _id(x)]
+
+        # Build per-card target coverage: card_id -> {sid: set(source_kind)}
+        card_targets=defaultdict(lambda:defaultdict(set))
+        for sid in seen_target_ids:
+            for opp in self.opportunities.get(sid,[]):
+                cid=str(opp['card_id'])
+                if cid in self.cards:
+                    card_targets[cid][sid].add(opp.get('source_kind','training_hint_pool'))
+
+        def _ownership(cid):
+            if not ownership_known:
+                return 'unknown'
+            return 'owned' if cid in owned_set else 'not_owned'
+
+        def _rarity_rank(cid):
+            return {'SSR':3,'SR':2,'R':1}.get(str(self.cards[cid].get('rarity','')).upper(),0)
+
+        def _card_entry(cid,marginal_ids):
+            tmap=card_targets.get(cid,{})
+            def _skill_rows(ids_iter):
+                out=[]
+                for sid in sorted(ids_iter):
+                    item=self.skill_item(sid,server)
+                    kinds=sorted(tmap.get(sid,()))
+                    out.append(dict(db_id=sid,name=item['name'],source_kinds=kinds))
+                return out
+            all_ids=set(tmap.keys())
+            hint_cnt=sum(1 for sid in all_ids if 'training_hint_pool' in tmap[sid])
+            event_cnt=sum(1 for sid in all_ids if 'training_hint_pool' not in tmap[sid])
+            return dict(
+                card=self.card_item(cid,server),
+                ownership=_ownership(cid),
+                marginal_covered=_skill_rows(marginal_ids),
+                all_target_covered=_skill_rows(all_ids),
+                hint_count=hint_cnt,
+                event_count=event_cnt,
+            )
+
+        selected=[];used_cards=set();used_chars=set(exclude_chars);remaining=set(seen_target_ids)
+        for cid in locked_raw:
+            if len(selected)>=max_cards:
+                break
+            if cid not in self.cards or cid in used_cards or cid in exclude_cards:
+                continue
+            char_id=_id(self.cards[cid].get('character_id'))
+            if char_id and char_id in used_chars:
+                continue
+            marginal=set(card_targets.get(cid,{}).keys()) & remaining
+            selected.append(_card_entry(cid,marginal))
+            used_cards.add(cid)
+            if char_id:
+                used_chars.add(char_id)
+            remaining-=marginal
+
+        eligible=[]
+        for cid,card in self.cards.items():
+            if cid in used_cards or cid in exclude_cards or card.get('coverage')=='names_only':
+                continue
+            if owned_only and cid not in owned_set:
+                continue
+            if not (set(card_targets.get(cid,{}).keys()) & seen_target_ids):
+                continue
+            eligible.append(cid)
+
+        while len(selected)<max_cards and remaining:
+            best_cid=None;best_score=None;best_marginal=set()
+            for cid in eligible:
+                if cid in used_cards:
+                    continue
+                char_id=_id(self.cards[cid].get('character_id'))
+                if char_id and char_id in used_chars:
+                    continue
+                tmap=card_targets[cid]
+                marginal=set(tmap.keys()) & remaining
+                if not marginal:
+                    continue
+                new_hint=sum(1 for sid in marginal if 'training_hint_pool' in tmap[sid])
+                total_hits=len(tmap)
+                eff=self.card_effects_max_reference(cid)or{}
+                race_b=eff.get('race_bonus',0)
+                hint_freq=eff.get('hint_frequency',0)
+                hint_lv=eff.get('hint_levels',0)
+                try:
+                    cid_num=int(cid)
+                except ValueError:
+                    cid_num=999999
+                score=(len(marginal),new_hint if prefer_hint else len(marginal),total_hits,race_b if prefer_race_bonus else 0,1 if cid in owned_set else 0,_rarity_rank(cid),hint_freq if prefer_hint else 0,hint_lv if prefer_hint else 0,-cid_num)
+                if best_score is None or score>best_score:
+                    best_score=score;best_cid=cid;best_marginal=marginal
+            if best_cid is None:
+                break
+            selected.append(_card_entry(best_cid,best_marginal))
+            used_cards.add(best_cid)
+            char_id=_id(self.cards[best_cid].get('character_id'))
+            if char_id:
+                used_chars.add(char_id)
+            remaining-=best_marginal
+
+        covered_ids=seen_target_ids-remaining
+        covered_skills=[self.skill_item(sid,server) for sid in sorted(covered_ids)]
+        uncovered_skills=[self.skill_item(sid,server) for sid in sorted(remaining)]
+        warnings=[
+            '仅按目标技能的训练启发池与事件机会做集合覆盖排序，不代表训练属性强度最高或必定触发。',
+            '训练启发（training_hint_pool）与事件技能（event_reward）已分开标注；实际获取仍受局内事件与随机池影响。',
+        ]
+        if not ownership_known:
+            warnings.append('未传入持有卡库，所有推荐卡片的持有状态保留为 unknown。')
+        known_effects=[e['card']['effects_max_reference']for e in selected if isinstance(e['card'].get('effects_max_reference'),dict)]
+        deck_effects_summary=dict(
+            base_race_bonus_max_sum=sum(ef.get('race_bonus',0)for ef in known_effects)if known_effects else None,
+            cards_with_known_effects=len(known_effects),
+            cards_with_unique_effects=sum(1 for e in selected if e['card'].get('unique_effect_summary')),
+            note='满破基础赛后加成参考合计（未合并固有效果；实际按持有突破等级为准）',
+        )
+        return dict(
+            ok=True,
+            deck_purpose=deck_purpose,
+            prefer_race_bonus=prefer_race_bonus,
+            server=server,
+            ownership_known=ownership_known,
+            target_skills=resolved_targets,
+            unresolved_skills=unresolved_skills,
+            recommended_cards=selected,
+            covered_skills=covered_skills,
+            uncovered_skills=uncovered_skills,
+            coverage_ratio=round(len(covered_ids)/len(seen_target_ids),4),
+            deck_effects_summary=deck_effects_summary,
+            same_character_constraint_enforced=True,
+            warnings=warnings,
+            dataset=self.metadata(),
+        )
 
     def support_sources(self,request):
         server=server_id(request.get('server'));selection=request.get('card_ids',request.get('cards'))
@@ -270,7 +495,7 @@ def dispatch(request):
     if action=='knowledge.summary':
         return dict(ok=True,counts=dict(skills=len(c.ids),rich_skills=len(c.rich_by_db),reference_skills=len(c.ref),characters=len(c.characters),costumes=len(c.costumes),support_cards=len(c.cards),support_with_opportunities=len(c.support['cards']),events=len(c.support['events'])),
             snapshots={k:dict(mechanics=len(v['data']),names=len(v['names']),source=v['source'])for k,v in c.wiki.items()},
-            dataset=c.metadata(),actions=['skill.search','skill.detail','entity.search','entity.names','support.search','support.skill_sources','support.deck'])
+            dataset=c.metadata(),actions=['skill.search','skill.detail','entity.search','entity.names','support.search','support.skill_sources','support.deck','support.recommend'])
     if action in{'skill.search','skill.by_holder'}:return c.skill_search(request)
     if action in{'skill.detail','skill.names'}:
         identity=request.get('skill_id',request.get('db_id',request.get('id',request.get('query',''))));ids=c.resolve_skills(identity)
@@ -284,4 +509,5 @@ def dispatch(request):
         if cid not in c.cards:return dict(ok=True,status='not_found',items=[],total=0)
         result=c.support_sources(dict(request,card_ids=[cid]));result['support']=c.card_item(cid,server);return result
     if action in{'support.skill_sources','support.deck','support.opportunities','support.skills'}:return c.support_sources(request)
+    if action in{'support.recommend','support.cover'}:return c.support_recommend(request)
     return dict(ok=False,error='unknown_knowledge_action',message='不支持的知识查询动作。')

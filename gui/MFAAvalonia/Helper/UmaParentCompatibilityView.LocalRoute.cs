@@ -12,6 +12,7 @@ namespace MFAAvalonia.Helper;
 public sealed partial class UmaParentCompatibilityView
 {
     private ParentLocalRouteView? localRouteEditor;
+    private UmaKnowledgeToolsClient? toolboxClient;
     private bool syncingLocalRoute;
     private readonly Dictionary<int,JObject> familyRouteEvidence=new();
     private string familyEvidenceContext="";
@@ -29,7 +30,7 @@ public sealed partial class UmaParentCompatibilityView
             ["library_revision"]=libraryRevision is int libraryVersion?new JValue(libraryVersion):JValue.CreateNull(),
             ["include_unassigned"]=includeUnassigned.IsChecked==true},
             ()=>new string?[]{(parentA.SelectedItem as EntryChoice)?.Id,(parentB.SelectedItem as EntryChoice)?.Id},
-            async()=>await LoadCatalog(),externalGoals:GoalFields);
+            async()=>await LoadCatalog(),externalGoals:GoalFields,sendWhiteSkillsToDeck:SendWhiteSkillsToDeckToolboxAsync);
         localRouteEditor.SetTargetEditor(target);localRouteEditor.DraftChanged+=()=>{if(!applying&&!syncingLocalRoute)SyncLegacyFromRoute();};
         return localRouteEditor;
     }
@@ -45,6 +46,46 @@ public sealed partial class UmaParentCompatibilityView
         if(!applying)Invalidate();
     }
     private void SyncLocalRouteContext()=>localRouteEditor?.SetEntries(allEntries.Select(x=>x.Row).ToArray());
+
+    public async Task AssignParentEntryAsync(int side,string entryId,string? title=null)
+    {
+        if(string.IsNullOrWhiteSpace(entryId))return;
+        if(!loaded)await LoadCatalog();
+        if(allEntries.All(x=>x.Id!=entryId))await LoadCatalog();
+        var match=allEntries.FirstOrDefault(x=>x.Id==entryId);
+        if(match==null){status.Text="当前种马库中未找到这匹成品，未修改现有亲代设置。";return;}
+        if(!entries.Any(x=>x.Id==entryId)&&AccountId!=null)
+        {
+            var prevApplying=applying;applying=true;
+            try{includeUnassigned.IsChecked=true;RebuildEntries();}
+            finally{applying=prevApplying;}
+        }
+        planLibraryId=libraryId;
+        localRouteEditor?.AssignParentEntry(side,entryId);
+        status.Text=$"已将「{title??match.Label}」设为{(side==0?"亲代 A":"亲代 B")}；可直接点「一键推演三档方案」或「核对」。";
+    }
+
+    private async Task SendWhiteSkillsToDeckToolboxAsync(string[] skillNames)
+    {
+        if(skillNames.Length==0)return;
+        var ctx=new JObject
+        {
+            ["schema_version"]="uma.toolbox.context.v1",
+            ["server"]="cn",
+            ["account"]=new JObject
+            {
+                ["label"]=(account.SelectedItem as AccountChoice)?.Label??"配种规划白因子"
+            },
+            ["skill_targets"]=new JArray(skillNames.Select(name=>new JObject{["name"]=name}))
+        };
+        if(AccountId is string aid&&aid.Length>0)ctx["account"]!["id"]=aid;
+        if(target.SelectedId is int targetId&&targetId>0)ctx["target_character_id"]=targetId;
+        toolboxClient??=new();
+        var contextId=await toolboxClient.ImportAsync(ctx);
+        if(openEmbeddedToolbox!=null)openEmbeddedToolbox("sp",contextId);
+        else await toolboxClient.OpenAsync(contextId);
+        status.Text=$"已将 {skillNames.Length} 项白因子/技能送入「配卡反推 / SP 预算」。";
+    }
     private string FamilyAvailability(int index,EntryChoice? entry,bool isManual)
     {
         if(isManual)return "手动参考（未确认持有）";

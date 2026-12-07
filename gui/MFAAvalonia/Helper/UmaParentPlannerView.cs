@@ -66,12 +66,12 @@ public sealed class UmaParentPlannerView : UserControl
     private bool busy,loaded;
 
     public UmaParentPlannerView(Func<JObject,Task<JObject>> request,Func<string,Control>? browserFactory=null,Func<Task<JArray>>? readWebTargets=null)
-        : this(request,browserFactory,readWebTargets,null) { }
+        : this(request,browserFactory,readWebTargets,null,null) { }
 
-    internal UmaParentPlannerView(Func<JObject,Task<JObject>> request,Action<string> navigateSection,Func<string,Control>? browserFactory=null,Func<Task<JArray>>? readWebTargets=null)
-        : this(request,browserFactory,readWebTargets,navigateSection) { }
+    internal UmaParentPlannerView(Func<JObject,Task<JObject>> request,Action<string> navigateSection,Func<string,Control>? browserFactory=null,Func<Task<JArray>>? readWebTargets=null,Action<string,string>? openEmbeddedToolbox=null)
+        : this(request,browserFactory,readWebTargets,navigateSection,openEmbeddedToolbox) { }
 
-    private UmaParentPlannerView(Func<JObject,Task<JObject>> request,Func<string,Control>? browserFactory,Func<Task<JArray>>? readWebTargets,Action<string>? navigateSection)
+    private UmaParentPlannerView(Func<JObject,Task<JObject>> request,Func<string,Control>? browserFactory,Func<Task<JArray>>? readWebTargets,Action<string>? navigateSection,Action<string,string>? openEmbeddedToolbox)
     {
         this.request=request;this.navigateSection=navigateSection;fakeBrowserFactory=browserFactory;fakeReadTargets=readWebTargets;
         PacerPolishTheme.Install(this);
@@ -83,8 +83,8 @@ public sealed class UmaParentPlannerView : UserControl
         heading.Children.Add(Label("从比赛需求组建团队，再为每名成员匹配种马；也可独立查询素材、相性与技能。",12));root.Children.Add(heading);
         BuildWebPane();
         BuildMaterialFinder();
-        var teamView=new TeamPlanningView(request);
-        var compatView=new UmaParentCompatibilityView(request,CurrentPlanningGoals,RestorePlanningGoals);
+        var teamView=new TeamPlanningView(request,openEmbeddedToolbox:openEmbeddedToolbox);
+        var compatView=new UmaParentCompatibilityView(request,CurrentPlanningGoals,RestorePlanningGoals,openEmbeddedToolbox);
         var skillView=new UmaSkillReferenceView(request,AddMappedSkillTarget);
         sections=new WorkspaceSections(teamView,localPane,compatView,skillView,webPane,
             EnsureCatalogLoadedAsync,teamView.RefreshAccountsIfChangedAsync);

@@ -43,6 +43,7 @@ public sealed class UmaKnowledgeToolsPage : UserControl
     private bool detailsExpanded;
     private bool embeddedMode;
     private string activePage = "search";
+    private string? activeContextId;
     private int connectionVersion;
 
     public UmaKnowledgeToolsPage() : this(() => new UmaKnowledgeToolsLauncher(), CreateBrowser) { }
@@ -204,6 +205,17 @@ public sealed class UmaKnowledgeToolsPage : UserControl
             _ = browser.TryApplyToolboxUiAsync(page: page);
     }
 
+    public void OpenContext(string page, string contextId)
+    {
+        if (!string.IsNullOrWhiteSpace(contextId))
+            activeContextId = contextId.Trim();
+        if (IsToolboxPage(page))
+            activePage = page;
+        UpdatePageTabs();
+        if (browserHost.Content is UmaParentPlannerBrowser browser)
+            _ = browser.TryApplyToolboxUiAsync(page: activePage, contextId: activeContextId);
+    }
+
     private void UpdatePageTabs()
     {
         embeddedHint.Text = activePage switch
@@ -223,16 +235,17 @@ public sealed class UmaKnowledgeToolsPage : UserControl
 
     private Uri BuildEmbeddedUrl(Uri origin) => new UriBuilder(origin)
     {
-        Query = $"theme={CurrentTheme}&embed={(embeddedMode ? 1 : 0)}&page={activePage}"
+        Query = $"theme={CurrentTheme}&embed={(embeddedMode ? 1 : 0)}&page={activePage}",
+        Fragment = string.IsNullOrWhiteSpace(activeContextId) ? "" : $"context={Uri.EscapeDataString(activeContextId)}"
     }.Uri;
 
-    private void ApplyBrowserUi(string? page = null)
+    private void ApplyBrowserUi(string? page = null, string? contextId = null)
     {
         if (browserHost.Content is not UmaParentPlannerBrowser browser) return;
         var theme = CurrentTheme;
         browser.SetToolboxBackground(theme == "light" ? System.Drawing.Color.FromArgb(243, 244, 247)
             : System.Drawing.Color.FromArgb(35, 36, 39));
-        _ = browser.TryApplyToolboxUiAsync(theme: theme, page: page);
+        _ = browser.TryApplyToolboxUiAsync(theme: theme, page: page, contextId: contextId ?? activeContextId);
     }
 
     private void UpdateConnectionCard()
@@ -369,7 +382,7 @@ public sealed class UmaKnowledgeToolsPage : UserControl
         status.Text = "正在用系统浏览器打开工具箱…";
         try
         {
-            status.Text = await launcher.OpenAsync();
+            status.Text = await launcher.OpenAsync(activeContextId);
         }
         catch (InvalidOperationException error)
         {
