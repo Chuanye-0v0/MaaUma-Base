@@ -117,7 +117,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             WithDirtyDot(debut,BoolDirty((bool?)baseline?["pre_debut"]==true,debut)),shortcuts,
             Field("初级年末至少完成的五人SS次数（1—24）",minimum,TextDirty(baseline?["year1_min"],minimum,integer:true)),
             WithDirtyDot(readyFive,BoolDirty((bool?)baseline?["allow_ready_five"]==true,readyFive)),status,
-            Note("判定不明时继续原局。确认未达标会在局数和TP资源限额内弃养重开。首个正常结算、达到限额或实际失败后结束。请在目标与配卡中选择具体角色和衣装。"),
+            Note("判定不明时继续原局。确认未达标会在局数和TP资源限额内弃养重开。首个正常结算、达到限额或实际失败后结束。请在马娘与卡组中选择具体角色和衣装。"),
             Note("提示：当前循环模式暂不启用「黄帽低体选2重开」与「训练失败重开」（将在下期统一重开授权后开放）。"),budgets}};
         return CommonGroup(prefix+"Group","SS筛局",()=>
             ((bool?)sieve["pre_debut"]==true?"出道前检查 · ":"")+"年末至少 "+sieve["year1_min"]+" 次"+
@@ -437,7 +437,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
 
         if(section is null or "mid_skills") {
         var catalog=EventSkillPicker.LoadCatalog(AppContext.BaseDirectory,out var catalogError);
-        var midSkills=new MidSkillLearningEditor(catalog,catalogError){Name=prefix+"MidSkillLearning"};
+        var midSkills=new MidSkillLearningEditor(catalog,catalogError,inlineTimingMode:section=="mid_skills"){Name=prefix+"MidSkillLearning"};
         midSkills.SetPresetSaveAvailable(false);midSkills.Load(options,cut,1);
         SetNamedScope(midSkills,"当前编辑：本命名配置的中途学技能。请使用底部“保存”；续跑沿用原局设置。",text=>text.StartsWith("当前编辑：",StringComparison.Ordinal));
         var skillProjection=midSkills.ReadDraft();var allowlist=midSkills.SkillValues;
@@ -499,23 +499,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
                 timingStack.Children.Add(div2);
             }
 
-            var midHeaderTitle=PacerPolishTheme.TextBlock("育成中定时学技能",14);
-            midHeaderTitle.FontWeight=FontWeight.SemiBold;
-            var midHeaderSub=PacerPolishTheme.TextBlock(midSkills.Summary,12.5,PacerPolishTheme.Sub);
-            midHeaderSub.Name=prefix+"MidSkillsSummaryHeader";
-            midSkills.Changed+=()=>midHeaderSub.Text=midSkills.Summary;
-            var midExpander=new Expander {
-                Name=prefix+"MidSkills",
-                IsExpanded=false,
-                Header=new StackPanel {
-                    Orientation=Orientation.Horizontal,
-                    Spacing=10,
-                    VerticalAlignment=VerticalAlignment.Center,
-                    Children={midHeaderTitle,midHeaderSub}
-                },
-                Content=midSkills
-            };
-            timingStack.Children.Add(midExpander);
+            midSkills.Name=prefix+"MidSkills";
+            timingStack.Children.Add(midSkills);
             body.Children.Add(SettingsCard(prefix+"SkillTimingCard",timingStack));
         } else {
             if(!cut) {

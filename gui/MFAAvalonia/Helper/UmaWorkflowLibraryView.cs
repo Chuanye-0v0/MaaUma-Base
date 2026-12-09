@@ -265,14 +265,34 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
         configurationStatus.Text=status.Text;
         status.PropertyChanged+=(_,change)=> {if(change.Property==TextBlock.TextProperty)configurationStatus.Text=status.Text;};
         // 名称、另存为、删除和新配置入口统一移到管理配置弹窗。
-        var batchLabel=PacerPolishTheme.TextBlock("连续育成局数",15);
+        var batchLabel=PacerPolishTheme.TextBlock("连续育成局数",PacerPolishTheme.BodySize);
+        batchLabel.VerticalAlignment=VerticalAlignment.Center;
         PacerPolishTheme.Bind(careerBatchHint,TextBlock.ForegroundProperty,PacerPolishTheme.Mute);
-        careerBatchHint.FontSize=13;careerBatchHint.MaxLines=1;careerBatchHint.TextTrimming=TextTrimming.CharacterEllipsis;
-        var batchText=new StackPanel{Spacing=3,VerticalAlignment=VerticalAlignment.Center,Children={batchLabel,careerBatchHint}};
-        var batchRow=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=14};
-        batchRow.Children.Add(batchText);Grid.SetColumn(careerBatchCount,1);batchRow.Children.Add(careerBatchCount);
+        careerBatchHint.FontSize=PacerPolishTheme.HintSize;careerBatchHint.TextWrapping=TextWrapping.Wrap;
+        careerBatchHint.VerticalAlignment=VerticalAlignment.Center;
+        careerBatchCount.Height=36;careerBatchCount.MinHeight=36;
+        careerBatchCount.VerticalAlignment=VerticalAlignment.Center;
         careerBatchCount.HorizontalAlignment=HorizontalAlignment.Right;
-        careerBatchField=batchRow;
+        PacerPolishTheme.Bind(careerBatchCount,Avalonia.Controls.Primitives.TemplatedControl.BackgroundProperty,PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(careerBatchCount,Avalonia.Controls.Primitives.TemplatedControl.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(careerBatchCount,Avalonia.Controls.Primitives.TemplatedControl.BorderBrushProperty,PacerPolishTheme.Line);
+        var batchRow=new Grid{ColumnDefinitions=new("165,*,Auto"),ColumnSpacing=12,RowSpacing=4,MinHeight=36};
+        batchRow.Children.Add(batchLabel);
+        Grid.SetColumn(careerBatchHint,1);batchRow.Children.Add(careerBatchHint);
+        Grid.SetColumn(careerBatchCount,2);batchRow.Children.Add(careerBatchCount);
+        bool? batchWasNarrow=null;
+        batchRow.SizeChanged+=(_,_)=>{
+            var w=batchRow.Bounds.Width;if(w<=0)return;
+            var narrow=PacerLayoutGuard.NextNarrow(w,650,batchWasNarrow,24);
+            if(batchWasNarrow==narrow)return;batchWasNarrow=narrow;
+            batchRow.ColumnDefinitions=new(narrow?"*,Auto":"165,*,Auto");
+            batchRow.RowDefinitions=new(narrow?"Auto,Auto":"Auto");
+            Grid.SetColumn(careerBatchHint,narrow?0:1);Grid.SetRow(careerBatchHint,narrow?1:0);
+            Grid.SetColumn(careerBatchCount,narrow?1:2);Grid.SetRowSpan(careerBatchCount,narrow?2:1);
+        };
+        var batchDivider=new Border{BorderThickness=new Thickness(0,0,0,1),Padding=new Thickness(3,10,3,10),Child=batchRow};
+        PacerPolishTheme.Bind(batchDivider,Border.BorderBrushProperty,PacerPolishTheme.Line);
+        careerBatchField=batchDivider;
         resetCareerBatch=ActionButton("WorkflowResetCareerBatch","恢复单局育成",()=> {
             ApplyCareerBatchCount(1);RefreshCareerBatch(ReadSelectedDocument());
         });

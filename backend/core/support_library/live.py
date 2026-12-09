@@ -159,9 +159,17 @@ def observe(raw: bytes, tokens: list[dict]) -> dict:
         action('select_card', find('选择', (280, 1030, 450, 1130)))
         action('open_sort', find('稀有度', (390, 950, 570, 1030)))
         action('open_breakthrough', find('上限解锁', (550, 140, 710, 210)))
+    elif find('协助卡一览', (0, 0, 260, 80)):
+        result['page'] = 'support_overview_list'
+        action('back', find('返回', (0, 1000, 220, 1180)))
+        if 'back' not in result['actions']:
+            result['actions']['back'] = dict(point=[80, 1080], text='返回')
+        result['actions']['scroll_overview'] = dict(point=[360, 820], end=[360, 420], gesture='swipe', duration_ms=1100, text='next_page')
+        result['list_signature'] = cv2.resize(cv2.cvtColor(image[110:900, 28:692], cv2.COLOR_BGR2GRAY), (48, 32)).tolist()
     elif (find('协助卡', (300, 600, 500, 700)) and find('等级强化', (140, 700, 370, 820))
             and find('上限解锁', (430, 700, 680, 820))):
         result['page'] = 'support_menu'
+        action('open_overview', find('协助卡一览', (100, 500, 620, 900)))
         action('open_breakthrough', find('上限解锁', (430, 700, 680, 820)))
         action('open_upgrade', find('等级强化', (140, 700, 370, 820)))
     elif (find('强化编成', (0, 140, 250, 240)) and find('养成优俊少女', (0, 850, 350, 1000))):
@@ -186,7 +194,7 @@ def observe(raw: bytes, tokens: list[dict]) -> dict:
         result['sort_mode'] = 'breakthrough' if find('可解锁次数', (390, 950, 570, 1030)) else 'rarity' if find('稀有度', (390, 950, 570, 1030)) else 'unknown'
         result['filter_off'] = any(t['text'].replace(' ', '').replace(':', '：') == '筛选：关' and t['bbox'][1] > 950 for t in good)
         result['list_signature'] = cv2.resize(cv2.cvtColor(image[665:780, 25:690], cv2.COLOR_BGR2GRAY), (40, 8)).tolist()
-        if 'open_sort' in result['actions'] and any(k.startswith('card_') for k in result['actions']):
+        if any(k.startswith('card_') for k in result['actions']):
             result['actions']['scroll_library'] = dict(point=[360, 920], end=[360, 735], gesture='swipe', text='next_row')
             result['actions']['scroll_library_top'] = dict(point=[360, 735], end=[360, 920], gesture='swipe', text='previous_row')
     if result['page'] in ('upgrade_list', 'breakthrough_list', 'breakthrough_materials'):
@@ -251,6 +259,26 @@ class SupportDevice:
     def close(self):
         """Base capture uses one-shot ADB processes; nothing persistent to close."""
 
+    def ocr_level_crop(self, image: np.ndarray, x0: int, y0: int) -> int | None:
+        """Read missing 等级XX from a single overview tile corner crop."""
+        h, w = image.shape[:2]
+        cy0, cy1 = max(0, y0 + 132), min(h, y0 + 160)
+        cx0, cx1 = max(0, x0 + 50), min(w, x0 + 124)
+        crop = image[cy0:cy1, cx0:cx1]
+        if crop.size == 0:
+            return None
+        enlarged = cv2.resize(crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        rows, _ = self.ocr(enlarged)
+        for _, text, conf in rows or []:
+            if float(conf) < 0.75:
+                continue
+            m = re.search(r'(?:等级|Lv\.?)\s*(\d{1,2})(?!\d)', str(text).strip(), re.IGNORECASE)
+            if m:
+                lv = int(m.group(1))
+                if 1 <= lv <= 50:
+                    return lv
+        return None
+
     def connect(self):
         self.command('connect', self.endpoint)
         if self.command('-s', self.endpoint, 'get-state').strip() != b'device':
@@ -258,11 +286,11 @@ class SupportDevice:
 
     def capture(self):
         raw = self.command('-s', self.endpoint, 'exec-out', 'screencap', '-p')
-        captured_monotonic = time.monotonic()
         image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise RuntimeError('screenshot_invalid')
         rows, _ = self.ocr(image)
+        captured_monotonic = time.monotonic()
         tokens = []
         for box, text, confidence in rows or []:
             tokens.append(dict(text=text, confidence=float(confidence), bbox=[
@@ -340,7 +368,7 @@ class SupportDevice:
             self.pending_upgrade = None
         if stop_event is not None and stop_event.is_set():
             return dict(ok=False, reason='operator_stop', tap_count=0)
-        if time.monotonic() - observed['captured_monotonic'] > 3:
+        if time.monotonic() - observed['captured_monotonic'] > 10:
             return dict(ok=False, reason='stale_frame', tap_count=0)
         # Only the observer can produce device coordinates; callers choose an action ID.
         x, y = candidate['point']
@@ -352,7 +380,8 @@ class SupportDevice:
                                         frame_sha256=observed['frame_sha256'])
         if candidate.get('gesture') == 'swipe':
             end_x, end_y = candidate['end']
-            self.command('-s', self.endpoint, 'shell', 'input', 'swipe', str(x), str(y), str(end_x), str(end_y), '700')
+            duration_ms = str(int(candidate.get('duration_ms', 700)))
+            self.command('-s', self.endpoint, 'shell', 'input', 'swipe', str(x), str(y), str(end_x), str(end_y), duration_ms)
         else:
             self.command('-s', self.endpoint, 'shell', 'input', 'tap', str(x), str(y))
         time.sleep(1)

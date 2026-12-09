@@ -194,22 +194,50 @@ def normalize_library(value, *, catalog_path=None):
         raise ValueError('成品编号重复；请明确更新原编号或保留为另一只成品。')
     return {'schema_version': SCHEMA, 'library_id': _id(value['library_id']), 'name': _text(value['name']), 'revision': revision, 'entries': rows}
 
-def store_path(root=None):
-    directory = Path(root) if root is not None else Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'MaaUma/parent-library'
-    return directory / 'library.json'
+def _local_appdata():
+    return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local')
 
-def load_library(*, root=None, catalog_path=None):
-    path = store_path(root)
+def _normalize_account_id(value):
+    if not isinstance(value, str) or not re.fullmatch('[A-Za-z0-9_-]{1,64}', value):
+        raise ValueError('账号编号无效。')
+    return value
+
+def active_account_id():
+    path = _local_appdata() / 'MaaUmaToolbox' / 'local-store' / 'accounts.json'
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, UnicodeError, ValueError):
+        return 'default'
+    if not isinstance(data, dict):
+        return 'default'
+    account = data.get('active_account')
+    if isinstance(account, str) and re.fullmatch('[A-Za-z0-9_-]{1,64}', account):
+        return account
+    return 'default'
+
+def store_path(root=None, account_id=None):
+    if root is not None:
+        directory = Path(root)
+        resolved = 'default' if account_id is None else _normalize_account_id(account_id)
+    else:
+        directory = _local_appdata() / 'MaaUma/parent-library'
+        resolved = active_account_id() if account_id is None else _normalize_account_id(account_id)
+    if resolved == 'default':
+        return directory / 'library.json'
+    return directory / 'accounts' / resolved / 'library.json'
+
+def load_library(*, root=None, catalog_path=None, account_id=None):
+    path = store_path(root, account_id=account_id)
     if not path.exists():
         return new_library(library_id='local')
     return normalize_library(json.loads(path.read_text(encoding='utf-8-sig')), catalog_path=catalog_path)
 
-def save_library(value, *, root=None, expected_revision, catalog_path=None):
+def save_library(value, *, root=None, expected_revision, catalog_path=None, account_id=None):
     """One shared library; a revision check and short lock prevent lost edits."""
     value = normalize_library(value, catalog_path=catalog_path)
     if type(expected_revision) is not int or expected_revision < 0:
         raise ValueError('保存时必须提供已读取的种马库版本。')
-    path = store_path(root)
+    path = store_path(root, account_id=account_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_suffix('.lock')
     try:
@@ -219,7 +247,7 @@ def save_library(value, *, root=None, expected_revision, catalog_path=None):
     temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
     try:
         os.close(descriptor)
-        current = load_library(root=root)
+        current = load_library(root=root, account_id=account_id)
         if current['revision'] != expected_revision:
             raise LibraryConflict('种马库已被另一面板修改，请重新读取后再保存。')
         if current['library_id'] == value['library_id']:

@@ -1,7 +1,7 @@
 "use strict";
 const $=(id)=>document.getElementById(id);
-const state={server:"cn",characters:[],sp:[],deck:[],recommendedDeck:[],simBatchSkills:[],simBatchResult:null,sources:{},libraryId:"",nodes:{},page:"search",courseRows:[],coursePresetCat:"sprint",integration:null};
-const pages={search:["资料查询","按名字或编号查技能、角色与支援卡。"],parents:["继承系谱","把目标、亲代、祖辈和马库放在同一张图里。"],sp:["SP 与配卡","先列技能清单，再按启发、切者和已学技能计算费用。"],simulation:["赛道与技能收益","在明确的面板与机制模型下，比较一项技能的参考收益。"],inventory:["我的马库","导入自己的成品，再区分已有、可借与待培养。"],chat:["打字问工具箱","先查已知资料，再补需要的计算条件。"]};
+const state={server:"cn",characters:[],sp:[],deck:[],recommendedDeck:[],accountsState:{active_account:"default",account_label:"默认账号",accounts:[]},supportBox:{cards:{},items:[],count:0,active_account:"default",account_id:"default",account_label:"默认账号",accounts:[]},umaBox:{umas:{},items:[],count:0,active_account:"default",account_id:"default",account_label:"默认账号",accounts:[]},umaSelected:null,simBatchSkills:[],simBatchResult:null,sources:{},libraryId:"",nodes:{},page:"search",courseRows:[],coursePresetCat:"sprint",integration:null};
+const pages={search:["资料查询","按名字或编号查技能、角色与支援卡。"],parents:["继承系谱","把目标、亲代、祖辈和马库放在同一张图里。"],sp:["SP 与配卡","先列技能清单，再按启发、切者和已学技能计算费用。"],box:["我的支援卡库","管理多账号支援卡盒、突破等级与 JSON 导入导出。"],umas:["我的马娘库","管理多账号已拥有马娘、星级、觉醒等级与 JSON 导入导出。"],simulation:["赛道与技能收益","在明确的面板与机制模型下，比较一项技能的参考收益。"],inventory:["我的马库","导入自己的成品，再区分已有、可借与待培养。"]};
 const slots=[["target","育成目标"],["parent_a","亲代 A"],["parent_b","亲代 B"],["gp_a1","A 的祖辈 1"],["gp_a2","A 的祖辈 2"],["gp_b1","B 的祖辈 1"],["gp_b2","B 的祖辈 2"]];
 function el(tag,text,className){const node=document.createElement(tag);if(text!==undefined&&text!==null)node.textContent=String(text);if(className)node.className=className;return node;}
 function plain(value){return String(value??"").replace(/<br\s*\/?\s*>/gi,"\n").replace(/<[^>]*>/g,"").replace(/&nbsp;/g," ").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">");}
@@ -76,7 +76,8 @@ async function detail(kind,item){
       const u=value.unique_effect_summary;
       if(u){
         const uParts=(u.unconditional_effects||[]).map(e=>`${e.label} +${e.value}${e.unit||""}`);
-        if(u.has_conditional_unique)uParts.push("含条件触发固有");
+        if(Array.isArray(u.conditional_descriptions)&&u.conditional_descriptions.length)uParts.push(...u.conditional_descriptions);
+        else if(u.has_conditional_unique)uParts.push("含条件触发固有");
         if(uParts.length)target.append(el("p",`固有效果（Lv${u.level??"?"}）：${uParts.join("、")}`,"hint"));
       }
       target.append(el("p",value.effects_reference_note||"满破基础效果参考（不含固有合并，实际按持有突破为准）。","hint"));
@@ -141,8 +142,9 @@ async function supportSearch(){const result=await api({action:"support.search",q
 function supportCardId(card){const id=card.card_id??card.db_id??card.id;return /^\d+$/.test(String(id??""))&&Number(id)>0?String(id):"";}
 function supportLabel(card,index){const types={speed:"速度",stamina:"耐力",power:"力量",guts:"毅力",wisdom:"智力",intelligence:"智力",friend:"友人",group:"团队",unknown:"类型未知"};const id=supportCardId(card);const label=card.name||card.display_name||(id?`支援卡 #${id}`:`${types[card.type||card.support_type]||card.type||card.support_type||"类型未知"}卡`);const level=typeof card.level==="number"?`Lv ${card.level}`:"等级未知";const breaks=typeof card.limit_breaks==="number"?`${card.limit_breaks} 破`:"突破未知";return `${Number.isInteger(card.slot)?card.slot+1:index+1} · ${label} · ${level} / ${breaks}`;}
 function renderDeck(){const target=$("deck");target.replaceChildren();state.deck.forEach((card,index)=>addButton(target,supportLabel(card,index)+" ×",()=>{state.deck=state.deck.filter(row=>row!==card);renderDeck();},"chip"));}
-function formatCardEffects(card){
-  const eff=card?.effects_max_reference,u=card?.unique_effect_summary;
+function formatCardEffects(card,effOverride=null,uniqueOverride=null){
+  const eff=effOverride!==null?effOverride:card?.effects_max_reference;
+  const u=uniqueOverride||card?.unique_effect_summary;
   const parts=[];
   if(eff&&typeof eff==="object"){
     if(typeof eff.race_bonus==="number"&&eff.race_bonus>0)parts.push(`赛后 +${eff.race_bonus}%`);
@@ -159,10 +161,399 @@ function formatCardEffects(card){
   }
   if(u){
     const uList=(u.unconditional_effects||[]).map(e=>`${e.label}+${e.value}${e.unit||""}`);
-    if(u.has_conditional_unique)uList.push("条件固有");
-    if(uList.length)parts.push(`固有(${uList.join("/")})`);
+    if(Array.isArray(u.conditional_descriptions)&&u.conditional_descriptions.length)uList.push(...u.conditional_descriptions);
+    else if(u.has_conditional_unique)uList.push("条件固有");
+    const statusTag=u.active_status==="locked"?"未解锁·":u.active_status==="unknown"?"固有未知·":"";
+    if(uList.length)parts.push(`${statusTag}固有(${uList.join("/")})`);
   }
   return parts.length?parts.join(" · "):"—";
+}
+function normalizeAccountsList(raw){
+  if(Array.isArray(raw))return raw.map(acc=>({
+    id:String(acc?.id||acc?.account_id||""),
+    label:String(acc?.label||acc?.name||acc?.id||acc?.account_id||"默认账号"),
+    count:acc?.count,
+    support_count:acc?.support_count??acc?.cards_count??acc?.count,
+    uma_count:acc?.uma_count??acc?.umas_count
+  })).filter(acc=>acc.id);
+  if(raw&&typeof raw==="object"){
+    return Object.entries(raw).map(([id,acc])=>({
+      id:String(acc?.id||id),
+      label:String(acc?.label||acc?.name||id||"默认账号"),
+      count:acc?.count,
+      support_count:acc?.support_count??acc?.cards_count??acc?.count,
+      uma_count:acc?.uma_count??acc?.umas_count
+    })).filter(acc=>acc.id);
+  }
+  return [];
+}
+function applyAccountState(result){
+  if(!result||typeof result!=="object")return;
+  const prev=state.accountsState||{active_account:"default",account_label:"默认账号",accounts:[]};
+  const activeId=String(result.active_account||result.account_id||result.active_account_id||prev.active_account||"default");
+  const normalized=normalizeAccountsList(result.accounts);
+  const accounts=normalized.length?normalized:(prev.accounts||[]);
+  const activeEntry=accounts.find(acc=>acc.id===activeId);
+  const activeLabel=String(result.account_label||result.label||activeEntry?.label||prev.account_label||"默认账号");
+  state.accountsState={active_account:activeId,account_label:activeLabel,accounts};
+  if(state.supportBox){
+    state.supportBox.active_account=activeId;
+    state.supportBox.account_id=activeId;
+    state.supportBox.account_label=activeLabel;
+    if(accounts.length){
+      const prevMap=new Map((state.supportBox.accounts||[]).map(a=>[String(a.id||a.account_id),a]));
+      state.supportBox.accounts=accounts.map(acc=>({...acc,count:acc.support_count??acc.count??prevMap.get(acc.id)?.count??0}));
+    }
+  }
+  if(state.umaBox){
+    state.umaBox.active_account=activeId;
+    state.umaBox.account_id=activeId;
+    state.umaBox.account_label=activeLabel;
+    if(accounts.length)state.umaBox.accounts=accounts;
+  }
+}
+function applySupportBoxResult(result){
+  const prevAcc=state.accountsState||{};
+  const activeId=result.active_account||result.account_id||prevAcc.active_account||"default";
+  const activeLabel=result.account_label||prevAcc.account_label||"默认账号";
+  const accounts=normalizeAccountsList(result.accounts);
+  state.supportBox={
+    cards:result.cards||{},
+    items:result.items||[],
+    count:result.count??0,
+    active_account:activeId,
+    account_id:result.account_id||activeId,
+    account_label:activeLabel,
+    accounts:accounts.length?accounts:(state.supportBox?.accounts||prevAcc.accounts||[]),
+  };
+  if(accounts.length||result.active_account||result.account_id){
+    applyAccountState({active_account:activeId,account_label:activeLabel,accounts:accounts.length?accounts:undefined});
+  }
+  renderSupportBox();
+}
+function renderSupportBox(){
+  const activeLabel=state.accountsState?.account_label||state.supportBox?.account_label||"默认账号";
+  const activeId=state.accountsState?.active_account||state.supportBox?.active_account||"default";
+  const spLabel=$("sp-box-account-label"),spBadge=$("sp-box-count-badge");
+  if(spLabel)spLabel.textContent=activeLabel;
+  if(spBadge)spBadge.textContent=`${state.supportBox?.count??0} 张`;
+  const accSel=$("box-account-select");
+  if(accSel){
+    accSel.replaceChildren();
+    const accounts=(state.accountsState?.accounts?.length?state.accountsState.accounts:state.supportBox?.accounts)||[];
+    const supportCounts=new Map((state.supportBox?.accounts||[]).map(a=>[String(a.id||a.account_id),a.support_count??a.count]));
+    for(const acc of accounts){
+      const id=String(acc.id||acc.account_id||"");
+      const label=acc.label||acc.name||id;
+      const cnt=acc.support_count??acc.count??supportCounts.get(id);
+      const opt=el("option",cnt!==undefined&&cnt!==null?`${label} (${cnt} 张)`:label);
+      opt.value=id;
+      accSel.append(opt);
+    }
+    if(activeId)accSel.value=activeId;
+  }
+  const delBtn=$("box-delete-account-btn");
+  if(delBtn)delBtn.disabled=activeId==="default";
+  const badge=$("box-count-badge"),body=$("box-rows");
+  if(!badge||!body)return;
+  const rawItems=state.supportBox?.items||[];
+  badge.textContent=`${state.supportBox?.count??rawItems.length} 张`;
+  const filterType=$("box-filter-type")?.value||"";
+  const filterRarity=$("box-filter-rarity")?.value||"";
+  const sortBy=$("box-sort")?.value||"id_asc";
+  const normType=t=>t==="intelligence"?"wisdom":t;
+  let items=rawItems.filter(entry=>{
+    const card=entry.card||{};
+    if(filterType&&normType(card.type)!==filterType)return false;
+    if(filterRarity&&String(card.rarity||"").toUpperCase()!==filterRarity)return false;
+    return true;
+  });
+  const rarityRank={SSR:3,SR:2,R:1};
+  items=[...items].sort((a,b)=>{
+    if(sortBy==="rarity_desc"){
+      const diff=(rarityRank[String(b.card?.rarity||"").toUpperCase()]||0)-(rarityRank[String(a.card?.rarity||"").toUpperCase()]||0);
+      if(diff!==0)return diff;
+    }else if(sortBy==="lb_desc"){
+      const diff=(b.limit_breaks??-1)-(a.limit_breaks??-1);
+      if(diff!==0)return diff;
+    }else if(sortBy==="name_asc"){
+      const diff=itemName(a.card||{}).localeCompare(itemName(b.card||{}));
+      if(diff!==0)return diff;
+    }
+    return String(a.card_id).localeCompare(String(b.card_id));
+  });
+  body.replaceChildren();
+  if(!items.length){
+    const msg=rawItems.length?"当前筛选条件下没有支援卡。":"卡盒暂无支援卡；可在上方搜索添加或导入 JSON。";
+    const tr=el("tr"),td=el("td",msg,"muted");
+    td.colSpan=5;tr.append(td);body.append(tr);return;
+  }
+  for(const entry of items){
+    const card=entry.card||{};
+    const tr=el("tr");
+    const typeMap={speed:"速",stamina:"耐",power:"力",guts:"根",wisdom:"智",intelligence:"智",friend:"友",group:"团"};
+    tr.append(el("td",`${itemName(card)} #${entry.card_id}`));
+    const tag=[card.rarity,typeMap[card.type]||card.type].filter(Boolean).join(" / ");
+    tr.append(el("td",tag||"—"));
+    const lbTd=el("td");
+    const lbSel=document.createElement("select");
+    for(const [val,label]of [["","未知"],[0,"0 破"],[1,"1 破"],[2,"2 破"],[3,"3 破"],[4,"4 破（满破）"]]){
+      const opt=el("option",label);opt.value=String(val);lbSel.append(opt);
+    }
+    lbSel.value=entry.limit_breaks===null||entry.limit_breaks===undefined?"":String(entry.limit_breaks);
+    lbSel.addEventListener("change",async()=>{
+      const nextLb=lbSel.value===""?null:Number(lbSel.value);
+      try{await upsertSupportBoxCard(entry.card_id,nextLb,null);}catch(error){status(error.message,true);}
+    });
+    lbTd.append(lbSel);tr.append(lbTd);
+    const effText=entry.effects_status==="level_unknown"?"突破未知（未按满破估算）":formatCardEffects(card,entry.effects_effective,entry.unique_effect_effective);
+    tr.append(el("td",effText));
+    const actTd=el("td");
+    addButton(actTd,"移除",()=>{removeSupportBoxCard(entry.card_id).catch(error=>status(error.message,true));});
+    tr.append(actTd);
+    body.append(tr);
+  }
+}
+async function loadSupportBox(){
+  const result=await api({action:"support.box.get"});
+  applySupportBoxResult(result);
+}
+async function upsertSupportBoxCard(cardId,limitBreaks=null,level=null){
+  const result=await api({action:"support.box.upsert",card_id:cardId,limit_breaks:limitBreaks,level});
+  applySupportBoxResult(result);
+  status(`已保存支援卡 #${cardId} 到当前卡盒。`);
+}
+async function removeSupportBoxCard(cardId){
+  const result=await api({action:"support.box.remove",card_id:cardId});
+  applySupportBoxResult(result);
+  status(`已从当前卡盒移除 #${cardId}。`);
+}
+async function loadAccountState(){
+  try{
+    const result=await api({action:"accounts.list"});
+    applyAccountState(result);
+    return result;
+  }catch(_err){
+    return null;
+  }
+}
+async function reloadAccountAssets(){
+  await loadAccountState();
+  await Promise.allSettled([loadSupportBox(),loadUmaBox()]);
+  renderSupportBox();
+  renderUmaBox();
+}
+window.__maaumaReloadAccountAssets=reloadAccountAssets;
+async function switchSupportBoxAccount(accountId){
+  const result=await api({action:"accounts.switch",account_id:accountId});
+  applyAccountState(result);
+  await reloadAccountAssets();
+  status(`已切换到账号「${state.accountsState?.account_label||accountId}」。`);
+}
+async function createSupportBoxAccount(label){
+  const result=await api({action:"accounts.create",label});
+  applyAccountState(result);
+  const createdId=result.account?.id||result.account_id||result.created_id||result.active_account;
+  if(createdId&&result.active_account!==createdId){
+    const sw=await api({action:"accounts.switch",account_id:createdId});
+    applyAccountState(sw);
+  }
+  await reloadAccountAssets();
+  status(`已创建并切换到账号「${state.accountsState?.account_label||label}」。`);
+}
+async function deleteCurrentSupportBoxAccount(){
+  const aid=state.accountsState?.active_account||state.supportBox?.active_account||"default";
+  const result=await api({action:"accounts.delete",account_id:aid});
+  applyAccountState(result);
+  await reloadAccountAssets();
+  status(`已删除账号，当前已切换回「${state.accountsState?.account_label||"默认账号"}」。`);
+}
+async function exportSupportBox(){
+  const aid=state.supportBox?.active_account||"default";
+  const result=await api({action:"support.box.export",account_id:aid});
+  const payload=result.export||{};
+  const blob=new Blob([JSON.stringify(payload,null,2)+"\n"],{type:"application/json;charset=utf-8"});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement("a");
+  a.href=url;a.download=`support_box_${aid}.json`;
+  document.body.append(a);a.click();a.remove();
+  URL.revokeObjectURL(url);
+  status(`已导出账号「${payload.label||aid}」的支援卡库（${(payload.cards||[]).length} 张）。`);
+}
+async function importSupportBoxFile(file){
+  const data=JSON.parse(await file.text());
+  const result=await api({action:"support.box.import",data,account_id:state.supportBox?.active_account});
+  applySupportBoxResult(result);
+  status(`已导入 ${result.imported_count??0} 张支援卡（跳过未知 ${result.skipped_unknown??0} 张）。`);
+}
+async function searchSupportBox(){
+  const result=await api({action:"support.search",query:$("box-search-query").value,limit:12});
+  const target=$("box-search-results");
+  target.replaceChildren();
+  for(const item of listItems(result)){
+    const cid=supportCardId(item);
+    addButton(target,`${itemName(item)}${item.rarity?` [${item.rarity}]`:""}`,()=>{
+      if(!cid)return;
+      upsertSupportBoxCard(cid,null,null).catch(error=>status(error.message,true));
+    },"chip");
+  }
+}
+function umaEntryId(entry){
+  return String(entry?.costume_id??entry?.uma_id??entry?.id??entry?.db_id??"");
+}
+function umaDisplayName(entry){
+  if(!entry||typeof entry!=="object")return "未命名马娘";
+  if(entry.full_name)return String(entry.full_name);
+  const localeKey={cn:"zh_cn",tw:"zh_tw",jp:"ja"}[state.server]||"zh_cn";
+  const title=entry.title||entry.costume_title||entry.costume_names?.[localeKey]||entry.costume_names?.zh_cn||entry.costume_names?.ja||"";
+  const charName=entry.character_name||entry.names?.[localeKey]||entry.names?.zh_cn||entry.names?.ja||"";
+  if(title&&charName)return `[${title}] ${charName}`;
+  if(entry.display_name)return String(entry.display_name);
+  if(entry.name)return String(entry.name);
+  const uid=umaEntryId(entry);
+  return uid?`马娘 #${uid}`:"未命名马娘";
+}
+function umaSourceLabel(source){
+  const raw=String(source||"").toLowerCase();
+  if(["scan","scanner","adb","ocr","emulator","扫描"].includes(raw))return {text:"扫描",cls:"scan"};
+  return {text:"手动",cls:"manual"};
+}
+function applyUmaBoxResult(result){
+  if(!result||typeof result!=="object")return;
+  const rawList=Array.isArray(result.items)?result.items:(Array.isArray(result.umas)?result.umas:Object.values(result.umas||{}));
+  const prevAcc=state.accountsState||{};
+  const activeId=result.active_account||result.account_id||prevAcc.active_account||"default";
+  const activeLabel=result.account_label||prevAcc.account_label||"默认账号";
+  state.umaBox={
+    umas:result.umas||{},
+    items:rawList,
+    count:result.count??rawList.length,
+    active_account:activeId,
+    account_id:result.account_id||activeId,
+    account_label:activeLabel,
+    accounts:normalizeAccountsList(result.accounts).length?normalizeAccountsList(result.accounts):(state.umaBox?.accounts||prevAcc.accounts||[]),
+  };
+  renderUmaBox();
+}
+function renderUmaBox(){
+  const badge=$("umas-account-badge"),countBadge=$("umas-count-badge"),body=$("umas-rows");
+  if(badge)badge.textContent=state.umaBox?.account_label||state.accountsState?.account_label||"默认账号";
+  const rawItems=state.umaBox?.items||[];
+  if(countBadge)countBadge.textContent=`${state.umaBox?.count??rawItems.length} 位`;
+  if(!body)return;
+  const query=normalizedText($("umas-filter-query")?.value||"");
+  const filterStars=$("umas-filter-stars")?.value||"";
+  const filterAw=$("umas-filter-awakening")?.value||"";
+  const items=rawItems.filter(entry=>{
+    const name=umaDisplayName(entry);
+    const uid=umaEntryId(entry);
+    if(query&&!normalizedText(`${name} ${uid} ${entry.character_id||""}`).includes(query))return false;
+    const stars=Number(entry.stars??entry.rarity??0);
+    if(filterStars&&stars!==Number(filterStars))return false;
+    const aw=Number(entry.awakening??entry.awakening_level??entry.talent_level??0);
+    if(filterAw&&aw!==Number(filterAw))return false;
+    return true;
+  });
+  body.replaceChildren();
+  if(!items.length){
+    const msg=rawItems.length?"当前筛选条件下没有马娘。":"马娘库暂无记录；可在上方搜索添加或导入 JSON。";
+    const tr=el("tr"),td=el("td",msg,"muted");
+    td.colSpan=5;tr.append(td);body.append(tr);return;
+  }
+  for(const entry of items){
+    const uid=umaEntryId(entry);
+    const name=umaDisplayName(entry);
+    const stars=Number(entry.stars??entry.rarity??3);
+    const awakening=Number(entry.awakening??entry.awakening_level??entry.talent_level??1);
+    const tr=el("tr");
+    tr.append(el("td",uid&&!name.includes(`#${uid}`)?`${name} #${uid}`:name));
+    const starTd=el("td"),starSel=document.createElement("select");
+    for(let s=1;s<=5;s++){const opt=el("option",`${s}★`);opt.value=String(s);starSel.append(opt);}
+    starSel.value=String(stars>=1&&stars<=5?stars:3);
+    starSel.addEventListener("change",async()=>{
+      try{await upsertUmaBoxEntry(uid,Number(starSel.value),awakening);}catch(error){status(error.message,true);}
+    });
+    starTd.append(starSel);tr.append(starTd);
+    const awTd=el("td"),awSel=document.createElement("select");
+    for(let a=1;a<=5;a++){const opt=el("option",`觉醒 ${a}`);opt.value=String(a);awSel.append(opt);}
+    awSel.value=String(awakening>=1&&awakening<=5?awakening:1);
+    awSel.addEventListener("change",async()=>{
+      try{await upsertUmaBoxEntry(uid,stars,Number(awSel.value));}catch(error){status(error.message,true);}
+    });
+    awTd.append(awSel);tr.append(awTd);
+    const srcTd=el("td"),srcInfo=umaSourceLabel(entry.source);
+    srcTd.append(el("span",srcInfo.text,`badge ${srcInfo.cls}`));tr.append(srcTd);
+    const actTd=el("td");
+    addButton(actTd,"移除",()=>{removeUmaBoxEntry(uid).catch(error=>status(error.message,true));});
+    tr.append(actTd);
+    body.append(tr);
+  }
+}
+async function loadUmaBox(){
+  try{
+    const result=await api({action:"uma.box.get"});
+    applyUmaBoxResult(result);
+  }catch(_err){
+    renderUmaBox();
+  }
+}
+async function upsertUmaBoxEntry(umaId,stars=3,awakening=1,extra={}){
+  const req={action:"uma.box.upsert",costume_id:umaId,uma_id:umaId,id:umaId,stars:Number(stars),awakening:Number(awakening)};
+  if(extra.character_id)req.character_id=extra.character_id;
+  if(extra.source)req.source=extra.source;
+  const result=await api(req);
+  applyUmaBoxResult(result);
+  status(`已保存马娘 #${umaId} 到当前账号马娘库。`);
+}
+async function removeUmaBoxEntry(umaId){
+  const result=await api({action:"uma.box.remove",costume_id:umaId,uma_id:umaId,id:umaId});
+  applyUmaBoxResult(result);
+  status(`已从当前账号马娘库移除 #${umaId}。`);
+}
+async function searchUmaCatalog(){
+  const result=await api({action:"entity.search",kind:"costume",query:$("umas-search-query").value,limit:20});
+  const target=$("umas-search-results");
+  target.replaceChildren();
+  for(const item of listItems(result)){
+    const uid=umaEntryId(item);
+    const label=umaDisplayName(item);
+    const btn=addButton(target,`${label}${uid?` #${uid}`:""}`,()=>{
+      state.umaSelected=item;
+      target.querySelectorAll(".chip").forEach(c=>c.classList.remove("selected"));
+      btn.classList.add("selected");
+      if($("umas-selected-name"))$("umas-selected-name").value=label;
+      if($("umas-add-btn"))$("umas-add-btn").disabled=false;
+    },"chip");
+  }
+  if(!listItems(result).length)target.append(el("span","未找到匹配的马娘衣装。","hint"));
+}
+async function addOrUpdateSelectedUma(){
+  const item=state.umaSelected;
+  const uid=umaEntryId(item);
+  if(!uid)throw new Error("请先从上方搜索结果点选一位马娘。");
+  const stars=Number($("umas-add-stars")?.value||3);
+  const awakening=Number($("umas-add-awakening")?.value||1);
+  await upsertUmaBoxEntry(uid,stars,awakening,{source:"manual",character_id:item.character_id});
+}
+async function exportUmaBox(){
+  const aid=state.umaBox?.active_account||state.accountsState?.active_account||"default";
+  const result=await api({action:"uma.box.export",account_id:aid});
+  const payload=result.export||result.data||result;
+  const blob=new Blob([JSON.stringify(payload,null,2)+"\n"],{type:"application/json;charset=utf-8"});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement("a");
+  a.href=url;a.download=`uma_box_${aid}.json`;
+  document.body.append(a);a.click();a.remove();
+  URL.revokeObjectURL(url);
+  const count=Array.isArray(payload.umas)?payload.umas.length:(Array.isArray(payload.items)?payload.items.length:Object.keys(payload.umas||{}).length);
+  status(`已导出账号「${payload.label||aid}」的马娘库（${count} 位）。`);
+}
+async function importUmaBoxFile(file){
+  const data=JSON.parse(await file.text());
+  const aid=state.umaBox?.active_account||state.accountsState?.active_account;
+  const result=await api({action:"uma.box.import",data,account_id:aid});
+  applyUmaBoxResult(result);
+  status(`已导入 ${result.imported_count??0} 位马娘（跳过未知 ${result.skipped_unknown??0} 条）。`);
 }
 async function recommendSupportDeck(){
   const target=$("recommend-result");
@@ -170,34 +561,43 @@ async function recommendSupportDeck(){
   if(!skills.length){target.replaceChildren(el("div","请先在上方「技能费用清单」加入至少 1 个目标技能。","notice warning"));return;}
   const purpose=$("recommend-purpose").value||"parent";
   const preferRaceBonus=$("recommend-prefer-race-bonus")?.checked===true;
+  const ownedOnly=$("recommend-owned-only")?.checked===true;
+  const allowOneBorrow=$("recommend-allow-borrow")?.checked===true;
+  const useSavedBox=(state.supportBox?.count||0)>0||ownedOnly;
   const excludeCharIds=Number(state.nodes?.target?.character_id)>0?[String(state.nodes.target.character_id)]:[];
-  const result=await api({action:"support.recommend",skills,deck_purpose:purpose,prefer_race_bonus:preferRaceBonus,max_cards:6,exclude_character_ids:excludeCharIds});
+  const result=await api({action:"support.recommend",skills,deck_purpose:purpose,prefer_race_bonus:preferRaceBonus,use_saved_box:useSavedBox,owned_only:ownedOnly,allow_one_borrow:allowOneBorrow,max_cards:6,exclude_character_ids:excludeCharIds});
   state.recommendedDeck=result.recommended_cards||[];
   $("recommend-apply-deck").disabled=state.recommendedDeck.length===0;
   target.replaceChildren();
   const ratio=typeof result.coverage_ratio==="number"?`${Math.round(result.coverage_ratio*100)}%`:"—";
   target.append(el("h3",`推荐 ${state.recommendedDeck.length} 张卡 · 目标技能覆盖 ${result.covered_skills?.length??0}/${result.target_skills?.length??0}（${ratio}）`));
   const summary=result.deck_effects_summary;
-  if(summary&&typeof summary.base_race_bonus_max_sum==="number"){
-    target.append(el("p",`满破基础赛后加成参考合计 +${summary.base_race_bonus_max_sum}%（${summary.cards_with_known_effects??0}/${state.recommendedDeck.length} 张有面板资料，未合并固有效果；实际按持有突破为准）`,"hint"));
+  if(summary){
+    const parts=[];
+    if(typeof summary.effective_race_bonus_sum==="number")parts.push(`按当前突破赛后加成合计 +${summary.effective_race_bonus_sum}%`);
+    if(typeof summary.base_race_bonus_max_sum==="number")parts.push(`满破参考合计 +${summary.base_race_bonus_max_sum}%`);
+    if(result.ownership_known)parts.push(`自有 ${summary.owned_count??0} / 借用 ${summary.borrow_count??0}`);
+    if(parts.length)target.append(el("p",parts.join(" · "),"hint"));
   }
   if(state.recommendedDeck.length){
     const table=el("table"),head=el("tr");
-    head.append(el("th","推荐支援卡"),el("th","类型 / 稀有度"),el("th","关键面板（满破参考）"),el("th","新增覆盖目标技能"),el("th","持有状态"));
+    head.append(el("th","推荐支援卡"),el("th","类型 / 稀有度"),el("th","关键面板（有效参考）"),el("th","新增覆盖目标技能"),el("th","持有状态"));
     table.append(head);
     for(const row of state.recommendedDeck){
       const card=row.card||{};
       const tr=el("tr");
-      tr.append(el("td",itemName(card)));
+      const lbTag=row.recorded_limit_breaks!==null&&row.recorded_limit_breaks!==undefined?` (${row.recorded_limit_breaks}破)`:row.ownership==="borrow_candidate"?" (借满破)":"";
+      tr.append(el("td",`${itemName(card)}${lbTag}`));
       const typeMap={speed:"速",stamina:"耐",power:"力",guts:"根",wisdom:"智",intelligence:"智",friend:"友",group:"团"};
       tr.append(el("td",`${card.rarity||""} ${typeMap[card.type]||card.type||""}`.trim()));
-      tr.append(el("td",formatCardEffects(card)));
+      const effCell=row.effects_source==="owned_lb_unknown"?"突破未知（未按满破估算）":formatCardEffects(card,row.effects_effective!==undefined?row.effects_effective:null,row.unique_effect_effective||null);
+      tr.append(el("td",effCell));
       const cov=(row.marginal_covered||[]).map(s=>{
         const tags=(s.source_kinds||[]).map(k=>k==="training_hint_pool"?"启发":"事件").join("/");
         return `${s.name}${tags?`(${tags})`:""}`;
       }).join("、");
       tr.append(el("td",cov||"—"));
-      const ownLabel={owned:"持有",not_owned:"未持有",unknown:"持有未知"}[row.ownership]||row.ownership||"持有未知";
+      const ownLabel={owned:"持有",not_owned:"未持有",borrow_candidate:"可借满破",unknown:"持有未知"}[row.ownership]||row.ownership||"持有未知";
       tr.append(el("td",ownLabel));
       table.append(tr);
     }
@@ -586,6 +986,23 @@ bind("parents-evaluate",()=>parentAction("parents.evaluate"));bind("parents-sugg
 bind("races-plan",async()=>{const result=await api({...parentRequest("races.plan"),limit:12});const target=$("races-result");target.replaceChildren(el("p",result.message));const table=el("table");const heading=el("tr");heading.append(el("th","比赛"),el("th","已确认胜场节点"),el("th","还需确认 / 规划"));table.append(heading);for(const row of result.races||[]){const tr=el("tr");tr.append(el("td",row.name),el("td",(row.confirmed_nodes||[]).map(key=>slots.find(s=>s[0]===key)?.[1]||key).join("、")||"暂无记录"),el("td",(row.not_confirmed_nodes||[]).map(key=>slots.find(s=>s[0]===key)?.[1]||key).join("、")));table.append(tr);}target.append(table);sourceBlock(target,result);});
 bind("aptitude-button",async()=>summarize($("aptitude-result"),await api({action:"aptitude.gap",baseline_rank:$("aptitude-from").value,target_rank:$("aptitude-to").value,known_stars:Number($("aptitude-stars").value)})));
 bind("sp-search",spSearch);bind("sp-quote",spQuote);bind("support-search",supportSearch);bind("deck-sources",deckSources);
+$("sp-box-manage-btn")?.addEventListener("click",()=>changePage("box"));
+if($("sp-box-refresh-btn"))bind("sp-box-refresh-btn",loadSupportBox);
+$("box-account-select")?.addEventListener("change",e=>{switchSupportBoxAccount(e.target.value).catch(error=>status(error.message,true));});
+if($("box-new-account-btn"))bind("box-new-account-btn",async()=>{const label=($("box-new-account-label")?.value||"").trim();if(!label)throw new Error("请输入新账号名称。");await createSupportBoxAccount(label);if($("box-new-account-label"))$("box-new-account-label").value="";});
+if($("box-delete-account-btn"))bind("box-delete-account-btn",deleteCurrentSupportBoxAccount);
+if($("box-export-btn"))bind("box-export-btn",exportSupportBox);
+$("box-import-file")?.addEventListener("change",async event=>{try{const file=event.target.files[0];if(file)await importSupportBoxFile(file);}catch(error){status(error.message,true);}finally{event.target.value="";}});
+for(const id of ["box-filter-type","box-filter-rarity","box-sort"])$(id)?.addEventListener("change",()=>renderSupportBox());
+bind("box-search-btn",searchSupportBox);bind("box-refresh-btn",reloadAccountAssets);$("box-search-query")?.addEventListener("keydown",e=>{if(e.key==="Enter")$("box-search-btn").click();});window.__maaumaReloadSupportBox=()=>window.__maaumaReloadAccountAssets();
+if($("umas-refresh-btn"))bind("umas-refresh-btn",reloadAccountAssets);
+if($("umas-export-btn"))bind("umas-export-btn",exportUmaBox);
+$("umas-import-file")?.addEventListener("change",async event=>{try{const file=event.target.files[0];if(file)await importUmaBoxFile(file);}catch(error){status(error.message,true);}finally{event.target.value="";}});
+if($("umas-search-btn"))bind("umas-search-btn",searchUmaCatalog);
+$("umas-search-query")?.addEventListener("keydown",e=>{if(e.key==="Enter")$("umas-search-btn")?.click();});
+if($("umas-add-btn"))bind("umas-add-btn",addOrUpdateSelectedUma);
+$("umas-filter-query")?.addEventListener("input",()=>renderUmaBox());
+for(const id of ["umas-filter-stars","umas-filter-awakening"])$(id)?.addEventListener("change",()=>renderUmaBox());
 bind("recommend-from-sp",recommendSupportDeck);$("recommend-apply-deck").addEventListener("click",applyRecommendedDeck);
 bind("course-search",courses);bind("simulation-skill-search",searchSimulationSkills);bind("simulation-run",simulation);
 $("sim-batch-add").addEventListener("click",addBatchSkill);$("sim-batch-from-sp").addEventListener("click",importSpToBatch);$("sim-batch-clear").addEventListener("click",()=>{state.simBatchSkills=[];renderSimBatchChips();});$("sim-batch-sort").addEventListener("change",renderSimulationBatchResult);bind("sim-batch-run",runSimulationBatch);bind("sim-checkup-run",runSimulationCheckup);
@@ -593,11 +1010,11 @@ $("ruleset").addEventListener("change",()=>courses().catch(error=>status(error.m
 for(const id of ["course-filter-surface","course-filter-distance","course-filter-venue"])$(id)?.addEventListener("change",()=>applyCourseFilters());
 bind("refresh-inventory",refreshInventory);bind("load-demo",async()=>importInventory(await(await fetch("/api/demo-inventory")).json()));
 $("inventory-file").addEventListener("change",async event=>{try{const file=event.target.files[0];if(file)await importInventory(JSON.parse(await file.text()));}catch(error){status(error.message,true);}});
-$("chat-form").addEventListener("submit",async event=>{event.preventDefault();const input=$("chat-text");const text=input.value.trim();if(text){input.value="";await chat(text);}});document.querySelectorAll("[data-example]").forEach(button=>button.addEventListener("click",()=>chat(button.dataset.example)));
+$("chat-form")?.addEventListener("submit",async event=>{event.preventDefault();const input=$("chat-text");const text=input.value.trim();if(text){input.value="";await chat(text);}});document.querySelectorAll("[data-example]").forEach(button=>button.addEventListener("click",()=>chat(button.dataset.example)));
 $("source-info").addEventListener("click",()=>{$("source-content").replaceChildren(el("pre",JSON.stringify(state.sources,null,2)));$("source-dialog").showModal();});$("source-close").addEventListener("click",()=>$("source-dialog").close());window.addEventListener("resize",drawPedigree);
 renderSp();renderPedigree();
 {const params=new URLSearchParams(location.search);window.__maaumaSetTheme(params.get("theme"));if(params.get("embed")==="1")document.documentElement.dataset.embed="1";window.__maaumaSetPage(params.get("page"));}
 $("parent-library").addEventListener("change",()=>{state.libraryId=$("parent-library").value;});
 for(const key of targetKeys)$("stat-"+key).addEventListener("input",()=>state.integration?.editedTargets.add(key));
 bind("integration-save",saveIntegrationDraft);
-Promise.allSettled([parentProfiles(),courses(),refreshInventory(),api({action:"knowledge.summary"}).then(result=>{state.sources.knowledge=result;})]).then(async results=>{const failed=results.filter(row=>row.status==="rejected");status(failed.length?"部分模块仍在准备；已就绪的查询可以继续使用。":"本地资料已就绪，选择一个功能开始。",false);await loadIntegrationContext();});
+Promise.allSettled([parentProfiles(),courses(),refreshInventory(),reloadAccountAssets(),api({action:"knowledge.summary"}).then(result=>{state.sources.knowledge=result;})]).then(async results=>{const failed=results.filter(row=>row.status==="rejected");status(failed.length?"部分模块仍在准备；已就绪的查询可以继续使用。":"本地资料已就绪，选择一个功能开始。",false);await loadIntegrationContext();});

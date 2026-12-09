@@ -33,12 +33,12 @@ internal sealed partial class PacerCenterLayout
         var (configHub, selectConfigTab) = BuildSubHub(
             "PacerConfigurationHub",
             "PacerConfigTabBar",
-            ("PacerConfigTabDeck", "配卡与目标", configDeckPage, null, null),
+            ("PacerConfigTabDeck", "马娘与卡组", configDeckPage, null, null),
             ("PacerConfigTabStrategy", "策略与五维目标", configStrategyPage, null, null),
             ("PacerConfigTabCycle", "育成模式与条件", configCyclePage, null, null),
             ("PacerConfigTabRacesEvents", "赛程 / 技能与事件", eventEditors, null, null)
         );
-        var configLabels=new[]{"配卡与目标","策略与五维目标","育成模式与条件","赛程 / 技能与事件"};
+        var configLabels=new[]{"马娘与卡组","策略与五维目标","育成模式与条件","赛程 / 技能与事件"};
         var configTabNames=new[]{"PacerConfigTabDeck","PacerConfigTabStrategy","PacerConfigTabCycle","PacerConfigTabRacesEvents"};
         void UpdateConfigBadges()
         {

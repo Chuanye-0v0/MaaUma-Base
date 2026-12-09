@@ -195,6 +195,10 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         var hint=Note(description);hint.VerticalAlignment=VerticalAlignment.Center;
         value.VerticalAlignment=VerticalAlignment.Center;
         value.HorizontalAlignment=HorizontalAlignment.Right;
+        if(value is ComboBox or TextBox or NumericUpDown){
+            value.Height=36;
+            value.MinHeight=36;
+        }
         if(value is ComboBox)value.MaxWidth=320;
         if(value is TemplatedControl editor){
             PacerPolishTheme.Bind(editor,TemplatedControl.BackgroundProperty,PacerPolishTheme.Panel2);
@@ -202,7 +206,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             if(dirty==null)PacerPolishTheme.Bind(editor,TemplatedControl.BorderBrushProperty,PacerPolishTheme.Line);
             else editor.Classes.Add("pacer-setting-row");
         }
-        var row=new Grid{ColumnDefinitions=new("165,*,Auto"),ColumnSpacing=12,RowSpacing=4};
+        var row=new Grid{ColumnDefinitions=new("165,*,Auto"),ColumnSpacing=12,RowSpacing=4,MinHeight=36};
         ToolTip.SetTip(row,description);
         if(dirty!=null){
             ToolTip.SetTip(label,description);
@@ -363,7 +367,19 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
     }
     private Control Text(JObject target,string key,string label,string prefix,bool settingRow=false,string? description=null,double width=120,string watermark="沿用保存值")
     {
-        var field=new TextBox{Name=prefix+key,Text=target[key]?.ToString(),Width=width,MinWidth=width,Watermark=watermark};
+        var field=new TextBox{
+            Name=prefix+key,
+            Text=target[key]?.ToString(),
+            Width=width,
+            MinWidth=width,
+            MaxWidth=width,
+            Height=36,
+            MinHeight=36,
+            VerticalContentAlignment=VerticalAlignment.Center,
+            Watermark=watermark
+        };
+        ScrollViewer.SetVerticalScrollBarVisibility(field,ScrollBarVisibility.Disabled);
+        SukiUI.Theme.TextBoxExtensions.SetAddDeleteButton(field,false);
         var numericIntKey=key is "max_attempts" or "max_tp_items" or "max_carrots" or "borrow_card_id"
             or "borrow_min_level" or "max_actions" or "fallback_interval_turns";
         var numericFloatKey=key is "failure_limit";
@@ -406,7 +422,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
     }
     private Control Pick(JObject target,string key,string label,string[] values,string prefix)
     {
-        var field=new ComboBox{Name=prefix+key,ItemsSource=values,SelectedIndex=Math.Clamp((int?)target[key]??0,0,values.Length-1),MinWidth=170};
+        var field=new ComboBox{Name=prefix+key,ItemsSource=values,SelectedIndex=Math.Clamp((int?)target[key]??0,0,values.Length-1),MinWidth=170,Height=36,MinHeight=36,VerticalContentAlignment=VerticalAlignment.Center};
         field.SelectionChanged+=(_,_)=> {if(field.SelectedIndex>=0){target[key]=field.SelectedIndex;Emit();}};
         var saved=Math.Clamp((int?)(BaselineFor(target) as JObject)?[key]??0,0,values.Length-1);
         return SettingRow(label,key=="support_deck"?"沿用游戏当前卡组或指定序号":"符合借卡突破要求",field,

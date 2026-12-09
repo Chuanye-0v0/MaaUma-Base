@@ -23,7 +23,21 @@ def _write(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
     temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf8')
-    temp.replace(path)
+    try:
+        for attempt in range(15):
+            try:
+                temp.replace(path)
+                return
+            except PermissionError:
+                if attempt == 14:
+                    raise
+                time.sleep(0.015 + 0.005 * min(attempt, 7))
+    finally:
+        if temp.exists():
+            try:
+                temp.unlink()
+            except OSError:
+                pass
 
 def _alive(pid):
     import psutil
@@ -51,8 +65,8 @@ def _device_lease(directory, endpoint):
             stream.seek(0)
             msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
 
-def scan_status(root=None):
-    base = store_path(root).parent
+def scan_status(root=None, *, account_id=None):
+    base = store_path(root, account_id=account_id).parent
     current = _read(base / 'scan-status.json')
     if not current:
         return {'available': True, 'state': 'idle', 'running': False, 'scan_id': None, 'scanned': 0, 'total': None, 'complete': False, 'scope': 'visible_library', 'message': '请先在游戏中打开名人堂列表，关闭筛选，然后开始扫描。'}
@@ -74,7 +88,8 @@ def start_scan(request, root=None):
     owner_pid = request.get('owner_pid')
     if owner_pid is not None and (type(owner_pid) is not int or owner_pid <= 0 or (not _alive(owner_pid))):
         raise ValueError('发起扫描的面板已退出，请重新打开后再试。')
-    base = store_path(root).parent
+    account_id = request.get('account_id')
+    base = store_path(root, account_id=account_id).parent
     base.mkdir(parents=True, exist_ok=True)
     guard = base / 'scan-start.lock'
     try:
@@ -83,7 +98,7 @@ def start_scan(request, root=None):
         raise ValueError('另一个面板正在启动扫描，请稍后刷新。') from None
     try:
         os.close(fd)
-        if scan_status(root)['running']:
+        if scan_status(root, account_id=account_id)['running']:
             raise ValueError('种马库正在扫描，请先停止当前扫描。')
         scan_id = uuid.uuid4().hex
         job = base / 'scans' / scan_id
@@ -91,6 +106,8 @@ def start_scan(request, root=None):
         config = {'scan_id': scan_id, 'endpoint': endpoint, 'adb_path': str(adb.resolve()), 'limit': limit}
         if owner_pid is not None:
             config['owner_pid'] = owner_pid
+        if account_id is not None:
+            config['account_id'] = account_id
         _write(job / 'request.json', config)
         state = {'available': True, 'state': 'starting', 'running': True, 'scan_id': scan_id, 'endpoint': endpoint, 'scanned': 0, 'total': None, 'complete': False, 'scope': 'visible_library', 'message': '正在检查名人堂列表…'}
         args = [sys.executable, '-B', '-X', 'utf8', '-m', 'desktop.parent_library_jobs', '--worker', scan_id, '--store-root', str(base)]
@@ -102,11 +119,12 @@ def start_scan(request, root=None):
         guard.unlink()
 
 def stop_scan(request, root=None):
-    state = scan_status(root)
+    account_id = request.get('account_id')
+    state = scan_status(root, account_id=account_id)
     if request.get('scan_id') != state.get('scan_id') or not state.get('scan_id'):
         raise ValueError('扫描任务已变化，请刷新后再停止。')
     if state['running']:
-        (store_path(root).parent / 'scans' / state['scan_id'] / 'stop').write_text('stop', encoding='ascii')
+        (store_path(root, account_id=account_id).parent / 'scans' / state['scan_id'] / 'stop').write_text('stop', encoding='ascii')
         state['message'] = '正在停止；已读取的成品会保留。'
     return state
 
@@ -165,7 +183,10 @@ def worker(scan_id, root):
         current = state.get('current', {})
         detail = f"，正在读取第 {current['ordinal']} 只的因子" if current.get('ordinal') else '，正在读取因子'
         state['message'] = f"已处理 {state['scanned']} / {(state.get('total') if state.get('total') is not None else '未知')} 只{detail}…"
-        _write(base / 'scan-status.json', state)
+        try:
+            _write(base / 'scan-status.json', state)
+        except OSError:
+            pass
 
     def stop():
         return (job / 'stop').exists() or (config.get('owner_pid') is not None and (not _alive(config['owner_pid'])))
@@ -186,7 +207,7 @@ def worker(scan_id, root):
             _write(job / entry['entry_id'] / 'scan-evidence.json', evidence)
     driver = None
     try:
-        os.environ.update(UMA_ADB_PORT=config['endpoint'].rsplit(':', 1)[1], UMA_ADB_PATH=config['adb_path'])
+        os.environ.update(UMA_PUBLIC_ENDPOINT=config['endpoint'], UMA_ADB_PORT=config['endpoint'].rsplit(':', 1)[1], UMA_ADB_PATH=config['adb_path'])
         with ExitStack() as stack:
             if ROOT.name.lower() == 'backend':
                 from desktop import product_updates

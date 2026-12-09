@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
+using Avalonia.Controls;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -36,7 +37,7 @@ public sealed partial class UmaParentPlannerBrowser
             var script = new StringBuilder();
             if (theme is "dark" or "light")
                 script.Append("window.__maaumaSetTheme?.(").Append(JsonConvert.SerializeObject(theme)).Append(");");
-            if (page is "search" or "parents" or "sp" or "simulation" or "inventory" or "chat")
+            if (page is "search" or "parents" or "box" or "umas" or "sp" or "simulation" or "inventory")
                 script.Append("window.__maaumaSetPage?.(").Append(JsonConvert.SerializeObject(page)).Append(");");
             if (!string.IsNullOrWhiteSpace(contextId) && contextId.Length <= 128 && IsSafeContextId(contextId))
                 script.Append("window.__maaumaLoadContext?.(").Append(JsonConvert.SerializeObject(contextId)).Append(");");
@@ -49,6 +50,42 @@ public sealed partial class UmaParentPlannerBrowser
         catch (Exception failure)
         {
             LoggerHelper.Warning($"Could not apply toolbox settings to the embedded browser: {failure.GetType().Name}");
+        }
+    }
+
+    internal static async Task TryReloadSupportBoxAsync(Control? browser)
+    {
+        if (browser is not UmaParentPlannerBrowser planner) return;
+        if (!planner.IsToolbox || planner.disposed || planner.controller == null || !planner.documentReady) return;
+        try
+        {
+            var current = planner.controller;
+            if (!IsAllowedUrl(planner.allowedOrigin, current.CoreWebView2.Source)) return;
+            await current.CoreWebView2.ExecuteScriptAsync("(() => { if (location.origin !== " +
+                JsonConvert.SerializeObject(planner.allowedOrigin.GetLeftPart(UriPartial.Authority)) +
+                ") return; window.__maaumaReloadSupportBox?.(); })()");
+        }
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not reload support box in the embedded browser: {failure.GetType().Name}");
+        }
+    }
+
+    internal static async Task TryReloadAccountAssetsAsync(Control? browser)
+    {
+        if (browser is not UmaParentPlannerBrowser planner) return;
+        if (!planner.IsToolbox || planner.disposed || planner.controller == null || !planner.documentReady) return;
+        try
+        {
+            var current = planner.controller;
+            if (!IsAllowedUrl(planner.allowedOrigin, current.CoreWebView2.Source)) return;
+            await current.CoreWebView2.ExecuteScriptAsync("(() => { if (location.origin !== " +
+                JsonConvert.SerializeObject(planner.allowedOrigin.GetLeftPart(UriPartial.Authority)) +
+                ") return; window.__maaumaReloadAccountAssets?.(); })()");
+        }
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"Could not reload account assets in the embedded browser: {failure.GetType().Name}");
         }
     }
 

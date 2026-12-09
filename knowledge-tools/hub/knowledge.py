@@ -3,9 +3,13 @@ from collections import defaultdict
 from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
+from threading import RLock
 import importlib.util
 import json
+import math
+import os
 import re
+import tempfile
 import unicodedata
 
 DATA=Path(__file__).resolve().parents[1]/'data/knowledge'
@@ -24,6 +28,138 @@ KEY_SUPPORT_EFFECTS={
     19:('specialty_priority','得意率',''),
     30:('skill_pt_bonus','技能Pt加成',''),
 }
+SUPPORT_BOX_SCHEMA='uma.support_box.v2'
+SUPPORT_BOX_SCHEMA_V1='uma.support_box.v1'
+SUPPORT_BOX_EXPORT_SCHEMA='uma.support_box.export.v1'
+DEFAULT_ACCOUNT_ID='default'
+DEFAULT_ACCOUNT_LABEL='默认账号'
+SUPPORT_BOX_LOCK=RLock()
+RARITY_LB_CAPS={'R':[20,25,30,35,40],'SR':[25,30,35,40,45],'SSR':[30,35,40,45,50]}
+EFFECT_BREAKPOINTS=[0,5,10,15,20,25,30,35,40,45,50]
+KNOWN_UNCONDITIONAL_UNIQUE_TYPES={3,4,5,6,7,9,10,11,12,13,14,27,28}
+CONDITIONAL_UNIQUE_DESCRIPTIONS={
+    101:'羁绊达到条件后随训练同行人数或类型提升加成',
+    102:'羁绊达到条件后提升友情或训练加成',
+    103:'随卡组不同类型支援卡数量提升训练效果',
+    104:'随粉丝数提升训练效果',
+    105:'随队伍总羁绊或属性提升友情加成',
+    106:'随卡组内不同类型支援卡数量提升属性加成',
+    107:'随已消耗体力提升友情加成',
+    108:'随当前体力比例提升训练效果',
+    109:'随羁绊或出赛条件提升训练效果',
+    110:'随累计训练或技能条件提升训练效果',
+    111:'随合宿或训练次数条件提升训练效果',
+    112:'随训练失败率或特殊条件提升效果',
+    113:'随羁绊或训练等级条件提升训练效果',
+    114:'随体力上限或当前体力条件提升训练效果',
+    115:'随当前体力条件提升初期羁绊或训练效果',
+    116:'随卡组内速度或其他类型卡数量提升属性加成',
+    117:'随卡组或训练人数条件提升训练效果',
+    118:'羁绊达到条件后提升友情或训练效果',
+    9991:'特殊条件触发固有效果',
+}
+
+def _resolve_storage_root(storage_root=None):
+    from hub.integration import storage_path
+    return storage_path(storage_root)
+
+def _box_file(storage_root=None):
+    return _resolve_storage_root(storage_root)/'support_card_box.json'
+
+def _default_box_data():
+    return dict(
+        schema_version=SUPPORT_BOX_SCHEMA,
+        active_account=DEFAULT_ACCOUNT_ID,
+        accounts={DEFAULT_ACCOUNT_ID:dict(id=DEFAULT_ACCOUNT_ID,label=DEFAULT_ACCOUNT_LABEL,cards={})},
+        cards={},
+    )
+
+def _read_support_box(storage_root=None):
+    path=_box_file(storage_root)
+    with SUPPORT_BOX_LOCK:
+        if not path.exists():
+            return dict(ok=True,exists=False,data=_default_box_data())
+        try:
+            raw=json.loads(path.read_text('utf-8-sig'))
+        except (OSError,UnicodeDecodeError,json.JSONDecodeError) as error:
+            return dict(ok=False,error='support_box_corrupt',message=f'支援卡盒文件已损坏或无法读取，未覆盖原文件：{error}')
+        if not isinstance(raw,dict):
+            return dict(ok=False,error='support_box_corrupt',message='支援卡盒文件格式无效，未覆盖原文件。')
+        if isinstance(raw.get('accounts'),dict):
+            accounts={}
+            for acc_id,acc_val in raw['accounts'].items():
+                if not isinstance(acc_val,dict) or not isinstance(acc_val.get('cards'),dict):
+                    return dict(ok=False,error='support_box_corrupt',message='支援卡盒账号数据格式无效，未覆盖原文件。')
+                aid=_id(acc_id) or DEFAULT_ACCOUNT_ID
+                label=str(acc_val.get('label') or (DEFAULT_ACCOUNT_LABEL if aid==DEFAULT_ACCOUNT_ID else aid)).strip() or aid
+                accounts[aid]=dict(id=aid,label=label,cards=deepcopy(acc_val['cards']))
+            if not accounts:
+                accounts[DEFAULT_ACCOUNT_ID]=dict(id=DEFAULT_ACCOUNT_ID,label=DEFAULT_ACCOUNT_LABEL,cards={})
+            active=_id(raw.get('active_account'))
+            if active not in accounts:
+                active=DEFAULT_ACCOUNT_ID if DEFAULT_ACCOUNT_ID in accounts else next(iter(accounts))
+            return dict(
+                ok=True,
+                exists=True,
+                data=dict(
+                    schema_version=SUPPORT_BOX_SCHEMA,
+                    active_account=active,
+                    accounts=accounts,
+                    cards=deepcopy(accounts[active]['cards']),
+                ),
+            )
+        if isinstance(raw.get('cards'),dict):
+            cards=deepcopy(raw['cards'])
+            accounts={DEFAULT_ACCOUNT_ID:dict(id=DEFAULT_ACCOUNT_ID,label=DEFAULT_ACCOUNT_LABEL,cards=cards)}
+            return dict(
+                ok=True,
+                exists=True,
+                data=dict(
+                    schema_version=SUPPORT_BOX_SCHEMA,
+                    active_account=DEFAULT_ACCOUNT_ID,
+                    accounts=accounts,
+                    cards=deepcopy(cards),
+                ),
+            )
+        return dict(ok=False,error='support_box_corrupt',message='支援卡盒文件格式无效，未覆盖原文件。')
+
+def _write_support_box(data_or_cards,storage_root=None):
+    path=_box_file(storage_root)
+    if isinstance(data_or_cards,dict) and isinstance(data_or_cards.get('accounts'),dict):
+        accounts=deepcopy(data_or_cards['accounts'])
+        if not accounts:
+            accounts={DEFAULT_ACCOUNT_ID:dict(id=DEFAULT_ACCOUNT_ID,label=DEFAULT_ACCOUNT_LABEL,cards={})}
+        active=_id(data_or_cards.get('active_account'))
+        if active not in accounts:
+            active=DEFAULT_ACCOUNT_ID if DEFAULT_ACCOUNT_ID in accounts else next(iter(accounts))
+        payload=dict(
+            schema_version=SUPPORT_BOX_SCHEMA,
+            active_account=active,
+            accounts=accounts,
+            cards=deepcopy(accounts[active]['cards']),
+        )
+    else:
+        cards=deepcopy(data_or_cards) if isinstance(data_or_cards,dict) else {}
+        payload=dict(
+            schema_version=SUPPORT_BOX_SCHEMA,
+            active_account=DEFAULT_ACCOUNT_ID,
+            accounts={DEFAULT_ACCOUNT_ID:dict(id=DEFAULT_ACCOUNT_ID,label=DEFAULT_ACCOUNT_LABEL,cards=cards)},
+            cards=deepcopy(cards),
+        )
+    with SUPPORT_BOX_LOCK:
+        path.parent.mkdir(parents=True,exist_ok=True)
+        fd,tmp_name=tempfile.mkstemp(prefix='.support_box_',suffix='.tmp',dir=str(path.parent))
+        try:
+            with os.fdopen(fd,'w',encoding='utf-8') as handle:
+                handle.write(json.dumps(payload,ensure_ascii=False,indent=2)+'\n')
+            os.replace(tmp_name,path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+    return payload
 
 def _load(name):return json.loads((DATA/name).read_text('utf-8-sig'))
 def normalize(value):return ''.join(unicodedata.normalize('NFKC',str(value or'')).split()).casefold()
@@ -253,11 +389,55 @@ class Catalog:
                 out[KEY_SUPPORT_EFFECTS[eid][0]]=int(vals[-1])
         return out
 
-    def card_unique_effect_summary(self,cid):
+    def card_max_level(self,cid,limit_breaks=None):
+        row=self.cards.get(cid)or{}
+        rarity=str(row.get('rarity')or'').upper()
+        caps=RARITY_LB_CAPS.get(rarity,[30,35,40,45,50])
+        if limit_breaks is None:
+            return caps[4]
+        return caps[max(0,min(4,int(limit_breaks)))]
+
+    def card_effects_at_level(self,cid,level=None,limit_breaks=None):
+        row=self.cards.get(cid)or{}
+        rows=row.get('support_effects_reference')
+        if row.get('coverage')=='names_only'or not isinstance(rows,list)or not rows:
+            return None,'unknown',None
+        if level is None and limit_breaks is None:
+            return None,'level_unknown',None
+        cap=self.card_max_level(cid,limit_breaks)
+        lv=max(1,min(cap,int(level)))if level is not None else cap
+        out={};interpolated=False
+        for eff in rows:
+            if not isinstance(eff,list)or len(eff)<2:
+                continue
+            eid=_int(eff[0])
+            if eid not in KEY_SUPPORT_EFFECTS:
+                continue
+            valid=[(EFFECT_BREAKPOINTS[i],int(eff[1+i]))for i in range(min(len(EFFECT_BREAKPOINTS),len(eff)-1))if isinstance(eff[1+i],(int,float))and eff[1+i]>=0]
+            if not valid:
+                continue
+            if lv<valid[0][0]:
+                continue
+            exact=next((val for bp,val in valid if bp==lv),None)
+            if exact is not None:
+                val=exact
+            elif lv>=valid[-1][0]:
+                val=valid[-1][1]
+            else:
+                prev_bp,prev_val=valid[0];next_bp,next_val=valid[-1]
+                for idx in range(len(valid)-1):
+                    if valid[idx][0]<lv<valid[idx+1][0]:
+                        prev_bp,prev_val=valid[idx];next_bp,next_val=valid[idx+1];break
+                val=math.floor(prev_val+(next_val-prev_val)*(lv-prev_bp)/(next_bp-prev_bp))
+                interpolated=True
+            out[KEY_SUPPORT_EFFECTS[eid][0]]=int(val)
+        return out,('interpolated_reference'if interpolated else'exact'),lv
+
+    def card_unique_effect_summary(self,cid,level=None):
         u=(self.cards.get(cid)or{}).get('unique_effect_reference')
         if not isinstance(u,dict):
             return None
-        unconditional=[]
+        unconditional=[];conditional_descriptions=[]
         has_cond=False
         for eff in u.get('effects')or[]:
             if not isinstance(eff,dict):
@@ -269,7 +449,23 @@ class Catalog:
                 unconditional.append(dict(effect_id=eid,key=key,label=label,value=int(val),unit=unit))
             else:
                 has_cond=True
-        return dict(level=u.get('level'),unconditional_effects=unconditional,has_conditional_unique=has_cond)
+                if eid in CONDITIONAL_UNIQUE_DESCRIPTIONS:
+                    desc=CONDITIONAL_UNIQUE_DESCRIPTIONS[eid]
+                elif eid in KNOWN_UNCONDITIONAL_UNIQUE_TYPES and not any(k.startswith('value_')for k in eff):
+                    desc=None
+                else:
+                    desc=f'条件触发固有(类型 {eid})'
+                if desc and desc not in conditional_descriptions:
+                    conditional_descriptions.append(desc)
+        unlock_lv=u.get('level')
+        if level is None or unlock_lv is None:
+            active_status='unknown'
+        elif level>=unlock_lv:
+            active_status='active'
+        else:
+            active_status='locked'
+        return dict(level=unlock_lv,unconditional_effects=unconditional,has_conditional_unique=has_cond,
+            conditional_descriptions=conditional_descriptions,active_status=active_status)
 
     def card_item(self,cid,server='cn'):
         row=self.cards[cid];names=dict(zh_cn=self.entities['support_names'].get('cn',{}).get(cid)or row.get('name_zh_cn'),zh_tw=self.entities['support_names'].get('tw',{}).get(cid),ja=row.get('name_ja'))
@@ -287,7 +483,7 @@ class Catalog:
         rows.sort(key=lambda r:(r['coverage']=='names_only',r['card_id']))
         return dict(ok=True,items=rows[:_limit(request.get('limit'))],total=len(rows),dataset=self.metadata())
 
-    def support_recommend(self,request):
+    def support_recommend(self,request,storage_root=None):
         server=server_id(request.get('server'))
         raw_skills=request.get('skills',request.get('target_skills',[]))
         if not isinstance(raw_skills,list) or not raw_skills:
@@ -303,6 +499,18 @@ class Catalog:
         if type(prefer_hint) is not bool:
             prefer_hint=(deck_purpose=='parent')
         prefer_race_bonus=request.get('prefer_race_bonus')is True
+        use_saved_box=request.get('use_saved_box')is True
+        allow_one_borrow=request.get('allow_one_borrow')is True
+
+        box_cards={}
+        if use_saved_box:
+            box_res=_read_support_box(storage_root)
+            if not box_res['ok']:
+                return box_res
+            aid,err=_resolve_box_account(box_res['data'],request.get('account_id'))
+            if err:
+                return err
+            box_cards=box_res['data']['accounts'][aid]['cards']
 
         resolved_targets=[];unresolved_skills=[];seen_target_ids=set()
         for entry in raw_skills:
@@ -325,8 +533,15 @@ class Catalog:
                 warnings=['目标技能未能唯一匹配本地目录，未生成配卡推荐。'],dataset=self.metadata())
 
         owned_raw=request.get('owned_card_ids')
-        ownership_known=isinstance(owned_raw,list)
-        owned_set={_id(x) for x in owned_raw} if ownership_known else set()
+        if isinstance(owned_raw,list):
+            ownership_known=True
+            owned_set={_id(x) for x in owned_raw if _id(x)}
+        elif use_saved_box:
+            ownership_known=True
+            owned_set=set(box_cards.keys())
+        else:
+            ownership_known=False
+            owned_set=set()
         owned_only=request.get('owned_only') is True and ownership_known
         exclude_cards={_id(x) for x in (request.get('exclude_card_ids') or []) if _id(x)}
         exclude_chars={_id(x) for x in (request.get('exclude_character_ids') or []) if _id(x)}
@@ -348,7 +563,24 @@ class Catalog:
         def _rarity_rank(cid):
             return {'SSR':3,'SR':2,'R':1}.get(str(self.cards[cid].get('rarity','')).upper(),0)
 
-        def _card_entry(cid,marginal_ids):
+        def _effective_effects(cid,ownership):
+            if ownership=='owned':
+                meta=box_cards.get(cid)
+                if isinstance(meta,dict):
+                    eff,eff_status,lv=self.card_effects_at_level(cid,level=meta.get('level'),limit_breaks=meta.get('limit_breaks'))
+                    if eff_status=='exact':
+                        return eff,'owned_lb_reference',lv,meta.get('limit_breaks'),meta.get('level')
+                    if eff_status=='interpolated_reference':
+                        return eff,'owned_lb_interpolated',lv,meta.get('limit_breaks'),meta.get('level')
+                    return None,'owned_lb_unknown',None,meta.get('limit_breaks'),meta.get('level')
+                return None,'owned_lb_unknown',None,None,None
+            if ownership=='borrow_candidate':
+                max_lv=self.card_max_level(cid,4)
+                return self.card_effects_max_reference(cid),'borrow_max_reference',max_lv,4,max_lv
+            max_lv=self.card_max_level(cid,4)
+            return self.card_effects_max_reference(cid),'max_reference',max_lv,None,None
+
+        def _card_entry(cid,marginal_ids,ownership):
             tmap=card_targets.get(cid,{})
             def _skill_rows(ids_iter):
                 out=[]
@@ -360,9 +592,16 @@ class Catalog:
             all_ids=set(tmap.keys())
             hint_cnt=sum(1 for sid in all_ids if 'training_hint_pool' in tmap[sid])
             event_cnt=sum(1 for sid in all_ids if 'training_hint_pool' not in tmap[sid])
+            eff_eff,eff_src,eff_lv,rec_lb,rec_lv=_effective_effects(cid,ownership)
             return dict(
                 card=self.card_item(cid,server),
-                ownership=_ownership(cid),
+                ownership=ownership,
+                recorded_limit_breaks=rec_lb,
+                recorded_level=rec_lv,
+                effective_level=eff_lv,
+                effects_effective=eff_eff,
+                effects_source=eff_src,
+                unique_effect_effective=self.card_unique_effect_summary(cid,level=eff_lv),
                 marginal_covered=_skill_rows(marginal_ids),
                 all_target_covered=_skill_rows(all_ids),
                 hint_count=hint_cnt,
@@ -370,6 +609,7 @@ class Catalog:
             )
 
         selected=[];used_cards=set();used_chars=set(exclude_chars);remaining=set(seen_target_ids)
+        borrow_remaining=1 if (owned_only and allow_one_borrow) else 0
         for cid in locked_raw:
             if len(selected)>=max_cards:
                 break
@@ -378,8 +618,15 @@ class Catalog:
             char_id=_id(self.cards[cid].get('character_id'))
             if char_id and char_id in used_chars:
                 continue
+            if owned_only and cid not in owned_set:
+                if borrow_remaining<=0:
+                    continue
+                borrow_remaining-=1
+                card_own='borrow_candidate'
+            else:
+                card_own=_ownership(cid)
             marginal=set(card_targets.get(cid,{}).keys()) & remaining
-            selected.append(_card_entry(cid,marginal))
+            selected.append(_card_entry(cid,marginal,card_own))
             used_cards.add(cid)
             if char_id:
                 used_chars.add(char_id)
@@ -389,7 +636,7 @@ class Catalog:
         for cid,card in self.cards.items():
             if cid in used_cards or cid in exclude_cards or card.get('coverage')=='names_only':
                 continue
-            if owned_only and cid not in owned_set:
+            if owned_only and not allow_one_borrow and cid not in owned_set:
                 continue
             if not (set(card_targets.get(cid,{}).keys()) & seen_target_ids):
                 continue
@@ -400,6 +647,8 @@ class Catalog:
             for cid in eligible:
                 if cid in used_cards:
                     continue
+                if owned_only and cid not in owned_set and borrow_remaining<=0:
+                    continue
                 char_id=_id(self.cards[cid].get('character_id'))
                 if char_id and char_id in used_chars:
                     continue
@@ -409,10 +658,12 @@ class Catalog:
                     continue
                 new_hint=sum(1 for sid in marginal if 'training_hint_pool' in tmap[sid])
                 total_hits=len(tmap)
-                eff=self.card_effects_max_reference(cid)or{}
+                cand_own='owned' if cid in owned_set else ('borrow_candidate' if owned_only else _ownership(cid))
+                eff=_effective_effects(cid,cand_own)[0] or {}
+                max_eff=self.card_effects_max_reference(cid)or{}
                 race_b=eff.get('race_bonus',0)
-                hint_freq=eff.get('hint_frequency',0)
-                hint_lv=eff.get('hint_levels',0)
+                hint_freq=eff.get('hint_frequency',max_eff.get('hint_frequency',0))
+                hint_lv=eff.get('hint_levels',max_eff.get('hint_levels',0))
                 try:
                     cid_num=int(cid)
                 except ValueError:
@@ -422,7 +673,12 @@ class Catalog:
                     best_score=score;best_cid=cid;best_marginal=marginal
             if best_cid is None:
                 break
-            selected.append(_card_entry(best_cid,best_marginal))
+            if owned_only and best_cid not in owned_set:
+                borrow_remaining-=1
+                best_own='borrow_candidate'
+            else:
+                best_own=_ownership(best_cid)
+            selected.append(_card_entry(best_cid,best_marginal,best_own))
             used_cards.add(best_cid)
             char_id=_id(self.cards[best_cid].get('character_id'))
             if char_id:
@@ -439,8 +695,12 @@ class Catalog:
         if not ownership_known:
             warnings.append('未传入持有卡库，所有推荐卡片的持有状态保留为 unknown。')
         known_effects=[e['card']['effects_max_reference']for e in selected if isinstance(e['card'].get('effects_max_reference'),dict)]
+        eff_known=[e['effects_effective']for e in selected if isinstance(e.get('effects_effective'),dict)]
         deck_effects_summary=dict(
             base_race_bonus_max_sum=sum(ef.get('race_bonus',0)for ef in known_effects)if known_effects else None,
+            effective_race_bonus_sum=sum(ef.get('race_bonus',0)for ef in eff_known)if eff_known else None,
+            owned_count=sum(1 for e in selected if e.get('ownership')=='owned'),
+            borrow_count=sum(1 for e in selected if e.get('ownership')=='borrow_candidate'),
             cards_with_known_effects=len(known_effects),
             cards_with_unique_effects=sum(1 for e in selected if e['card'].get('unique_effect_summary')),
             note='满破基础赛后加成参考合计（未合并固有效果；实际按持有突破等级为准）',
@@ -449,6 +709,8 @@ class Catalog:
             ok=True,
             deck_purpose=deck_purpose,
             prefer_race_bonus=prefer_race_bonus,
+            use_saved_box=use_saved_box,
+            allow_one_borrow=allow_one_borrow,
             server=server,
             ownership_known=ownership_known,
             target_skills=resolved_targets,
@@ -489,13 +751,82 @@ class Catalog:
 @lru_cache(maxsize=1)
 def catalog():return Catalog()
 
-def dispatch(request):
+def _validate_box_entry(c,cid,limit_breaks,level):
+    cid=_id(cid)
+    if not cid or cid not in c.cards:
+        return None,dict(ok=False,error='invalid_support_card_id',message=f'未收录的支援卡编号：{cid or "空"}')
+    if limit_breaks is not None and (type(limit_breaks) is not int or limit_breaks not in {0,1,2,3,4}):
+        return None,dict(ok=False,error='invalid_limit_breaks',message='突破数必须为 0~4 或 null。')
+    if level is not None and (type(level) is not int or not (1<=level<=50)):
+        return None,dict(ok=False,error='invalid_level',message='等级必须为 1~50 的整数或 null。')
+    return dict(card_id=cid,limit_breaks=limit_breaks,level=level),None
+
+def _resolve_box_account(data,account_id=None):
+    aid=_id(account_id) or data['active_account']
+    if aid not in data['accounts']:
+        return None,dict(ok=False,error='account_not_found',message=f'未找到支援卡库账号：{aid}')
+    return aid,None
+
+def _sync_external_account_stores(data,storage_root=None,deleted_id=None):
+    from hub import accounts,uma_box
+    accounts.sync_registry_from_external(data['accounts'],data['active_account'],storage_root=storage_root)
+    with uma_box.UMA_BOX_LOCK:
+        res=uma_box._read_uma_box(storage_root)
+        if res.get('ok'):
+            u_data=res['data']
+            u_accounts=u_data['accounts']
+            if deleted_id and deleted_id in u_accounts:
+                del u_accounts[deleted_id]
+            for aid,meta in data['accounts'].items():
+                if aid in u_accounts:
+                    u_accounts[aid]['label']=meta['label']
+                else:
+                    u_accounts[aid]=dict(id=aid,label=meta['label'],umas={})
+            u_data['active_account']=data['active_account']
+            if res.get('exists') or len(data['accounts'])>1 or data['active_account']!=DEFAULT_ACCOUNT_ID or deleted_id:
+                uma_box._write_uma_box(u_data,storage_root)
+
+def _box_payload(c,data,server,account_id=None):
+    aid=_id(account_id) or data['active_account']
+    acc=data['accounts'][aid]
+    cards=acc['cards']
+    items=[]
+    for cid in sorted(cards.keys()):
+        entry=cards[cid]
+        if cid not in c.cards:
+            continue
+        card=c.card_item(cid,server)
+        eff,eff_status,eff_lv=c.card_effects_at_level(cid,level=entry.get('level'),limit_breaks=entry.get('limit_breaks'))
+        items.append(dict(
+            card_id=cid,
+            limit_breaks=entry.get('limit_breaks'),
+            level=entry.get('level'),
+            effective_level=eff_lv,
+            effects_effective=eff,
+            effects_status=eff_status,
+            unique_effect_effective=c.card_unique_effect_summary(cid,level=eff_lv),
+            card=card,
+        ))
+    accounts_list=[dict(id=k,label=v['label'],count=len(v['cards'])) for k,v in data['accounts'].items()]
+    return dict(
+        ok=True,
+        schema_version=SUPPORT_BOX_SCHEMA,
+        active_account=data['active_account'],
+        account_id=aid,
+        account_label=acc['label'],
+        accounts=accounts_list,
+        cards=cards,
+        items=items,
+        count=len(cards),
+    )
+
+def dispatch(request,*,storage_root=None):
     if not isinstance(request,dict):return dict(ok=False,error='request_must_be_object')
     action=request.get('action','knowledge.summary');c=catalog();server=server_id(request.get('server'))
     if action=='knowledge.summary':
         return dict(ok=True,counts=dict(skills=len(c.ids),rich_skills=len(c.rich_by_db),reference_skills=len(c.ref),characters=len(c.characters),costumes=len(c.costumes),support_cards=len(c.cards),support_with_opportunities=len(c.support['cards']),events=len(c.support['events'])),
             snapshots={k:dict(mechanics=len(v['data']),names=len(v['names']),source=v['source'])for k,v in c.wiki.items()},
-            dataset=c.metadata(),actions=['skill.search','skill.detail','entity.search','entity.names','support.search','support.skill_sources','support.deck','support.recommend'])
+            dataset=c.metadata(),actions=['skill.search','skill.detail','entity.search','entity.names','support.search','support.skill_sources','support.deck','support.recommend','support.box.get','support.box.save','support.box.upsert','support.box.remove','support.box.accounts.switch','support.box.accounts.delete','support.box.export','support.box.import'])
     if action in{'skill.search','skill.by_holder'}:return c.skill_search(request)
     if action in{'skill.detail','skill.names'}:
         identity=request.get('skill_id',request.get('db_id',request.get('id',request.get('query',''))));ids=c.resolve_skills(identity)
@@ -509,5 +840,170 @@ def dispatch(request):
         if cid not in c.cards:return dict(ok=True,status='not_found',items=[],total=0)
         result=c.support_sources(dict(request,card_ids=[cid]));result['support']=c.card_item(cid,server);return result
     if action in{'support.skill_sources','support.deck','support.opportunities','support.skills'}:return c.support_sources(request)
-    if action in{'support.recommend','support.cover'}:return c.support_recommend(request)
+    if action in{'support.recommend','support.cover'}:return c.support_recommend(request,storage_root=storage_root)
+    if action=='support.box.get':
+        res=_read_support_box(storage_root)
+        if not res['ok']:return res
+        aid,err=_resolve_box_account(res['data'],request.get('account_id'))
+        if err:return err
+        return _box_payload(c,res['data'],server,account_id=aid)
+    if action=='support.box.save':
+        raw_cards=request.get('cards',{})
+        if isinstance(raw_cards,list):
+            iter_entries=[(e.get('card_id',e.get('id'))if isinstance(e,dict)else e,e if isinstance(e,dict)else{})for e in raw_cards]
+        elif isinstance(raw_cards,dict):
+            iter_entries=[(k,v if isinstance(v,dict)else{})for k,v in raw_cards.items()]
+        else:
+            return dict(ok=False,error='invalid_support_box_payload',message='cards 应为字典或列表。')
+        normalized={}
+        for raw_cid,meta in iter_entries:
+            entry,err=_validate_box_entry(c,meta.get('card_id',raw_cid),meta.get('limit_breaks'),meta.get('level'))
+            if err:return err
+            normalized[entry['card_id']]=entry
+        with SUPPORT_BOX_LOCK:
+            existing=_read_support_box(storage_root)
+            if not existing['ok']:return existing
+            data=existing['data']
+            aid,err=_resolve_box_account(data,request.get('account_id'))
+            if err:return err
+            data['accounts'][aid]['cards']=normalized
+            _write_support_box(data,storage_root)
+        return _box_payload(c,data,server,account_id=aid)
+    if action=='support.box.upsert':
+        cid=_id(request.get('card_id',request.get('id')))
+        with SUPPORT_BOX_LOCK:
+            existing=_read_support_box(storage_root)
+            if not existing['ok']:return existing
+            data=existing['data']
+            aid,err=_resolve_box_account(data,request.get('account_id'))
+            if err:return err
+            cards=data['accounts'][aid]['cards']
+            prev=cards.get(cid)or{}
+            lb=request['limit_breaks']if 'limit_breaks' in request else prev.get('limit_breaks')
+            lv=request['level']if 'level' in request else prev.get('level')
+            entry,err=_validate_box_entry(c,cid,lb,lv)
+            if err:return err
+            cards[entry['card_id']]=entry
+            _write_support_box(data,storage_root)
+        payload=_box_payload(c,data,server,account_id=aid)
+        payload['card']=entry
+        return payload
+    if action=='support.box.remove':
+        cid=_id(request.get('card_id',request.get('id')))
+        with SUPPORT_BOX_LOCK:
+            existing=_read_support_box(storage_root)
+            if not existing['ok']:return existing
+            data=existing['data']
+            aid,err=_resolve_box_account(data,request.get('account_id'))
+            if err:return err
+            cards=data['accounts'][aid]['cards']
+            removed=cards.pop(cid,None) is not None
+            if removed or existing['exists']:
+                _write_support_box(data,storage_root)
+        payload=_box_payload(c,data,server,account_id=aid)
+        payload['removed']=removed
+        return payload
+    if action=='support.box.accounts.switch':
+        req_aid=_id(request.get('account_id'))
+        req_label=str(request.get('label')or'').strip()
+        create=request.get('create',True) is not False
+        with SUPPORT_BOX_LOCK:
+            existing=_read_support_box(storage_root)
+            if not existing['ok']:return existing
+            data=existing['data']
+            accounts=data['accounts']
+            aid=req_aid
+            if not aid and req_label:
+                for k,v in accounts.items():
+                    if k==req_label or v['label']==req_label:
+                        aid=k
+                        break
+                if not aid:
+                    if not create:
+                        return dict(ok=False,error='account_not_found',message=f'未找到支援卡库账号：{req_label}')
+                    slug=re.sub(r'[^a-zA-Z0-9_-]+','_',req_label).strip('_')
+                    base=slug or 'acc'
+                    candidate=base
+                    idx=2
+                    while candidate in accounts:
+                        candidate=f'{base}_{idx}';idx+=1
+                    aid=candidate
+            if not aid:
+                return dict(ok=False,error='invalid_account_id',message='请提供账号 ID 或名称。')
+            if aid in accounts:
+                if req_label:
+                    accounts[aid]['label']=req_label
+            else:
+                if not create:
+                    return dict(ok=False,error='account_not_found',message=f'未找到支援卡库账号：{aid}')
+                accounts[aid]=dict(id=aid,label=req_label or aid,cards={})
+            data['active_account']=aid
+            _write_support_box(data,storage_root)
+        _sync_external_account_stores(data,storage_root)
+        return _box_payload(c,data,server,account_id=aid)
+    if action=='support.box.accounts.delete':
+        aid=_id(request.get('account_id'))
+        if not aid:
+            return dict(ok=False,error='invalid_account_id',message='请提供要删除的账号 ID。')
+        if aid==DEFAULT_ACCOUNT_ID:
+            return dict(ok=False,error='cannot_delete_default_account',message='默认账号不可删除。')
+        with SUPPORT_BOX_LOCK:
+            existing=_read_support_box(storage_root)
+            if not existing['ok']:return existing
+            data=existing['data']
+            accounts=data['accounts']
+            if aid not in accounts:
+                return dict(ok=False,error='account_not_found',message=f'未找到支援卡库账号：{aid}')
+            if len(accounts)<=1:
+                return dict(ok=False,error='cannot_delete_last_account',message='至少保留一个支援卡库账号。')
+            del accounts[aid]
+            if data['active_account']==aid:
+                data['active_account']=DEFAULT_ACCOUNT_ID if DEFAULT_ACCOUNT_ID in accounts else next(iter(accounts))
+            _write_support_box(data,storage_root)
+        _sync_external_account_stores(data,storage_root,deleted_id=aid)
+        return _box_payload(c,data,server)
+    if action=='support.box.export':
+        res=_read_support_box(storage_root)
+        if not res['ok']:return res
+        data=res['data']
+        aid,err=_resolve_box_account(data,request.get('account_id'))
+        if err:return err
+        acc=data['accounts'][aid]
+        cards_list=[dict(card_id=cid,limit_breaks=entry.get('limit_breaks'),level=entry.get('level'))for cid,entry in sorted(acc['cards'].items())]
+        return dict(ok=True,export=dict(schema_version=SUPPORT_BOX_EXPORT_SCHEMA,account_id=aid,label=acc['label'],cards=cards_list))
+    if action=='support.box.import':
+        raw_import=request.get('data')if 'data' in request else request.get('payload')
+        if not isinstance(raw_import,dict):
+            return dict(ok=False,error='invalid_import_payload',message='导入数据必须是 JSON 对象。')
+        raw_cards=raw_import.get('cards')
+        if isinstance(raw_cards,list):
+            iter_entries=[(e.get('card_id',e.get('id'))if isinstance(e,dict)else e,e if isinstance(e,dict)else{})for e in raw_cards]
+        elif isinstance(raw_cards,dict):
+            iter_entries=[(k,v if isinstance(v,dict)else{})for k,v in raw_cards.items()]
+        else:
+            return dict(ok=False,error='invalid_import_payload',message='导入数据缺少有效的 cards 字段。')
+        replace=request.get('replace')is True
+        valid_entries={};skipped_unknown=0
+        for raw_cid,meta in iter_entries:
+            cid=_id(meta.get('card_id',raw_cid)if isinstance(meta,dict)else raw_cid)
+            if not cid or cid not in c.cards:
+                skipped_unknown+=1
+                continue
+            entry,err=_validate_box_entry(c,cid,meta.get('limit_breaks')if isinstance(meta,dict)else None,meta.get('level')if isinstance(meta,dict)else None)
+            if err:return err
+            valid_entries[entry['card_id']]=entry
+        with SUPPORT_BOX_LOCK:
+            existing=_read_support_box(storage_root)
+            if not existing['ok']:return existing
+            data=existing['data']
+            aid,err=_resolve_box_account(data,request.get('account_id'))
+            if err:return err
+            target_cards={} if replace else dict(data['accounts'][aid]['cards'])
+            target_cards.update(valid_entries)
+            data['accounts'][aid]['cards']=target_cards
+            _write_support_box(data,storage_root)
+        payload=_box_payload(c,data,server,account_id=aid)
+        payload['imported_count']=len(valid_entries)
+        payload['skipped_unknown']=skipped_unknown
+        return payload
     return dict(ok=False,error='unknown_knowledge_action',message='不支持的知识查询动作。')

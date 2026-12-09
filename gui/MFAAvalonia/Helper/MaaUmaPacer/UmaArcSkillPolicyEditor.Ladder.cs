@@ -162,12 +162,26 @@ public sealed partial class UmaArcSkillPolicyEditor
 
     private void RefreshBucketTabs()
     {
+        var showStamina = staBoostEnabled.IsChecked == true || BucketList(5).Count > 0;
+        var showGreen = greenQuotaEnabled.IsChecked == true || BucketList(6).Count > 0 || BucketList(7).Count > 0;
         for (int i = 0; i < Buckets.Length; i++)
         {
             var count = BucketList(i).Count;
             var btn = bucketTabButtons[i];
+            btn.IsVisible = i switch
+            {
+                5 => showStamina,
+                6 or 7 => showGreen,
+                _ => true,
+            };
             btn.Content = $"{Buckets[i].Title} ({count})";
             btn.FontWeight = i == activeBucketId ? FontWeight.Bold : FontWeight.Normal;
+        }
+        if (activeBucketId >= 5 && !bucketTabButtons[activeBucketId].IsVisible)
+        {
+            activeBucketId = 0;
+            bucketTabButtons[0].FontWeight = FontWeight.Bold;
+            RenderBucketItems(-1);
         }
     }
 

@@ -5,6 +5,7 @@ import time
 import uuid
 
 MODULES={'skill':'knowledge','entity':'knowledge','support':'knowledge','knowledge':'knowledge',
+         'accounts':'accounts','uma':'uma_box',
          'sp':'sp','parents':'parents','inventory':'parents','aptitude':'parents','races':'parents',
          'simulation':'simulation','chat':'chat','integration':'integration'}
 
@@ -29,7 +30,7 @@ def dispatch(request,*,storage_root=None):
                 if error.name=='hub.'+name:
                     return {'ok':False,'action':action,'error':'该模块仍在构建。','request_id':identifier}
                 raise
-            if name in {'parents','chat','integration'}:
+            if name in {'parents','chat','integration','knowledge','accounts','uma_box'}:
                 from hub.integration import storage_path
                 value=module.dispatch(request,storage_root=storage_path(storage_root))
             else:value=module.dispatch(request)

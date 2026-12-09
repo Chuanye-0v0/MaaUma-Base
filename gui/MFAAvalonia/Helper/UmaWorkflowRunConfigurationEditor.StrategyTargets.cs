@@ -48,21 +48,29 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         var summary=Note("");summary.Name=prefix+"SkillListSummary";
         void Refresh(){var list=options["early_skill_allowlist"];var count=list is JArray rows?rows.Count:list?.Type==JTokenType.String?(list.ToString().Split('\n').Count(v=>!string.IsNullOrWhiteSpace(v))):0;
             var mid=options["mid_skill_learning"] as JObject;var enabled=mid==null?kind!="cut"&&(bool?)options["with_ramonu"]==true&&count>0:(bool?)mid["enabled"]==true;
-            var arc=options["arc_policy"] as JObject;var arcMode=(string?)arc?["mode"];var cmLabel=kind!="cut"&&(bool?)arc?["enabled"]==true?(string.Equals(arcMode,"tiered_ladder",StringComparison.Ordinal)?" · 自定义技能梯队:开":((bool?)arc?["auto_cm"]!=false?" · CM智能选技:开":" · CM白名单:开")):"";
+            var arc=options["arc_policy"] as JObject;var arcMode=(string?)arc?["mode"];var cmLabel=kind!="cut"&&(bool?)arc?["enabled"]==true?(string.Equals(arcMode,"tiered_ladder",StringComparison.Ordinal)?" · 按技能清单学习":((bool?)arc?["auto_cm"]!=false?" · 按赛道自动挑选":" · 仅用经典年名单")):"";
             summary.Text=count+" 个技能 · 学习"+(enabled?"已启用":"未启用")+cmLabel;}refreshSummaries.Add(Refresh);Refresh();
         var labels=new StackPanel{Spacing=3,Children={new TextBlock{Text="技能清单",FontSize=14,FontWeight=FontWeight.SemiBold},summary}};
         var open=new Button{Name=prefix+"OpenSkillLearning",Content="打开技能学习",Height=34,Padding=new Thickness(12,5),VerticalAlignment=VerticalAlignment.Center};open.Click+=(_,_)=>SkillLearningRequested?.Invoke();
         var row=new Grid{Name=prefix+"SkillListEntry",ColumnDefinitions=new("*,Auto"),ColumnSpacing=16,Margin=new Thickness(16,6)};row.Children.Add(labels);Grid.SetColumn(open,1);row.Children.Add(open);return row;
     }
-    private Control ToolboxActions(JObject options,string kind,string policyId,string stepId,string prefix)
+    private (Control Buttons, TextBlock Message) ToolboxActions(JObject options,string kind,string policyId,string stepId,string prefix)
     {
-        var body=new StackPanel{Spacing=5};var buttons=new WrapPanel();var message=Note("");
+        var buttons=new WrapPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
+        var message=Note("");
         message.IsVisible=false;
         message.PropertyChanged+=(_,change)=>{if(change.Property==TextBlock.TextProperty)message.IsVisible=!string.IsNullOrEmpty(message.Text);};
-        ToolTip.SetTip(buttons,"在工具箱选好目标、卡组或技能后保存供面板取回；取回只形成当前步骤草稿。");
-        var send=new Button{Name=prefix+"ToolboxExport",Content="带本配置到工具箱",Margin=new Thickness(0,0,8,0)};
-        var take=new Button{Name=prefix+"ToolboxImport",Content="取回工具箱草稿"};
-        PacerPolishTheme.Secondary(send);PacerPolishTheme.Secondary(take);
+        var send=new Button{Name=prefix+"ToolboxExport",Content="发送到配卡工具箱",Margin=new Thickness(0,0,8,0)};
+        var take=new Button{Name=prefix+"ToolboxImport",Content="从工具箱取回"};
+        foreach(var b in new[]{send,take}){
+            PacerPolishTheme.Secondary(b);
+            b.Height=32;
+            b.MinHeight=32;
+            b.FontSize=PacerPolishTheme.HintSize;
+            b.Padding=new Thickness(10,4);
+        }
+        ToolTip.SetTip(send,"将当前步骤的「五维目标 / 本局实际卡组 / 技能名单」发送到配卡工具箱分析，不会修改当前配置。");
+        ToolTip.SetTip(take,"从配卡工具箱取回已保存的草稿，将覆盖当前步骤的「五维目标」「本局实际卡组」与「技能名单」字段；仅形成草稿，需点底部保存生效。");
         string? contextId=null;JObject? captured=null;long capturedEpoch=0;
         send.Click+=async(_,_)=>{
             if(!TryCommitPending()){message.Text="请先修正当前输入；未带出旧值。";return;}send.IsEnabled=false;
@@ -70,12 +78,12 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             try {
                 toolboxClient??=new();var id=await toolboxClient.ImportAsync(UmaKnowledgeToolsContext.Run(snapshot,kind,policyId,stepId));
                 if(at!=toolboxEditEpoch||!JToken.DeepEquals(snapshot,options)){message.Text="配置在等待期间已修改，请重新带入；当前输入保留。";return;}
-                contextId=id;captured=snapshot;capturedEpoch=at;await toolboxClient.OpenAsync(id);message.Text="本配置已带入本机工具箱；未提供的等级、技能和卡位保持未知。";
+                contextId=id;captured=snapshot;capturedEpoch=at;await toolboxClient.OpenAsync(id);message.Text="本配置已发送到配卡工具箱；未提供的等级、技能和卡位保持未知。";
             } catch(Exception error){message.Text="带入未完成："+error.Message;}finally{send.IsEnabled=true;}
         };
         take.Click+=async(_,_)=>{
-            if(contextId==null||captured==null){message.Text="请先带本配置到工具箱，再保存供面板取回。";return;}
-            if(capturedEpoch!=toolboxEditEpoch||!JToken.DeepEquals(captured,options)){message.Text="带入后本配置已有修改；请重新带入后再取回，当前输入保留。";return;}
+            if(contextId==null||captured==null){message.Text="请先点击「发送到配卡工具箱」，在工具箱保存草稿后再取回。";return;}
+            if(capturedEpoch!=toolboxEditEpoch||!JToken.DeepEquals(captured,options)){message.Text="带入后本配置已有修改；请重新发送后再取回，当前输入保留。";return;}
             take.IsEnabled=false;var requestId=contextId;
             try {
                 toolboxClient??=new();var draft=await toolboxClient.DraftAsync(requestId);
@@ -89,7 +97,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
                 Children.Add(Note("已取回当前步骤的目标／卡组／技能名单草稿，请检查后保存配置。"+notice));
             } catch(Exception error){message.Text="草稿未采用："+error.Message;}finally{take.IsEnabled=true;}
         };
-        buttons.Children.Add(send);buttons.Children.Add(take);body.Children.Add(buttons);body.Children.Add(message);return body;
+        buttons.Children.Add(send);buttons.Children.Add(take);
+        return (buttons,message);
     }
     private UmaSupportDeckInputEditor SupportProfileEditor(JObject options,string prefix,out Func<int> dirtyCount)
     {
@@ -325,7 +334,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
     private Control Character(JObject settings,string kind,string prefix,bool allowCurrent=true)
     {
         if(characters.Length==0)return Text(settings,"character_id","角色编号（沿用已保存选择）",prefix,settingRow:true);
-        var picker=new ComboBox{Name=prefix+"character_id",MinWidth=220,HorizontalAlignment=HorizontalAlignment.Stretch};
+        var picker=new ComboBox{Name=prefix+"character_id",MinWidth=220,Height=36,MinHeight=36,VerticalContentAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Stretch};
         var choices=allowCurrent ? new[]{new UmaTraineeChoice("current","","沿用游戏当前角色","↻","接管当前育成时保留角色；新开局时请选择具体角色和衣装。")}.Concat(characters).ToArray() : characters;
         UmaTraineePicker.Configure(picker,choices);
         var id=(string?)settings["character_id"];picker.SelectedItem=choices.FirstOrDefault(c=>c.CardId==id);
@@ -362,7 +371,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
     private Control Borrow(JObject settings,string prefix)
     {
         if(supports.Length==0)return Text(settings,"borrow_card_id","借卡编号（0沿用当前）",prefix,settingRow:true);
-        var picker=new ComboBox{Name=prefix+"borrow_card_id",MinWidth=220,HorizontalAlignment=HorizontalAlignment.Stretch};UmaTraineePicker.Configure(picker,supports);
+        var picker=new ComboBox{Name=prefix+"borrow_card_id",MinWidth=220,Height=36,MinHeight=36,VerticalContentAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Stretch};UmaTraineePicker.Configure(picker,supports);
         var id=(int?)settings["borrow_card_id"]??0;picker.SelectedItem=supports.FirstOrDefault(c=>c.CardId==id);
         picker.SelectionChanged+=(_,_)=> {if(picker.SelectedItem is UmaSupportChoice c){settings["borrow_card_id"]=c.CardId;Emit();}};
         var saved=BaselineFor(settings) as JObject;

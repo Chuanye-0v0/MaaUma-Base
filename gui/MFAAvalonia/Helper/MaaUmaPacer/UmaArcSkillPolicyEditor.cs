@@ -35,7 +35,7 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
 
     private static readonly PresetItem[] TrackPresets =
     {
-        new(null, "自动识别 / 按距离近似", null),
+        new(null, "自动识别（按距离）", null),
         new("longchamp_2400_turf", "隆尚 2400m · 草地（凯旋门 / 中距离）", "middle"),
         new("tokyo_2400_turf", "东京 2400m · 草地（日本德比 / 橡树）", "middle"),
         new("tokyo_1600_turf", "东京 1600m · 草地（安田 / 维多利亚英里）", "mile"),
@@ -51,8 +51,8 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
 
     private static readonly ChoiceItem[] PolicyModes =
     {
-        new("auto_cm", "CM 大赛自动编译"),
-        new("tiered_ladder", "自定义技能梯队"),
+        new("auto_cm", "按赛道自动挑选"),
+        new("tiered_ladder", "按技能清单学习（支持预设）"),
     };
 
     private static readonly ChoiceItem[] StyleChoices =
@@ -75,35 +75,35 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
 
     private static readonly ChoiceItem[] WithinTierOrders =
     {
-        new("discount_cost_first", "同档优先高折扣 / 低花费"),
-        new("strict_order", "严格按表内顺序"),
+        new("discount_cost_first", "优先高折扣 / 便宜"),
+        new("strict_order", "严格按列表顺序"),
     };
 
     private static readonly ChoiceItem[] UnlistedPolicies =
     {
-        new("skip", "表外技能不买"),
-        new("safe_cm_fallback", "表外按 CM 估值兜底"),
+        new("skip", "清单外不买"),
+        new("safe_cm_fallback", "清单外按赛道自动补充"),
     };
 
     private static readonly ChoiceItem[] ClassicStageModes =
     {
-        new("stat_rescue", "属性落后时高折扣救急"),
-        new("skip", "经典年凯旋门前不买"),
-        new("allowlist", "仅按经典年白名单"),
+        new("stat_rescue", "属性落后时打折救急"),
+        new("skip", "经典年赛前不买"),
+        new("allowlist", "仅按经典年名单"),
     };
 
     private static readonly ChoiceItem[] SeniorStageModes =
     {
-        new("t0_only", "只买 T0 并保留余点"),
-        new("skip", "资深年凯旋门前不买"),
-        new("full", "全梯队开放购买"),
-        new("speed_only", "只买直接/即时速度技（默认）"),
+        new("t0_only", "只买必学并留点"),
+        new("skip", "资深年赛前不买"),
+        new("full", "按完整清单买"),
+        new("speed_only", "只买速度技（默认）"),
     };
     private const int DefaultSeniorModeIndex = 3;
 
     private static readonly ChoiceItem[] EvolutionBranches =
     {
-        new("original", "原版进化（有啥进化啥）"),
+        new("original", "原版进化"),
         new("scenario", "剧本进化"),
         new("skip", "不进化"),
     };
@@ -123,12 +123,12 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
 
     private static readonly BucketDescriptor[] Buckets =
     {
-        new(0, "T0 最优先", true, 0),
-        new(1, "T1 次优先", true, 1),
-        new(2, "T2 可选", true, 2),
-        new(3, "T3 优先级 4", true, 3),
-        new(4, "禁买清单 (avoid)", false, -1),
-        new(5, "终盘缺耐补回顺位", false, -1),
+        new(0, "必学", true, 0),
+        new(1, "优先", true, 1),
+        new(2, "备选", true, 2),
+        new(3, "补充", true, 3),
+        new(4, "不买", false, -1),
+        new(5, "缺耐补回", false, -1),
         new(6, "凑绿主池", false, -1),
         new(7, "凑绿垫底", false, -1),
     };
@@ -143,24 +143,32 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
     private readonly ComboBox modePicker = new()
     {
         Name = "ArcPolicyMode",
-        HorizontalAlignment = HorizontalAlignment.Stretch,
+        Width = 360,
+        MinWidth = 360,
+        MaxWidth = 360,
+        Height = 36,
+        MinHeight = 36,
+        HorizontalAlignment = HorizontalAlignment.Left,
         ItemsSource = PolicyModes.Select(m => m.Label).ToArray(),
         SelectedIndex = 0,
-        MinHeight = 34,
     };
     private readonly CheckBox autoCm = new()
     {
         Name = "ArcPolicyAutoCm",
-        Content = "启用 CM 大赛智能编译与终局清空余点（Ver3.4 几何窗口 + 回体门控 + 地固联动）",
+        Content = "结算前自动买完剩余技能点",
         IsChecked = true,
     };
     private readonly ComboBox presetPicker = new()
     {
         Name = "ArcPolicyPresetId",
-        HorizontalAlignment = HorizontalAlignment.Stretch,
+        Width = 360,
+        MinWidth = 360,
+        MaxWidth = 360,
+        Height = 36,
+        MinHeight = 36,
+        HorizontalAlignment = HorizontalAlignment.Left,
         ItemsSource = TrackPresets.Select(p => p.Label).ToArray(),
         SelectedIndex = 0,
-        MinHeight = 34,
     };
     private readonly ComboBox stylePicker = new()
     {
@@ -239,12 +247,12 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
     private readonly Button loadPackPresetBtn = new()
     {
         Name = "ArcLadderLoadPreset",
-        Content = "载入预设到下方编辑",
+        Content = "载入预设",
         Padding = new Thickness(12, 5),
     };
     private readonly TextBlock packPresetSummary = Note("");
     private readonly StackPanel packPresetBar = new() { Spacing = 6 };
-    private readonly TextBlock noPackNotice = Note("未检测到策略包技能梯队预设；你仍可在下方直接搜索添加技能，或通过高级 JSON 导入导出完整梯队配置。");
+    private readonly TextBlock noPackNotice = Note("当前暂无攻略预设，可直接在下方搜索添加技能，或通过底部导入技能表。");
 
     // Multi-bucket skill editor
     private readonly WrapPanel bucketTabs = new() { Orientation = Orientation.Horizontal };
@@ -286,23 +294,23 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
     private readonly CheckBox allowLowerFallback = new()
     {
         Name = "ArcLadderAllowLowerFallback",
-        Content = "高顺位金技能未到/买不起时，下位白自动降一档兜底",
+        Content = "没拿到金技能时自动买下位白技能",
         IsChecked = true,
     };
 
-    private readonly CheckBox gwEnabled = new() { Name = "ArcLadderGwEnabled", Content = "启用地固 / 磐石开局前置门控", IsChecked = true };
+    private readonly CheckBox gwEnabled = new() { Name = "ArcLadderGwEnabled", Content = "逃马凑齐地固 / 磐石触发条件后再买", IsChecked = true };
     private readonly NumericUpDown gwMinSources = IntBox("ArcLadderGwMinSources", 1, 6, 1, 3);
     private readonly CheckBox gwReliablePair = new()
     {
         Name = "ArcLadderGwReliablePair",
-        Content = "支持「3 稳定绿」与「2 稳定绿 + 2 主动开局」自动择优打包",
+        Content = "优先 3 稳定绿或 2 绿 + 2 主动开局",
     };
 
-    private readonly CheckBox staBoostEnabled = new() { Name = "ArcLadderStaBoostEnabled", Content = "终盘缺耐时自动将下方「缺耐补回顺位」技能提档至 T0" };
+    private readonly CheckBox staBoostEnabled = new() { Name = "ArcLadderStaBoostEnabled", Content = "耐力不足时优先买回体技能" };
     private readonly NumericUpDown staBoostMin = IntBox("ArcLadderStaBoostMin", 0, 3000, 50, 1150);
-    private readonly CheckBox staBoostHpGate = new() { Name = "ArcLadderStaBoostHpGate", Content = "启用 HP 耗尽测算门控（use_hp_gate）", IsChecked = true };
+    private readonly CheckBox staBoostHpGate = new() { Name = "ArcLadderStaBoostHpGate", Content = "结合体力消耗自动判断", IsChecked = true };
 
-    private readonly CheckBox greenQuotaEnabled = new() { Name = "ArcLadderGreenQuotaEnabled", Content = "启用凑绿硬配额（从「凑绿主池」凑满数量，不足再启用「凑绿垫底」）" };
+    private readonly CheckBox greenQuotaEnabled = new() { Name = "ArcLadderGreenQuotaEnabled", Content = "凑足固定数量绿技能" };
     private readonly NumericUpDown greenQuotaMinCount = IntBox("ArcLadderGreenQuotaMin", 1, 12, 1, 6);
 
     // Stage & evolution controls
@@ -408,17 +416,17 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
         get
         {
             if (enabled.IsChecked != true)
-                return "CM 目标选技：未启用";
+                return "凯旋门与结算自动学技能：未启用";
             var preset = SelectedPreset;
             var track = preset.Id == null ? SelectedDistance.Label.Split(' ')[0] : preset.Label.Split('·')[0].Trim();
             var style = SelectedStyle.Key == null ? "通用跑法" : SelectedStyle.Label.Split('（')[0].Split(' ')[0];
             if (IsTieredLadderMode)
             {
-                return $"自定义技能梯队：{track} · {style}（T0 {tierLists[0].Count} / T1 {tierLists[1].Count} / T2 {tierLists[2].Count} / T3 {tierLists[3].Count}）";
+                return $"按技能清单学习：{track} · {style}（必学 {tierLists[0].Count} / 优先 {tierLists[1].Count} / 备选 {tierLists[2].Count} / 补充 {tierLists[3].Count}）";
             }
             if (autoCm.IsChecked != true)
-                return "目标选技：仅用手动经典年白名单";
-            return $"CM 智能选技：{track} · {style}";
+                return "仅用经典年手选名单";
+            return $"按赛道自动挑选：{track} · {style}";
         }
     }
 
@@ -474,10 +482,10 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
         LoadSkillCatalog();
         RefreshPackPresetCatalog();
 
-        const string fullDescription = "针对目标大赛赛道编译 T0/T1/T2 优先级、Ver3.4 2101m+ 耐力回体阈值及地固前置绑定；终局自动清空安全余点。";
-        var toggleTitle = PacerPolishTheme.TextBlock("凯旋门 / CM 终盘自动选技", 15);
+        const string fullDescription = "在凯旋门赛前和育成结束前自动买技能；可按赛道自动挑，或载入攻略预设 / 自定义必学与不买清单。";
+        var toggleTitle = PacerPolishTheme.TextBlock("凯旋门与结算自动学技能", 15);
         toggleTitle.FontWeight = FontWeight.SemiBold;
-        var briefHint = PacerPolishTheme.TextBlock("按目标赛道与策略在凯旋门赛前及终盘自动选技 ⓘ", PacerPolishTheme.HintSize, PacerPolishTheme.Sub);
+        var briefHint = PacerPolishTheme.TextBlock("凯旋门赛前和育成结束前，按预设或技能清单自动学技能", PacerPolishTheme.HintSize, PacerPolishTheme.Sub);
         briefHint.Name = "ArcPolicyBriefHint";
         ToolTip.SetTip(briefHint, fullDescription);
         var toggleLabels = new StackPanel
@@ -498,7 +506,7 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
         ToolTip.SetTip(toggleRow, fullDescription);
         Children.Add(toggleRow);
 
-        var modeLabel = PacerPolishTheme.TextBlock("选技模式", 14, PacerPolishTheme.Sub);
+        var modeLabel = PacerPolishTheme.TextBlock("学习方式", 14, PacerPolishTheme.Sub);
         modeLabel.VerticalAlignment = VerticalAlignment.Center;
         modeRow.Children.Add(modeLabel);
         Grid.SetColumn(modePicker, 1);
@@ -515,7 +523,7 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
 
         var row = new WrapPanel();
         row.Children.Add(Field("目标跑法", stylePicker));
-        row.Children.Add(Field("近似距离（未选预设时使用）", distancePicker));
+        row.Children.Add(Field("近似距离（未选赛道时使用）", distancePicker));
 
         autoCmSection.Children.Add(autoCm);
         var budgets = new WrapPanel();
@@ -524,14 +532,14 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
         autoCmSection.Children.Add(budgets);
 
         BuildLadderPanel();
+        details.Children.Add(ladderPanel);
         var advancedContent = new StackPanel
         {
             Spacing = 10,
-            Children = { row, autoCmSection, ladderPanel }
+            Children = { row, autoCmSection }
         };
-        advancedHeader.FontWeight = FontWeight.Medium;
-        advancedExpander.Header = advancedHeader;
         advancedExpander.Content = advancedContent;
+        PacerPolishTheme.StyleContentExpander(advancedExpander, "更多学习设置（跑法与赛前留点）");
         details.Children.Add(advancedExpander);
 
         PacerPolishTheme.Bind(childrenContainer, Border.BorderBrushProperty, PacerPolishTheme.Line);

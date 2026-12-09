@@ -91,6 +91,7 @@ internal sealed class ScoringExchangeView:UserControl
         this.client=client;this.currentProfile=currentProfile;this.use=use;this.canUse=canUse;this.presetLabel=presetLabel;
         this.reviewBridge=reviewBridge;compare.IsVisible=reviewBridge!=null;
         PacerPolishTheme.Install(this);
+        PacerPolishTheme.StyleContentExpander(developerDetails, "开发者详情");
         var root=new Grid {Name="ExchangeRoot",RowDefinitions=new("Auto,*,Auto"),Margin=new Thickness(18,12,18,12),RowSpacing=10};
         var header=new StackPanel {Spacing=6};
         var heading=PacerPolishTheme.TextBlock("权重交换站",PacerPolishTheme.TitleSize);heading.FontWeight=FontWeight.SemiBold;

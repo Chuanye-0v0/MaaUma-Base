@@ -84,14 +84,14 @@ public static class UmaTraineePicker
         ComboBoxExtensions.SetSearchMemberPath(box,nameof(IUmaPortraitChoice.SearchText));
         ComboBoxExtensions.SetSearchWatermark(box,"搜索角色、衣装或别名");
         box.ItemTemplate=new FuncDataTemplate<T>((choice,_)=>Item(choice));
-        box.SelectionBoxItemTemplate=new FuncDataTemplate<T>((choice,_)=>Item(choice));
+        box.SelectionBoxItemTemplate=new FuncDataTemplate<T>((choice,_)=>Item(choice,compact:true));
     }
 
-    private static Control Item(IUmaPortraitChoice? choice)
+    private static Control Item(IUmaPortraitChoice? choice, bool compact=false)
     {
-        var grid=new Grid { ColumnDefinitions=new("Auto,*"), MinHeight=44,
+        var grid=new Grid { ColumnDefinitions=new("Auto,*"), MinHeight=compact?24:44,
             HorizontalAlignment=HorizontalAlignment.Stretch };
-        var portrait=new DisplayIcon { IconSource=choice?.IconPath, IconSize=40,
+        var portrait=new DisplayIcon { IconSource=choice?.IconPath, IconSize=compact?24:40,
             Margin=new Thickness(0,0,8,0), VerticalAlignment=VerticalAlignment.Center };
         grid.Children.Add(portrait);
         var text=new TextBlock { Text=choice?.Label, TextTrimming=TextTrimming.CharacterEllipsis,

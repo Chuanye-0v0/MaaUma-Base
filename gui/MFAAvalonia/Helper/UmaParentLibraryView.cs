@@ -160,6 +160,16 @@ public sealed partial class UmaParentLibraryView : UserControl
 
     private static TextBlock Text(string text,int size=14)=>PacerPolishTheme.TextBlock(text,size,size<13?PacerPolishTheme.Sub:PacerPolishTheme.Text);
 
+    internal void ReloadForActiveAccount()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            selected = null;
+            revision = null;
+            _ = Refresh();
+        });
+    }
+
     private static TextBlock SingleLine(string text, double size, string color = PacerPolishTheme.Text)
     {
         var label = PacerPolishTheme.TextBlock(text, size, color);

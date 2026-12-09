@@ -138,11 +138,23 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
         var requiresConcreteCharacter=kind=="cut"||node["ss_sieve"] is JObject||hasAceCycle||((int?)document.Obj("career_batch").Val("max_careers")??1)>1;
         if(section is "deck")
         {
+            var (toolboxButtons,toolboxMessage)=ToolboxActions(options,kind,id,(string?)node["id"]??"",prefix);
+            var headLeft=new StackPanel{Spacing=3,VerticalAlignment=VerticalAlignment.Center,Children={Heading("角色与卡组"),Note("战马、支援卡组及借卡条件。")}};
+            var headGrid=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=12,RowSpacing=8};
+            headGrid.Children.Add(headLeft);
+            Grid.SetColumn(toolboxButtons,1);headGrid.Children.Add(toolboxButtons);
+            bool? deckHeadNarrow=null;
+            headGrid.SizeChanged+=(_,_)=>{
+                var w=headGrid.Bounds.Width;if(w<=0)return;
+                var narrow=PacerLayoutGuard.NextNarrow(w,680,deckHeadNarrow,24);
+                if(deckHeadNarrow==narrow)return;deckHeadNarrow=narrow;
+                headGrid.ColumnDefinitions=new(narrow?"*":"*,Auto");
+                headGrid.RowDefinitions=new(narrow?"Auto,Auto":"Auto");
+                Grid.SetColumn(toolboxButtons,narrow?0:1);Grid.SetRow(toolboxButtons,narrow?1:0);
+            };
             var cardContent=new StackPanel{
                 Spacing=12,
-                Children={
-                    Heading("角色与卡组"),Note("战马、支援卡组及借卡条件。")
-                }
+                Children={headGrid,toolboxMessage}
             };
             if(kind=="career"&&hasCutStep)
             {
@@ -174,7 +186,6 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
             var actualDeck=CommonGroup(prefix+"ActualDeck","本局实际卡组",()=>"可选声明",deckDeclared,"核对本套配置声明的支援卡阵容",dirtyCount:deckDirtyCount,exactCount:false);
             ToolTip.SetTip(actualDeck,"支持配卡自适应的外部策略可在开局识别速/智卡数量；默认开源基线不改动配卡结构。");
             cardContent.Children.Add(actualDeck);
-            cardContent.Children.Add(ToolboxActions(options,kind,id,(string?)node["id"]??"",prefix));
             Children.Add(SettingsCard(prefix+"DeckCard",cardContent));
             return;
         }
@@ -376,7 +387,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
         }
         var declaredDeck=SupportProfileEditor(options,prefix,out var equipmentDeckDirtyCount);
         equipment.Children.Add(CommonGroup(prefix+"ActualDeck","本局实际卡组",()=>"可选声明",declaredDeck,"核对本套配置声明的支援卡阵容",dirtyCount:equipmentDeckDirtyCount,exactCount:false));
-        equipment.Children.Add(ToolboxActions(options,kind,id,(string?)node["id"]??"",prefix));
+        var (legacyToolboxButtons,legacyToolboxMsg)=ToolboxActions(options,kind,id,(string?)node["id"]??"",prefix);
+        equipment.Children.Add(new StackPanel{Spacing=5,Children={legacyToolboxButtons,legacyToolboxMsg}});
         var advanced=new StackPanel{Spacing=9};
         if(kind=="career") {
             var limits=new WrapPanel();limits.Children.Add(Text(options,"failure_limit","最高训练失败率（%）",prefix));limits.Children.Add(Text(options,"max_actions","最多推进回合",prefix));advanced.Children.Add(limits);

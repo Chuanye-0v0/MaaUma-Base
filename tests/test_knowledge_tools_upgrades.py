@@ -1,5 +1,6 @@
 """Tests for Plan B toolbox upgrades: support.recommend, simulation.batch, and integration handoff."""
 
+import json
 from pathlib import Path
 import sys
 
@@ -311,3 +312,261 @@ def test_simulation_checkup_stamina_verdict_and_bare_stats():
     assert inc_out["incomplete_skill_coverage"] is True
     assert "999999999" in inc_out["unavailable_skills"]
     assert any("不完整" in w for w in inc_out["warnings"])
+
+
+def test_support_box_crud_persistence_and_corrupt_guard(tmp_path):
+    empty = api.dispatch({"action": "support.box.get", "server": "cn"}, storage_root=tmp_path)
+    assert empty["ok"] is True
+    assert empty["result"]["cards"] == {}
+    assert empty["result"]["count"] == 0
+
+    up = api.dispatch(
+        {"action": "support.box.upsert", "server": "cn", "card_id": "30028", "limit_breaks": 2, "level": None},
+        storage_root=tmp_path,
+    )
+    assert up["ok"] is True
+    assert up["result"]["count"] == 1
+    assert up["result"]["cards"]["30028"] == {"card_id": "30028", "limit_breaks": 2, "level": None}
+
+    box_file = tmp_path / "support_card_box.json"
+    assert box_file.is_file()
+
+    bad_lb = api.dispatch(
+        {"action": "support.box.upsert", "card_id": "30028", "limit_breaks": 5},
+        storage_root=tmp_path,
+    )
+    assert bad_lb["ok"] is False
+
+    bad_id = api.dispatch(
+        {"action": "support.box.upsert", "card_id": "999999999", "limit_breaks": 0},
+        storage_root=tmp_path,
+    )
+    assert bad_id["ok"] is False
+
+    saved = api.dispatch(
+        {
+            "action": "support.box.save",
+            "cards": {
+                "30028": {"card_id": "30028", "limit_breaks": 4, "level": 50},
+                "10001": {"card_id": "10001", "limit_breaks": None, "level": None},
+            },
+        },
+        storage_root=tmp_path,
+    )
+    assert saved["ok"] is True
+    assert saved["result"]["count"] == 2
+
+    rem = api.dispatch({"action": "support.box.remove", "card_id": "10001"}, storage_root=tmp_path)
+    assert rem["ok"] is True
+    assert rem["result"]["removed"] is True
+    assert rem["result"]["count"] == 1
+
+    # Corrupt file guard: must fail with support_box_corrupt and NEVER overwrite
+    corrupt_text = "{not valid json"
+    box_file.write_text(corrupt_text, encoding="utf-8")
+    for req in [
+        {"action": "support.box.get"},
+        {"action": "support.box.upsert", "card_id": "30028", "limit_breaks": 1},
+        {"action": "support.box.remove", "card_id": "30028"},
+        {"action": "support.recommend", "skills": ["弯道恢复"], "use_saved_box": True},
+    ]:
+        res = api.dispatch(req, storage_root=tmp_path)
+        assert res["ok"] is False
+        assert res["result"]["error"] == "support_box_corrupt"
+    assert box_file.read_text(encoding="utf-8") == corrupt_text
+
+
+def test_card_effects_at_lb_and_conditional_unique_decoding(monkeypatch):
+    c = knowledge.catalog()
+    eff_unk, status_unk, lv_unk = c.card_effects_at_level("30028", level=None, limit_breaks=None)
+    assert eff_unk is None and status_unk == "level_unknown" and lv_unk is None
+
+    eff_0lb, status_0lb, lv_0lb = c.card_effects_at_level("30028", limit_breaks=0)
+    assert status_0lb == "exact" and lv_0lb == 30
+    assert isinstance(eff_0lb, dict) and all(v >= 0 for v in eff_0lb.values())
+
+    eff_interp, status_interp, lv_interp = c.card_effects_at_level("30028", level=32, limit_breaks=4)
+    assert status_interp == "interpolated_reference" and lv_interp == 32
+    assert isinstance(eff_interp, dict)
+
+    u_locked = c.card_unique_effect_summary("30028", level=25)
+    assert u_locked["active_status"] == "locked"
+    u_active = c.card_unique_effect_summary("30028", level=30)
+    assert u_active["active_status"] == "active"
+
+    u_goddess = c.card_unique_effect_summary("30137", level=None)
+    assert u_goddess["active_status"] == "unknown"
+    assert u_goddess["has_conditional_unique"] is True
+    assert len(u_goddess["conditional_descriptions"]) >= 1
+
+    u_urara = c.card_unique_effect_summary("30098", level=50)
+    assert u_urara["active_status"] == "active"
+    assert any("特殊条件" in d for d in u_urara["conditional_descriptions"])
+
+    monkeypatch.setitem(
+        c.cards,
+        "999991",
+        {"card_id": "999991", "unique_effect_reference": {"level": 30, "effects": [{"type": 999, "value": 10}]}},
+    )
+    u_fallback = c.card_unique_effect_summary("999991", level=30)
+    assert u_fallback["conditional_descriptions"] == ["条件触发固有(类型 999)"]
+
+
+def test_support_recommend_owned_box_with_one_borrow_limit(tmp_path):
+    # Save one owned card (10001 covers 200162 道恶○) with unknown LB
+    api.dispatch(
+        {"action": "support.box.upsert", "card_id": "10001", "limit_breaks": None, "level": None},
+        storage_root=tmp_path,
+    )
+    # Also save 30028 with 2LB (covers e.g. 200351 弧线的教授 / 200122 弯道恢复 etc.)
+    api.dispatch(
+        {"action": "support.box.upsert", "card_id": "30028", "limit_breaks": 2, "level": None},
+        storage_root=tmp_path,
+    )
+    res = api.dispatch(
+        {
+            "action": "support.recommend",
+            "server": "cn",
+            "deck_purpose": "parent",
+            "skills": ["200162", "全神贯注", "末脚", "先行直线○"],
+            "use_saved_box": True,
+            "owned_only": True,
+            "allow_one_borrow": True,
+            "max_cards": 6,
+        },
+        storage_root=tmp_path,
+    )
+    assert res["ok"] is True, res
+    out = res["result"]
+    assert out["ownership_known"] is True
+    cards = out["recommended_cards"]
+    borrow_cards = [x for x in cards if x["ownership"] == "borrow_candidate"]
+    assert len(borrow_cards) <= 1
+    assert out["deck_effects_summary"]["borrow_count"] == len(borrow_cards)
+    if borrow_cards:
+        assert borrow_cards[0]["effects_source"] == "borrow_max_reference"
+    owned_10001 = [x for x in cards if x["card"]["card_id"] == "10001"]
+    if owned_10001:
+        assert owned_10001[0]["effects_effective"] is None
+        assert owned_10001[0]["effects_source"] == "owned_lb_unknown"
+
+
+def test_support_box_multi_account_switch_isolation_and_import_export(tmp_path):
+    box_file = tmp_path / "support_card_box.json"
+    box_file.write_text(
+        json.dumps(
+            {
+                "schema_version": "uma.support_box.v1",
+                "cards": {
+                    "30028": {"card_id": "30028", "limit_breaks": 4, "level": 50},
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. v1 auto-upgrade on read
+    v1_read = api.dispatch({"action": "support.box.get"}, storage_root=tmp_path)
+    assert v1_read["ok"] is True
+    out = v1_read["result"]
+    assert out["schema_version"] == "uma.support_box.v2"
+    assert out["active_account"] == "default"
+    assert out["account_label"] == "默认账号"
+    assert out["count"] == 1
+    assert "30028" in out["cards"]
+
+    # 2. Create and switch to 小号
+    sw = api.dispatch(
+        {"action": "support.box.accounts.switch", "label": "小号", "create": True},
+        storage_root=tmp_path,
+    )
+    assert sw["ok"] is True
+    alt = sw["result"]
+    alt_id = alt["active_account"]
+    assert alt_id != "default"
+    assert alt["account_label"] == "小号"
+    assert alt["count"] == 0
+    assert alt["cards"] == {}
+    assert {a["id"] for a in alt["accounts"]} == {"default", alt_id}
+
+    # 3. Upsert into 小号 and verify isolation with default
+    up_alt = api.dispatch(
+        {"action": "support.box.upsert", "card_id": "10001", "limit_breaks": 1, "level": None},
+        storage_root=tmp_path,
+    )
+    assert up_alt["ok"] is True
+    assert set(up_alt["result"]["cards"].keys()) == {"10001"}
+
+    default_get = api.dispatch({"action": "support.box.get", "account_id": "default"}, storage_root=tmp_path)
+    assert default_get["ok"] is True
+    assert set(default_get["result"]["cards"].keys()) == {"30028"}
+
+    # 4. support.recommend isolation between default and 小号
+    rec_alt = api.dispatch(
+        {
+            "action": "support.recommend",
+            "server": "cn",
+            "skills": ["200162"],
+            "use_saved_box": True,
+            "owned_only": True,
+            "allow_one_borrow": False,
+        },
+        storage_root=tmp_path,
+    )
+    assert rec_alt["ok"] is True
+    assert [c["card"]["card_id"] for c in rec_alt["result"]["recommended_cards"]] == ["10001"]
+
+    rec_default = api.dispatch(
+        {
+            "action": "support.recommend",
+            "server": "cn",
+            "skills": ["200162"],
+            "use_saved_box": True,
+            "owned_only": True,
+            "allow_one_borrow": False,
+            "account_id": "default",
+        },
+        storage_root=tmp_path,
+    )
+    assert rec_default["ok"] is True
+    assert rec_default["result"]["recommended_cards"] == []
+
+    # 5. Export from default and import into 小号 (with unknown card skipped)
+    exp = api.dispatch({"action": "support.box.export", "account_id": "default"}, storage_root=tmp_path)
+    assert exp["ok"] is True
+    export_obj = exp["result"]["export"]
+    assert export_obj["schema_version"] == "uma.support_box.export.v1"
+    assert export_obj["account_id"] == "default"
+    assert export_obj["cards"] == [{"card_id": "30028", "limit_breaks": 4, "level": 50}]
+
+    imp_payload = {
+        "schema_version": export_obj["schema_version"],
+        "cards": [*export_obj["cards"], {"card_id": "999999999", "limit_breaks": 0, "level": None}],
+    }
+    imp_merge = api.dispatch(
+        {"action": "support.box.import", "data": imp_payload, "account_id": alt_id, "replace": False},
+        storage_root=tmp_path,
+    )
+    assert imp_merge["ok"] is True
+    assert imp_merge["result"]["imported_count"] == 1
+    assert imp_merge["result"]["skipped_unknown"] == 1
+    assert set(imp_merge["result"]["cards"].keys()) == {"10001", "30028"}
+
+    imp_replace = api.dispatch(
+        {"action": "support.box.import", "data": export_obj, "account_id": alt_id, "replace": True},
+        storage_root=tmp_path,
+    )
+    assert imp_replace["ok"] is True
+    assert set(imp_replace["result"]["cards"].keys()) == {"30028"}
+
+    # 6. Default account deletion protection & deleting 小号 resets active_account
+    del_default = api.dispatch({"action": "support.box.accounts.delete", "account_id": "default"}, storage_root=tmp_path)
+    assert del_default["ok"] is False
+    assert del_default["result"]["error"] == "cannot_delete_default_account"
+
+    del_alt = api.dispatch({"action": "support.box.accounts.delete", "account_id": alt_id}, storage_root=tmp_path)
+    assert del_alt["ok"] is True
+    assert del_alt["result"]["active_account"] == "default"
+    assert [a["id"] for a in del_alt["result"]["accounts"]] == ["default"]
+

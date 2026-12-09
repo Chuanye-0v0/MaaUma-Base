@@ -164,15 +164,17 @@ public sealed partial class UmaPacerView
 
     private Control BuildOverviewPreflightDisclosure()
     {
-        var toggle=new HyperlinkButton {Name="PacerOverviewPreflightToggle",Content="开局配置摘要 +",FontSize=13,
-            Padding=new Thickness(0,2),Margin=new Thickness(0),HorizontalAlignment=HorizontalAlignment.Left};
-        PacerPolishTheme.Bind(toggle,Button.ForegroundProperty,PacerPolishTheme.Text);
+        var toggle=new Button {Name="PacerOverviewPreflightToggle",Content="▸ 开局配置摘要",FontSize=13,
+            Background=Brushes.Transparent,BorderThickness=new Thickness(0),
+            Padding=new Thickness(0,2),Margin=new Thickness(0),HorizontalAlignment=HorizontalAlignment.Left,
+            Cursor=new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand)};
+        PacerPolishTheme.Bind(toggle,Button.ForegroundProperty,PacerPolishTheme.Sub);
         ToolTip.SetTip(toggle,"查看当前模式、培养目标、策略及事件配置摘要。");
         var details=overviewPreflightContent=new ScrollViewer {IsVisible=false,MaxHeight=250,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
         toggle.Click+=(_,_)=> {
             details.IsVisible=!details.IsVisible;
-            toggle.Content=details.IsVisible?"开局配置摘要 −":"开局配置摘要 +";
+            toggle.Content=details.IsVisible?"▾ 开局配置摘要":"▸ 开局配置摘要";
         };
         // Kept compact when collapsed. A bounded scroller prevents expanded details stealing the whole overview.
         return overviewPreflightDisclosure=new StackPanel{IsVisible=false,Spacing=4,Children={toggle,details}};

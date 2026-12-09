@@ -298,6 +298,7 @@ public sealed partial class UmaPacerView
             Content=continuationDetails, IsVisible=false };
         if(!pacerCenter)runtime.Children.Add(continuationResults);
         var detailedRecords=new Expander { Header = "查看详细记录", Content = log };
+        PacerPolishTheme.StyleContentExpander(detailedRecords, "查看详细记录");
         if(!pacerCenter)runtime.Children.Add(detailedRecords);
         var openRecords = new Button { Content = "查看记录位置" };
         openRecords.Click += (_,_) => {

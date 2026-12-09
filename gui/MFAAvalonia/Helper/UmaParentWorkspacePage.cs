@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -7,7 +10,10 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.Styling;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
@@ -36,9 +42,38 @@ public sealed class UmaParentWorkspacePage : UserControl
     private readonly StackPanel footer = new() { Spacing = 2 };
     private readonly List<Control> expandedLabels = new();
     private readonly Dictionary<string, Button> buttons = new();
-    private readonly Dictionary<string, Button> workflowPills = new();
+    private readonly ComboBox accountCombo = new()
+    {
+        Name = "WorkspaceAccountCombo",
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        FontSize = 12
+    };
+    private readonly Button manageAccountsBtn = new()
+    {
+        Name = "WorkspaceManageAccounts",
+        Content = "管理",
+        FontSize = 11.5,
+        MinHeight = 26,
+        Padding = new Thickness(6, 2),
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        HorizontalContentAlignment = HorizontalAlignment.Center
+    };
+    private readonly Button bundleIoBtn = new()
+    {
+        Name = "WorkspaceAccountBundleIo",
+        Content = "导入/导出",
+        FontSize = 11.5,
+        MinHeight = 26,
+        Padding = new Thickness(6, 2),
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        HorizontalContentAlignment = HorizontalAlignment.Center
+    };
+    private readonly TextBlock accountStatusText = PacerPolishTheme.TextBlock("", 11, PacerPolishTheme.Sub);
     private bool? narrow;
     private bool collapsed;
+    private bool suppressAccountSelection;
+    private bool accountBusy;
+    private string? activeAccountId;
 
     public UmaParentWorkspacePage() : this(null) { }
 
@@ -85,19 +120,21 @@ public sealed class UmaParentWorkspacePage : UserControl
         collapseBtn.Click += (_, _) => SetCollapsed(!collapsed);
 
         var nav = new StackPanel { Spacing = 2 };
-        AddGroupHeader(nav, "种马与配种主线");
-        AddNavItem(nav, "library", "▦", "① 我的种马库", "浏览、筛选与扫描成品");
-        AddNavItem(nav, "team", "★", "② 大赛团队规划", "定比赛目标、配队与配卡");
-        AddNavItem(nav, "compat", "☍", "③ 配种与相性", "自动配对、红星与追S");
-        AddNavItem(nav, "materials", "◎", "④ 按因子找素材", "填目标技能/因子找种马");
+        AddGroupHeader(nav, "账号资产");
+        nav.Children.Add(BuildAccountSwitcherCard());
+        AddNavItem(nav, "library", "▦", "我的种马库", "名人堂成品筛选与扫描");
+        AddNavItem(nav, "toolbox:box", "▣", "我的支援卡库", "大号/小号卡盒、突破与导入导出");
+        AddNavItem(nav, "toolbox:umas", "◈", "我的马娘库", "持有马娘、星数、觉醒与扫描");
         nav.Children.Add(Divider());
-        AddGroupHeader(nav, "本机资料与计算");
-        AddNavItem(nav, "toolbox:sp", "▤", "SP 与配卡反推", "技能费用与白因子反推种马卡");
-        AddNavItem(nav, "toolbox:simulation", "▶", "赛道收益模拟", "批量技能马身差与性价比");
-        AddNavItem(nav, "toolbox:search", "⌕", "资料与技能查", "技能条件、角色与支援卡");
-        AddNavItem(nav, "toolbox:chat", "✎", "打字问工具箱", "直接提问查资料与缺星");
+        AddGroupHeader(nav, "大赛与备战规划");
+        AddNavItem(nav, "team", "★", "大赛 / LOH 备战", "定比赛目标、配队与配卡");
+        AddNavItem(nav, "compat", "☍", "种马系谱与配对", "自动配对、红星与追S");
+        AddNavItem(nav, "materials", "◎", "按因子找素材", "按目标因子/技能找种马");
+        AddNavItem(nav, "toolbox:sp", "▤", "配卡反推与 SP", "按当前卡盒反推 5+1 与预算");
+        AddNavItem(nav, "toolbox:simulation", "▶", "赛道收益与体检", "121 赛道马身排行与耐力体检");
         footer.Children.Add(Divider());
-        AddNavItem(footer, "skills", "◈", "离线技能速查");
+        AddGroupHeader(footer, "图鉴与外部工具");
+        AddNavItem(footer, "toolbox:search", "⌕", "图鉴速查 (技能/角色/卡)");
         AddNavItem(footer, "author_tools", "↗", "外部工具 (umDNA/614/吗哩)");
 
         var scroll = new ScrollViewer { Content = nav, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
@@ -108,11 +145,8 @@ public sealed class UmaParentWorkspacePage : UserControl
         PacerPolishTheme.Bind(sidebar, Border.BackgroundProperty, PacerPolishTheme.Side);
         PacerPolishTheme.Bind(sidebar, Border.BorderBrushProperty, PacerPolishTheme.Line);
 
-        var workflowStrip = BuildWorkflowStrip();
-        var mainArea = new Grid { RowDefinitions = new("Auto,*"), Children = { workflowStrip, host } };
-        Grid.SetRow(host, 1);
-        Content = new Grid { ColumnDefinitions = new("Auto,*"), Children = { sidebar, mainArea } };
-        Grid.SetColumn(mainArea, 1);
+        Content = new Grid { ColumnDefinitions = new("Auto,*"), Children = { sidebar, host } };
+        Grid.SetColumn(host, 1);
 
         SetCollapsed(false);
         SizeChanged += (_, e) =>
@@ -128,50 +162,8 @@ public sealed class UmaParentWorkspacePage : UserControl
         Loaded += (_, _) =>
         {
             if (host.Children.Count == 0) OpenSection("library");
+            _ = LoadAccountsAsync();
         };
-    }
-
-    private Control BuildWorkflowStrip()
-    {
-        var row = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var steps = new[]
-        {
-            ("library", "① 种马库选马"),
-            ("team", "② 大赛配队"),
-            ("compat", "③ 配种与自动配对"),
-            ("toolbox:sp", "④ 配卡反推 / SP 预算"),
-        };
-        for (var i = 0; i < steps.Length; i++)
-        {
-            var (key, label) = steps[i];
-            var pill = new Button
-            {
-                Name = "WorkflowStrip_" + key.Replace(':', '_'),
-                Content = label,
-                FontSize = 12,
-                MinHeight = 28,
-                Padding = new Thickness(10, 3),
-                CornerRadius = new CornerRadius(14),
-                Margin = new Thickness(0, 2, 0, 2),
-                VerticalContentAlignment = VerticalAlignment.Center,
-            };
-            pill.Classes.Add("workspace-nav-btn");
-            pill.Click += (_, _) => OpenSection(key);
-            workflowPills[key] = pill;
-            row.Children.Add(pill);
-            if (i + 1 < steps.Length)
-            {
-                var arrow = PacerPolishTheme.TextBlock("→", 12, PacerPolishTheme.Mute);
-                arrow.VerticalAlignment = VerticalAlignment.Center;
-                arrow.Margin = new Thickness(6, 0);
-                row.Children.Add(arrow);
-            }
-        }
-        var strip = PacerPolishTheme.Card(row, 8);
-        strip.Name = "WorkspaceWorkflowStrip";
-        strip.Padding = new Thickness(10, 4);
-        strip.Margin = new Thickness(12, 8, 12, 0);
-        return strip;
     }
 
     private void AddGroupHeader(StackPanel parent, string text)
@@ -233,7 +225,7 @@ public sealed class UmaParentWorkspacePage : UserControl
             label.IsVisible = !collapsed;
         foreach (var (key, button) in buttons)
         {
-            button.Height = key is "skills" or "author_tools" ? 32 : collapsed ? 38 : 44;
+            button.Height = key is "skills" or "author_tools" or "toolbox:search" ? 32 : collapsed ? 38 : 44;
             button.Padding = new Thickness(collapsed ? 0 : 8, 0);
             button.HorizontalContentAlignment = collapsed ? HorizontalAlignment.Center : HorizontalAlignment.Left;
         }
@@ -252,7 +244,7 @@ public sealed class UmaParentWorkspacePage : UserControl
             else
             {
                 foreach (var key in new[] { "materials", "compat", "skills", "author_tools" })
-                    buttons[key].IsVisible = false;
+                    if (buttons.TryGetValue(key, out var b)) b.IsVisible = false;
                 footer.IsVisible = false;
             }
         }
@@ -272,7 +264,7 @@ public sealed class UmaParentWorkspacePage : UserControl
             case "team": content = sections?.TeamView ?? planner!; break;
             case "skills" when sections != null: content = sections.SkillReferenceView; break;
             case "author_tools" when sections != null: content = sections.AuthorToolsView; break;
-            case "toolbox:search" or "toolbox:sp" or "toolbox:simulation" or "toolbox:chat":
+            case "toolbox:search" or "toolbox:box" or "toolbox:umas" or "toolbox:sp" or "toolbox:simulation":
                 toolboxSelection = section;
                 var page = section["toolbox:".Length..];
                 if (toolbox == null)
@@ -293,8 +285,6 @@ public sealed class UmaParentWorkspacePage : UserControl
 
         foreach (var (key, button) in buttons)
             button.Classes.Set("workspace-active", key == section);
-        foreach (var (key, pill) in workflowPills)
-            pill.Classes.Set("workspace-active", key == section);
         if (host.Children.Count == 0 || !ReferenceEquals(host.Children[0], content))
         {
             host.Children.Clear();
@@ -324,6 +314,223 @@ public sealed class UmaParentWorkspacePage : UserControl
         OpenSection("compat");
         if (sections?.CompatibilityView is UmaParentCompatibilityView compat)
             _ = compat.AssignParentEntryAsync(side, entryId, entryTitle);
+    }
+
+    private Border BuildAccountSwitcherCard()
+    {
+        PacerPolishTheme.Secondary(manageAccountsBtn);
+        PacerPolishTheme.Secondary(bundleIoBtn);
+
+        var exportItem = new MenuItem { Header = "导出当前账号包 (.json)" };
+        var importItem = new MenuItem { Header = "导入账号包 (.json)" };
+        exportItem.Click += async (_, _) => await ExportAccountBundleAsync();
+        importItem.Click += async (_, _) => await ImportAccountBundleAsync();
+        bundleIoBtn.Flyout = new MenuFlyout { Items = { exportItem, importItem } };
+
+        accountCombo.SelectionChanged += async (_, _) =>
+        {
+            if (suppressAccountSelection) return;
+            if (accountCombo.SelectedItem is UmaAccountChoice choice)
+                await SwitchAccountAsync(choice);
+        };
+        manageAccountsBtn.Click += async (_, _) => await OpenAccountManageDialogAsync();
+
+        accountStatusText.IsVisible = false;
+        accountStatusText.TextWrapping = TextWrapping.Wrap;
+
+        var actionGrid = new Grid
+        {
+            ColumnDefinitions = new("*,*"),
+            ColumnSpacing = 6,
+            Children = { manageAccountsBtn, bundleIoBtn }
+        };
+        Grid.SetColumn(bundleIoBtn, 1);
+
+        var card = PacerPolishTheme.Card(new StackPanel
+        {
+            Spacing = 6,
+            Children =
+            {
+                PacerPolishTheme.TextBlock("当前账号", 11, PacerPolishTheme.Sub),
+                accountCombo,
+                actionGrid,
+                accountStatusText
+            }
+        }, 8);
+        card.Margin = new Thickness(4, 2, 4, 6);
+        expandedLabels.Add(card);
+        return card;
+    }
+
+    private void SetAccountStatus(string? message)
+    {
+        var hasText = !string.IsNullOrWhiteSpace(message);
+        accountStatusText.Text = message ?? "";
+        accountStatusText.IsVisible = hasText;
+    }
+
+    private async Task LoadAccountsAsync()
+    {
+        if (accountBusy) return;
+        accountBusy = true;
+        try
+        {
+            var result = await UmaAccountManageDialog.CallHubApiAsync(new JObject { ["action"] = "accounts.list" });
+            var (activeId, accounts) = UmaAccountManageDialog.ParseAccounts(result);
+            activeAccountId = activeId;
+
+            suppressAccountSelection = true;
+            try
+            {
+                accountCombo.ItemsSource = accounts;
+                accountCombo.SelectedItem =
+                    accounts.FirstOrDefault(x => x.AccountId == activeId)
+                    ?? accounts.FirstOrDefault();
+            }
+            finally
+            {
+                suppressAccountSelection = false;
+            }
+            SetAccountStatus(null);
+        }
+        catch (Exception ex)
+        {
+            SetAccountStatus($"账号读取失败：{ex.Message}");
+        }
+        finally
+        {
+            accountBusy = false;
+        }
+    }
+
+    private async Task SwitchAccountAsync(UmaAccountChoice choice)
+    {
+        if (accountBusy || string.Equals(choice.AccountId, activeAccountId, StringComparison.Ordinal))
+            return;
+        accountBusy = true;
+        try
+        {
+            await UmaAccountManageDialog.CallHubApiAsync(new JObject
+            {
+                ["action"] = "accounts.switch",
+                ["account_id"] = choice.AccountId
+            });
+            activeAccountId = choice.AccountId;
+            SetAccountStatus(null);
+            NotifyAccountChanged();
+        }
+        catch (Exception ex)
+        {
+            SetAccountStatus($"切换失败：{ex.Message}");
+            accountBusy = false;
+            await LoadAccountsAsync();
+            return;
+        }
+        finally
+        {
+            accountBusy = false;
+        }
+        await LoadAccountsAsync();
+    }
+
+    private async Task OpenAccountManageDialogAsync()
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+        var dialog = new UmaAccountManageDialog();
+        await dialog.ShowDialog(owner);
+        if (dialog.Changed)
+        {
+            await LoadAccountsAsync();
+            NotifyAccountChanged();
+        }
+    }
+
+    private async Task ExportAccountBundleAsync()
+    {
+        if (accountBusy || TopLevel.GetTopLevel(this) is not TopLevel owner) return;
+        var selected = accountCombo.SelectedItem as UmaAccountChoice;
+        var safeName = string.IsNullOrWhiteSpace(selected?.Name) ? "account" : selected.Name;
+        foreach (var ch in Path.GetInvalidFileNameChars())
+            safeName = safeName.Replace(ch, '_');
+
+        try
+        {
+            var file = await owner.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "导出账号数据包 (uma.account_bundle.v1)",
+                SuggestedFileName = $"MaaUma-账号包-{safeName}.json",
+                DefaultExtension = "json",
+                FileTypeChoices = new[] { new FilePickerFileType("JSON") { Patterns = new[] { "*.json" } } }
+            });
+            if (file == null) return;
+
+            accountBusy = true;
+            var req = new JObject { ["action"] = "accounts.bundle.export" };
+            if (!string.IsNullOrWhiteSpace(selected?.AccountId))
+                req["account_id"] = selected.AccountId;
+            var result = await UmaAccountManageDialog.CallHubApiAsync(req);
+            var bundle = (result["bundle"] as JObject) ?? result;
+
+            await using var stream = await file.OpenWriteAsync();
+            stream.SetLength(0);
+            await using var writer = new StreamWriter(stream);
+            await writer.WriteAsync(bundle.ToString(Formatting.Indented));
+            SetAccountStatus("账号包已导出。");
+        }
+        catch (Exception ex)
+        {
+            SetAccountStatus($"导出失败：{ex.Message}");
+        }
+        finally
+        {
+            accountBusy = false;
+        }
+    }
+
+    private async Task ImportAccountBundleAsync()
+    {
+        if (accountBusy || TopLevel.GetTopLevel(this) is not TopLevel owner) return;
+        try
+        {
+            var files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "导入账号数据包 (uma.account_bundle.v1)",
+                AllowMultiple = false,
+                FileTypeFilter = new[] { new FilePickerFileType("账号包 JSON") { Patterns = new[] { "*.json" } } }
+            });
+            if (files.Count == 0) return;
+
+            await using var stream = await files[0].OpenReadAsync();
+            if (stream.CanSeek && stream.Length > 32 * 1024 * 1024)
+                throw new InvalidDataException("账号包文件过大。");
+            using var reader = new StreamReader(stream);
+            var bundle = JObject.Parse(await reader.ReadToEndAsync());
+
+            accountBusy = true;
+            await UmaAccountManageDialog.CallHubApiAsync(new JObject
+            {
+                ["action"] = "accounts.bundle.import",
+                ["bundle"] = bundle
+            });
+            accountBusy = false;
+            await LoadAccountsAsync();
+            NotifyAccountChanged();
+            SetAccountStatus("账号包已导入。");
+        }
+        catch (Exception ex)
+        {
+            SetAccountStatus($"导入失败：{ex.Message}");
+        }
+        finally
+        {
+            accountBusy = false;
+        }
+    }
+
+    private void NotifyAccountChanged()
+    {
+        (library as UmaParentLibraryPage)?.ReloadForActiveAccount();
+        _ = (toolbox as UmaKnowledgeToolsPage)?.ReloadAccountAssetsAsync();
     }
 
     private void InstallNavStyles()

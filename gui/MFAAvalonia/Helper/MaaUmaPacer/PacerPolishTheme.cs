@@ -1,6 +1,8 @@
+using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using SukiUI.Controls;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
@@ -139,5 +141,54 @@ public static class PacerPolishTheme
         Bind(button, Button.BackgroundProperty, Panel2);
         Bind(button, Button.BorderBrushProperty, Line);
         Bind(button, Button.ForegroundProperty, Text);
+    }
+
+    public static void StyleContentExpander(Expander expander, string title)
+    {
+        var label = TextBlock("▸ " + title, HintSize, Sub);
+        void SyncLabel() => label.Text = (expander.IsExpanded ? "▾ " : "▸ ") + title;
+        SyncLabel();
+        expander.Header = label;
+        expander.Background = Brushes.Transparent;
+        expander.BorderThickness = new Thickness(0);
+        expander.Padding = new Thickness(0);
+        expander.HorizontalAlignment = HorizontalAlignment.Stretch;
+        expander.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        expander.PropertyChanged += (_, change) =>
+        {
+            if (change.Property == Expander.IsExpandedProperty)
+                SyncLabel();
+        };
+        expander.TemplateApplied += (_, args) =>
+        {
+            if (args.NameScope.Find<Control>("PART_Icon") is { } icon)
+                icon.IsVisible = false;
+            if (args.NameScope.Find<ToggleButton>("PART_ToggleButton") is { } toggle)
+            {
+                toggle.Background = Brushes.Transparent;
+                toggle.BorderThickness = new Thickness(0);
+                toggle.Padding = new Thickness(0, 2);
+                toggle.HorizontalAlignment = HorizontalAlignment.Left;
+                toggle.HorizontalContentAlignment = HorizontalAlignment.Left;
+                toggle.Cursor = new Cursor(StandardCursorType.Hand);
+            }
+            if (args.NameScope.Find<Control>("PART_ToggleTransform") is { } frame &&
+                args.NameScope.Find<Control>("PART_ContentExpand") is { } presenter)
+            {
+                double lastH = -1;
+                void Reflow()
+                {
+                    if (frame.Bounds.Height <= 0) return;
+                    var targetTop = Math.Ceiling(frame.Bounds.Height) + 6;
+                    if (Math.Abs(targetTop - lastH) > 1.5)
+                    {
+                        lastH = targetTop;
+                        presenter.Margin = new Thickness(0, targetTop, 0, 0);
+                    }
+                }
+                frame.SizeChanged += (_, _) => Reflow();
+                Reflow();
+            }
+        };
     }
 }

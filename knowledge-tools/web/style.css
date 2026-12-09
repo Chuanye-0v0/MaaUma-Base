@@ -39,3 +39,7 @@ html[data-embed="1"] .sidebar,html[data-embed="1"] footer{display:none}
 html[data-embed="1"] main{margin-left:0;padding:18px 22px;max-width:none}
 html[data-embed="1"] header{margin-bottom:14px}
 html[data-embed="1"] header h1{font-size:21px}
+.chip.selected{background:var(--bluebg);color:var(--blue);border-color:var(--hoverborder);font-weight:600}
+.badge.scan{background:var(--greenbg);color:var(--greentext)}
+.badge.manual{background:var(--bluebg);color:var(--noticetext)}
+.umas-header-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Newtonsoft.Json.Linq;
@@ -159,12 +160,79 @@ public sealed class UmaAttributeGoalEditor : StackPanel
                     BuildCredit(prefix)
                 }
             };
+            var advTitle=PacerPolishTheme.TextBlock("高级 · 属性偏好与达标后保留比例",PacerPolishTheme.BodySize);
+            advTitle.FontWeight=FontWeight.SemiBold;
+            var advHint=Note("手动偏移五维基础偏好或调整达标后收益保留比例");
+            var advLeft=new StackPanel{Spacing=3,VerticalAlignment=VerticalAlignment.Center,Children={advTitle,advHint}};
+            var advSummary=PacerPolishTheme.TextBlock("",PacerPolishTheme.HintSize,PacerPolishTheme.Sub);
+            advSummary.Name=prefix+"AdvancedAttributeWeightsSummary";
+            advSummary.TextWrapping=TextWrapping.NoWrap;advSummary.TextTrimming=TextTrimming.CharacterEllipsis;
+            advSummary.VerticalAlignment=VerticalAlignment.Center;
+            var advArrow=PacerPolishTheme.TextBlock("›",20,PacerPolishTheme.Mute);
+            advArrow.VerticalAlignment=VerticalAlignment.Center;
+            void RefreshAdvancedSummary()
+            {
+                var weights=Weights();
+                var customCount=Attributes.Count(a=>!Unset(weights?[a.Key]));
+                if(!Unset(readPolicy()?["after_target_credit"]))customCount++;
+                advSummary.Text=customCount==0?"全部跟随策略默认":$"已自定义 {customCount} 项";
+            }
+            contextRefresh.Add(RefreshAdvancedSummary);
+            RefreshAdvancedSummary();
+            var advHeader=new Grid{ColumnDefinitions=new("*,Auto,16"),ColumnSpacing=10,RowSpacing=6,MinHeight=36,HorizontalAlignment=HorizontalAlignment.Stretch};
+            advHeader.Children.Add(advLeft);Grid.SetColumn(advSummary,1);advHeader.Children.Add(advSummary);
+            Grid.SetColumn(advArrow,2);advHeader.Children.Add(advArrow);
+            bool? wasAdvNarrow=null;
+            advHeader.SizeChanged+=(_,_)=>{
+                var w=advHeader.Bounds.Width;if(w<=0)return;
+                var narrow=PacerLayoutGuard.NextNarrow(w,650,wasAdvNarrow,24);
+                var maxSumW=narrow?Math.Max(0,w-100):Math.Max(110,w*.36-40);
+                if(PacerLayoutGuard.ChangedBeyond(maxSumW,advSummary.MaxWidth,2.0))advSummary.MaxWidth=maxSumW;
+                if(wasAdvNarrow==narrow)return;wasAdvNarrow=narrow;
+                advHeader.ColumnDefinitions=new(narrow?"*,16":"*,Auto,16");
+                advHeader.RowDefinitions=new(narrow?"Auto,Auto":"Auto");
+                Grid.SetColumn(advSummary,narrow?0:1);Grid.SetRow(advSummary,narrow?1:0);
+                advSummary.HorizontalAlignment=narrow?HorizontalAlignment.Left:HorizontalAlignment.Right;
+                Grid.SetColumn(advArrow,narrow?1:2);Grid.SetRowSpan(advArrow,narrow?2:1);
+            };
             var advanced=new Expander{
                 Name=prefix+"AdvancedAttributeWeights",
-                Header="高级 · 属性偏好与达标后保留比例",
+                Header=advHeader,
                 Content=advBody,
                 IsExpanded=false,
+                HorizontalAlignment=HorizontalAlignment.Stretch,
                 HorizontalContentAlignment=HorizontalAlignment.Stretch
+            };
+            PacerPolishTheme.Bind(advanced,Expander.BackgroundProperty,PacerPolishTheme.Panel);
+            advanced.PropertyChanged+=(_,change)=>{
+                if(change.Property==Expander.IsExpandedProperty)
+                    advArrow.Text=advanced.IsExpanded?"⌄":"›";
+            };
+            advanced.TemplateApplied+=(_,args)=>{
+                if(args.NameScope.Find<Control>("PART_ToggleTransform") is not { } frame ||
+                    args.NameScope.Find<Control>("PART_ContentExpand") is not { } presenter ||
+                    args.NameScope.Find<ToggleButton>("PART_ToggleButton") is not { } toggle)return;
+                var icon=args.NameScope.Find<Control>("PART_Icon");
+                if(icon!=null)icon.IsVisible=false;
+                toggle.HorizontalAlignment=HorizontalAlignment.Stretch;
+                toggle.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+                frame.HorizontalAlignment=HorizontalAlignment.Stretch;
+                double lastH=-1,lastMaxW=-1;
+                void ReflowHeader(){
+                    if(frame.Bounds.Height>0){
+                        var targetTop=Math.Ceiling(frame.Bounds.Height)+6;
+                        if(PacerLayoutGuard.ChangedBeyond(targetTop,lastH,2.0)){lastH=targetTop;presenter.Margin=new Thickness(0,targetTop,0,0);}
+                    }
+                    var available=Math.Max(0,advanced.Bounds.Width-advanced.Padding.Left-advanced.Padding.Right-24);
+                    if(available<=0)return;
+                    var reserved=toggle.Padding.Left+toggle.Padding.Right;
+                    var targetMaxW=Math.Max(available>=160?160:1,Math.Floor(available-reserved));
+                    if(PacerLayoutGuard.ChangedBeyond(targetMaxW,lastMaxW,2.0)){lastMaxW=targetMaxW;advHeader.MaxWidth=targetMaxW;advHeader.Width=targetMaxW;}
+                }
+                frame.SizeChanged+=(_,_)=>ReflowHeader();
+                toggle.SizeChanged+=(_,_)=>ReflowHeader();
+                advanced.SizeChanged+=(_,_)=>ReflowHeader();
+                ReflowHeader();
             };
             ToolTip.SetTip(advanced,"当需要手动偏移评分偏好或调整达标后保留比例时展开。空白表示跟随所选策略默认值。");
             Children.Add(advanced);

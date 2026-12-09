@@ -32,4 +32,22 @@ internal static class MaaUmaPortableCatalogConfig
         return value;
     }
 
+    internal static string? ResolveBackendRepo(JObject config, string requiredRelativePath)
+    {
+        foreach (var candidate in new[]
+        {
+            (string?)config["bundled_backend"],
+            Path.Combine(AppContext.BaseDirectory, "backend"),
+            (string?)config["repo"]
+        })
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            var full = Path.GetFullPath(candidate);
+            if (File.Exists(Path.Combine(full, requiredRelativePath)))
+                return full;
+        }
+        var fallback = (string?)config["repo"] ?? (string?)config["bundled_backend"];
+        return string.IsNullOrWhiteSpace(fallback) ? null : Path.GetFullPath(fallback);
+    }
+
 }

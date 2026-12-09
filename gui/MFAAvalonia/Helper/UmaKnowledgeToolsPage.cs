@@ -9,6 +9,7 @@ using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Avalonia.Styling;
+using Avalonia.Threading;
 using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
@@ -22,6 +23,8 @@ public sealed class UmaKnowledgeToolsPage : UserControl
     private readonly TextBox address = new() { Name = "KnowledgeToolsAddress", IsReadOnly = true,
         Watermark = "连接后显示本机地址", HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly Button retry = new() { Name = "KnowledgeToolsRetry", Content = "重试连接" };
+    private readonly Button scanSupportBox = new() { Name = "KnowledgeToolsScanSupportBox", Content = "从模拟器扫卡库" };
+    private readonly Button scanUmaBox = new() { Name = "KnowledgeToolsScanUmaBox", Content = "从模拟器扫马娘库" };
     private readonly Button open = new() { Name = "KnowledgeToolsOpenBrowser", Content = "用浏览器打开 ↗", IsEnabled = false };
     private readonly Button copy = new() { Name = "KnowledgeToolsCopyAddress", Content = "复制地址", IsEnabled = false };
     private readonly Button detailsToggle = new() { Name = "KnowledgeToolsDetailsToggle", Content = "连接详情" };
@@ -91,8 +94,8 @@ public sealed class UmaKnowledgeToolsPage : UserControl
                 new Setter(Button.FontWeightProperty, FontWeight.SemiBold)
             }
         });
-        foreach (var (page, label) in new[] { ("search", "资料查询"), ("sp", "SP 与配卡"),
-                     ("simulation", "赛道与技能收益"), ("chat", "打字问工具箱") })
+        foreach (var (page, label) in new[] { ("box", "我的支援卡库"), ("umas", "我的马娘库"), ("search", "资料查询"),
+                     ("sp", "SP 与配卡"), ("simulation", "赛道与技能收益") })
         {
             var button = new Button { Content = label, FontSize = 13, Padding = new Thickness(12, 5),
                 MinHeight = 32, CornerRadius = new CornerRadius(16), BorderThickness = new Thickness(1),
@@ -112,6 +115,12 @@ public sealed class UmaKnowledgeToolsPage : UserControl
             button.FontSize = 13;
             topActions.Children.Add(button);
         }
+        PacerPolishTheme.Primary(scanSupportBox);
+        scanSupportBox.FontSize = 13;
+        PacerPolishTheme.Primary(scanUmaBox);
+        scanUmaBox.FontSize = 13;
+        topActions.Children.Insert(0, scanUmaBox);
+        topActions.Children.Insert(0, scanSupportBox);
         var topBar = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 8,
             Children = { standaloneTitle, pageTabs, embeddedHint, topActions } };
         Grid.SetColumn(topActions, 1);
@@ -150,6 +159,8 @@ public sealed class UmaKnowledgeToolsPage : UserControl
             }
         };
         retry.Click += async (_, _) => await ConnectAsync();
+        scanSupportBox.Click += async (_, _) => await OpenSupportBoxScanDialogAsync();
+        scanUmaBox.Click += async (_, _) => await OpenUmaBoxScanDialogAsync();
         open.Click += async (_, _) => await OpenBrowserAsync();
         copy.Click += async (_, _) => await CopyAddressAsync();
         detailsToggle.Click += (_, _) =>
@@ -162,7 +173,7 @@ public sealed class UmaKnowledgeToolsPage : UserControl
     }
 
     private static bool IsToolboxPage(string? page) =>
-        page is "search" or "parents" or "sp" or "simulation" or "inventory" or "chat";
+        page is "box" or "umas" or "search" or "parents" or "sp" or "simulation" or "inventory";
 
     public void SetEmbeddedMode(bool embedded, string? initialPage = null, bool hidePageTabs = false)
     {
@@ -172,7 +183,7 @@ public sealed class UmaKnowledgeToolsPage : UserControl
         pageTabs.IsVisible = embedded && !hidePageTabs;
         embeddedHint.IsVisible = embedded && hidePageTabs;
         headerCard.Padding = embeddedHint.IsVisible ? new Thickness(8, 6) : new Thickness(8);
-        foreach (var button in new[] { open, detailsToggle })
+        foreach (var button in new[] { scanSupportBox, scanUmaBox, open, detailsToggle })
         {
             button.MinHeight = embeddedHint.IsVisible ? 26 : 34;
             button.Padding = embeddedHint.IsVisible ? new Thickness(8, 2) : new Thickness(12, 6);
@@ -220,13 +231,16 @@ public sealed class UmaKnowledgeToolsPage : UserControl
     {
         embeddedHint.Text = activePage switch
         {
+            "box" => "我的支援卡库 · 多账号持有卡盒、突破等级、面板筛选与导入导出",
+            "umas" => "我的马娘库 · 多账号持有马娘、星数、觉醒与导入导出",
             "sp" => "SP 与配卡 · 技能升级费用、切者折扣与六卡启发来源",
             "simulation" => "赛道与技能收益 · 指定面板与机制模型对比马身收益",
-            "chat" => "打字问工具箱 · 自然语言查资料与缺星计算",
             "parents" => "种马资料",
             "inventory" => "库存资料",
             _ => "资料查询 · 技能条件、角色名称与支援卡查询"
         };
+        scanSupportBox.IsVisible = activePage is "box" or "sp";
+        scanUmaBox.IsVisible = activePage == "umas";
         foreach (var (page, button) in pageButtons)
             button.Classes.Set("active", page == activePage);
     }
@@ -417,5 +431,38 @@ public sealed class UmaKnowledgeToolsPage : UserControl
             hasError = true;
             UpdateConnectionCard();
         }
+    }
+
+    public Task ReloadAccountAssetsAsync() =>
+        browserReady
+            ? UmaParentPlannerBrowser.TryReloadAccountAssetsAsync(browserHost.Content as Control)
+            : Task.CompletedTask;
+
+    internal void NotifySupportBoxSynced()
+    {
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (browserReady)
+                _ = UmaParentPlannerBrowser.TryReloadSupportBoxAsync(browserHost.Content as Control);
+        });
+    }
+
+    private void NotifyUmaBoxSynced()
+    {
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => _ = ReloadAccountAssetsAsync());
+    }
+
+    private async Task OpenSupportBoxScanDialogAsync()
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+        var dialog = new UmaSupportBoxScanDialog(NotifySupportBoxSynced);
+        await dialog.ShowDialog(owner);
+    }
+
+    private async Task OpenUmaBoxScanDialogAsync()
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+        var dialog = new UmaUmaBoxScanDialog(NotifyUmaBoxSynced);
+        await dialog.ShowDialog(owner);
     }
 }
