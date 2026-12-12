@@ -345,7 +345,11 @@ class ContinuationRuntime:
                 and isinstance(self.state.get('classic_arc_result'), dict)):
             facts['classic_arc_result'] = deepcopy(self.state['classic_arc_result'])
         custom_entry = custom_date_entry(self.config, node)
-        result = (evaluate_junior(self.config, facts) if node == 'junior' else
+        # A partial reading from the previous day cannot authorize a restart.
+        result = ({'node': node, 'status': 'unknown', 'reason': 'checkpoint_stats_turn_changed',
+                   'conditions': [], 'on_fail': 'pause'}
+                  if (facts.get('stat_refresh') or {}).get('status') == 'turn_changed' else
+                  evaluate_junior(self.config, facts) if node == 'junior' else
                   evaluate_pre_expedition(self.config, facts) if node == 'pre_expedition' else
                   evaluate_inheritance(self.config, facts) if node == 'inheritance' else
                   evaluate_classic_arc(self.config, facts) if node == 'classic_arc' else

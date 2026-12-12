@@ -712,8 +712,9 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
             if arc_policy["auto_cm"]:
                 context["policy"].pop("reserve_skill_pt", None)
                 context["policy"].pop("trigger_budget", None)
+            # A rank-only finish panel leaves values unknown. Saved race stats predate the rewards.
             context["current_stats"] = target_helper.read_current_stats(root, progress,
-                context.get("current_stats"), before.get("current_stats"), {"speed": current_speed})
+                {"speed": current_speed}, before.get("current_stats"), terminal=True)
         elif type(current_speed) is int:
             context["current_stats"] = {**(context.get("current_stats") or {}), "speed": current_speed}
         use_race_policy = preference is not None or arc_policy["enabled"]

@@ -112,6 +112,11 @@ class PromotionPasses:
                         continue
                     rating = self.cand_ratings[sid]
                     in_promo = sid in promo_order
+                    # A sprint's configured rescue pool must not expand to every
+                    # heal in the shop just because a small shortfall remains.
+                    if (self.terminal and self.target.get("distance_type") == "short"
+                            and sb["promote_skills"] and not in_promo):
+                        continue
                     has_early_rec = rating.recovery_rate > 0
                     if not (in_promo or has_early_rec):
                         continue

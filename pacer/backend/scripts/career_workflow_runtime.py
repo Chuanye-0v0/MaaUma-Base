@@ -330,13 +330,20 @@ class WorkflowRuntime:
                 hook.pending = True; hook.pending_reasons.add('continuation_restart')
                 self.store.save()
                 return {'status': 'reobserve', 'checkpoint_id': point['id']}
+        refresh = None
+        if due is True:
+            from scripts.larc_continuation_collect import refresh_checkpoint_stats
+            source, provider, refresh = refresh_checkpoint_stats(self.ctx, source, provider, output, rows)
         facts = _facts(self.ctx, provider)
         facts['cut_state'] = 'present' if known_found else (cut.get('state') if fresh else 'unknown')
         collected_source, collected_provider, visited = source, provider, False
         failure = None
         if due is None:
             failure = 'screening_calendar_unknown'
+        elif refresh and refresh['status'] == 'turn_changed':
+            failure = 'checkpoint_stats_' + refresh['status']
         else:
+            visited = bool(refresh and refresh['status'] == 'recovered')
             from core.auto_trainer.larc_continuation import defaults, KINDS
             from scripts.larc_continuation_collect import inspect_node
             config = defaults(); config['enabled'] = True
@@ -370,6 +377,8 @@ class WorkflowRuntime:
                     failure = 'screening_return_menu_unverified'; break
         result = ({'outcome': 'unknown', 'reason': failure, 'conditions': []} if failure
                   else evaluate(point, facts))
+        if refresh:
+            result['stat_refresh'] = refresh
         result.update(checkpoint_id=point['id'], check_at=point['check_at'],
             planned_game_date=deepcopy(point.get('game_date')) if point['check_at'] == 'game_date' else None,
             actual_game_date=deepcopy((provider.get('larc_period') or {}).get('value')),
@@ -463,8 +472,19 @@ class WorkflowRuntime:
                     if hook is not None:
                         hook.pending=True;hook.pending_reasons.add('continuation_restart')
                         return {'status':'reobserve'}
-            facts = _facts(self.ctx, provider)
             historical_missing=timing=='junior' and date.get('year_index',0)>1
+            refresh = None
+            if not historical_missing:
+                from scripts.larc_continuation_collect import refresh_checkpoint_stats
+                source, provider, refresh = refresh_checkpoint_stats(
+                    self.ctx, source, provider, output, next(iter(node['when'].values())))
+            facts = _facts(self.ctx, provider)
+            if refresh and refresh['status'] == 'turn_changed':
+                self.state.update(status='waiting', waiting_on=node['id'],
+                    last_result={'outcome': 'unknown', 'reason': 'checkpoint_stats_' + refresh['status'],
+                                 'stat_refresh': refresh})
+                self.store.save()
+                return {'status': 'waiting', 'stop_reason': 'continuation_hold'}
             if timing in {'junior', 'inheritance'} and not historical_missing:
                 from core.auto_trainer.larc_continuation import defaults, KINDS
                 from scripts.larc_continuation_collect import inspect_node
@@ -487,6 +507,8 @@ class WorkflowRuntime:
                     return {'status': 'waiting', 'stop_reason': 'continuation_hold'}
             result = ({'outcome':'unknown','reason':'junior_checkpoint_not_observed','conditions':[]}
                 if historical_missing else evaluate(node, facts))
+            if refresh:
+                result['stat_refresh'] = refresh
             self.state['last_result'] = result
             self.store.choose(result['outcome'], evidence=result)
             changed_node=True

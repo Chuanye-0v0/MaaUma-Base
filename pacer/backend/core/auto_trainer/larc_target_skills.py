@@ -161,9 +161,11 @@ def target_context(context, policy):
     return result
 
 
-def read_current_stats(run_root, progress, *snapshots):
-    """Use saved observations from this run and the current or preceding turn."""
+def read_current_stats(run_root, progress, *snapshots, terminal=False):
+    """Use turn history only before the final race and its stat rewards."""
     merge = _compiler().merge_current_stats
+    if terminal:
+        return merge(*snapshots)
     stats = merge(progress.get("current_stats"), *snapshots)
     if len(stats) == 5 or type(progress.get("next_turn")) is not int:
         return stats

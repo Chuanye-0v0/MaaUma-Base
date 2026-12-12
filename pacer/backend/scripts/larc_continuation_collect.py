@@ -253,13 +253,107 @@ def _collect_realtime_luck(ctx, facts):
     facts['realtime_luck'] = None
 
 
+def refresh_checkpoint_stats(ctx, source, provider, output, rows):
+    """Retry only missing checkpoint operands, on fresh frames from this home."""
+    from core.auto_trainer.larc_continuation import STATS
+    required = set()
+    for row in rows:
+        kind = row.get('kind')
+        if kind in ('stat_sum', 'stat_sum_min'):
+            required.update(STATS)
+        elif kind == 'stat_min':
+            required.add(row['stat'])
+        elif kind in STATS or kind == 'skill_pt':
+            required.add(kind)
+
+    def missing(state):
+        stats = state.get('current_stats') or {}
+        return sorted(key for key in required if not (
+            type(stats.get(key)) in (int, float) and math.isfinite(stats[key])))
+
+    original = provider.get('state_context') or {}
+    absent = missing(original)
+    if not absent:
+        return source, provider, None
+
+    import time
+    from core.auto_trainer.larc_calendar import period_ordinal
+    from core.auto_trainer.main_menu_state_provider import provide_main_menu_state
+    from core.native_capture_adb import adb_for_capture
+
+    def day(report):
+        period = report.get('larc_period') or {}
+        if period.get('status') == 'verified':
+            return period_ordinal(period.get('value') or {})
+
+    ordinal = day(provider)
+    turn, port = ctx.progress['next_turn'], getattr(ctx, 'port', None)
+    if (ordinal is None or provider.get('valid_for_training') is not True or not port
+            or original.get('turn_index', turn) != turn or original.get('turn', turn) != turn
+            or ctx.progress.get('device', f'127.0.0.1:{port}') != f'127.0.0.1:{port}'):
+        return source, provider, None
+
+    info = {'missing': absent, 'attempts': 0, 'status': 'still_missing'}
+    directory = Path(output) / ('home_stats_' + str(time.time_ns()))
+    device = None
+    try:
+        directory.mkdir(parents=True, exist_ok=False)
+        device = adb_for_capture(port)
+        for n, delay in enumerate((0.30, 0.55), 1):
+            time.sleep(delay)
+            info['attempts'] = n
+            frame = directory / f'home_{n}.png'
+            try:
+                if device.screenshot(str(frame), timeout=3.0) is None or not frame.is_file():
+                    continue
+                fresh = provide_main_menu_state(frame, frame.with_suffix('.json'),
+                                                turn_index=turn, scenario='larc')
+            except (OSError, ValueError, RuntimeError) as exc:
+                info['read_error'] = type(exc).__name__
+                continue
+            state = fresh.get('state_context') or {}
+            observed = day(fresh)
+            if (ctx.progress['next_turn'] != turn or state.get('turn_index', turn) != turn
+                    or state.get('turn', turn) != turn
+                    or (observed is not None and observed != ordinal)
+                    or (original.get('remaining_turns') is not None and state.get('remaining_turns') is not None
+                        and original['remaining_turns'] != state['remaining_turns'])):
+                info['status'] = 'turn_changed'
+                break
+            if (observed == ordinal and fresh.get('valid_for_training') is True
+                    and (state.get('scenario_state') or {}).get('scenario') == 'larc'
+                    and not missing(state)):
+                info.update(status='recovered', source=str(frame))
+                return str(frame), fresh, info
+    except (OSError, ValueError, RuntimeError) as exc:
+        info['read_error'] = type(exc).__name__
+    finally:
+        if device is not None:
+            try:
+                device.close()
+            except (OSError, RuntimeError):
+                _LOG.warning('Checkpoint capture close failed', exc_info=True)
+    return source, provider, info
+
+
 def inspect_node(ctx, node, source, provider, output, config):
     from core.auto_trainer.larc_continuation import custom_date_entry, _evaluate_condition_section
 
     output.mkdir(parents=True, exist_ok=True)
+    custom_entry = custom_date_entry(config, node)
+    section = custom_entry or config.get(node, {})
+    # Workflow collectors in observe mode were checked by their caller.
+    refresh = None
+    if section.get('mode') == 'filter':
+        source, provider, refresh = refresh_checkpoint_stats(
+            ctx, source, provider, output, section.get('conditions', ()))
     facts = base_facts(ctx, provider)
     visited = False
-    custom_entry = custom_date_entry(config, node)
+    if refresh:
+        facts['stat_refresh'] = refresh
+        if refresh['status'] == 'turn_changed':
+            atomic_json(output / 'facts.json', facts)
+            return dict(ok=True, source=source, provider=provider, facts=facts, visited=False)
     if node in ('junior', 'pre_expedition', 'inheritance2') or custom_entry is not None:
         section = custom_entry if custom_entry is not None else config.get(node, {})
         if any(row.get('kind') == 'realtime_luck_min' for row in section.get('conditions', [])):
@@ -310,4 +404,4 @@ def inspect_node(ctx, node, source, provider, output, config):
     if not result.get('ok'):
         return result
     atomic_json(output / 'facts.json', facts)
-    return {**result, 'facts': facts, 'visited': result.get('visited', visited)}
+    return {**result, 'facts': facts, 'visited': result.get('visited', visited) or bool(refresh and refresh['status'] == 'recovered')}

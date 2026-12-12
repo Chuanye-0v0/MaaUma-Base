@@ -108,11 +108,6 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
         new("skip", "不进化"),
     };
 
-    private static readonly string[] PresetDerivedTargetKeys =
-    {
-        "track_id", "distance_m", "surface", "rotation", "ground_condition", "season", "field_size",
-    };
-
     private static readonly (string Id, string Label)[] DefaultTierDefs =
     {
         ("T0", "最优先"),

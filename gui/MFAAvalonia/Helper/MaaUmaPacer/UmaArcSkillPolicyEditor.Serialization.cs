@@ -246,14 +246,14 @@ public sealed partial class UmaArcSkillPolicyEditor
         result["preset_id"] = preset.Id != null ? preset.Id : JValue.CreateNull();
 
         var existingTarget = loaded["final_target"] as JObject;
-        var target = preset.Id != null && string.Equals(preset.Id, loadedPresetId, StringComparison.Ordinal) && existingTarget != null
+        // Preserve advanced course fields on a style-only edit, including custom courses.
+        // A new preset or distance must start without the previous course's overrides.
+        var sameCourse = string.Equals(preset.Id, loadedPresetId, StringComparison.Ordinal)
+            && (preset.Id != null
+                || distancePicker.SelectedIndex == FindChoiceIndex(Distances, (string?)existingTarget?["distance_type"]));
+        var target = sameCourse && existingTarget != null
             ? (JObject)existingTarget.DeepClone()
             : new JObject();
-        if (!string.Equals(preset.Id, loadedPresetId, StringComparison.Ordinal))
-        {
-            foreach (var key in PresetDerivedTargetKeys)
-                target.Remove(key);
-        }
 
         var styleKey = SelectedStyle.Key;
         if (styleKey != null) target["style"] = styleKey;
@@ -269,8 +269,6 @@ public sealed partial class UmaArcSkillPolicyEditor
             var distKey = SelectedDistance.Key;
             if (distKey != null) target["distance_type"] = distKey;
             else target.Remove("distance_type");
-            foreach (var key in PresetDerivedTargetKeys)
-                if (existingTarget == null || loadedPresetId != null) target.Remove(key);
         }
 
         result["final_target"] = target;

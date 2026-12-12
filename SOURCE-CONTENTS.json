@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.7.8",
+  "based_on_version": "0.7.9",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2604,6 +2604,7 @@
     "tests/conftest.py",
     "tests/pacer_connection_probe/PacerConnectionProbe.csproj",
     "tests/pacer_connection_probe/Program.cs",
+    "tests/pacer_connection_probe/RuntimeLayoutProbe.cs",
     "tests/phase2_workflow_gui_probe/Phase2WorkflowGuiProbe.csproj",
     "tests/phase2_workflow_gui_probe/Program.cs",
     "tests/senior_arc_policy_gui_probe/Program.cs",
@@ -2617,10 +2618,12 @@
     "tests/test_068_event_chain_break_and_cn_titles.py",
     "tests/test_069_continuation_coercion_fix.py",
     "tests/test_069_multinode_screening_and_training_failure.py",
+    "tests/test_arc_skill_observation.py",
     "tests/test_base_capture_transport.py",
     "tests/test_bridge_sync_guard.py",
     "tests/test_build_paths.py",
     "tests/test_career_review_export_expectation_and_strategy.py",
+    "tests/test_checkpoint_stats_refresh.py",
     "tests/test_cn_official_naming_alignment.py",
     "tests/test_connection_guard_compat.py",
     "tests/test_cut_restart_home_popup.py",
@@ -2689,6 +2692,7 @@
     "tests/test_support_deck_current.py",
     "tests/test_support_library_scanner.py",
     "tests/test_terminal_skill_scroll_and_stop_diag_fixes.py",
+    "tests/test_tp_refill_rows.py",
     "tests/test_updater_bootstrap_allowlist.py",
     "tests/test_w6_pacer_split_compat.py",
     "tests/test_w7_advance_split_compat.py",
@@ -2728,7 +2732,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.7.8",
+  "latest_ordinary_source_update": "0.7.9",
   "ordinary_updates": [
     {
       "version": "0.4.10",

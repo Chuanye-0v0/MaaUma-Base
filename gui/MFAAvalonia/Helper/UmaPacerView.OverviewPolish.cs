@@ -92,9 +92,8 @@ public sealed partial class UmaPacerView
         {
             if(ReferenceEquals(button,start)||ReferenceEquals(button,pause))
             {
-                button.FontSize=PacerPolishTheme.BodySize;button.Padding=new Thickness(16,7);
-                button.Height=42;button.MinHeight=42;button.BorderThickness=new Thickness(1);
-                button.VerticalContentAlignment=VerticalAlignment.Center;
+                button.FontSize=PacerPolishTheme.BodySize;
+                button.BorderThickness=new Thickness(1);
                 // Disabled colors are explicit; do not compound them with Suki's disabled opacity.
                 button.Opacity=1;button.Classes.Remove("Accent");
                 button.PropertyChanged+=(_,change)=> {
@@ -102,26 +101,42 @@ public sealed partial class UmaPacerView
                 };
             }
             else PacerPolishTheme.Secondary(button);
+            button.Height=button.MinHeight=40;
+            button.HorizontalContentAlignment=HorizontalAlignment.Center;
+            button.VerticalAlignment=button.VerticalContentAlignment=VerticalAlignment.Center;
+            button.Margin=new Thickness(0);
         }
+        // Let the action group take its natural width. Move the entire group
+        // below the status on small windows before wrapping individual actions.
+        buttons.ItemSpacing=buttons.LineSpacing=8;
         buttons.HorizontalAlignment=HorizontalAlignment.Right;
-        buttons.VerticalAlignment=VerticalAlignment.Center;buttons.MaxWidth=450;
-        start.MinWidth=150;pause.MinWidth=82;
+        buttons.VerticalAlignment=VerticalAlignment.Center;
+        void SizeActions(bool compact)
+        {
+            foreach(var button in buttons.Children.OfType<Button>())
+            {
+                button.MinWidth=compact ? 84 : ReferenceEquals(button,start) ? 112 : 100;
+                button.Padding=new Thickness(compact ? 6 : 10,6);
+            }
+        }
+        SizeActions(false);
         UpdateOverviewActionStyles();
         ToolTip.SetTip(start,"按当前配置开始；已有育成则沿用原局规则。");
         ToolTip.SetTip(stop,"停止脚本会保留当前育成。");
 
         var panel=new Grid{ColumnDefinitions=new("*,Auto"),RowDefinitions=new("Auto"),ColumnSpacing=16,RowSpacing=8};
         panel.Children.Add(left);Grid.SetColumn(buttons,1);panel.Children.Add(buttons);
-        bool? lastNarrow=null;
+        bool? lastNarrow=null, lastCompact=false;
         panel.SizeChanged+=(_,_)=> {
             var width=panel.Bounds.Width;if(width<=0)return;
-            bool narrow=PacerLayoutGuard.NextNarrow(width,810,lastNarrow,24);
+            var compact=PacerLayoutGuard.NextNarrow(width,464,lastCompact,16);
+            if(compact!=lastCompact){lastCompact=compact;SizeActions(compact);}
+            bool narrow=PacerLayoutGuard.NextNarrow(width,940,lastNarrow,24);
             if(lastNarrow==narrow)return;lastNarrow=narrow;
             panel.ColumnDefinitions=new(narrow?"*":"*,Auto");
             panel.RowDefinitions=new(narrow?"Auto,Auto":"Auto");
             Grid.SetColumn(buttons,narrow?0:1);Grid.SetRow(buttons,narrow?1:0);
             buttons.HorizontalAlignment=narrow?HorizontalAlignment.Left:HorizontalAlignment.Right;
-            buttons.MaxWidth=narrow?double.PositiveInfinity:450;
         };
         var card=PacerPolishTheme.Card(new StackPanel{Spacing=3,Children={panel,BuildOverviewPreflightDisclosure()}},12);
         card.Name="PacerOverviewStatusCard";card.Margin=new Thickness(0,0,0,10);

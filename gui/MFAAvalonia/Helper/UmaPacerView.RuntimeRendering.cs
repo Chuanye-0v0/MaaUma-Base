@@ -210,7 +210,10 @@ public sealed partial class UmaPacerView
         else if(!active) {
             ApplyIdleModeFromWorkflowLibrary();
         }
-        cutRuntime.IsVisible=IsCut&&sieveCounts==null&&aceCounts==null;
+        // A mode refresh can run before the next snapshot arrives. Only the
+        // rendered snapshot owns the choice between cut and cycle statistics.
+        var showCutRuntime=IsCut&&sieveCounts==null&&aceCounts==null;
+        cutRuntime.IsVisible=showCutRuntime;
         var busy=occupant != null && (!active || (string?)occupant["owner"] != "pacer");
         var pending=(bool?)snapshot["daily_pending"] == true;
         device.Text=fixedMode == null
@@ -349,7 +352,7 @@ public sealed partial class UmaPacerView
         if(newCutBatch)action.Text="新批次待开始";
         var continuationPauseNote=FormatContinuationNote(runtime?["note"] as JObject);
         ObserveRuntimeClock(current,runtime);
-        if(IsCut&&sieveCounts==null&&aceCounts==null) {
+        if(showCutRuntime) {
             var status=(string?)cut?["status"] ?? "ready";
             cutProgress.Text=$"第 {cut?["attempts"] ?? 0} / {cut?["max_attempts"] ?? cutAttempts.Text} 局 · 已完成 {cut?["completed_attempts"] ?? 0} 局";
             cutTiming.Text=$"已完成局平均 {Duration(cut?["avg_attempt_seconds"])} · 最近一局 {Duration(cut?["last_attempt_seconds"])}";

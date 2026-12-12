@@ -269,7 +269,7 @@ public sealed partial class UmaPacerView
     private void ApplyModePresentation()
     {
         presetModeCaption.Text=pacerCenter?(IsCut?"刷切筛选 · 常用配置":"自动育成 · 常用配置"):"常用配置";
-        careerOptions.IsVisible=!IsCut; cutOptions.IsVisible=IsCut; cutRuntime.IsVisible=IsCut;
+        careerOptions.IsVisible=!IsCut; cutOptions.IsVisible=IsCut;
         arcSkillSection.IsVisible=!IsCut;
         continuation.SetMode(IsCut);
         midSkillLearning.SetMode(IsCut,presetId);midSkillSummary.Text=IsCut?midSkillLearning.Summary:midSkillLearning.Summary+" · "+arcSkillPolicy.Summary;

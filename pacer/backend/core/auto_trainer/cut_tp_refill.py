@@ -311,10 +311,9 @@ def analyze_tp_controls(image,*,foreground,remaining,selected_resource_kind=None
         if returning:return action('close_tp_menu',('关闭',),'refill_return',refill_receipt='returned_refill_menu')
         medicine_titles=_medicine_titles(tokens)
         def row_for(title):
-            top=title['bbox'][1]-10
-            following=[t['bbox'][1] for t in tokens if t is not title and
-                ('能量饮料' in t['text'] or '精力饮料' in t['text'] or '巧克力' in t['text'] or t['text'] in {'宝石','萝卜','胡萝卜'}) and t['bbox'][1]>top+20]
-            bottom=min(following)-5 if following else top+140
+            # On the normalized 720px layout, Use and stock sit on the
+            # line just below the title. Never extend into an unnamed next item.
+            top, bottom = title['bbox'][1] - 10, title['bbox'][3] + 64
             return [t for t in tokens if top<=(t['bbox'][1]+t['bbox'][3])/2<=bottom]
         medicine_available=False
         for title in medicine_titles if medicine_enabled and budget('tp_items')>0 and 'tp_items' not in unavailable else ():

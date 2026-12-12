@@ -115,3 +115,57 @@ Assert(JToken.DeepEquals(Senior(oldPolicy), Senior(editor.Read())), "old preset 
 Assert(maxPicker.Maximum == 10 && reservePicker.Minimum == 0, "old controls inherited speed-only bounds");
 
 Console.WriteLine("PASS: editor scope round trip, old preset isolation, speed-only defaults/explicit bounds and mode switches.");
+
+ComboBox Picker(string name) => (ComboBox)typeof(UmaArcSkillPolicyEditor)
+    .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(editor)!;
+
+void CheckTarget(string scenario, JObject expected, string? preset = null)
+{
+    foreach (var output in new[] { editor.ReadDraft(), editor.Read() })
+    {
+        Assert((string?)output["preset_id"] == preset, $"{scenario}: wrong preset");
+        Assert(JToken.DeepEquals(expected, output["final_target"]),
+            $"{scenario}: unexpected target {output["final_target"]}");
+    }
+}
+
+var custom = JObject.Parse("""
+{
+    "enabled": true, "mode": "tiered_ladder", "preset_id": null,
+    "final_target": {
+        "distance_type": "short", "style": "front", "distance_m": 1400,
+        "surface": "turf", "track_id": 10009, "rotation": 1
+    }
+}
+""");
+var target = (JObject)custom["final_target"]!.DeepClone();
+editor.Load(custom);
+CheckTarget("custom course", target);
+editor.Load(editor.Read());
+editor.ReadDraft()["final_target"]!["distance_m"] = 1200;
+Picker("stylePicker").SelectedIndex = 1; // leader
+target["style"] = "leader";
+CheckTarget("style only after reload", target);
+
+// Automatic selection, with preset_id omitted and additional race conditions.
+target["weather"] = 1;
+target["ground_condition"] = 1;
+target["season"] = 4;
+target["field_size"] = 12;
+editor.Load(new JObject { ["enabled"] = true, ["final_target"] = target.DeepClone() });
+CheckTarget("custom course without preset_id", target);
+Picker("distancePicker").SelectedIndex = 2; // mile
+CheckTarget("changed distance", new JObject { ["style"] = "leader", ["distance_type"] = "mile" });
+Picker("distancePicker").SelectedIndex = 0;
+CheckTarget("automatic distance", new JObject { ["style"] = "leader" });
+
+editor.Load(custom);
+Picker("presetPicker").SelectedIndex = 9; // same distance type, different course
+CheckTarget("changed to preset", new JObject { ["style"] = "front" }, "chukyo_1200_turf");
+var presetPolicy = editor.Read();
+presetPolicy["final_target"]!["distance_m"] = 1200;
+editor.Load(presetPolicy);
+CheckTarget("unchanged preset", (JObject)presetPolicy["final_target"]!, "chukyo_1200_turf");
+Picker("presetPicker").SelectedIndex = 0;
+CheckTarget("removed preset", new JObject { ["style"] = "front", ["distance_type"] = "short" });
+Console.WriteLine("PASS: custom course draft/save, style edits, distance changes and preset switches.");

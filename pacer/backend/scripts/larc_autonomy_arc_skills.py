@@ -9,6 +9,8 @@ import traceback
 import cv2
 
 from core.auto_trainer.config import load_goal_config
+from core.auto_trainer.larc_race_day_context import read_larc_race_day_context
+from core.auto_trainer.runtime_control import Reobserve, current
 from core.auto_trainer.controlled_process import run_controlled_process
 from core.auto_trainer.larc_custom_race_catalog import resolve_configured_running_style
 from core.auto_trainer.larc_pages import is_larc_race_day, larc_race_day_controls
@@ -35,17 +37,51 @@ def arc_year(context):
 
 
 class ArcSkillNavigation(StartupNavigation):
-    def open(self, source, folder):
-        image = cv2.imread(str(source))
-        if image is None or image.shape[:2] != (1280, 720):
-            raise ValueError("arc_skill_source_unreadable")
-        packet = self.safety.analyze(source)
-        if not is_larc_race_day(image, {"screen_text": {"normalized_text": packet.visible_text}}):
-            raise ValueError("arc_skill_not_race_day")
-        label, confidence = _CALENDAR_REGION_READER.read_line(image[1080:1130, 60:155])
-        if label != "技能" or confidence < .95:
+    def open(self, source, folder, *, expected_year=None):
+        # The route owner observed source on a different ADB instance. Only
+        # our own fresh frame binds this navigation to the current input epoch.
+        control = current()
+        if control is not None and self.frames.adb.address != self.ctx.progress["device"]:
+            raise ValueError("arc_skill_session_mismatch")
+        if expected_year is None:
+            # Compatibility with two-argument callers. The old frame identifies
+            # the expected race only; it can never authorize a tap.
+            prior = self.safety.analyze(source)
+            expected_year = arc_year(read_larc_race_day_context(
+                source, source_sha256=prior.source_image_sha256, visible_text=prior.visible_text))
+            if expected_year is None:
+                raise ValueError("arc_skill_not_race_day")
+        for attempt in range(2):
+            before = control.inputs if control else None
+            source, image = self.capture(folder)
+            if image.shape[:2] != (1280, 720):
+                raise ValueError("arc_skill_source_unreadable")
+            packet = self.safety.analyze(source)
+            fresh = read_larc_race_day_context(source, source_sha256=packet.source_image_sha256,
+                                               visible_text=packet.visible_text)
+            observed_year = arc_year(fresh)
+            if observed_year is None or observed_year != expected_year:
+                if attempt == 0 and fresh.get("status") == "unverified":
+                    self.sleep(.2)
+                    continue
+                raise ValueError("arc_skill_not_race_day")
+            label, confidence = _CALENDAR_REGION_READER.read_line(image[1080:1130, 60:155])
+            if label != "技能" or confidence < .95:
+                if attempt == 0:
+                    self.sleep(.2)
+                    continue
+                raise ValueError("arc_skill_entry_not_found")
+            try:
+                self.tap(source, (108, 1095), "main_menu", "arc.skills.open", ("skill_acquisition", "loading"))
+            except Reobserve:
+                # Only the pre-input epoch mismatch may be retried. Never
+                # repeat an issued tap or invoke a purchase worker on retry.
+                if attempt or control is None or control.inputs != before:
+                    raise
+                continue
+            break
+        else:
             raise ValueError("arc_skill_entry_not_found")
-        self.tap(source, (108, 1095), "main_menu", "arc.skills.open", ("skill_acquisition", "loading"))
         for _ in range(12):
             path, frame = self.capture(folder)
             if inspect_skill_acquisition_page(frame).get("accepted"):
@@ -289,6 +325,14 @@ def prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fact
         report = _prepare_arc_skills(ctx, race_context, source, output_dir,
             navigation_factory=navigation_factory, worker=worker)
         return report
+    except Reobserve:
+        # This control signal derives from BaseException. The route owner
+        # needs a concrete stop result, not a silently abandoned live job.
+        # Retain ready/pending/confirmed receipts verbatim for reconciliation.
+        report = {"ok": False, "status": "arc_skill_reobserve_required",
+                  "reason": "arc_skill_reobserve_required", "year": arc_year(race_context),
+                  "turn_consumed": False}
+        return report
     except BaseException as exc:
         raised = True
         caught_error = exc
@@ -497,7 +541,10 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
         else:
             nav_output = output/f"navigation_{len(stage['batches'])+1:02d}"
             nav_output.mkdir(parents=True, exist_ok=True)
-            navigation.open(source, nav_output)
+            if isinstance(navigation, ArcSkillNavigation):
+                navigation.open(source, nav_output, expected_year=year)
+            else:
+                navigation.open(source, nav_output)
             stage.update(status="pending", pending_worker=str(batch))
             _atomic_write_json(ledger_path, ledger)
             result = worker(ctx, batch, stage["request"])

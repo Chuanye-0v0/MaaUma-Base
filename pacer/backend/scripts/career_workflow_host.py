@@ -83,7 +83,8 @@ def _workflow_resume_status(host, store, root, endpoint, sieve, ace):
 
 
 def snapshot(host):
-    endpoint = getattr(host, 'endpoint', None)
+    # Before the first start, only the configured standalone endpoint is bound.
+    endpoint = getattr(host, 'endpoint', None) or getattr(host, '_connection_endpoint', None)
     pointer_path = _endpoint_pointer(host.root, endpoint)
     if pointer_path.is_file():
         pointer = read(pointer_path)

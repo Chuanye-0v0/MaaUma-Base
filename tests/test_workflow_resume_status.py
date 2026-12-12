@@ -132,6 +132,25 @@ def _write_ace_batch(
 
 
 class WorkflowResumeStatusTests(unittest.TestCase):
+    def test_before_first_start_uses_configured_device_and_never_another_pointer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            batch, cut = _write_ace_batch(root, "cut_pacer_20261125_174500_ok0001",
+                                          phase="growing", outcome=None, attempt_status="running")
+            before = cut.read_bytes()
+            host = types.SimpleNamespace(root=root, endpoint=None, _connection_endpoint=ENDPOINT)
+            snap = career_workflow_host.snapshot(host)
+            self.assertEqual(Path(snap["root"]), batch)
+            self.assertTrue(snap["can_resume"])
+            self.assertIn("ace_cycle_counts", snap)
+            host._connection_endpoint = "127.0.0.1:16416"
+            self.assertIsNone(career_workflow_host.snapshot(host))
+            atomic_json(root / career_workflow_host.CURRENT, {"root": str(batch), "endpoint": ENDPOINT})
+            self.assertIsNone(career_workflow_host.snapshot(host))
+            host.endpoint = ENDPOINT
+            self.assertEqual(Path(career_workflow_host.snapshot(host)["root"]), batch)
+            self.assertEqual(cut.read_bytes(), before)
+
     def test_ace_cycle_career_failed_reports_not_resumable_and_keeps_file_untouched(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             host_root = Path(tmp)

@@ -86,6 +86,19 @@ class SelectionPasses:
                 if (green_quota["enabled"] or green_quota["spillover_enabled"]) and self._is_green_skill(sid):
                     continue
                 rating, exclusion = self.cand_ratings[sid], self.cand_exclusions[sid]
+                # Spenddown maximizes cost after locking the core skills. A
+                # low-need heal would otherwise win over useful sprint fillers.
+                # Explicit tiers, actual gap promotions and speed effects remain eligible.
+                if self.terminal and self.target.get("distance_type") == "short" and rating.reason == "low_recovery_need":
+                    master = self.masters[sid]
+                    has_other_effect = any(
+                        kind != "stamina_recovery" and value > 0
+                        for branch in master.get("activation_branches") or [master]
+                        for kind, value in self.cm._self_effects(branch, master).items()
+                    )
+                    if not has_other_effect:
+                        self.decisions[sid]["reason"] = "low_recovery_need"
+                        continue
                 if not exclusion and rating.tier < 3 and not rating.start_requirement:
                     self.eff_tier[sid] = self.fallback_tier_idx
                     self.eff_rank[sid] = 999

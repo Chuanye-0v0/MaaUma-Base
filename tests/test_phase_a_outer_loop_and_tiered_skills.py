@@ -806,6 +806,74 @@ class TestPhaseAOuterLoopAndTieredSkills(unittest.TestCase):
             self.assertEqual(by_high["cn-db:1011"]["tier"], "T1")
 
     # --- Step 3: Policy normalization, Arc stage gating, Worker skip guard & Pt ledger ---
+    def test_terminal_stats_do_not_treat_pre_race_values_as_finish_observations(self) -> None:
+        from core.auto_trainer.larc_target_skills import read_current_stats
+
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            old = {"speed": 1473, "stamina": 576}
+            progress = {"run_session_id": "sample", "device": "local", "next_turn": 61}
+            folder = root / "autonomous_sample"
+            folder.mkdir()
+            (folder / "summary.json").write_text(json.dumps({
+                **progress, "final_progress": progress,
+                "turns": [{"turn_index": 60, "before": {"current_stats": old}}],
+            }), encoding="utf-8")
+            self.assertEqual(read_current_stats(root, progress), old)
+            progress["current_stats"] = old
+            self.assertEqual(read_current_stats(root, progress, terminal=True), {})
+            self.assertEqual(read_current_stats(root, progress, {"speed": 1512}, terminal=True),
+                             {"speed": 1512})
+            self.assertEqual(read_current_stats(root, progress, {"stamina": 599}, terminal=True),
+                             {"stamina": 599})
+
+    def test_sprint_recovery_pool_promotion_and_spenddown_are_separate(self) -> None:
+        from core.skill_planner import tiered_skill_compiler as tsc
+
+        with TemporaryDirectory() as td:
+            catalog, knowledge = _build_fixture_catalog_and_knowledge(Path(td))
+        heal = "cn-db:1011"
+        inventory = {"current_skill_points": 600, "owned_skill_ids": [],
+                     "candidates": [_inv_cand(heal, 300), _inv_cand("cn-db:1005", 120)]}
+        boost = {"enabled": True, "min_stamina": 620, "use_hp_gate": False, "promote_skills": ["other"]}
+        ladder = {"unlisted_policy": "safe_cm_fallback", "stamina_gap_boost": boost,
+                  "tiers": [{"id": "T0", "skills": ["cn-db:1005"]}]}
+        policy = {"mode": "tiered_ladder", "ladder": ladder,
+                  "final_target": {"distance_m": 1400, "style": "front", "surface": "turf"}}
+
+        def compile_for(stats, terminal=True):
+            _, diag = tsc.compile_tiered_skill_profile(
+                _base_profile(), inventory, catalog, policy=policy, current_stats=stats,
+                year=3, terminal=terminal, knowledge=knowledge,
+            )
+            return diag
+
+        self.assertNotIn(heal, compile_for({})["eligible_skill_ids"])
+        self.assertNotIn(heal, compile_for({"stamina": 643})["eligible_skill_ids"])
+        self.assertFalse(compile_for({"stamina": 576})["dynamic_promotions"])
+        # This is a sprint finish policy. The earlier Arc race still uses its
+        # own recovery permissions even when the eventual target is a sprint.
+        policy["stage_policy"] = {"senior_arc": {"mode": "full", "allow_recovery": True}}
+        self.assertIn(heal, compile_for({"stamina": 643}, terminal=False)["eligible_skill_ids"])
+        self.assertTrue(compile_for({"stamina": 576}, terminal=False)["dynamic_promotions"])
+        del policy["stage_policy"]
+        # A low-need heal can outscore a smaller positive speed effect.
+        effects = knowledge.rows[heal]["activation_branches"][0]["effects"]
+        effects.append({"kind": "speed", "value": 0.01, "target_type": 1})
+        self.assertIn(heal, compile_for({"stamina": 643})["eligible_skill_ids"])
+        effects.pop()
+        boost["promote_skills"] = [heal]
+        self.assertEqual(compile_for({"stamina": 576})["dynamic_promotions"],
+                         [{"skill_id": heal, "reason": "stamina_gap_boost"}])
+        ladder["tiers"][0]["skills"].append(heal)
+        self.assertIn(heal, compile_for({"stamina": 643})["eligible_skill_ids"])
+        ladder["tiers"][0]["skills"].remove(heal)
+        boost["promote_skills"] = []
+        self.assertTrue(compile_for({"stamina": 576})["dynamic_promotions"])
+        policy["final_target"]["distance_m"] = 2400
+        boost["promote_skills"] = ["other"]
+        self.assertTrue(compile_for({"stamina": 576})["dynamic_promotions"])
+
     def test_step3_policy_normalization_arc_gating_and_pt_ledger(self) -> None:
         from core.auto_trainer import larc_target_skills as lts
         from scripts import larc_autonomy_arc_skills as arc_mod
