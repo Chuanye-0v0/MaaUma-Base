@@ -40,7 +40,8 @@ def _selection(library, mode_id=None, profile_id=None):
     return mode, profile
 
 
-def _resolved(mode, profile):
+def _profile_document(mode, profile):
+    """Assemble the effective snapshot before choosing strict or migration validation."""
     legacy = profile.get('document', {})
     document = deepmerge(mode['document'], {k: v for k, v in legacy.items() if k not in {'run_graph', 'policies'}})
     graph = deepcopy(mode['document'].get('run_graph'))
@@ -70,10 +71,18 @@ def _resolved(mode, profile):
     policies.update(deepcopy(legacy.get('policies', {})))
     policies.update(deepcopy(profile['policies']))
     document['policies'] = policies
-    return normalize(document)
+    return document
+
+
+def _resolved(mode, profile):
+    return normalize(_profile_document(mode, profile))
 
 
 def normalize_library(value):
+    return _normalize_library(value, _resolved)
+
+
+def _normalize_library(value, resolve):
     """Validate executable content while retaining every unknown metadata field."""
     if not isinstance(value, dict) or value.get('schema_version') != SCHEMA:
         raise ValueError('本地工作流配置库版本不受支持。')
@@ -116,7 +125,7 @@ def normalize_library(value):
                 raise ValueError('配置的执行文档覆盖应为对象。')
             # Materialize inherited policy values once, so future edits to the
             # mode defaults cannot change an already saved profile's options.
-            effective = _resolved(mode, profile)
+            effective = resolve(mode, profile)
             profile['policies'] = deepcopy(effective['policies'])
         mode.setdefault('selected_profile_id', profiles[0]['id'])
         if mode['selected_profile_id'] not in profile_ids:

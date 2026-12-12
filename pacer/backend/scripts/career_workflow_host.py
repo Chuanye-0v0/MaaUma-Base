@@ -9,6 +9,7 @@ from core.career_workflow_library import LibraryStore, SCHEMA as LIBRARY_SCHEMA
 from core.career_workflow_library_v2 import (
     BUILTIN_MODES,
     BuildLibraryStore,
+    PREVIEW_ONLY,
     SCHEMA_V2 as LIBRARY_SCHEMA_V2,
     builtin_templates,
 )
@@ -167,6 +168,13 @@ def dispatch(host, request, *, endpoint):
     if action == 'load_workflow':
         document = read(host.root / PRESET) or templates()[0]
         return {'document': normalize(document), 'workflow': snapshot(host)}
+    if action in {'validate_workflow', 'save_workflow', 'validate_workflow_start', 'start_workflow'}:
+        document = request.get('document')
+        if isinstance(document, dict) and PREVIEW_ONLY in document:
+            message = '当前文档仅供预览，请先安装缺失的策略包或选择可用版本。'
+            if action == 'validate_workflow_start':
+                return {'ok': False, 'errors': [message], 'warnings': []}
+            raise ValueError(message)
     if action in {'validate_workflow', 'save_workflow'}:
         document = normalize(request.get('document'))
         if action == 'save_workflow':
@@ -176,9 +184,14 @@ def dispatch(host, request, *, endpoint):
         if request.get('document') is not None:
             doc = request.get('document')
         elif request.get('build_id') is not None:
-            doc = BuildLibraryStore(host.root).resolve(
-                request.get('mode_id'), build_id=request.get('build_id'), profile_id=request.get('profile_id')
-            )
+            try:
+                doc = BuildLibraryStore(host.root).resolve(
+                    request.get('mode_id'), build_id=request.get('build_id'), profile_id=request.get('profile_id')
+                )
+            except ValueError as err:
+                if 'larc_policy_revision_unknown' not in str(err):
+                    raise
+                return {'ok': False, 'errors': ['当前方案的策略版本尚未注册，请安装策略包或选择可用版本。'], 'warnings': []}
         else:
             doc = LibraryStore(host.root).resolve(request.get('mode_id'), request.get('profile_id'))
         return validate_start_document(doc)

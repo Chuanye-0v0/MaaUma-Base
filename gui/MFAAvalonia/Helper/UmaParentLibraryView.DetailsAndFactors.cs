@@ -111,11 +111,15 @@ public sealed partial class UmaParentLibraryView
     private async Task LoadSelection()
     {
         var generation=++selectionGeneration;
+        var account=accountGeneration;
+        selected=null;
+        ShowEmpty();
         if(entries.SelectedItem is not JObject row){selected=null;ShowEmpty();return;}
         var id=Value(row,"entry_id","");if(id.Length==0){ShowEmpty();return;}
         try {
-            var command=FilterRequest("parent_library_get");command["entry_id"]=id;var result=await request(command);
-            if(generation!=selectionGeneration)return;
+            var command=FilterRequest("parent_library_get");command["entry_id"]=id;var result=await RequestBound(command,account);
+            if(generation!=selectionGeneration||account!=accountGeneration)return;
+            if((int?)result["version"]!=revision){status.Text="种马库已更新，请先刷新再校对。";return;}
             selected=result["entry"] as JObject??throw new InvalidOperationException();RenderEntry(result);
         }catch(Exception){if(generation==selectionGeneration){selected=null;details.Children.Clear();details.Children.Add(Card(Text("这匹成品的详情暂未读取成功。")));}}
     }
@@ -333,29 +337,35 @@ public sealed partial class UmaParentLibraryView
         return card;
     }
 
-    private static string MutationFailure(Exception error)=>error.Message.Contains("revision",StringComparison.OrdinalIgnoreCase)||error.Message.Contains("冲突")||error.Message.Contains("已更新")||error.Message.Contains("另一面板")||error.Message.Contains("正在保存")
+    private static string MutationFailure(Exception error)=>error.Message.Contains("账号")?"种马库账号已变化，请刷新后重试。":error.Message.Contains("revision",StringComparison.OrdinalIgnoreCase)||error.Message.Contains("冲突")||error.Message.Contains("已更新")||error.Message.Contains("另一面板")||error.Message.Contains("正在保存")
         ?"另一面板已更新种马库，本次修改未覆盖。请刷新后重新校对或导入。":"保存未完成，请核对内容后重试；原记录未被替换。";
 
     public async Task<bool> CorrectFactor(string entryId,string node,int index,JObject changes,int expectedRevision,string note="")
     {
-        if(busy||scanRunning)return false;Lock(true);
+        if(busy||scanRunning||revision!=expectedRevision||libraryAccountId==null)return false;
+        var generation=accountGeneration;
+        Lock(true);
         try {
-            var result=await request(new JObject{["action"]="parent_library_correct",["entry_id"]=entryId,["node"]=node,
-                ["factor_index"]=index,["changes"]=changes.DeepClone(),["note"]=note,["expected_revision"]=expectedRevision});
+            var result=await RequestBound(new JObject{["action"]="parent_library_correct",["entry_id"]=entryId,["node"]=node,
+                ["factor_index"]=index,["changes"]=changes.DeepClone(),["note"]=note,["expected_revision"]=expectedRevision},generation);
+            if(generation!=accountGeneration)return false;
             revision=(int?)result.Obj("library").Val("revision")??revision;
             status.Text="校对已保存，原始来源保留；单项修正不会把未读完整的页面标成完整。";
             return true;
-        }catch(Exception error){status.Text=MutationFailure(error);return false;}
-        finally{Lock(false);}
+        }catch(Exception error){if(generation==accountGeneration)status.Text=MutationFailure(error);return false;}
+        finally{if(generation==accountGeneration)Lock(false);}
     }
 
     private async Task EditFactor(string node,int index,JObject factor)
     {
         if(busy||scanRunning||selected==null||!revision.HasValue||TopLevel.GetTopLevel(this) is not Window owner)return;
+        var generation=accountGeneration;var selection=selectionGeneration;var account=libraryAccountId;
         var entryId=Value(selected,"entry_id","");var expectedRevision=revision.Value;
+        bool StillEditing()=>generation==accountGeneration&&selection==selectionGeneration&&account==libraryAccountId&&
+            expectedRevision==revision&&Value(selected,"entry_id","")==entryId;
         JObject[] catalog=[];
         try{var result=await request(new JObject{["action"]="parent_library_catalog"});catalog=(result["factors"] as JArray??new()).OfType<JObject>().ToArray();}catch{/* Manual raw-name/star corrections remain available. */}
-        if(Value(selected,"entry_id","")!=entryId)return;
+        if(!StillEditing())return;
         var window=new Window{Title="校对因子 · "+EntryTitle(selected),Width=530,Height=650,MinWidth=400,MinHeight=450,WindowStartupLocation=WindowStartupLocation.CenterOwner};
         PacerPolishTheme.Install(window);PacerPolishTheme.Bind(window,Window.BackgroundProperty,PacerPolishTheme.Bg);
         var kind=new ComboBox{ItemsSource=new[]{"蓝因子","红因子","白因子","绿因子"},SelectedIndex=Array.IndexOf(new[]{"blue","red","white","green"},(string?)factor["kind"])};
@@ -393,14 +403,15 @@ public sealed partial class UmaParentLibraryView
             save.IsEnabled=false;
             var changes=new JObject{["kind"]=new[]{"blue","red","white","green"}[kind.SelectedIndex],["raw_name"]=name.Text!.Trim(),
                 ["stars"]=stars.SelectedIndex==0?null:stars.SelectedIndex,["factor_key"]=(matched.SelectedItem as CatalogChoice)?.Key};
+            if(!StillEditing()){message.Text="账号或种马库已变化，请关闭窗口并重新读取。";return;}
             if(await CorrectFactor(entryId,node,index,changes,expectedRevision,note.Text??""))window.Close(true);
             else{message.Text=status.Text;save.IsEnabled=true;}
         };
-        if(await window.ShowDialog<bool>(owner))
+        if(await window.ShowDialog<bool>(owner)&&generation==accountGeneration&&account==libraryAccountId)
         {
             var savedStatus = status.Text;
             await Refresh();
-            if (status.Text == "已读取本地种马库。") status.Text = savedStatus;
+            if (generation==accountGeneration && status.Text == "已读取本地种马库。") status.Text = savedStatus;
         }
     }
 }

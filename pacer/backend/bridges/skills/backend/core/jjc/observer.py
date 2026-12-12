@@ -146,7 +146,7 @@ def opponent_cards(image):
     bands = []
     partial_strips = []
     narrow_fragments = []
-    for low, high, saturation, value in ((5, 35, 125, 175), (40, 75, 125, 175), (80, 110, 125, 175), (120, 140, 15, 210)):
+    for low, high, saturation, value in ((5, 35, 125, 175), (40, 75, 125, 175), (80, 110, 125, 175), (120, 168, 15, 200)):
         colored = (hue >= low) & (hue <= high) & (hsv[:, :, 1] >= saturation) & (hsv[:, :, 2] >= value)
         rows = np.count_nonzero(colored, axis=1) >= 0.42 * width
         padded = np.pad(rows.astype(np.int8), (1, 1))

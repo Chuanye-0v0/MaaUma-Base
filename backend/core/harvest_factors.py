@@ -82,6 +82,14 @@ def read_factors(image, tokens, library, profile=None):
         custom = [k for k in matches if k.startswith('custom:')]
         matches = custom or [k for k in matches if k.startswith(kind + ':')]
         if len(set(matches)) != 1:
+            stripped = re.sub(r'^[O0QoD°•·\-_]+', '', name)
+            if stripped and stripped != name:
+                s_matches = by_name.get(stripped, [])
+                s_custom = [k for k in s_matches if k.startswith('custom:')]
+                matches = s_custom or [k for k in s_matches if k.startswith(kind + ':')]
+        if len(set(matches)) != 1 and kind == 'white' and len(name) >= 2 and re.search(r'[\u4e00-\u9fff]', name):
+            matches = ['white:' + name]
+        if len(set(matches)) != 1:
             unknown.append(dict(name=token.get('text'), stars=count))
             continue
         rows.append(dict(key=matches[0], name=token['text'], stars=count, y=cy, confidence=token['confidence']))

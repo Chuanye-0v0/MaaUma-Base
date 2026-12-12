@@ -9,7 +9,9 @@ from core.auto_trainer.larc_baseline import (
     UNIFIED_VARIANT, UNIFIED_VERSION, UNIFIED_FEATURES,
     normalize_larc_policy, upgrade_larc_policy,
 )
-from core.auto_trainer.larc_strategy_params import AUTO_ROUTED_REVISIONS, params_for_goal, unified_larc_enabled
+from core.auto_trainer.larc_strategy_params import (
+    AUTO_ROUTED_REVISIONS, params_for_goal, unified_larc_enabled, validate_strategy_overrides,
+)
 from core.auto_trainer.larc_strategy_versions import (
     strategy_revision, policy_version_for_revision, validate_policy_revision, _revision_version_key,
 )
@@ -97,8 +99,8 @@ def validate_policy(value):
     if value.get("purpose", "custom") not in {"custom","career_validation","competitive"}:raise ValueError("larc_policy_purpose_unknown")
     allowed={"variant","revision","purpose","attribute_weights","after_target_credit","skill_future_credit","adaptation_early_credit","ss_planning_horizon","overseas_purchase_v2","overseas_purchase_v3","opening_charge_window","opening_charge_prior_units","strategy_refinement","training_balance_v2","decision_preferences","strategy_v4","tail263_scenario","year1_cycle_opportunity_enabled","strategy22_params","stamina_contest","distance_m","race_distance_m"}
     if set(value)-allowed:raise ValueError("larc_policy_unknown_fields")
-    if 'strategy22_params' in value and not isinstance(value['strategy22_params'], dict):
-        raise ValueError('larc_policy_strategy22_params_must_be_object')
+    if 'strategy22_params' in value:
+        validate_strategy_overrides(value['strategy22_params'])
     if 'stamina_contest' in value and type(value['stamina_contest']) is not bool:
         raise ValueError('larc_policy_stamina_contest_must_be_bool')
     for dist_key in ('distance_m', 'race_distance_m'):

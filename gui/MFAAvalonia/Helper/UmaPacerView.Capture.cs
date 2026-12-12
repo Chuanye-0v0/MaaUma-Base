@@ -125,8 +125,12 @@ public sealed partial class UmaPacerView
             probeCaptureEndpoint = null;
             preferManualProbeDisplay = false;
         }
-        if (active)
+        if (active) {
             preferManualProbeDisplay = false;
+            probeCaptureResult = null;
+            probeCaptureError = null;
+            probeCaptureEndpoint = null;
+        }
 
         probeCaptureButton.IsEnabled = !active && !submitting && !presetBusy && !probeCaptureBusy
             && !string.IsNullOrWhiteSpace(current.Endpoint);
@@ -216,8 +220,8 @@ public sealed partial class UmaPacerView
         }
 
         SetCaptureBadge(
-            "截图通道：尚未检测",
-            "可点击右侧测速，不启动育成。",
+            active ? "截图通道：等待本局训练采样" : "截图通道：尚未检测",
+            active ? "完成训练页采集后自动显示通道与延迟，无需手动检测。" : "可点击右侧测速，不启动育成。",
             PacerPolishTheme.Panel2,
             PacerPolishTheme.Line,
             PacerPolishTheme.Mute);

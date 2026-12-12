@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../gui/MFAAvalonia/MFAAvalonia.csproj" Condition="'$(CompiledGuiDir)' == ''" />
+    <Reference Include="MFAAvalonia.Core" Condition="'$(CompiledGuiDir)' != ''" HintPath="$(CompiledGuiDir)/MFAAvalonia.Core.dll" />
+    <Reference Include="Newtonsoft.Json" Condition="'$(CompiledGuiDir)' != ''" HintPath="$(CompiledGuiDir)/Newtonsoft.Json.dll" />
+    <PackageReference Include="Avalonia.Headless" Version="11.3.12" />
+  </ItemGroup>
+</Project>

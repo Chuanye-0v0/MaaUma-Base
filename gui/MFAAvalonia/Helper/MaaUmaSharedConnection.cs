@@ -139,6 +139,7 @@ public sealed class MaaUmaSharedConnectionBridge : IUmaPacerBridge
             catch (InvalidOperationException) { observedEndpoint = null; }
         }
         state = snapshot.Obj("control").Str("state") ?? "unknown";
+        if (!IsIdle) verified = false; // A manual check never proves the next run is connected.
         observedRunRoot=(string?)snapshot["run_root"];
         SnapshotReceived?.Invoke(snapshot);
     }
@@ -296,7 +297,8 @@ public sealed class MaaUmaSharedConnectionBridge : IUmaPacerBridge
             var response = await inner.Request(payload);
             Observe(response);
             if (action == "probe_device")
-                verified = (bool?)response["ok"] == true && bound.SameTarget(Selection());
+                verified = ((bool?)response["connected"] ?? (bool?)response["ok"]) == true
+                    && (response.Str("endpoint") ?? bound.Endpoint) == bound.Endpoint && bound.SameTarget(Selection());
             return response;
         }
         catch

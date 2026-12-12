@@ -27,6 +27,7 @@ public sealed partial class UmaParentCompatibilityView
             ["account_label"]=(account.SelectedItem as AccountChoice)?.Label??"资料参考",
             ["library_id"]=planLibraryId==null?(libraryId==null?JValue.CreateNull():new JValue(libraryId)):new JValue(planLibraryId),
             ["current_library_id"]=libraryId==null?JValue.CreateNull():new JValue(libraryId),
+            ["library_account_id"]=libraryAccountId,
             ["library_revision"]=libraryRevision is int libraryVersion?new JValue(libraryVersion):JValue.CreateNull(),
             ["include_unassigned"]=includeUnassigned.IsChecked==true},
             ()=>new string?[]{(parentA.SelectedItem as EntryChoice)?.Id,(parentB.SelectedItem as EntryChoice)?.Id},

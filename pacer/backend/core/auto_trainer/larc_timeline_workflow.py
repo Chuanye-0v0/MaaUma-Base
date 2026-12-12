@@ -206,9 +206,13 @@ def normalize(value=None):
     return compiled
 
 
+def workflow_enabled(config):
+    return isinstance(config, dict) and config.get('enabled') is True
+
+
 def enabled(goal):
     from core.auto_trainer.larc_user_preferences import values
-    return (values(goal).get('workflow') or {}).get('enabled') is True
+    return workflow_enabled(values(goal).get('workflow'))
 
 
 def _window(state, window):
@@ -289,7 +293,7 @@ def _conditions(state, when):
 def resolve(state, goal):
     from core.auto_trainer.larc_user_preferences import values
     config = values(goal).get('workflow') or DEFAULT
-    if not config['enabled']:
+    if not workflow_enabled(config):
         return {'active': False, 'status': 'disabled', 'changed': False}
     checked, unknown = [], []
     for stage in config['stages']:

@@ -389,10 +389,13 @@ def _primary_evidence(candidate: Mapping[str, Any]) -> Mapping[str, Any]:
     evidence = candidate.get('evidence')
     if not isinstance(evidence, list):
         raise ValueError('candidate_evidence_invalid')
-    usable = [item for item in evidence if isinstance(item, Mapping) and item.get('fragment_only') is False and _is_int(item.get('row_index')) and _valid_bbox(item.get('row_bbox')) and (item['row_bbox'][3] - item['row_bbox'][1] == _NATIVE_CLOSED_ROW_HEIGHT)]
+    closed = [item for item in evidence if isinstance(item, Mapping) and item.get('fragment_only') is False and _is_int(item.get('row_index')) and _valid_bbox(item.get('row_bbox'))]
+    usable = [item for item in closed if item['row_bbox'][3] - item['row_bbox'][1] == _NATIVE_CLOSED_ROW_HEIGHT]
+    if not usable:
+        usable = [item for item in closed if 145 <= item['row_bbox'][3] - item['row_bbox'][1] <= 195]
     if not usable:
         raise ValueError('candidate_closed_row_missing')
-    return min(usable, key=lambda item: (item['page_index'], item['row_index'], item['source_page']))
+    return min(usable, key=lambda item: (0 if item['row_bbox'][3] - item['row_bbox'][1] >= _NATIVE_CLOSED_ROW_HEIGHT else 1, item['page_index'], item['row_index'], item['source_page']))
 
 def build_skill_batch_plan(*, inventory: Mapping[str, Any], selected_action_ids: Sequence[str], decision_source: str, skill_relations: Mapping[str, Sequence[str]] | None=None, reverse_scroll_shifts: Sequence[float] | None=None) -> dict[str, Any]:
     valid, reason = validate_skill_inventory_packet(inventory)

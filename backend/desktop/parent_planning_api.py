@@ -79,9 +79,9 @@ def _include_accounts(state, accounts, identifiers):
     return result
 
 
-def _project(state, library, entries, accounts, library_exists):
+def _project(state, library, entries, accounts, library_exists, library_account):
     value = {key: deepcopy(state[key]) for key in ('revision', 'bindings', 'plans')}
-    value.update(accounts=accounts, library_id=library['library_id'] if library_exists else None,
+    value.update(accounts=accounts, library_account_id=library_account, library_id=library['library_id'] if library_exists else None,
         library_revision=library['revision'], entries=planning.project_entries(
             state, library['library_id'], entries),
         message='账号关联和方案仅保存在本机；未关联成品可作参考，不代表当前账号持有。')
@@ -151,13 +151,15 @@ def dispatch(request, *, root=None, account_book_path=None, relations_path=None,
         catalog = CompatibilityCatalog.load(relations_path or ROOT/'data/parent_library/compatibility_relations.json')
         roster = json.loads(Path(roster_path or ROOT/'core/autonomous_training/plant_roster.json').read_text('utf-8-sig'))
         characters = characters_from_roster(roster, catalog)
+        library_account = library_store.resolve_account_id(root)
+        root = library_store.store_path(root, account_id=library_account).parent
         library = library_store.load_library(root=root)
         entries = entry_summaries(library, characters, catalog)
         state = planning.load_state(root)
         accounts = _account_catalog(state, account_book_path or ROOT/'runs/mfa-accounts.json')
         exists = library_store.store_path(root).is_file()
         if action == 'parent_planning_state':
-            return _success(_project(state, library, entries, accounts, exists))
+            return _success(_project(state, library, entries, accounts, exists, library_account))
 
         if action in {'parent_planning_account_save', 'parent_planning_bind',
                       'parent_planning_save', 'parent_planning_delete'}:
@@ -195,7 +197,7 @@ def dispatch(request, *, root=None, account_book_path=None, relations_path=None,
                 state = planning.delete_plan(state, request.get('plan_id'))
             state = planning.save_state(state, root, expected_revision=revision)
             value = _project(state, library, entries,
-                _account_catalog(state, account_book_path or ROOT/'runs/mfa-accounts.json'), exists)
+                _account_catalog(state, account_book_path or ROOT/'runs/mfa-accounts.json'), exists, library_account)
             if saved_id is not None:
                 value['saved_plan'] = next(deepcopy(p) for p in state['plans'] if p['id'] == saved_id)
             return _success(value)

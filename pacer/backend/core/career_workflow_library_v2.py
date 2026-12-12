@@ -13,6 +13,7 @@ v1 `normalize()` semantics or breaking in-flight `runs/`.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime
 import json
@@ -26,6 +27,7 @@ from core.auto_trainer import larc_strategy_versions as _strategy_versions
 from core.auto_trainer.ace_graduation import normalize_ace_cycle
 from core.career_workflow import (
     ACE_CYCLE_MODE,
+    PREVIEW_ONLY,
     SS_SIEVE_MODE,
     normalize as normalize_document,
     normalize_ss_sieve,
@@ -47,6 +49,11 @@ from .career_workflow_library_v2_parts.compiler import (
 )
 from .career_workflow_library_v2_parts.migration import (
     _slug_build_id,
+    _missing_revisions,
+    _policy_slots,
+    _sanitize_unregistered_revisions,
+    _validate_editable,
+    _v1_for_migration,
     is_empty_skeleton_recipe,
     migrate_v1_to_v2,
     normalize_library_v2,
@@ -80,6 +87,52 @@ from .career_workflow_library_v2_parts.recipes import (
     extract_from_v1_document,
     same_builtin_topology,
 )
+
+
+@contextmanager
+def _save_lock(path: Path):
+    """Serialize read/compare/backup/replace, including first creation.
+
+    The JSON file itself is replaced so locking its handle would protect the
+    wrong object. Neither OS primitive needs a persistent lock file.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != 'nt':
+        import fcntl
+        directory = os.open(path.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(directory)
+        return
+
+    import ctypes
+    from ctypes import wintypes
+    from hashlib import sha256
+
+    key = sha256(os.fsencode(os.path.normcase(path.resolve()))).hexdigest()
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.ReleaseMutex.argtypes = kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateMutexW(None, False, 'Global\\MaaUma.Workflow.' + key)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        status = kernel.WaitForSingleObject(handle, 15000)
+        if status == 0x102:  # WAIT_TIMEOUT
+            raise ValueError('其他窗口正在保存培养方案库，请稍后刷新后再保存。')
+        if status not in (0, 0x80):  # WAIT_OBJECT_0 or WAIT_ABANDONED
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            yield
+        finally:
+            kernel.ReleaseMutex(handle)
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def _atomic_write_bytes(path: Path, raw: bytes) -> None:
@@ -119,31 +172,8 @@ def _v1_selection(custom_modes: list[dict], mode_id: str, profile_id: str | None
     return mode, profile
 
 
-def _sanitize_unregistered_revisions(value: dict) -> tuple[dict, list[str]]:
-    """Replace unregistered larc_policy.revision values in an in-memory copy only."""
-    copied = deepcopy(value)
-    replaced: list[str] = []
-    known = _strategy_versions.REVISION_POLICY_VERSIONS
-    fallback = _strategy_versions.CURRENT_REVISION
-
-    def _walk(node: object) -> None:
-        if isinstance(node, dict):
-            lp = node.get('larc_policy')
-            if isinstance(lp, dict):
-                rev = lp.get('revision')
-                if isinstance(rev, str) and rev not in known:
-                    replaced.append(rev)
-                    lp['revision'] = fallback
-            for v in node.values():
-                if isinstance(v, (dict, list)):
-                    _walk(v)
-        elif isinstance(node, list):
-            for item in node:
-                if isinstance(item, (dict, list)):
-                    _walk(item)
-
-    _walk(copied)
-    return copied, sorted(set(replaced))
+def _editable_library(value, *, existing=None):
+    return _validate_editable(value, normalize_library_v2, existing=existing)
 
 
 class BuildLibraryStore:
@@ -176,43 +206,30 @@ class BuildLibraryStore:
         self._last_load_warnings = []
         value = _read_json_obj(self.path)
         if value is not None:
+            result, missing = _editable_library(value)
+        elif self.v1_path.is_file():
+            # Migrate the real profiles, before the legacy reader synthesizes
+            # cycle modes. Otherwise an artificial ACE null can hide an old SS.
+            result = _v1_for_migration(_read_json_obj(self.v1_path))
+            missing = sorted(set(_missing_revisions(result).values()))
+        elif self._has_any_v1_source():
             try:
-                return normalize_library_v2(value)
-            except ValueError as err:
-                if 'larc_policy_revision_unknown' in str(err):
-                    sanitized, replaced = _sanitize_unregistered_revisions(value)
-                    if replaced:
-                        result = normalize_library_v2(sanitized)
-                        fallback = _strategy_versions.CURRENT_REVISION
-                        self._last_load_warnings.append(
-                            f"检测到已保存方案使用了当前未注册的策略版本（{'、'.join(replaced)}），"
-                            f"已临时以默认策略 {fallback} 只读载入（原磁盘文件未改写）；安装对应策略包后重启即可恢复。"
-                        )
-                        return result
-                raise
-        v1_disk = _read_json_obj(self.v1_path)
-        if v1_disk is not None or self._has_any_v1_source():
-            try:
-                try:
-                    v1_loaded = LibraryStore(self.root).load(initial_policies)
-                except ValueError:
-                    if initial_policies is None:
-                        raise
-                    v1_loaded = LibraryStore(self.root).load(None)
-                return migrate_v1_to_v2(v1_loaded)
-            except ValueError as err:
-                if 'larc_policy_revision_unknown' in str(err) and v1_disk is not None:
-                    sanitized_v1, replaced = _sanitize_unregistered_revisions(v1_disk)
-                    if replaced:
-                        normalized_v1 = normalize_library_v1(sanitized_v1)
-                        result = migrate_v1_to_v2(normalized_v1)
-                        fallback = _strategy_versions.CURRENT_REVISION
-                        self._last_load_warnings.append(
-                            f"检测到已保存方案使用了当前未注册的策略版本（{'、'.join(replaced)}），"
-                            f"已临时以默认策略 {fallback} 只读载入（原磁盘文件未改写）；安装对应策略包后重启即可恢复。"
-                        )
-                        return result
-                raise
+                v1_loaded = LibraryStore(self.root).load(initial_policies)
+            except ValueError:
+                if initial_policies is None:
+                    raise
+                v1_loaded = LibraryStore(self.root).load(None)
+            return migrate_v1_to_v2(v1_loaded)
+        else:
+            return self._load_initial(initial_policies)
+        if missing:
+            self._last_load_warnings.append(
+                f"策略版本（{'、'.join(missing)}）尚未注册。原版本已保留，默认策略仅用于预览。"
+                "启动受影响的方案前请安装对应策略包或选择可用版本。"
+            )
+        return result
+
+    def _load_initial(self, initial_policies):
         try:
             return self._initial_v2(initial_policies)
         except ValueError:
@@ -232,16 +249,23 @@ class BuildLibraryStore:
         return 0
 
     def save(self, library: dict, *, backup_reason: str | None = None) -> dict:
+        with _save_lock(self.path):
+            return self._save_locked(library, backup_reason)
+
+    def _save_locked(self, library, backup_reason):
         disk_rev = self._current_disk_revision()
         existing_v2 = _read_json_obj(self.path)
         has_existing = existing_v2 is not None or self.v1_path.is_file()
-        if has_existing and isinstance(library, dict) and 'revision' in library:
-            client_rev = library.get('revision')
+        if has_existing and isinstance(library, dict):
+            client_rev = library.get('revision', 0)
             if type(client_rev) is not int or client_rev != disk_rev:
                 raise ValueError(
                     f'培养方案库已被其他窗口更新（磁盘 v{disk_rev}，提交 v{client_rev}），请刷新后再保存。'
                 )
-        value = normalize_library_v2(library)
+        existing = existing_v2
+        if existing is None and self.v1_path.is_file() and _missing_revisions(library):
+            existing = _v1_for_migration(_read_json_obj(self.v1_path))
+        value, _ = _editable_library(library, existing=existing or {})
         value['revision'] = disk_rev + 1
 
         # Preserve exact byte-for-byte backup of pre-V2 library before first V2 write.
@@ -272,7 +296,12 @@ class BuildLibraryStore:
         library=None,
         initial_policies=None,
     ) -> dict:
-        lib = self.load(initial_policies) if library is None else normalize_library_v2(library)
+        lib = self.load(initial_policies) if library is None else _editable_library(library)[0]
+        return self._resolve_selected(lib, mode_id, build_id, profile_id)
+
+    @staticmethod
+    def _resolve_selected(lib, mode_id, build_id, profile_id):
+        """Compile the selected document strictly, independently of other builds."""
         eff_mode = lib['selected_mode_id'] if mode_id is None else mode_id
         if eff_mode in BUILTIN_MODE_NAMES:
             eff_build = lib['selected_build_id'] if build_id is None else build_id
@@ -287,7 +316,14 @@ class BuildLibraryStore:
         lib = self.load(initial_policies)
         eff_mode = lib['selected_mode_id'] if mode_id is None else mode_id
         eff_build = lib['selected_build_id'] if build_id is None else build_id
-        document = self.resolve(eff_mode, build_id=eff_build, profile_id=profile_id, library=lib)
+        try:
+            document = self._resolve_selected(lib, eff_mode, eff_build, profile_id)
+        except ValueError as err:
+            if 'larc_policy_revision_unknown' not in str(err):
+                raise
+            preview, missing = _sanitize_unregistered_revisions(lib)
+            document = self._resolve_selected(preview, eff_mode, eff_build, profile_id)
+            document[PREVIEW_ONLY] = missing
         eff_profile = None
         if eff_mode not in BUILTIN_MODE_NAMES:
             mode, profile = _v1_selection(lib.get('custom_modes') or [], eff_mode, profile_id)

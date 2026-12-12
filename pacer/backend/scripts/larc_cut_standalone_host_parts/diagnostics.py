@@ -15,11 +15,11 @@ def capture_probe(config):
     reset_adb_frame_probe((str(Path(config['adb_path']).resolve()),endpoint))
     device=ADB(port=config['adb_port'])
     try:
-        if not device.connect():return {'ok':False,'endpoint':endpoint,'message':'ADB连接失败，请检查模拟器ADB开关和端口。'}
+        if not device.connect():return {'ok':False,'connected':False,'endpoint':endpoint,'message':'ADB连接失败，请检查模拟器ADB开关和端口。'}
         started=time.perf_counter()
         frame=device.read_frame(deadline=time.monotonic()+10.)
         first_ms=round((time.perf_counter()-started)*1000,2)
-        if frame is None:return {'ok':False,'endpoint':endpoint,'message':'ADB已连接，但未取得画面，请保持模拟器启动后重试。',**device.capture_diagnostics()}
+        if frame is None:return {'ok':False,'connected':True,'endpoint':endpoint,'message':'ADB已连接，但未取得画面，请保持模拟器启动后重试。',**device.capture_diagnostics()}
         size=(frame.shape[1],frame.shape[0])
         samples=[]
         for _ in range(3):
@@ -39,7 +39,7 @@ def capture_probe(config):
                      +(' · 原生高速通道未启用' if fallback else ' · 截图偏慢，建议切换高速截图通道' if is_slow else ''))
         else:
             message='已连接；刷切需要竖屏720×1280，请调整后再开始。'
-        return {'ok':supported,'endpoint':endpoint,'size':list(size),'capture_label':label,
+        return {'ok':supported,'connected':True,'endpoint':endpoint,'size':list(size),'capture_label':label,
                 'fallback':fallback,'is_slow':is_slow,
                 'first_frame_ms':first_ms,'capture_ms':samples,'mean_capture_ms':average,
                 'message':message,'read_only':True,'screenshots_saved':False,**details}

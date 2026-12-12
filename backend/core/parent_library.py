@@ -20,6 +20,18 @@ FACTOR_FIELDS = ('kind', 'factor_key', 'raw_name', 'stars')
 class LibraryConflict(ValueError):
     """The caller must reload rather than overwrite another panel's edits."""
 
+class LibraryAccountConflict(LibraryConflict):
+    """The requested account does not own the loaded resource."""
+
+
+class _LoadedLibrary(dict):
+    """Keep an in-memory edit bound to its source, without changing the v1 JSON."""
+
+    def __init__(self, library, source_path):
+        super().__init__(library)
+        self.source_path = source_path
+
+
 def _text(value, *, optional=False, limit=240):
     if value is None and optional:
         return None
@@ -192,7 +204,8 @@ def normalize_library(value, *, catalog_path=None):
     rows = [_entry(row) for row in value['entries']]
     if len({row['entry_id'] for row in rows}) != len(rows):
         raise ValueError('成品编号重复；请明确更新原编号或保留为另一只成品。')
-    return {'schema_version': SCHEMA, 'library_id': _id(value['library_id']), 'name': _text(value['name']), 'revision': revision, 'entries': rows}
+    result = {'schema_version': SCHEMA, 'library_id': _id(value['library_id']), 'name': _text(value['name']), 'revision': revision, 'entries': rows}
+    return _LoadedLibrary(result, value.source_path) if isinstance(value, _LoadedLibrary) else result
 
 def _local_appdata():
     return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local')
@@ -202,42 +215,71 @@ def _normalize_account_id(value):
         raise ValueError('账号编号无效。')
     return value
 
-def active_account_id():
+def active_account_id(*, require_single=False):
     path = _local_appdata() / 'MaaUmaToolbox' / 'local-store' / 'accounts.json'
     try:
         data = json.loads(path.read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        return 'default'
     except (OSError, UnicodeError, ValueError):
-        return 'default'
+        raise LibraryAccountConflict('当前账号暂时无法确认，请刷新后重试。') from None
     if not isinstance(data, dict):
-        return 'default'
-    account = data.get('active_account')
-    if isinstance(account, str) and re.fullmatch('[A-Za-z0-9_-]{1,64}', account):
-        return account
-    return 'default'
+        raise LibraryAccountConflict('账号资料无效，请刷新后重试。')
+    account = _normalize_account_id(data.get('active_account'))
+    accounts = data.get('accounts', {})
+    if require_single:
+        # Explicitly single, named registries predate account-bound requests.
+        single = isinstance(accounts, dict) and (set(accounts) == {account} or (not accounts and account == 'default'))
+        if not single:
+            raise LibraryAccountConflict('请先重新读取当前账号的种马库。')
+    return account
+
+
+def resolve_account_id(root=None, account_id=None, *, expected_account_id=None, require_bound=False):
+    """Resolve an implicit account exactly once. Explicit roots remain single-store by default."""
+    if account_id is not None:
+        resolved = _normalize_account_id(account_id)
+    elif root is not None:
+        resolved = 'default'
+    elif require_bound and expected_account_id is None:
+        # Revision alone cannot identify an old panel's owner across a switch.
+        # Legacy users with only one known library retain their old API.
+        resolved = active_account_id(require_single=True)
+    else:
+        resolved = active_account_id()
+    if expected_account_id is not None and _normalize_account_id(expected_account_id) != resolved:
+        raise LibraryAccountConflict('种马库账号已切换，请刷新后重试。')
+    return resolved
+
 
 def store_path(root=None, account_id=None):
-    if root is not None:
-        directory = Path(root)
-        resolved = 'default' if account_id is None else _normalize_account_id(account_id)
-    else:
-        directory = _local_appdata() / 'MaaUma/parent-library'
-        resolved = active_account_id() if account_id is None else _normalize_account_id(account_id)
+    directory = Path(root) if root is not None else _local_appdata() / 'MaaUma/parent-library'
+    resolved = resolve_account_id(root, account_id)
     if resolved == 'default':
         return directory / 'library.json'
     return directory / 'accounts' / resolved / 'library.json'
 
 def load_library(*, root=None, catalog_path=None, account_id=None):
-    path = store_path(root, account_id=account_id)
+    return _load_path(store_path(root, account_id=account_id), catalog_path)
+
+
+def _load_path(path, catalog_path=None):
     if not path.exists():
-        return new_library(library_id='local')
-    return normalize_library(json.loads(path.read_text(encoding='utf-8-sig')), catalog_path=catalog_path)
+        value = new_library(library_id='local')
+    else:
+        value = normalize_library(json.loads(path.read_text(encoding='utf-8-sig')), catalog_path=catalog_path)
+    return _LoadedLibrary(value, path.absolute())
 
 def save_library(value, *, root=None, expected_revision, catalog_path=None, account_id=None):
     """One shared library; a revision check and short lock prevent lost edits."""
     value = normalize_library(value, catalog_path=catalog_path)
     if type(expected_revision) is not int or expected_revision < 0:
         raise ValueError('保存时必须提供已读取的种马库版本。')
+    if not isinstance(value, _LoadedLibrary) and root is None and account_id is None:
+        account_id = resolve_account_id(require_bound=True)
     path = store_path(root, account_id=account_id)
+    if isinstance(value, _LoadedLibrary) and value.source_path != path.absolute():
+        raise LibraryAccountConflict('已读取的种马库不属于当前账号，请重新读取。')
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_suffix('.lock')
     try:
@@ -247,7 +289,7 @@ def save_library(value, *, root=None, expected_revision, catalog_path=None, acco
     temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
     try:
         os.close(descriptor)
-        current = load_library(root=root, account_id=account_id)
+        current = _load_path(path)
         if current['revision'] != expected_revision:
             raise LibraryConflict('种马库已被另一面板修改，请重新读取后再保存。')
         if current['library_id'] == value['library_id']:
@@ -256,7 +298,7 @@ def save_library(value, *, root=None, expected_revision, catalog_path=None, acco
         value['revision'] = current['revision'] + 1
         temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         temporary.replace(path)
-        return value
+        return _LoadedLibrary(value, path.absolute())
     finally:
         if temporary.exists():
             temporary.unlink()
@@ -505,12 +547,12 @@ def list_entries(library, query='', requirements=None, scope='self', match_mode=
     return result
 
 def export_library(library):
-    return normalize_library(library)
+    return dict(normalize_library(library))
 
 def import_library(value, *, catalog_path=None):
     if isinstance(value, str):
         value = json.loads(value)
-    return normalize_library(value, catalog_path=catalog_path)
+    return dict(normalize_library(value, catalog_path=catalog_path))
 
 def planner_snapshot(library, requirements=None, scope='self', match_mode='all'):
     value = normalize_library(library)

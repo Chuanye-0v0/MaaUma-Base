@@ -27,18 +27,20 @@ public sealed partial class UmaParentLibraryView
     public async Task RefreshDevices(bool discover=false)
     {
         if(!explicitDeviceSelection||loadingDevices||scanRunning)return;
+        var generation=accountGeneration;
         var prior=Value(devices.SelectedItem as JObject,"id","");loadingDevices=true;Lock(busy);
         try{
             var response=await request(new JObject{["action"]="parent_library_devices",["refresh"]=discover});
+            if(generation!=accountGeneration)return;
             var choices=(response["devices"] as JArray??new()).OfType<JObject>().ToArray();
             devices.ItemsSource=choices;
             var selectedId=prior.Length>0?prior:Value(response,"selected_id","");
             devices.SelectedItem=choices.FirstOrDefault(x=>Value(x,"id","")==selectedId&&selectedId.Length>0);
             devicesLoaded=true;UpdateSelectedTarget();
             if(choices.Length==0)selectedTarget.Text="未找到已配置的模拟器，请先配置设备或点“刷新设备”。";
-        }catch(InvalidOperationException error){selectedTarget.Text=error.Message;}
-        catch(Exception){selectedTarget.Text="设备列表暂未读取成功，请刷新设备后再试。";}
-        finally{loadingDevices=false;Lock(busy);}
+        }catch(InvalidOperationException error){if(generation==accountGeneration)selectedTarget.Text=error.Message;}
+        catch(Exception){if(generation==accountGeneration)selectedTarget.Text="设备列表暂未读取成功，请刷新设备后再试。";}
+        finally{if(generation==accountGeneration){loadingDevices=false;Lock(busy);}}
     }
 
     private void ShowScan(JObject response)
@@ -77,48 +79,65 @@ public sealed partial class UmaParentLibraryView
 
     public async Task ImportDocument(JObject library)
     {
-        if(busy||scanRunning||!revision.HasValue)return;Lock(true);
-        try {var result=await request(new JObject{["action"]="parent_library_import",["library"]=library.DeepClone(),["expected_revision"]=revision});
-            revision=(int?)result.Obj("library").Val("revision")??revision;}
-        catch(Exception error){status.Text=MutationFailure(error);return;}
-        finally{Lock(false);}
+        if(busy||scanRunning||!revision.HasValue||libraryAccountId==null)return;
+        var generation=accountGeneration;
+        Lock(true);
+        try {
+            var result=await RequestBound(new JObject{["action"]="parent_library_import",["library"]=library.DeepClone(),["expected_revision"]=revision},generation);
+            if(generation!=accountGeneration)return;
+            revision=(int?)result.Obj("library").Val("revision")??revision;
+        }
+        catch(Exception error){if(generation==accountGeneration)status.Text=MutationFailure(error);return;}
+        finally{if(generation==accountGeneration)Lock(false);}
         await Refresh();
-        status.Text="共享库已替换为导入文件中的记录。";
+        if(generation==accountGeneration)status.Text="共享库已替换为导入文件中的记录。";
     }
     public async Task<JObject> ExportDocument(bool planningSnapshot=false)
     {
-        var response=await request(planningSnapshot?FilterRequest("parent_library_planner_snapshot"):new JObject{["action"]="parent_library_export"});
+        var response=await RequestBound(planningSnapshot?FilterRequest("parent_library_planner_snapshot"):new JObject{["action"]="parent_library_export"},accountGeneration);
         return (JObject)(response[planningSnapshot?"snapshot":"library"] as JObject??throw new InvalidOperationException("导出内容未读完整")).DeepClone();
     }
     private async Task ImportFile()
     {
         if(busy||TopLevel.GetTopLevel(this) is not TopLevel owner)return;
+        var generation=accountGeneration;var account=libraryAccountId;var version=revision;
         try {
             var files=await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions{Title="导入并替换共享种马库（建议先导出备份）",AllowMultiple=false,
                 FileTypeFilter=new[]{new FilePickerFileType("种马库 JSON"){Patterns=new[]{"*.json"}}}});
             if(files.Count==0)return;
             await using var stream=await files[0].OpenReadAsync();
             if(stream.CanSeek&&stream.Length>16*1024*1024)throw new InvalidDataException();
-            using var reader=new StreamReader(stream);await ImportDocument(JObject.Parse(await reader.ReadToEndAsync()));
-        }catch(Exception){status.Text="文件未导入，请选择有效的种马库 JSON。";}
+            using var reader=new StreamReader(stream);var document=JObject.Parse(await reader.ReadToEndAsync());
+            if(generation!=accountGeneration||account!=libraryAccountId||version!=revision)return;
+            await ImportDocument(document);
+        }catch(Exception){if(generation==accountGeneration)status.Text="文件未导入，请选择有效的种马库 JSON。";}
     }
     private async Task ExportFile(bool planningSnapshot)
     {
         if(busy||TopLevel.GetTopLevel(this) is not TopLevel owner)return;
+        var generation=accountGeneration;var account=libraryAccountId;
+        var locked=false;
         try {
             var file=await owner.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions{Title=planningSnapshot?"导出规划快照":"导出本地种马库",
                 SuggestedFileName=planningSnapshot?"MaaUma-种马规划快照.json":"MaaUma-种马库.json",DefaultExtension="json",
                 FileTypeChoices=new[]{new FilePickerFileType("JSON"){Patterns=new[]{"*.json"}}}});
-            if(file==null)return;Lock(true);var document=await ExportDocument(planningSnapshot);
-            await using var stream=await file.OpenWriteAsync();stream.SetLength(0);await using var writer=new StreamWriter(stream);
+            if(file==null||generation!=accountGeneration||account!=libraryAccountId||busy)return;
+            Lock(true);locked=true;
+            var document=await ExportDocument(planningSnapshot);
+            if(generation!=accountGeneration)return;
+            await using var stream=await file.OpenWriteAsync();
+            if(generation!=accountGeneration)return;
+            stream.SetLength(0);await using var writer=new StreamWriter(stream);
             await writer.WriteAsync(document.ToString(Formatting.Indented));
-            status.Text=planningSnapshot?"规划快照已导出。":"本地种马库已导出。";
-        }catch(Exception){status.Text="导出未完成，请重试。";}finally{Lock(false);}
+            if(generation==accountGeneration)status.Text=planningSnapshot?"规划快照已导出。":"本地种马库已导出。";
+        }catch(Exception){if(generation==accountGeneration)status.Text="导出未完成，请重试。";}
+        finally{if(locked&&generation==accountGeneration)Lock(false);}
     }
 
     private async Task ConfirmScan()
     {
         if(!scanAvailable||scanRunning||busy||TopLevel.GetTopLevel(this) is not Window owner)return;
+        var generation=accountGeneration;var account=libraryAccountId;var version=revision;
         var confirmed=devices.SelectedItem as JObject;
         if(explicitDeviceSelection&&confirmed==null){status.Text="请先选择本次扫描设备。";return;}
         var confirmedId=explicitDeviceSelection?Value(confirmed,"id",""):null;
@@ -130,12 +149,13 @@ public sealed partial class UmaParentLibraryView
         body.Children.Add(Text("本次只打开详情、翻页和返回读取因子；不会切换账号、消费资源或修改育成。停止时保留已经扫描的成品。",13));
         var buttons=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};var yes=new Button{Content="已准备好，开始扫描"};var cancel=new Button{Content="取消"};PacerPolishTheme.Primary(yes);PacerPolishTheme.Secondary(cancel);
         yes.Click+=(_,_)=>dialog.Close(true);cancel.Click+=(_,_)=>dialog.Close(false);buttons.Children.Add(yes);buttons.Children.Add(cancel);body.Children.Add(buttons);dialog.Content=body;
-        if(await dialog.ShowDialog<bool>(owner))await BeginScan(confirmedId);
+        if(await dialog.ShowDialog<bool>(owner)&&generation==accountGeneration&&account==libraryAccountId&&version==revision)await BeginScan(confirmedId);
     }
     public async Task BeginScan(string? confirmedDeviceId=null)
     {
-        if(busy||scanPolling||loadingDevices||scanRunning||!scanAvailable)return;
-        var command=new JObject{["action"]="parent_library_scan_start"};
+        if(busy||scanPolling||loadingDevices||scanRunning||!scanAvailable||!revision.HasValue)return;
+        var generation=accountGeneration;
+        var command=new JObject{["action"]="parent_library_scan_start",["expected_revision"]=revision};
         if(explicitDeviceSelection){
             var id=confirmedDeviceId??Value(devices.SelectedItem as JObject,"id","");
             if(string.IsNullOrEmpty(id)){status.Text="请先选择本次扫描设备。";return;}
@@ -146,25 +166,36 @@ public sealed partial class UmaParentLibraryView
             command["limit"]=limit;
         }
         Lock(true);
-        try{ShowScan(await request(command));status.Text="已请求只读扫描，进度以上方后台状态为准。";}
-        catch(InvalidOperationException error){status.Text="扫描未开始："+error.Message;}
-        catch(Exception){status.Text="扫描尚未开始，请核对选中的设备和名人堂列表后重试。";}
-        finally{Lock(false);}
+        try{var result=await RequestBound(command,generation);if(generation!=accountGeneration)return;ShowScan(result);status.Text="已请求只读扫描，进度以上方后台状态为准。";}
+        catch(InvalidOperationException error){if(generation==accountGeneration)status.Text="扫描未开始："+error.Message;}
+        catch(Exception){if(generation==accountGeneration)status.Text="扫描尚未开始，请核对选中的设备和名人堂列表后重试。";}
+        finally{if(generation==accountGeneration)Lock(false);}
     }
     public async Task RefreshScan()
     {
-        if(scanPolling||busy)return;scanPolling=true;Lock(busy);var wasRunning=scanRunning;
-        try{ShowScan(await request(new JObject{["action"]="parent_library_scan_status",["scan_id"]=scanId}));}
-        catch(Exception){scanPill.IsVisible=true;scan.Text="进度待读取";scanMessage.Text="扫描进度暂未读到，可点击刷新重试。";}
-        finally{scanPolling=false;Lock(busy);}
-        if(wasRunning&&!scanRunning)await Refresh();
+        if(scanPolling||busy||libraryAccountId==null)return;
+        var generation=accountGeneration;
+        scanPolling=true;Lock(busy);var wasRunning=scanRunning;
+        try{
+            var result=await RequestBound(new JObject{["action"]="parent_library_scan_status",["scan_id"]=scanId},generation);
+            if(generation!=accountGeneration)return;
+            ShowScan(result);
+        }
+        catch(Exception){if(generation==accountGeneration){scanPill.IsVisible=true;scan.Text="进度待读取";scanMessage.Text="扫描进度暂未读到，可点击刷新重试。";}}
+        finally{if(generation==accountGeneration){scanPolling=false;Lock(busy);}}
+        if(generation==accountGeneration&&wasRunning&&!scanRunning)await Refresh();
     }
     public async Task StopScan()
     {
         if(busy||scanPolling||!scanRunning||string.IsNullOrEmpty(scanId))return;Lock(true);
-        try{ShowScan(await request(new JObject{["action"]="parent_library_scan_stop",["scan_id"]=scanId}));status.Text="已请求停止扫描，已读取的记录会保留。";}
-        catch(Exception){status.Text="停止请求未确认，请刷新进度核对；不会停止其他扫描。";}
-        finally{Lock(false);}
-        if(!scanRunning)await Refresh();
+        var generation=accountGeneration;
+        try{
+            var result=await RequestBound(new JObject{["action"]="parent_library_scan_stop",["scan_id"]=scanId},generation);
+            if(generation!=accountGeneration)return;
+            ShowScan(result);status.Text="已请求停止扫描，已读取的记录会保留。";
+        }
+        catch(Exception){if(generation==accountGeneration)status.Text="停止请求未确认，请刷新进度核对；不会停止其他扫描。";}
+        finally{if(generation==accountGeneration)Lock(false);}
+        if(generation==accountGeneration&&!scanRunning)await Refresh();
     }
 }

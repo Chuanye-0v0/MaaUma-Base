@@ -487,11 +487,40 @@ public sealed class UmaParentWorkspacePage : UserControl
         }
     }
 
+    internal static JObject BindAccountBundleImport(JObject bundle, JObject snapshot)
+    {
+        var (active, _) = UmaAccountManageDialog.ParseAccounts(snapshot);
+        var revisions = new JObject();
+        foreach (var row in (snapshot["accounts"] as JArray ?? new JArray()).OfType<JObject>())
+        {
+            var id = (string?)row["account_id"] ?? (string?)row["id"];
+            if (string.IsNullOrWhiteSpace(id) || row["parent_revision"]?.Type != JTokenType.Integer)
+                throw new InvalidOperationException("未读取到种马库版本，请刷新账号后再导入。");
+            revisions[id] = row["parent_revision"]!.DeepClone();
+        }
+        if (string.IsNullOrWhiteSpace(active) || revisions[active] == null)
+            throw new InvalidOperationException("未确认当前账号，请刷新后再导入。");
+        // A bundle may name its own destination. Snapshot all revisions before
+        // opening the picker and let the backend resolve that destination once.
+        return new JObject
+        {
+            ["action"] = "accounts.bundle.import",
+            ["expected_active_account_id"] = active,
+            ["expected_parent_revisions"] = revisions,
+            ["bundle"] = bundle
+        };
+    }
+
     private async Task ImportAccountBundleAsync()
     {
         if (accountBusy || TopLevel.GetTopLevel(this) is not TopLevel owner) return;
+        accountBusy = true;
         try
         {
+            var snapshot = await UmaAccountManageDialog.CallHubApiAsync(new JObject { ["action"] = "accounts.list" });
+            var (active, _) = UmaAccountManageDialog.ParseAccounts(snapshot);
+            if (!string.Equals(active, activeAccountId, StringComparison.Ordinal))
+                throw new InvalidOperationException("当前账号已切换，请刷新账号后再导入。");
             var files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
                 Title = "导入账号数据包 (uma.account_bundle.v1)",
@@ -506,16 +535,17 @@ public sealed class UmaParentWorkspacePage : UserControl
             using var reader = new StreamReader(stream);
             var bundle = JObject.Parse(await reader.ReadToEndAsync());
 
-            accountBusy = true;
-            await UmaAccountManageDialog.CallHubApiAsync(new JObject
-            {
-                ["action"] = "accounts.bundle.import",
-                ["bundle"] = bundle
-            });
+            if (!string.Equals(active, activeAccountId, StringComparison.Ordinal))
+                throw new InvalidOperationException("选取文件时账号已切换，请重新导入。");
+            await UmaAccountManageDialog.CallHubApiAsync(BindAccountBundleImport(bundle, snapshot));
             accountBusy = false;
             await LoadAccountsAsync();
             NotifyAccountChanged();
             SetAccountStatus("账号包已导入。");
+        }
+        catch (InvalidOperationException ex) when (ex.Message is "parent_library_account_conflict" or "parent_library_revision_conflict")
+        {
+            SetAccountStatus("账号或种马库已更新，导入未覆盖任何资料。请刷新账号后重试。");
         }
         catch (Exception ex)
         {

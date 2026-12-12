@@ -514,7 +514,9 @@ class Test063Fixes(unittest.TestCase):
             payload = store.payload()
             self.assertEqual(len(payload["library"]["builds"]), 1)
             loaded_rev = payload["library"]["builds"][0]["recipe"]["larc_policy"]["revision"]
-            self.assertEqual(loaded_rev, sv.CURRENT_REVISION)
+            self.assertEqual(loaded_rev, "9.9.9_unregistered")
+            preview = payload["document"]["policies"]["default"]["career_options"]["larc_policy"]
+            self.assertEqual(preview["revision"], sv.CURRENT_REVISION)
             self.assertTrue(payload.get("warnings"))
             self.assertIn("9.9.9_unregistered", payload["warnings"][0])
             # Read-only load must leave the disk file byte-for-byte untouched

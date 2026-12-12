@@ -73,6 +73,8 @@ public sealed partial class UmaParentLibraryView : UserControl
     private JObject? selected;
     private bool busy,selecting;
     private int selectionGeneration;
+    private int accountGeneration;
+    private string? libraryAccountId;
     private int? revision;
     private bool scanAvailable,scanRunning,scanPolling;
     private string? scanId;
@@ -162,12 +164,44 @@ public sealed partial class UmaParentLibraryView : UserControl
 
     internal void ReloadForActiveAccount()
     {
-        Dispatcher.UIThread.Post(() =>
+        if (!Dispatcher.UIThread.CheckAccess())
         {
-            selected = null;
-            revision = null;
-            _ = Refresh();
-        });
+            Dispatcher.UIThread.Post(ReloadForActiveAccount);
+            return;
+        }
+        // Invalidate old callbacks before starting a new read, even during a
+        // scan poll, a modal edit or a slow API response.
+        accountGeneration++;
+        selectionGeneration++;
+        libraryAccountId = null;
+        selected = null;
+        revision = null;
+        scanId = null;
+        scanAvailable = scanRunning = scanPolling = false;
+        loadingDevices = devicesLoaded = false;
+        scanPill.IsVisible = actualTarget.IsVisible = false;
+        scanMessage.Text = "";
+        observedRawNames.Clear();
+        entries.ItemsSource = null;
+        ShowEmpty();
+        count.Text = "读取中";
+        status.Text = "正在读取当前账号的种马库…";
+        Lock(false);
+        _ = Refresh();
+    }
+
+    private async Task<JObject> RequestBound(JObject command, int generation)
+    {
+        var account = libraryAccountId;
+        if (generation != accountGeneration || string.IsNullOrEmpty(account))
+            throw new InvalidOperationException("种马库账号已变化，请刷新后重试。");
+        // This is a precondition on the active account, not a redirect to a
+        // different account if a switch happened while the request was queued.
+        command["expected_account_id"] = account;
+        var result = await request(command);
+        if (generation != accountGeneration || libraryAccountId != account || (string?)result["account_id"] != account)
+            throw new InvalidOperationException("种马库账号已变化，请刷新后重试。");
+        return result;
     }
 
     private static TextBlock SingleLine(string text, double size, string color = PacerPolishTheme.Text)
@@ -345,9 +379,9 @@ public sealed partial class UmaParentLibraryView : UserControl
         import.IsEnabled=!value&&revision.HasValue&&!scanRunning;
         export.IsEnabled=planner.IsEnabled=!value&&revision.HasValue;
         details.IsEnabled=!value&&!scanRunning;
-        scanStart.IsEnabled=!value&&!scanPolling&&!loadingDevices&&scanAvailable&&!scanRunning&&(!explicitDeviceSelection||devices.SelectedItem is JObject);scanLimit.IsEnabled=!value&&!scanRunning;
+        scanStart.IsEnabled=revision.HasValue&&!value&&!scanPolling&&!loadingDevices&&scanAvailable&&!scanRunning&&(!explicitDeviceSelection||devices.SelectedItem is JObject);scanLimit.IsEnabled=!value&&!scanRunning;
         devices.IsEnabled=refreshDevices.IsEnabled=!value&&!loadingDevices&&!scanRunning;
         factorSearch.IsEnabled=factorMode.IsEnabled=factorChips.IsEnabled=factorSuggestions.IsEnabled=!value;
-        scanStop.IsEnabled=!value&&!scanPolling&&scanRunning&&!string.IsNullOrEmpty(scanId);scanRefresh.IsEnabled=!value&&!scanPolling;
+        scanStop.IsEnabled=!value&&!scanPolling&&scanRunning&&!string.IsNullOrEmpty(scanId);scanRefresh.IsEnabled=revision.HasValue&&!value&&!scanPolling;
     }
 }

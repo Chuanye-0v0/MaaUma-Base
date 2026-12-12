@@ -10,7 +10,7 @@ import sys
 import time
 import uuid
 ROOT = Path(__file__).resolve().parents[1]
-from core.parent_library import store_path, load_library, save_library, upsert_entry, LibraryConflict
+from core.parent_library import store_path, load_library, save_library, upsert_entry, LibraryConflict, resolve_account_id
 
 def _read(path):
     try:
@@ -88,7 +88,8 @@ def start_scan(request, root=None):
     owner_pid = request.get('owner_pid')
     if owner_pid is not None and (type(owner_pid) is not int or owner_pid <= 0 or (not _alive(owner_pid))):
         raise ValueError('发起扫描的面板已退出，请重新打开后再试。')
-    account_id = request.get('account_id')
+    account_id = resolve_account_id(root, request.get('account_id'),
+                                    expected_account_id=request.get('expected_account_id'), require_bound=True)
     base = store_path(root, account_id=account_id).parent
     base.mkdir(parents=True, exist_ok=True)
     guard = base / 'scan-start.lock'
@@ -100,16 +101,19 @@ def start_scan(request, root=None):
         os.close(fd)
         if scan_status(root, account_id=account_id)['running']:
             raise ValueError('种马库正在扫描，请先停止当前扫描。')
+        revision = load_library(root=base)['revision']
+        expected = request.get('expected_revision', revision)
+        if type(expected) is not int or expected != revision:
+            raise LibraryConflict('种马库版本已变化，请刷新后重新启动扫描。')
         scan_id = uuid.uuid4().hex
         job = base / 'scans' / scan_id
         job.mkdir(parents=True)
         config = {'scan_id': scan_id, 'endpoint': endpoint, 'adb_path': str(adb.resolve()), 'limit': limit}
         if owner_pid is not None:
             config['owner_pid'] = owner_pid
-        if account_id is not None:
-            config['account_id'] = account_id
+        config.update(account_id=account_id, expected_revision=revision)
         _write(job / 'request.json', config)
-        state = {'available': True, 'state': 'starting', 'running': True, 'scan_id': scan_id, 'endpoint': endpoint, 'scanned': 0, 'total': None, 'complete': False, 'scope': 'visible_library', 'message': '正在检查名人堂列表…'}
+        state = {'available': True, 'state': 'starting', 'running': True, 'scan_id': scan_id, 'account_id': account_id, 'endpoint': endpoint, 'scanned': 0, 'total': None, 'complete': False, 'scope': 'visible_library', 'message': '正在检查名人堂列表…'}
         args = [sys.executable, '-B', '-X', 'utf8', '-m', 'desktop.parent_library_jobs', '--worker', scan_id, '--store-root', str(base)]
         with (job / 'worker.log').open('w', encoding='utf8') as log:
             process = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=log, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -119,7 +123,8 @@ def start_scan(request, root=None):
         guard.unlink()
 
 def stop_scan(request, root=None):
-    account_id = request.get('account_id')
+    account_id = resolve_account_id(root, request.get('account_id'),
+                                    expected_account_id=request.get('expected_account_id'), require_bound=True)
     state = scan_status(root, account_id=account_id)
     if request.get('scan_id') != state.get('scan_id') or not state.get('scan_id'):
         raise ValueError('扫描任务已变化，请刷新后再停止。')
@@ -170,13 +175,25 @@ def worker(scan_id, root):
     base = store_path(root).parent
     job = base / 'scans' / scan_id
     config = _read(job / 'request.json')
-    state = {'available': True, 'state': 'running', 'running': True, 'scan_id': scan_id, 'pid': os.getpid(), 'endpoint': config.get('endpoint'), 'scanned': 0, 'total': None, 'complete': False, 'scope': 'visible_library', 'message': '正在读取种马库…'}
+    if config.get('scan_id') != scan_id:
+        raise ValueError('扫描任务编号不匹配。')
+    account_id = resolve_account_id(base, config.get('account_id'))
+    state = {'available': True, 'state': 'running', 'running': True, 'account_id': account_id, 'scan_id': scan_id, 'pid': os.getpid(), 'endpoint': config.get('endpoint'), 'scanned': 0, 'total': None, 'complete': False, 'scope': 'visible_library', 'message': '正在读取种马库…'}
     for _ in range(100):
         if _read(base / 'scan-status.json').get('scan_id') == scan_id:
             break
         time.sleep(0.02)
 
+    def owns_job():
+        active = _read(base / 'scan-status.json')
+        return active.get('scan_id') == scan_id and active.get('account_id', account_id) == account_id
+
+    if not owns_job():
+        return
+
     def progress(value):
+        if not owns_job():
+            return
         state.update({k: v for k, v in value.items() if k in {'scanned', 'total', 'complete', 'message'}})
         if isinstance(value.get('current'), dict):
             state['current'] = {key: item for key, item in value['current'].items() if key in {'ordinal', 'page'} and type(item) is int}
@@ -189,19 +206,23 @@ def worker(scan_id, root):
             pass
 
     def stop():
-        return (job / 'stop').exists() or (config.get('owner_pid') is not None and (not _alive(config['owner_pid'])))
+        return not owns_job() or (job / 'stop').exists() or (config.get('owner_pid') is not None and (not _alive(config['owner_pid'])))
     saved = []
+    revision = config.get('expected_revision')
 
     def entry_ready(entry, evidence=None):
-        for attempt in range(3):
-            library = load_library(root=base)
-            try:
-                save_library(upsert_entry(library, entry), root=base, expected_revision=library['revision'])
-                break
-            except LibraryConflict:
-                if attempt == 2:
-                    raise
-                time.sleep(0.08)
+        nonlocal revision
+        # The worker root is already the exact account directory resolved on launch.
+        # Never turn a stale scanner into a new writer by retrying a newer revision.
+        if not owns_job():
+            raise LibraryConflict('扫描任务已变化，未写入过期结果。')
+        library = load_library(root=base)
+        if revision is None:  # Compatible with jobs created before the revision field.
+            revision = library['revision']
+        if revision != library['revision']:
+            raise LibraryConflict('扫描期间种马库已更新，请刷新后重新扫描。')
+        written = save_library(upsert_entry(library, entry), root=base, expected_revision=revision)
+        revision = written['revision']
         saved.append(entry['entry_id'])
         if evidence:
             _write(job / entry['entry_id'] / 'scan-evidence.json', evidence)
@@ -236,7 +257,8 @@ def worker(scan_id, root):
         import cv2
         cv2.imencode('.png', driver.last_frame)[1].tofile(str(job / 'stopped.png'))
         state['diagnostic_screenshot'] = (job / 'stopped.png').relative_to(base).as_posix()
-    _write(base / 'scan-status.json', state)
+    if owns_job():
+        _write(base / 'scan-status.json', state)
     _write(job / 'result.json', {**state, 'saved_entry_ids': saved})
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()

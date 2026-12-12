@@ -51,13 +51,47 @@ public partial class MaaProcessor
 
             LoggerHelper.Info($"执行 pretask：{preTask.Name ?? preTask.Exec}");
             executed = true;
-            using var process = Process.Start(info) ?? throw new InvalidOperationException($"无法启动 pretask: {preTask.Exec}");
-            await process.WaitForExitAsync(token);
-            if (process.ExitCode != 0)
-                throw new InvalidOperationException($"pretask '{preTask.Name ?? preTask.Exec}' exited with code {process.ExitCode}");
+            await RunPreTaskProcessAsync(info, preTask.Name ?? preTask.Exec, token, TimeSpan.FromSeconds(30));
         }
 
         return executed;
+    }
+
+    internal static async Task RunPreTaskProcessAsync(ProcessStartInfo info, string name,
+        CancellationToken token, TimeSpan guardTimeout)
+    {
+        token.ThrowIfCancellationRequested();
+        var guard = name == "D1LocalPreflight" && info.ArgumentList.Contains("--guard");
+        using var process = Process.Start(info) ?? throw new InvalidOperationException($"无法启动 pretask: {name}");
+        if (guard)
+        {
+            // Only this one-shot check and its own worker belong to us. Never
+            // terminate a panel, another instance's agent or the device itself.
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(guardTimeout);
+            try
+            {
+                await process.WaitForExitAsync(deadline.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    if (!process.HasExited) process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+                }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                token.ThrowIfCancellationRequested();
+                throw new TimeoutException("日活启动检查超时，未开始任务。请检查面板与日活组件是否配套。");
+            }
+            token.ThrowIfCancellationRequested();
+            if (process.ExitCode == 78)
+                throw new InvalidOperationException("日活启动检查与当前组件不匹配，请使用配套的双路面板。未启动任务。");
+        }
+        else
+            await process.WaitForExitAsync(token);
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"pretask '{name}' exited with code {process.ExitCode}");
     }
 
     private string BuildPreTaskOptionJson(IEnumerable<string> optionNames, string? controllerName, string? resourceName)

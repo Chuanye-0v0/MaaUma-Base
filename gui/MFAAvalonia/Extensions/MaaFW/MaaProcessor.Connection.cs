@@ -32,11 +32,15 @@ public partial class MaaProcessor
 
     public async Task TestConnecting()
     {
-        await _connectionGate.WaitAsync();
+        // The startup connection test is queued with Start(onlyStart: true).
+        // It must observe the same Stop as a regular queued connection.
+        var token = IsTaskRunActive ? CancellationTokenSource?.Token ?? default : default;
+        await _connectionGate.WaitAsync(token);
         Interlocked.Exchange(ref _isConnecting, 1);
         try
         {
-            await GetTaskerAsync();
+            await GetTaskerAsync(token);
+            token.ThrowIfCancellationRequested();
             var task = MaaTasker?.Controller?.LinkStart();
             task?.Wait();
             ViewModel?.SetConnected(task?.Status == MaaJobStatus.Succeeded);

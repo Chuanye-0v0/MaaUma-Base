@@ -288,6 +288,10 @@ public static partial class UmaWorkflowLibraryModel
             {
                 if (b["mode_settings"] is not JObject ms) continue;
                 if (ms["ss_sieve_cycle"] is not JObject oldSieve) continue;
+                // Check the original field before filling defaults. A JSON null is
+                // an explicit switch-off and the legacy slot may be a template.
+                if (ms.Obj("ace_career_cycle").Obj("ace_cycle")?.Property("ss_sieve") != null
+                    || oldSieve["ss_sieve"] is not JObject srcSieve) continue;
                 if (ms["ace_career_cycle"] is not JObject aceSetting)
                 {
                     aceSetting = (JObject)DefaultModeSettings()["ace_career_cycle"]!.DeepClone();
@@ -298,11 +302,11 @@ public static partial class UmaWorkflowLibraryModel
                     aceCycle = (JObject)DefaultModeSettings()["ace_career_cycle"]!["ace_cycle"]!.DeepClone();
                     aceSetting["ace_cycle"] = aceCycle;
                 }
-                if (aceCycle["ss_sieve"] is not JObject && oldSieve["ss_sieve"] is JObject srcSieve)
-                    aceCycle["ss_sieve"] = srcSieve.DeepClone();
-                if (oldSieve["continuation"] is JObject srcCont && aceSetting["continuation"] is not JObject)
+                aceCycle["ss_sieve"] = srcSieve.DeepClone();
+                if (oldSieve["continuation"] is JObject srcCont && aceSetting.Property("continuation") == null)
                     aceSetting["continuation"] = srcCont.DeepClone();
-                ms.Remove("ss_sieve_cycle");
+                // The picker hides the legacy mode. Keeping its settings here
+                // prevents a later save from resetting its threshold and budget.
             }
         }
         if (string.Equals((string?)library["selected_mode_id"], "ss_sieve_cycle", StringComparison.Ordinal))

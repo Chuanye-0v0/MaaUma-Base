@@ -11,12 +11,12 @@ from core.career_workflow import (
     normalize as normalize_document,
     normalize_ss_sieve,
 )
-from core.career_workflow_library import _resolved as _resolve_v1_profile
+from core.auto_trainer import larc_strategy_versions as _strategy_versions
+from core.career_workflow_library import _normalize_library, _profile_document
 from .compiler import compile_v2_document
 from .recipes import (
     BUILTIN_MODE_IDS,
     BUILTIN_MODE_NAMES,
-    CAREER_PHASE_ONLY_KEYS,
     MODE_SHORT_SUFFIX,
     SCHEMA_V2,
     _MIGRATION_PRIORITY,
@@ -26,6 +26,66 @@ from .recipes import (
     extract_from_v1_document,
     same_builtin_topology,
 )
+
+
+def _policy_slots(node, path=()):
+    """Keep unknown revisions tied to their original build/profile, even after reordering."""
+    if isinstance(node, dict):
+        if isinstance(node.get('larc_policy'), dict):
+            yield path, node['larc_policy']
+        for key, child in node.items():
+            yield from _policy_slots(child, (*path, key))
+    elif isinstance(node, list):
+        for index, child in enumerate(node):
+            key = index
+            if path and path[-1] in ('builds', 'custom_modes', 'profiles') and isinstance(child, dict):
+                if isinstance(child.get('id'), str):
+                    key = child['id']
+            yield from _policy_slots(child, (*path, key))
+
+
+def _missing_revisions(value):
+    known = _strategy_versions.REVISION_POLICY_VERSIONS
+    return {path: policy['revision'] for path, policy in _policy_slots(value)
+            if isinstance(policy.get('revision'), str) and policy['revision'] not in known}
+
+
+def _sanitize_unregistered_revisions(value: dict) -> tuple[dict, list[str]]:
+    """Use a separate copy for validation and preview, never as an editable snapshot."""
+    copied = deepcopy(value)
+    missing = _missing_revisions(copied)
+    for path, policy in _policy_slots(copied):
+        if path in missing:
+            policy['revision'] = _strategy_versions.CURRENT_REVISION
+    return copied, sorted(set(missing.values()))
+
+
+def _validate_editable(value, normalizer, *, existing=None):
+    """Validate the whole library, tolerating only already-stored missing strategies on save."""
+    # Profile-only policies in custom graphs are not always reachable from
+    # their template. Check every persisted identity, including those profiles.
+    missing = _missing_revisions(value)
+    if not missing:
+        return normalizer(value), []
+    if existing is not None and not missing.items() <= _missing_revisions(existing).items():
+        raise ValueError('larc_policy_revision_unknown')
+    preview, versions = _sanitize_unregistered_revisions(value)
+    normalized = normalizer(preview)
+    for path, policy in _policy_slots(normalized):
+        if path in missing:
+            policy['revision'] = missing[path]
+    return normalized, versions
+
+
+def _editable_profile(mode, profile):
+    # Materialize inherited/default and legacy document policies first. Only a
+    # validation copy is sanitized, so fingerprints always see the real revision.
+    doc = _profile_document(mode, profile)
+    return _validate_editable(doc, normalize_document)[0]
+
+
+def _v1_for_migration(stored):
+    return migrate_v1_to_v2(_normalize_library(stored, _editable_profile))
 
 
 def recipe_fingerprint(recipe: dict) -> str:
@@ -50,13 +110,11 @@ def recipe_fingerprint(recipe: dict) -> str:
             continue
         cleaned_setup[k] = v
     canonical = {'setup': cleaned_setup}
-    for key in sorted(k for k in norm if k not in {'setup'} | CAREER_PHASE_ONLY_KEYS):
+    for key in sorted(k for k in norm if k != 'setup'):
         val = norm[key]
         if key == 'larc_policy' and val is None:
             continue
         if key == 'strategy' and val == 'baseline':
-            continue
-        if val in (None, {}, []):
             continue
         canonical[key] = val
     return json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
@@ -64,9 +122,7 @@ def recipe_fingerprint(recipe: dict) -> str:
 
 def is_empty_skeleton_recipe(recipe: dict) -> bool:
     """True when recipe holds no explicit trainee, deck, strategy, targets, or preferences."""
-    return recipe_fingerprint(recipe) == '{"setup":{}}' and not any(
-        recipe.get(k) for k in CAREER_PHASE_ONLY_KEYS if recipe.get(k) not in (None, {}, [], True)
-    )
+    return recipe_fingerprint(recipe) == '{"setup":{}}'
 
 
 def _slug_build_id(raw_id: str, used: set[str], index: int) -> str:
@@ -108,8 +164,13 @@ def migrate_v1_to_v2(v1_library: dict) -> dict:
         for profile in mode.get('profiles') or []:
             pid = profile['id']
             pname = str(profile.get('name') or '默认配置').strip() or '默认配置'
-            resolved_doc = _resolve_v1_profile(mode, profile)
+            resolved_doc = _editable_profile(mode, profile)
             recipe, setting = extract_from_v1_document(mid, resolved_doc)
+            if mid == ACE_CYCLE_MODE:
+                raw_nodes = _profile_document(mode, profile)['run_graph']['nodes']
+                raw_cycle = next((n['ace_cycle'] for n in raw_nodes if 'ace_cycle' in n), None)
+                if isinstance(raw_cycle, dict) and 'ss_sieve' not in raw_cycle:
+                    setting['ace_cycle'].pop('ss_sieve', None)
             entries.append({
                 'mode_id': mid,
                 'profile_id': pid,
@@ -117,7 +178,6 @@ def migrate_v1_to_v2(v1_library: dict) -> dict:
                 'recipe': recipe,
                 'setting': setting,
                 'fp': recipe_fingerprint(recipe),
-                'empty': is_empty_skeleton_recipe(recipe),
                 'origin_slot': deepcopy(profile.get('legacy_slots')) if 'legacy_slots' in profile else None,
             })
 
@@ -132,7 +192,7 @@ def migrate_v1_to_v2(v1_library: dict) -> dict:
             if b['base_name'] != item['name']:
                 continue
             has_mode = item['mode_id'] in b['filled_modes']
-            if not has_mode and (b['fp'] == item['fp'] or item['empty']):
+            if not has_mode and b['fp'] == item['fp']:
                 matched = b
                 break
         if matched is not None:
@@ -144,8 +204,8 @@ def migrate_v1_to_v2(v1_library: dict) -> dict:
             continue
 
         bid = _slug_build_id(item['profile_id'], used_build_ids, len(builds) + 1)
-        settings = default_mode_settings()
-        settings[item['mode_id']] = deepcopy(item['setting'])
+        # Complete defaults only after old-mode provenance has been resolved.
+        settings = {item['mode_id']: deepcopy(item['setting'])}
         build_obj = {
             'id': bid,
             'name': item['name'],
@@ -219,7 +279,7 @@ def migrate_v1_to_v2(v1_library: dict) -> dict:
             'source_map': source_map,
         },
     }
-    return normalize_library_v2(result)
+    return _validate_editable(result, normalize_library_v2)[0]
 
 
 def normalize_library_v2(value: dict) -> dict:
@@ -296,6 +356,15 @@ def normalize_library_v2(value: dict) -> dict:
                 ms[mid] = merged
             else:
                 ms[mid] = deepcopy(val)
+        # Only an explicitly supplied legacy sieve may seed a *missing*
+        # field. A null ACE field records the user's decision to disable it.
+        legacy = raw_ms.get(SS_SIEVE_MODE, {}).get('ss_sieve')
+        original_cycle = raw_ms.get(ACE_CYCLE_MODE, {}).get('ace_cycle')
+        if isinstance(legacy, dict) and (original_cycle is None or 'ss_sieve' not in original_cycle):
+            ace, old = ms[ACE_CYCLE_MODE], ms[SS_SIEVE_MODE]
+            ace['ace_cycle']['ss_sieve'] = deepcopy(old['ss_sieve'])
+            if 'continuation' not in ace and isinstance(old.get('continuation'), dict):
+                ace['continuation'] = deepcopy(old['continuation'])
         build['mode_settings'] = ms
 
         # Verify every built-in mode compiles into a valid v1 workflow document.

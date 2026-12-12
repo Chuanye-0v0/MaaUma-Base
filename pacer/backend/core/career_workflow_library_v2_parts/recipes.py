@@ -221,6 +221,10 @@ def _extract_cut_phase_recipe_and_params(cut_opts: dict) -> tuple[dict, dict, di
     cut_inner = cut_opts.get('cut') if isinstance(cut_opts.get('cut'), dict) else {}
     recipe['setup'] = _clean_setup_from_dict(cut_inner)
     for key in RECIPE_TOP_KEYS:
+        # Inactive career settings sometimes remained on old cut snapshots.
+        # They were never executed by cut and must not seed a later grow node.
+        if key in CAREER_PHASE_ONLY_KEYS:
+            continue
         if key in cut_opts:
             if key == 'larc_policy':
                 recipe[key] = _strip_phase_horizon(cut_opts[key], 'cut')
@@ -348,10 +352,15 @@ def extract_from_v1_document(mode_id: str, document: dict) -> tuple[dict, dict]:
                 if merged_extra:
                     recipe['extra_options'] = merged_extra
                 continue
-            if key not in recipe or recipe[key] is None:
+            if key in CAREER_PHASE_ONLY_KEYS:
                 recipe[key] = deepcopy(career_val)
-            elif recipe[key] != career_val:
+            elif recipe.get(key) != career_val:
+                # A grow-only option must not change how the cut step starts.
                 grow_overrides[key] = deepcopy(career_val)
+        if 'larc_policy' not in career_recipe and recipe.get('larc_policy') is not None:
+            # Missing/null means keep the policy frozen into the current run;
+            # re-applying the cut policy here would replace that snapshot.
+            grow_overrides['larc_policy'] = None
 
         setting = deepcopy(def_settings['cut_then_career'])
         if cut_params:

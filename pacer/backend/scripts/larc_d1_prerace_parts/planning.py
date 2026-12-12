@@ -1,6 +1,6 @@
 """Read the fresh skill page and validate its selected inventory and budget."""
 
-from .purchase import select_and_complete
+from .purchase import select_and_complete, validate_purchase_plan
 
 
 def prepare_and_purchase(batch):
@@ -60,22 +60,8 @@ def prepare_and_purchase(batch):
         report["preference_preparation"] = prepared
     inventory = hooks._read(prepared["inventory_path"])
     plan = hooks._read(prepared["batch_plan_path"])
-    valid, reason = api.validate(plan, inventory)
-    if not valid:
-        raise ValueError("prerace_plan_invalid:" + str(reason))
-    actions = plan.get("selected_action_ids")
-    remaining, initial = plan.get("expected_remaining_skill_points"), plan.get("initial_skill_points")
-    if (not isinstance(actions, list) or len(actions) > batch.max_purchase_count
-            or initial != before["current_skill_points"] or type(remaining) is not int
-            or not 0 <= remaining <= initial
-            or not hooks._within_senior_stage_budget(plan, batch.stage_budget, initial)
-            or (not actions and remaining != initial) or (actions and remaining >= initial)):
-        raise ValueError("prerace_plan_points_or_count_invalid")
-    if purpose=="support_startup" and (not set(actions)<=set(report["startup"].get("selected_skill_ids",[])) or len(actions)>report["startup"].get("safe_remaining",0)):
-        raise ValueError("startup_plan_not_bound_to_qualified_candidates")
-    if arc_policy["enabled"]:
-        hooks._target_policy().validate_target_plan(actions, prepared["target_diagnostic"],
-                                             remaining_skill_points=remaining)
+    initial = before["current_skill_points"]
+    actions, remaining = validate_purchase_plan(batch, prepared, inventory, plan, initial)
     report.update(selected_action_ids=actions, selected_skills=plan.get("items", []),
                   remaining_skill_points=remaining)
     if not actions:

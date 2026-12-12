@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+import math
 from typing import Any
 
 from core.auto_trainer.larc_strategy_extension import active_provider, ensure_bootstrapped, get_registry
@@ -205,6 +206,65 @@ _TUPLE_PAIR_FIELDS = frozenset(
 )
 
 
+def _finite_number(value: Any) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _public_override(key: str, value: Any) -> Any:
+    """Validate the declared parameter shape and freeze JSON arrays for scoring."""
+    default = LarcStrategyParams.__dataclass_fields__[key].default
+    error = ValueError(f"larc_policy_strategy22_params_invalid:{key}")
+    if type(default) is float:
+        if not _finite_number(value):
+            raise error
+        return value
+    if not isinstance(default, tuple):
+        if type(value) is not type(default) or (type(default) is int and not _finite_number(value)):
+            raise error
+        return value
+    if not isinstance(value, (list, tuple)):
+        raise error
+    if key in _TUPLE_PAIR_FIELDS:
+        if len(value) != 2 or not all(map(_finite_number, value)) or not 0 <= value[0] <= value[1] <= 100:
+            raise error
+        return tuple(map(float, value))
+    if key == "late_far_surplus_ordinals":
+        if any(type(n) is not int or not 0 <= n < 72 for n in value):
+            raise error
+        return tuple(value)
+    if key == "year1_coefficients":
+        if len(value) != len(default) or not all(map(_finite_number, value)):
+            raise error
+        return tuple(value)
+    if not value or any(not isinstance(pair, (list, tuple)) or len(pair) != 2 for pair in value):
+        raise error
+    if key == "rest_scenarios":
+        if (any(type(heal) is not int or not 0 <= heal <= 100
+                or not _finite_number(weight) or weight < 0 for heal, weight in value)
+                or not any(weight > 0 for _, weight in value)):
+            raise error
+    elif key == "default_attribute_weights":
+        known = dict(default)
+        if (any(not isinstance(name, str) or name not in known or not _finite_number(weight)
+                for name, weight in value) or len({name for name, _ in value}) != len(value)):
+            raise error
+    return tuple(tuple(pair) for pair in value)
+
+
+def validate_strategy_overrides(overrides: Any) -> None:
+    if not isinstance(overrides, dict):
+        raise ValueError("larc_policy_strategy22_params_must_be_object")
+    for key, value in overrides.items():
+        # Extension namespaces retain their provider-specific coercion contract.
+        if key != "ext" and key in LarcStrategyParams.__dataclass_fields__:
+            _public_override(key, value)
+
+
 def resolve_auto_preset(revision: str, deck_types: Any) -> LarcStrategyParams:
     """Dispatch an auto-routed preset revision using the active extension provider."""
     resolved = active_provider().resolve_auto_preset(revision, deck_types)
@@ -256,11 +316,10 @@ def params_for_goal(goal: Any) -> LarcStrategyParams:
             public_valid: dict[str, Any] = {}
             ext_valid: dict[str, Any] = {}
             for key, val in overrides.items():
-                if key != "ext" and key in base.__dataclass_fields__:
-                    if key in _TUPLE_PAIR_FIELDS and isinstance(val, (list, tuple)) and len(val) == 2:
-                        public_valid[key] = (float(val[0]), float(val[1]))
-                    else:
-                        public_valid[key] = val
+                if key != "ext" and key in LarcStrategyParams.__dataclass_fields__:
+                    public_valid[key] = _public_override(key, val)
+                elif key != "ext" and key in base.__dataclass_fields__:
+                    public_valid[key] = val
                 else:
                     accepted, coerced = provider.coerce_override(key, val)
                     if accepted:

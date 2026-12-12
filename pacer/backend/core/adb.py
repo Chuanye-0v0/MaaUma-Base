@@ -175,13 +175,26 @@ class ADB:
         self._capture_native_fallback = None
         self._last_adb_command_failure = None
 
+    def _note_device_link(self, state):
+        # Only report on the control that owns this device. No extra device I/O.
+        try:
+            control = getattr(self, '_runtime_control', None)
+            observe = getattr(control, 'observe_device_link', None)
+            if observe is not None:
+                observe(self.address, state)
+        except Exception:
+            _logger.debug("Optional device status unavailable", exc_info=True)
+
     def _capture_failed(self, backend, stage, reason, *, result=None, error=None, timed_out=False):
+        if stage != 'write':
+            self._note_device_link('offline' if stage == 'connect' else 'uncertain')
         self.last_capture_failure = capture_failure(backend, stage, reason,
             timed_out=timed_out, return_code=getattr(result, 'returncode', None), error=error,
             native_fallback=getattr(self, '_capture_native_fallback', None))
         return self.last_capture_failure
 
-    def _capture_succeeded(self):
+    def _capture_succeeded(self, *, connected=False):
+        self._note_device_link('connected' if connected else 'frame')
         self.last_capture_failure = None
         self._capture_native_fallback = None
 
@@ -373,6 +386,11 @@ class ADB:
                 and self._reconnect_transport(timeout=min(5, max(1, timeout)))
             ):
                 result = subprocess.run(cmd, **run_kwargs)
+            if args and args[0] in {"shell", "get-state"}:
+                if result.returncode != 0 and _is_pre_shell_transport_disconnect(result.stdout, result.stderr):
+                    self._note_device_link("offline")
+                elif result.returncode == 0 and (args[0] == "shell" or (result.stdout or "").strip() == "device"):
+                    self._note_device_link("connected")
             return result, result.returncode == 0
         except subprocess.TimeoutExpired:
             self._last_adb_command_failure = {'timed_out': True, 'error_class': 'TimeoutExpired'}
@@ -416,7 +434,7 @@ class ADB:
                 self._wm_size_text = None
                 self._capture_dimensions = {}
                 self._connected = True
-                self._capture_succeeded()
+                self._capture_succeeded(connected=True)
                 print(f"[ADB] connected to {self.address}")
                 return True
             print(f"[ADB] connect failed: {stdout.strip()} {stderr.strip()}")
@@ -444,6 +462,7 @@ class ADB:
             creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0),
         )
         self._connected = False
+        self._note_device_link('offline')
         self._screen_size_cache = None
         self._display_dimensions_cache = None
         self._wm_size_text = None

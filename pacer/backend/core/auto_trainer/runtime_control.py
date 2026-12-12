@@ -68,6 +68,18 @@ class RunControl:
         self.pause_steps = None if pause_steps is None else frozenset(pause_steps)
         self.note = None
         self.restart_on_resume = False
+        self._device_link = None
+
+    def observe_device_link(self, endpoint, state):
+        """In-memory display evidence only. Never signal a checkpoint or heartbeat."""
+        with self._condition:
+            if self.finished_at is not None:
+                return
+            # Native frames can continue even when ADB input is disconnected.
+            if (self._device_link and self._device_link[0:2] == (endpoint, "offline")
+                    and state in {"frame", "uncertain"}):
+                return
+            self._device_link = (endpoint, state, self.clock())
 
     def request(self, action):
         with self._condition:
@@ -95,10 +107,14 @@ class RunControl:
             end = self.finished_at if self.finished_at is not None else self.clock()
             paused = self.paused_seconds + (max(0., end-self.paused_at) if self.paused_at is not None else 0.)
             elapsed = max(0., end-self.started)
-            return {"state": self.state, "step": self.step, "turn": self.turn,
+            result = {"state": self.state, "step": self.step, "turn": self.turn,
                     "elapsed_seconds": elapsed, "paused_seconds": paused,
                     "active_seconds": max(0., elapsed-paused), "input_in_flight": bool(self.in_flight),
                     "resume_epoch": self.epoch,"pause_requested":self._command=='pause','note':self.note}
+            if self._device_link and self.finished_at is None:
+                endpoint, state, at = self._device_link
+                result["device_link"] = {"endpoint": endpoint, "state": state, "age": max(0., end-at)}
+            return result
 
     def checkpoint(self, step=None, *, on_paused=None):
         while True:

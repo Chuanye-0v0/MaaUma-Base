@@ -75,7 +75,7 @@ def validate_store(value, library=None):
     for kind, field in [('skills', 'skill_list_id'), ('factors', 'factor_profile_id')]:
         if selection[field] not in {''} | {r['id'] for r in result[kind]}:
             raise ValueError('harvest_selected_preset_missing')
-    for field, maximum in [('rerolls', 3), ('tp_budget', 9999), ('jewel_budget', 9999)]:
+    for field, maximum in [('rerolls', 4), ('tp_budget', 9999), ('jewel_budget', 9999)]:
         if type(selection[field]) is not int or not 0 <= selection[field] <= maximum:
             raise ValueError('harvest_resource_limit_invalid')
     result['selection'] = dict(selection)

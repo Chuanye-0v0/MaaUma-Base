@@ -262,9 +262,7 @@ class _Scan:
                 raise _NavigationError('library_page_required')
             library = self.observed.get('library') or {}
             if library.get('filter') is True:
-                raise _NavigationError('library_filter_active')
-            if library.get('filter') is not False:
-                raise _NavigationError('library_filter_unreadable')
+                self.stats['filtered'] = True
             if type(library.get('count')) is not int or library['count'] < 0:
                 raise _NavigationError('library_count_unreadable')
             if self.stats['total'] is None:
@@ -427,7 +425,15 @@ class _Scan:
         if stopped:
             raise _Stopped()
         if not coverage:
-            raise _NavigationError(pages.reason or 'factor_groups_incomplete')
+            recoverable = {
+                'scroll_overlap_ambiguous', 'scroll_overlap_missing',
+                'factor_rows_unreadable', 'factor_scroll_stalled',
+                'factor_page_limit', 'bottom_factor_row_clipped',
+                'factor_groups_incomplete', 'group_header_unreadable',
+                'too_many_factor_groups',
+            }
+            if pages.reason not in recoverable:
+                raise _NavigationError(pages.reason or 'factor_groups_incomplete')
 
     @staticmethod
     def detail_signature(observed):

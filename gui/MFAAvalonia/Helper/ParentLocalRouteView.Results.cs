@@ -304,10 +304,17 @@ public sealed partial class ParentLocalRouteView
     public async Task EditRecordBinding(JObject binding,string title,Window? explicitOwner=null)
     {
         var owner=explicitOwner??TopLevel.GetTopLevel(this) as Window;if(owner==null)return;
-        var entry=Str(binding["entry_id"]);var node=Str(binding["node"]);try{var data=await request(new JObject{["action"]="parent_planning_races_get",["entry_id"]=entry,["node"]=node});
+        var entry=Str(binding["entry_id"]);var node=Str(binding["node"]);
+        var libraryAccount=Str(context()["library_account_id"]);
+        if(libraryAccount.Length==0){status.Text="请先刷新当前账号和种马库再编辑胜场。";return;}
+        try{
+            var data=await request(new JObject{["action"]="parent_planning_races_get",["entry_id"]=entry,["node"]=node,
+                ["expected_library_account_id"]=libraryAccount});
+            if(Str(data["library_account_id"])!=libraryAccount || Str(context()["library_account_id"])!=libraryAccount)
+                throw new InvalidOperationException("种马库账号已切换，请重新读取。");
             var window=new ParentLocalRouteWinsWindow(title,data["race_records"] as JObject,Number(data["library_revision"])??throw new InvalidOperationException("胜场版本未返回，不能保存。"),
                 async query=>await request(new JObject{["action"]="parent_planning_race_catalog",["query"]=query,["limit"]=80}),
-                async (records,revision)=>await request(new JObject{["action"]="parent_planning_races_save",["entry_id"]=entry,["node"]=node,["race_records"]=records,["expected_revision"]=revision}));
+                async (records,revision)=>await request(new JObject{["action"]="parent_planning_races_save",["entry_id"]=entry,["node"]=node,["race_records"]=records,["expected_revision"]=revision,["expected_library_account_id"]=libraryAccount}));
             if(await window.ShowDialog<bool>(owner)){await recordsSaved();await Evaluate();}
         }catch(InvalidOperationException e){status.Text=e.Message;}catch{status.Text="实际胜场暂不可读，未修改库记录。";}
     }

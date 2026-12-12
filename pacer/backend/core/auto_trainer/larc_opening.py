@@ -28,6 +28,17 @@ from core.auto_trainer.larc_training_preferences import apply_training_preferenc
 from core.auto_trainer.state import STAT_KEYS, TRAINING_TYPES, TrainingCandidate, TrainingTurnState
 
 
+def _cache_value(value):
+    """Snapshot nested JSON data without mutating policy or provider values."""
+    if value is None or type(value) in (str, int, float, bool):
+        return value
+    if type(value) in (tuple, list):
+        return (type(value), tuple(_cache_value(item) for item in value))
+    if isinstance(value, dict):
+        return (dict, frozenset((_cache_value(k), _cache_value(v)) for k, v in value.items()))
+    raise TypeError("opaque value cannot be safely cached")
+
+
 class LarcOpeningStrategy:
     """Local full-run policy; retains its original class name for integrations."""
 
@@ -114,10 +125,12 @@ class LarcOpeningStrategy:
                 sc = state.scenario_state
                 from core.auto_trainer.larc_strategy_params import params_for_goal
                 from core.auto_trainer.larc_strategy_rules import current_first_arc_scope_key
-                cache_key = (
+                from core.auto_trainer.larc_user_preferences import _runtime_preferences
+                cache_key = _cache_value((
                     id(state),
                     id(self.goal),
-                    params_for_goal(self.goal),
+                    vars(params_for_goal(self.goal)),
+                    _runtime_preferences(self.goal),
                     state.screen,
                     state.turn,
                     state.vitality,
@@ -129,7 +142,7 @@ class LarcOpeningStrategy:
                     tuple(state.errors or ()),
                     tuple((k, id(sc[k])) for k in sorted(sc)),
                     current_first_arc_scope_key(),
-                )
+                ))
         except Exception:
             cache_key = None
         if cache_key is not None and cache_key in _BASELINE_CACHE:

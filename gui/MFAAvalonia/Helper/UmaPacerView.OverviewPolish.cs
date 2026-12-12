@@ -194,15 +194,48 @@ public sealed partial class UmaPacerView
             .Select(key=>OverviewNumber(targets[key])?.ToString()??"—"));
     }
 
+    private (string Label, string Tone, bool Failed) OverviewConnection(
+        UmaPacerContext current, string endpoint, string state, bool active)
+    {
+        var control = snapshot.Obj("control");
+        var link = control.Obj("runtime").Obj("device_link");
+        var failure = ("连接异常", PacerPolishTheme.Bad, true);
+        var waiting = ("连接待确认", PacerPolishTheme.Mute, false);
+        if (endpoint != current.Endpoint) return waiting;
+        if (active)
+        {
+            // Only the current worker's endpoint-scoped, monotonic evidence
+            // counts. An old report, a held lease and a heartbeat are not I/O.
+            if (link.Str("endpoint") == endpoint && link.Str("state") == "offline") return failure;
+            if (state == "paused") return ("已暂停", PacerPolishTheme.Mute, false);
+            if (state == "unresponsive") return waiting;
+            if (link.Str("endpoint") != endpoint)
+                return state == "starting" ? ("正在连接", PacerPolishTheme.Mute, false) : waiting;
+            if (link?["age"]?.Type is JTokenType.Integer or JTokenType.Float
+                && (double)link["age"]! is >= 0 and <= 45 && link.Str("state") is "frame" or "connected")
+                return ("已连接", PacerPolishTheme.Ok, false);
+            return waiting;
+        }
+        if (probeCaptureBusy) return ("检测中", PacerPolishTheme.Mute, false);
+        if (preferManualProbeDisplay && probeCaptureEndpoint == endpoint
+            && probeCaptureResult.Str("endpoint") == endpoint && (bool?)probeCaptureResult?["connected"] == false)
+            return failure;
+        if (current.Connected) return ("检测通过", PacerPolishTheme.Ok, false);
+        if (state is "stopped" or "error" &&
+            (control.Str("last_error") ?? control.Obj("last_result").Str("reason"))
+                is "adb_connect_failed" or "live_takeover_adb_connect_failed") return failure;
+        return ("待检测", PacerPolishTheme.Mute, false);
+    }
+
     private void UpdateOverviewStatus(UmaPacerContext current,string state,bool active,bool busy,bool pending,bool ready)
     {
         UpdateOverviewActionStyles();
-        var endpoint=snapshot.Str("endpoint")??current.Endpoint;
+        var endpoint=active ? snapshot.Str("endpoint")??current.Endpoint : current.Endpoint;
         var endpointKnown=!string.IsNullOrWhiteSpace(endpoint);
-        var endpointValid=endpointKnown&&endpointAllowed(current.Endpoint);
-        device.Text=$"模拟器 {(endpointKnown?endpoint:"未选择")} · {(current.Connected?"已连接":endpointKnown?"未连接":"未知")}";
-        SetOverviewDot(overviewDeviceDot,!endpointKnown?PacerPolishTheme.Mute:
-            endpointValid&&current.Connected?PacerPolishTheme.Ok:PacerPolishTheme.Bad);
+        var endpointValid=endpointKnown&&endpointAllowed(endpoint);
+        var connection=OverviewConnection(current,endpoint,state,active);
+        device.Text=$"模拟器 {(endpointKnown?endpoint:"未选择")} · {(endpointValid?connection.Label:"待设置")}";
+        SetOverviewDot(overviewDeviceDot,endpointValid?connection.Tone:PacerPolishTheme.Mute);
 
         var accountInfo=snapshot.Obj("account");
         var accountStatus=accountInfo.Str("status");
@@ -217,7 +250,8 @@ public sealed partial class UmaPacerView
 
         if(snapshot==null)owner.Text="设备占用 · 未知";
         else owner.Text="设备占用 · "+(snapshot.Obj("device_owner").Str("owner") switch {
-            "pacer"=>"育成助手","umaa_daily"=>"日活任务",null=>"空闲",_=>"其他任务"});
+            "pacer"=>"育成助手","umaa_daily"=>"日活任务",null when pending=>"日活记录待核实",
+            null when current.DailyRunning&&!active=>"日活任务处理中",null=>"空闲",_=>"其他任务"});
         SetOverviewDot(overviewOwnerDot,snapshot==null?PacerPolishTheme.Mute:
             busy||pending||(current.DailyRunning&&!active)?PacerPolishTheme.Bad:PacerPolishTheme.Ok);
 
@@ -229,9 +263,8 @@ public sealed partial class UmaPacerView
             (ManualHandoffWaiting||ManualHandoffTerminal)&&!NewCareerSelected(current)?"当前为人工交接停点，请先处理原局":
             !ready?"当前配置或连接状态尚未就绪":"当前状态待确认，暂时无法开始";
         if(!string.IsNullOrWhiteSpace(commandError)&&!start.IsEnabled)reason=RuntimeText(commandError);
-        if(!current.Connected&&start.IsEnabled)reason="尚未连接模拟器；开始时将检查连接。";
-        overviewGoConnection.IsVisible=!endpointValid||!current.Connected;
-        if(overviewGoConnection.IsVisible&&string.IsNullOrWhiteSpace(reason))reason="尚未连接模拟器";
+        overviewGoConnection.IsVisible=!endpointValid||connection.Failed;
+        if(string.IsNullOrWhiteSpace(reason)&&connection.Failed)reason="模拟器连接异常，请检查设备和端口。";
         overviewWarning.Text=reason;overviewWarning.IsVisible=!string.IsNullOrWhiteSpace(reason);
         ToolTip.SetTip(overviewWarning,reason.Length>0?reason:hint.Text);
         if(overviewWarningRow!=null)overviewWarningRow.IsVisible=overviewWarning.IsVisible||overviewGoConnection.IsVisible;

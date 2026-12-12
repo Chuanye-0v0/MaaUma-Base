@@ -24,8 +24,8 @@ FIELDS = {
     'parent_planning_external_query': _EXTERNAL_FIELDS,
     'parent_planning_external_compare': _EXTERNAL_FIELDS | {'candidates', 'limit', 'entry_id', 'save_to_pool', 'use_pool'},
     'parent_planning_race_catalog': {'query', 'limit'},
-    'parent_planning_races_get': {'entry_id', 'node'},
-    'parent_planning_races_save': {'entry_id', 'node', 'race_records', 'expected_revision'},
+    'parent_planning_races_get': {'entry_id', 'node', 'expected_library_account_id'},
+    'parent_planning_races_save': {'entry_id', 'node', 'race_records', 'expected_revision', 'expected_library_account_id'},
 }
 VENUES = {'tokyo': '东京', 'nakayama': '中山', 'kyoto': '京都', 'hanshin': '阪神',
     'chukyo': '中京', 'sapporo': '札幌', 'hakodate': '函馆', 'fukushima': '福岛',
@@ -174,6 +174,11 @@ def dispatch_route(request, *, root=None, account_book_path=None, relations_path
         if not race_schedule and _SCHEDULE_FIELDS.intersection(request):
             return _error('parent_planning_invalid_request', '赛程参数只能用于赛程规划模式。')
     try:
+        # The account_id of a planner request is an availability filter, not
+        # the physical store. Bind the latter separately before reading or writing.
+        library_account = store.resolve_account_id(root, expected_account_id=request.get('expected_library_account_id'),
+                                                  require_bound=action == 'parent_planning_races_save')
+        root = store.store_path(root, account_id=library_account).parent
         library = store.load_library(root=root)
         if action == 'parent_planning_external_compare' and mode in _POOL_MODES:
             return _pool_operation(request, root, library)
@@ -191,7 +196,7 @@ def dispatch_route(request, *, root=None, account_book_path=None, relations_path
                     raise ValueError('请提供胜场清单；清除记录需明确提交空值。')
                 updated = store.set_race_records(library, entry_id, node, request['race_records'])
                 library = store.save_library(updated, root=root, expected_revision=revision)
-            return _success(_race_result(library, entry_id, node, race_catalog))
+            return _success({**_race_result(library, entry_id, node, race_catalog), 'library_account_id': library_account})
 
         compatibility = CompatibilityCatalog.load(relations_path or ROOT/'data/parent_library/compatibility_relations.json')
         roster = json.loads(Path(roster_path or ROOT/'core/autonomous_training/plant_roster.json').read_text('utf-8-sig'))
@@ -288,6 +293,8 @@ def dispatch_route(request, *, root=None, account_book_path=None, relations_path
         result.update(library_id=library['library_id'] if store.store_path(root).is_file() else None,
             library_revision=library['revision'], account_id=account_id)
         return _success(result)
+    except store.LibraryAccountConflict:
+        return _error('parent_library_account_conflict', '种马库账号已变化，请刷新后重新读取胜场。')
     except store.LibraryConflict:
         return _error('parent_library_revision_conflict', '种马库已被另一窗口修改；请重新读取，未自动覆盖胜场。')
     except OSError:

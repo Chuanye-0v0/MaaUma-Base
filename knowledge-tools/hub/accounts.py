@@ -1,6 +1,7 @@
 """Unified multi-account registry and full account bundle export/import."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
@@ -50,6 +51,16 @@ def _parent_library_file(account_id: str, parent_library_root=None) -> Path:
     return root / 'accounts' / account_id / 'library.json'
 
 
+def _parent_alias(account_id, accounts, parent_library_root=None):
+    """A Windows account folder cannot safely distinguish two case variants."""
+    def collides(other):
+        return other != account_id and other.casefold() == account_id.casefold()
+    if any(collides(other) for other in accounts):
+        return True
+    directory = _resolve_parent_library_root(parent_library_root) / 'accounts'
+    return directory.is_dir() and any(collides(child.name) for child in directory.iterdir() if child.is_dir())
+
+
 def _atomic_write_json(path: Path, payload: dict, prefix: str = '.tmp_') -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix='.tmp', dir=str(path.parent))
@@ -79,7 +90,8 @@ def _generate_account_id(label: str, existing_ids: set[str]) -> str:
     base = slug or 'acc'
     candidate = base
     idx = 2
-    while candidate in existing_ids:
+    folded = {aid.casefold() for aid in existing_ids}
+    while candidate.casefold() in folded:
         candidate = f'{base}_{idx}'
         idx += 1
     return candidate
@@ -133,13 +145,14 @@ def _seed_from_support_box(storage_root=None) -> dict | None:
     }
 
 
-def _read_registry(storage_root=None) -> dict:
+def _read_registry(storage_root=None, *, persist_seed=True) -> dict:
     path = _accounts_file(storage_root)
     with ACCOUNTS_LOCK:
         if not path.exists():
             seeded = _seed_from_support_box(storage_root)
             if seeded is not None:
-                _atomic_write_json(path, seeded, prefix='.accounts_')
+                if persist_seed:
+                    _atomic_write_json(path, seeded, prefix='.accounts_')
                 return seeded
             return _default_registry()
         try:
@@ -302,13 +315,14 @@ def _build_accounts_list(registry: dict, storage_root=None, parent_library_root=
     uma_counts = _count_umas(storage_root)
     items = []
     for aid, acc in registry['accounts'].items():
-        _, parent_count = _read_parent_library(aid, acc['label'], parent_library_root)
+        parent, parent_count = _read_parent_library(aid, acc['label'], parent_library_root)
         items.append({
             'id': aid,
             'label': acc['label'],
             'support_count': support_counts.get(aid, 0),
             'uma_count': uma_counts.get(aid, 0),
             'parent_count': parent_count,
+            'parent_revision': parent.get('revision', 0),
         })
     return items
 
@@ -368,6 +382,8 @@ def dispatch(request, *, storage_root=None):
                 if not label:
                     return {'ok': False, 'error': 'invalid_account_label', 'message': '请提供账号名称或账号 ID。'}
                 aid = _generate_account_id(label, set(accounts.keys()))
+            if _parent_alias(aid, accounts, parent_library_root):
+                return {'ok': False, 'error': 'account_already_exists', 'message': '账号 ID 与现有种马库大小写冲突，请换一个 ID。'}
             account_obj = {'id': aid, 'label': label}
             accounts[aid] = account_obj
             if request.get('activate', True) is not False:
@@ -480,103 +496,140 @@ def dispatch(request, *, storage_root=None):
         raw_target = req_target if req_target is not None and str(req_target).strip() else bundle_acc.get('id')
         create_if_missing = request.get('create_if_missing', True) is not False
 
-        with ACCOUNTS_LOCK:
-            reg = _read_registry(storage_root)
-            if reg.get('ok') is False:
-                return reg
-            target_aid = _sanitize_account_id(raw_target) if raw_target else reg['active_account']
-            if not target_aid:
-                return {'ok': False, 'error': 'invalid_account_id', 'message': '目标账号 ID 无效。'}
-
-            req_label = str(request.get('label') or '').strip()
-            bundle_label = str(bundle_acc.get('label') or '').strip()
-
-            if target_aid not in reg['accounts']:
-                if not create_if_missing:
-                    return {'ok': False, 'error': 'account_not_found', 'message': f'未找到目标账号：{target_aid}'}
-                label = req_label or bundle_label or (DEFAULT_ACCOUNT_LABEL if target_aid == DEFAULT_ACCOUNT_ID else target_aid)
-                reg['accounts'][target_aid] = {'id': target_aid, 'label': label}
-            elif req_label:
-                reg['accounts'][target_aid]['label'] = req_label
-
-            if request.get('activate', True) is not False:
-                reg['active_account'] = target_aid
-            reg = _write_registry(reg, storage_root)
-
-        acc_label = reg['accounts'][target_aid]['label']
-        _sync_support_and_uma_boxes(reg, storage_root)
-
-        from hub import knowledge, uma_box
-
-        # Write support_box.cards
+        # Check every input before mutating the registry or either box.
         raw_support = bundle.get('support_box')
         raw_cards = raw_support.get('cards') if isinstance(raw_support, dict) else {}
         if raw_cards is None:
             raw_cards = {}
         if not isinstance(raw_cards, dict):
             return {'ok': False, 'error': 'invalid_bundle_support_box', 'message': 'bundle.support_box.cards 必须为对象。'}
-        with knowledge.SUPPORT_BOX_LOCK:
-            s_res = knowledge._read_support_box(storage_root)
-            if not s_res.get('ok'):
-                return s_res
-            s_data = s_res['data']
-            if target_aid not in s_data['accounts']:
-                s_data['accounts'][target_aid] = {'id': target_aid, 'label': acc_label, 'cards': {}}
-            s_data['accounts'][target_aid]['label'] = acc_label
-            s_data['accounts'][target_aid]['cards'] = deepcopy(raw_cards)
-            s_data['active_account'] = reg['active_account']
-            knowledge._write_support_box(s_data, storage_root)
-
-        # Write uma_box.umas
         raw_uma_box = bundle.get('uma_box')
         raw_umas = raw_uma_box.get('umas') if isinstance(raw_uma_box, dict) else {}
         if raw_umas is None:
             raw_umas = {}
         if not isinstance(raw_umas, dict):
             return {'ok': False, 'error': 'invalid_bundle_uma_box', 'message': 'bundle.uma_box.umas 必须为对象。'}
-        with uma_box.UMA_BOX_LOCK:
-            u_res = uma_box._read_uma_box(storage_root)
-            if not u_res.get('ok'):
-                return u_res
-            u_data = u_res['data']
-            if target_aid not in u_data['accounts']:
-                u_data['accounts'][target_aid] = {'id': target_aid, 'label': acc_label, 'umas': {}}
-            u_data['accounts'][target_aid]['label'] = acc_label
-            u_data['accounts'][target_aid]['umas'] = deepcopy(raw_umas)
-            u_data['active_account'] = reg['active_account']
-            uma_box._write_uma_box(u_data, storage_root)
-
-        # Write parent_library
         raw_parent = bundle.get('parent_library')
-        if raw_parent is None:
-            parent_payload = {
-                'schema_version': PARENT_LIBRARY_SCHEMA,
-                'library_id': target_aid,
-                'name': acc_label,
-                'revision': 0,
-                'entries': [],
-            }
-        elif isinstance(raw_parent, dict):
-            parent_payload = deepcopy(raw_parent)
-            if 'schema_version' not in parent_payload:
-                parent_payload['schema_version'] = PARENT_LIBRARY_SCHEMA
-            if not isinstance(parent_payload.get('entries'), list):
-                parent_payload['entries'] = []
-        else:
+        if raw_parent is not None and not isinstance(raw_parent, dict):
             return {'ok': False, 'error': 'invalid_bundle_parent_library', 'message': 'bundle.parent_library 必须为对象。'}
 
-        parent_path = _parent_library_file(target_aid, parent_library_root)
-        _atomic_write_json(parent_path, parent_payload, prefix='.parent_lib_')
+        # Share the panel's exact library.lock protocol. The lock outlives
+        # registration and both box updates, through the final atomic replace.
+        with ExitStack() as guard:
+            with ACCOUNTS_LOCK:
+                reg = _read_registry(storage_root, persist_seed=False)
+                if reg.get('ok') is False:
+                    return reg
+                expected_active = request.get('expected_active_account_id')
+                if ((expected_active is not None and expected_active != reg['active_account']) or
+                        (not raw_target and expected_active is None and len(reg['accounts']) > 1)):
+                    return {'ok': False, 'error': 'parent_library_account_conflict',
+                            'message': '导入目标未绑定或当前账号已切换，请重新选择文件。'}
+                target_aid = _sanitize_account_id(raw_target) if raw_target else reg['active_account']
+                if not target_aid:
+                    return {'ok': False, 'error': 'invalid_account_id', 'message': '目标账号 ID 无效。'}
+                if _parent_alias(target_aid, reg['accounts'], parent_library_root):
+                    return {'ok': False, 'error': 'parent_library_account_conflict',
+                            'message': '目标账号与现有种马库大小写冲突。'}
+                if target_aid not in reg['accounts'] and not create_if_missing:
+                    return {'ok': False, 'error': 'account_not_found', 'message': f'未找到目标账号：{target_aid}'}
+                parent_path = _parent_library_file(target_aid, parent_library_root)
+                parent_path.parent.mkdir(parents=True, exist_ok=True)
+                lock = parent_path.with_suffix('.lock')
+                try:
+                    fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                except FileExistsError:
+                    return {'ok': False, 'error': 'parent_library_revision_conflict',
+                            'message': '种马库正在另一面板保存，请稍后刷新后重试。'}
+                guard.callback(lock.unlink)
+                os.close(fd)
+                current = _read_json_safe(parent_path) if parent_path.exists() else {}
+                revision = current.get('revision', 0) if current is not None else None
+                if type(revision) is not int or revision < 0:
+                    return {'ok': False, 'error': 'parent_library_revision_conflict',
+                            'message': '当前种马库版本无法确认，未覆盖已有资料。'}
+                if 'expected_parent_revisions' in request:
+                    revisions = request['expected_parent_revisions']
+                    if not isinstance(revisions, dict) or (target_aid in revisions) != (target_aid in reg['accounts']):
+                        return {'ok': False, 'error': 'parent_library_account_conflict',
+                                'message': '导入目标账号已变化，未覆盖已有资料。'}
+                    expected = revisions.get(target_aid, 0)
+                    if type(expected) is not int or revision != expected:
+                        return {'ok': False, 'error': 'parent_library_revision_conflict',
+                                'message': '导入前种马库已更新，请刷新后重试。'}
 
-        return {
-            'ok': True,
-            'active_account': reg['active_account'],
-            'account': deepcopy(reg['accounts'][target_aid]),
-            'imported': {
-                'support_cards': len(raw_cards),
-                'umas': len(raw_umas),
-                'parent_entries': len(parent_payload.get('entries') or []),
-            },
-        }
+                req_label = str(request.get('label') or '').strip()
+                bundle_label = str(bundle_acc.get('label') or '').strip()
+
+                if target_aid not in reg['accounts']:
+                    label = req_label or bundle_label or (DEFAULT_ACCOUNT_LABEL if target_aid == DEFAULT_ACCOUNT_ID else target_aid)
+                    reg['accounts'][target_aid] = {'id': target_aid, 'label': label}
+                elif req_label:
+                    reg['accounts'][target_aid]['label'] = req_label
+
+                if request.get('activate', True) is not False:
+                    reg['active_account'] = target_aid
+                reg = _write_registry(reg, storage_root)
+
+            acc_label = reg['accounts'][target_aid]['label']
+            _sync_support_and_uma_boxes(reg, storage_root)
+
+            from hub import knowledge, uma_box
+
+            with knowledge.SUPPORT_BOX_LOCK:
+                s_res = knowledge._read_support_box(storage_root)
+                if not s_res.get('ok'):
+                    return s_res
+                s_data = s_res['data']
+                if target_aid not in s_data['accounts']:
+                    s_data['accounts'][target_aid] = {'id': target_aid, 'label': acc_label, 'cards': {}}
+                s_data['accounts'][target_aid]['label'] = acc_label
+                s_data['accounts'][target_aid]['cards'] = deepcopy(raw_cards)
+                s_data['active_account'] = reg['active_account']
+                knowledge._write_support_box(s_data, storage_root)
+
+            with uma_box.UMA_BOX_LOCK:
+                u_res = uma_box._read_uma_box(storage_root)
+                if not u_res.get('ok'):
+                    return u_res
+                u_data = u_res['data']
+                if target_aid not in u_data['accounts']:
+                    u_data['accounts'][target_aid] = {'id': target_aid, 'label': acc_label, 'umas': {}}
+                u_data['accounts'][target_aid]['label'] = acc_label
+                u_data['accounts'][target_aid]['umas'] = deepcopy(raw_umas)
+                u_data['active_account'] = reg['active_account']
+                uma_box._write_uma_box(u_data, storage_root)
+
+            # Write parent_library
+            if raw_parent is None:
+                parent_payload = {
+                    'schema_version': PARENT_LIBRARY_SCHEMA,
+                    'library_id': target_aid,
+                    'name': acc_label,
+                    'entries': [],
+                }
+            else:
+                parent_payload = deepcopy(raw_parent)
+                if 'schema_version' not in parent_payload:
+                    parent_payload['schema_version'] = PARENT_LIBRARY_SCHEMA
+                if not isinstance(parent_payload.get('entries'), list):
+                    parent_payload['entries'] = []
+
+            # Imported revisions are local to their source system. Always
+            # invalidate outstanding edits from this destination's previous revision.
+            parent_payload['revision'] = revision + 1
+            _atomic_write_json(parent_path, parent_payload, prefix='.parent_lib_')
+
+            return {
+                'ok': True,
+                'active_account': reg['active_account'],
+                'parent_revision': parent_payload['revision'],
+                'account': deepcopy(reg['accounts'][target_aid]),
+                'imported': {
+                    'support_cards': len(raw_cards),
+                    'umas': len(raw_umas),
+                    'parent_entries': len(parent_payload.get('entries') or []),
+                },
+            }
 
     return {'ok': False, 'error': 'unknown_accounts_action', 'message': f'不支持的账号操作：{action}'}

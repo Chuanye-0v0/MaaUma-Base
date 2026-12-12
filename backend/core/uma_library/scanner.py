@@ -465,7 +465,7 @@ def parse_uma_list_tiles(image, tokens: list[dict], *, portrait_matcher=None) ->
     for t in good:
         if t['text'].replace(' ', '') == '未解锁优俊少女':
             a, b, c, d = t['bbox']
-            if 15 <= a < c <= 300 and 85 <= b < d <= 965:
+            if 15 <= a < c <= 300 and 85 <= b < d <= 990:
                 boundary = t
                 break
 
@@ -595,7 +595,7 @@ def observe_uma(raw: bytes, tokens: list[dict], *, portrait_matcher=None) -> dic
             result['actions'].update(parsed['actions'])
             if parsed['list_signature'] is not None:
                 result['actions']['scroll_uma_top'] = {'swipe': [360, 300, 360, 860, 500]}
-                result['actions']['scroll_uma'] = {'swipe': [360, 860, 360, 300, 500]}
+                result['actions']['scroll_uma'] = {'swipe': [360, 820, 360, 420, 1100]}
     elif result.get('page') == 'uma_detail' and result.get('character') is None:
         titles = [
             t for t in tokens

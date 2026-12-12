@@ -1,6 +1,7 @@
 """Per-run preferences over the existing policy, not additional game rewards."""
 
 from core.auto_trainer.larc_participant_evidence import training_rows
+from core.auto_trainer.larc_timeline_workflow import workflow_enabled
 import math
 from functools import lru_cache
 
@@ -62,12 +63,21 @@ get_registry().add_reload_hook(_sync_head_bonuses)
 _sync_head_bonuses(ensure_bootstrapped())
 
 
+def _runtime_preferences(goal):
+    """Retain disabled stages and the editor graph only in the saved preferences."""
+    policy = getattr(goal, 'larc_policy', {}) or {}
+    explicit = policy.get('decision_preferences') or {}
+    if 'workflow' in explicit and not workflow_enabled(explicit['workflow']):
+        return {key: value for key, value in explicit.items() if key != 'workflow'}
+    return explicit
+
+
 def builtin_preset_revision(goal):
     if not runtime_enabled():return None
     policy=getattr(goal,'larc_policy',{}) or {}
     rev=policy.get('revision')
     if rev not in BUILTIN_PRESET_HEADS:return None
-    explicit=policy.get('decision_preferences') or {}
+    explicit=_runtime_preferences(goal)
     if 'tuning' in explicit or 'workflow' in explicit:return None
     return rev
 
@@ -79,8 +89,7 @@ def builtin_2_3_pro_enabled(goal):
 def values(goal):
     # Goals are validated at load/start. Avoid revalidating inside forecasts.
     if not runtime_enabled():return dict(DEFAULTS)
-    policy=getattr(goal,'larc_policy',{}) or {}
-    explicit=policy.get('decision_preferences') or {}
+    explicit=_runtime_preferences(goal)
     rev=builtin_preset_revision(goal)
     if rev is not None:
         merged={**DEFAULTS,**explicit}
@@ -92,7 +101,12 @@ def values(goal):
 
 
 def configured(goal):
-    return runtime_enabled() and 'decision_preferences' in (getattr(goal,'larc_policy',{}) or {})
+    # normalize() materializes the five neutral defaults on editor save.
+    # Those alone must not add a new preference payload to scored rows.
+    return runtime_enabled() and any(
+        key not in DEFAULTS or amount != DEFAULTS[key]
+        for key, amount in _runtime_preferences(goal).items()
+    )
 
 
 def _panel_preference_origins(path):

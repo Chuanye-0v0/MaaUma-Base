@@ -1,7 +1,11 @@
 """Source-only boundary and synthetic saved-record recognition regressions."""
 import ast
+import hashlib
+import io
+import json
 from pathlib import Path
 import re
+import runpy
 from types import SimpleNamespace
 
 import cv2
@@ -12,6 +16,55 @@ from _backend_isolation import backend_imports
 
 REPO = Path(__file__).resolve().parents[1]
 BRIDGE = REPO / 'pacer/backend/bridges/skills/backend'
+
+# Public v0.7.7 source eec5297 and its shipped Base contain exactly these
+# precomputed scanner assets. Never admit arbitrary NPZ files or user caches.
+PUBLIC_INDEXES = {
+    'backend/data/support_card_index.npz': (
+        '87dc889708f6881752dbb1bf02d4293d64813acd3fedbd35e4ce1dcba123100c',
+        'uma.support_card_index.v1', 354, 36),
+    'backend/data/uma_portrait_index.npz': (
+        'bb03e18c0d21fe3396ebc7beeb198927f2f3460dbabd7d85fa5eba103de071ac',
+        'uma.portrait_index.v1', 224, 32),
+}
+
+
+def _check_public_index(path, relative):
+    assert relative in PUBLIC_INDEXES, 'unapproved scanner index: ' + relative
+    digest, schema, count, edge = PUBLIC_INDEXES[relative]
+    assert not path.is_symlink()
+    raw = path.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == digest, 'scanner index changed: ' + relative
+    with np.load(io.BytesIO(raw), allow_pickle=False) as data:
+        support = schema == 'uma.support_card_index.v1'
+        fields = {'schema_version', 'ids', 'templates'}
+        if support:
+            fields.update(('rarities', 'types'))
+        assert set(data.files) == fields
+        assert data['schema_version'].item() == schema
+        assert data['templates'].shape == (count, edge, edge, 3)
+        assert data['templates'].dtype == np.uint8
+        ids = data['ids'].tolist()
+        assert len(ids) == len(set(ids)) == count
+        if support:
+            catalog = REPO / 'knowledge-tools/data/knowledge/support-library.json'
+            cards = json.loads(catalog.read_text(encoding='utf-8-sig'))['cards']
+            public = {(c['card_id'], c['rarity'], c['type']) for c in cards}
+            assert set(zip(ids, data['rarities'], data['types'], strict=True)) <= public
+        else:
+            # Use only the builder's offline ID collector, never fetch images.
+            builder = runpy.run_path(str(REPO / 'backend/scripts/build_uma_portrait_index.py'))
+            assert set(ids) <= set(builder['collect_costume_ids']())
+
+
+def test_scanner_indexes_reject_user_cache_and_modified_payload(tmp_path):
+    cache = tmp_path / 'portrait-cache.npz'
+    cache.write_bytes((REPO / 'backend/data/uma_portrait_index.npz').read_bytes())
+    with pytest.raises(AssertionError, match='unapproved scanner index'):
+        _check_public_index(cache, 'backend/data/portrait-cache.npz')
+    cache.write_bytes(cache.read_bytes() + b'unreviewed')
+    with pytest.raises(AssertionError, match='scanner index changed'):
+        _check_public_index(cache, 'backend/data/uma_portrait_index.npz')
 
 
 @pytest.fixture(params=[REPO / "backend", BRIDGE], ids=["public", "pacer-bridge"])
@@ -143,13 +196,16 @@ def test_backend_and_agent_have_no_private_engine_or_user_payload():
                 or relative in allowed_catalog_jsons
             )
             is_allowed_asset = bool(re.fullmatch(r'backend/core/(?:page_assets|[^/]+/assets)/[^/]+\.png', relative))
+            if path.suffix == '.npz':
+                _check_public_index(path, relative)
+                is_allowed_asset = True
             assert is_allowed_source or is_allowed_json or is_allowed_asset, \
                 'non-source/user payload: ' + relative
             assert path.name.casefold() not in {'private-service-auth.json', 'distribution-receipt.json',
                 'mfa-accounts.json', 'control_token.json', 'credentials.json'}
             assert '/core/auto_trainer/' not in '/' + relative
             assert not re.search(r'/(?:larc_panel|larc_cut|larc_umaa)[^/]*\.py$', relative)
-            if path.suffix != '.png':
+            if path.suffix != '.png' and relative not in PUBLIC_INDEXES:
                 assert not secret.search(path.read_text(encoding='utf-8-sig')), 'credential literal: ' + relative
     # Public activation/component contracts are allowed client code, not engines.
     assert 'uma-cut' in (REPO / 'backend/desktop/maauma_service.py').read_text(encoding='utf8')

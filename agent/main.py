@@ -75,6 +75,11 @@ class ProcessBackend:
         return answer
 
 def main():
+    # A legacy two-device pretask waits for this process to exit. Its guard
+    # belongs to the matching local agent, never to the public IPC server.
+    if sys.argv[1:2] == ['--guard']:
+        print('日活启动检查与当前组件不匹配，请使用配套的双路面板。未启动任务。', file=sys.stderr, flush=True)
+        return 78  # EX_CONFIG, also reported by the panel's pretask handler.
     if sys.argv[1:] == ['--self-test']:
         from desktop.umaa_public_context import self_test
         print(json.dumps(self_test(), ensure_ascii=False))

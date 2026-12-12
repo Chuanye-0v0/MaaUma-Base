@@ -128,7 +128,11 @@ public sealed class UmaParentLibraryPage : UserControl
         var config=MaaUmaPortableCatalogConfig.Config();
         var repo=MaaUmaPortableCatalogConfig.ResolveBackendRepo(config,Path.Combine("desktop","parent_library_api.py"))??(string)config["repo"]!;
         var result=await CallApi(payload,(string)config["python"]!,repo);
-        return result[0] as JObject??throw new InvalidOperationException("种马库没有返回完整结果，请刷新重试。");
+        var response = result[0] as JObject ?? throw new InvalidOperationException("种马库没有返回完整结果，请刷新重试。");
+        if ((string?)payload["action"] != "parent_library_catalog" &&
+            string.IsNullOrEmpty((string?)response["account_id"]))
+            throw new InvalidOperationException("种马库未确认当前账号，请刷新或更新组件。");
+        return response;
     }
     private static async Task<JArray> CallApi(JObject payload,string python,string backend)
     {

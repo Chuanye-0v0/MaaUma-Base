@@ -194,41 +194,62 @@ public static partial class UmaWorkflowLibraryModel
         return tpl;
     }
 
-    private static void CaptureRecipeFromCareerOptions(JObject careerOpts, JObject recipe, string? onlyPhase = null)
+    private static void CaptureRecipeFromCareerOptions(JObject careerOpts, JObject recipe)
     {
-        if (onlyPhase == null)
+        if (careerOpts["setup"] is JObject setup)
+            recipe["setup"] = setup.DeepClone();
+        foreach (var key in RecipeTopKeys)
         {
-            if (careerOpts["setup"] is JObject setup)
-                recipe["setup"] = setup.DeepClone();
-            foreach (var key in RecipeTopKeys)
-            {
-                if (careerOpts.Property(key) == null)
-                    recipe.Remove(key);
-                else
-                    recipe[key] = key == "larc_policy"
-                        ? (StripPhaseHorizon(careerOpts[key], "career") ?? JValue.CreateNull())
-                        : careerOpts[key]!.DeepClone();
-            }
-            var known = new HashSet<string>(RecipeTopKeys, StringComparer.Ordinal);
-            foreach (var k in CareerModeOnlyKeys) known.Add(k);
-            var extras = new JObject();
-            foreach (var p in careerOpts.Properties())
-                if (!known.Contains(p.Name))
-                    extras[p.Name] = p.Value.DeepClone();
-            if (extras.Count > 0) recipe["extra_options"] = extras;
-            else recipe.Remove("extra_options");
+            if (careerOpts.Property(key) == null)
+                recipe.Remove(key);
+            else
+                recipe[key] = key == "larc_policy"
+                    ? (StripPhaseHorizon(careerOpts[key], "career") ?? JValue.CreateNull())
+                    : careerOpts[key]!.DeepClone();
         }
-        else if (onlyPhase == "career_only")
+        var known = new HashSet<string>(RecipeTopKeys, StringComparer.Ordinal);
+        foreach (var k in CareerModeOnlyKeys) known.Add(k);
+        var extras = new JObject();
+        foreach (var p in careerOpts.Properties())
+            if (!known.Contains(p.Name))
+                extras[p.Name] = p.Value.DeepClone();
+        if (extras.Count > 0) recipe["extra_options"] = extras;
+        else recipe.Remove("extra_options");
+    }
+
+    private static void CaptureGrowOptions(JObject careerOpts, JObject recipe, JObject setting,
+        JObject previousGrow, string? editedKind)
+    {
+        var overrides = setting["grow_overrides"] as JObject;
+        var split = overrides is { Count: > 0 };
+        foreach (var key in RecipeTopKeys)
         {
-            // Used when editing grow node in cut_then_career (e.g. custom_races, mid_skills)
-            foreach (var key in RecipeTopKeys)
+            var wasOverridden = overrides?.Property(key) != null;
+            if (!wasOverridden && (CareerPhaseOnlyKeys.Contains(key)
+                || (!split && key is "running_style" or "race_running_styles")))
             {
-                if (!CareerPhaseOnlyKeys.Contains(key) && key is not ("running_style" or "race_running_styles"))
-                    continue;
                 if (careerOpts.Property(key) == null) recipe.Remove(key);
                 else recipe[key] = careerOpts[key]!.DeepClone();
+                continue;
             }
+            // Only persist edits belonging to the grow step. An untouched
+            // projected field must not become an override on a normal save.
+            var changed = !JToken.DeepEquals(previousGrow[key], careerOpts[key]);
+            var keepIndependent = split && editedKind == "cut" && !wasOverridden
+                && previousGrow.Property(key) != null && !JToken.DeepEquals(previousGrow[key], recipe[key]);
+            if (!changed && !keepIndependent) continue;
+            var value = careerOpts[key];
+            if (value == null)
+            {
+                overrides?.Remove(key);
+                continue;
+            }
+            overrides ??= (JObject)(setting["grow_overrides"] = new JObject());
+            overrides[key] = key == "larc_policy"
+                ? (StripPhaseHorizon(value, "career") ?? JValue.CreateNull())
+                : value.DeepClone();
         }
+        if (overrides is { Count: 0 }) setting.Remove("grow_overrides");
     }
 
     private static void CaptureRecipeFromCutOptions(JObject cutOpts, JObject recipe)
@@ -331,9 +352,10 @@ public static partial class UmaWorkflowLibraryModel
         }
         else if (modeId == "cut_then_career")
         {
+            var previousGrow = CompileCareerOptionsV2(recipe, setting, setting["grow_overrides"] as JObject);
             if (editedKind == "career")
             {
-                CaptureRecipeFromCareerOptions(careerOpts, recipe, "career_only");
+                CaptureGrowOptions(careerOpts, recipe, setting, previousGrow, editedKind);
                 if (careerOpts.Property("manual_handoff") != null) setting["manual_handoff"] = careerOpts["manual_handoff"]!.DeepClone();
                 else setting.Remove("manual_handoff");
                 if (careerOpts.Property("manual_pause_dates") != null) setting["manual_pause_dates"] = careerOpts["manual_pause_dates"]!.DeepClone();
@@ -342,7 +364,7 @@ public static partial class UmaWorkflowLibraryModel
             else
             {
                 CaptureRecipeFromCutOptions(cutOpts, recipe);
-                CaptureRecipeFromCareerOptions(careerOpts, recipe, "career_only");
+                CaptureGrowOptions(careerOpts, recipe, setting, previousGrow, editedKind);
                 var cutParams = new JObject();
                 foreach (var p in cutInner.Properties())
                     if (!CutInnerSharedKeys.Contains(p.Name) && p.Name != "continuation")

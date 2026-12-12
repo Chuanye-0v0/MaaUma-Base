@@ -105,6 +105,7 @@ public sealed partial class UmaParentCompatibilityView : UserControl
     private Grid? summaryHeader;
     private EntryChoice[] entries=[],allEntries=[];private AccountChoice[] accounts=[];private JObject[] savedPlans=[];
     private bool loaded,applying,manual,busy,planningAvailable,planningEverAvailable,candidateExplicit;private int revision,stateRevision;private int? libraryRevision;
+    private string? libraryAccountId;
     private string? activePlanId,libraryId,planLibraryId;private string?[] unresolvedParentIds=[];private JObject? lastMutation;
     private string? AccountId=>(account.SelectedItem as AccountChoice)?.Id;
     private JToken? evaluatedGoals,suggestedGoals;private int? suggestedTarget;
@@ -256,11 +257,13 @@ public sealed partial class UmaParentCompatibilityView : UserControl
         var oldApplying=applying;applying=true;try
         {
             var nextLibrary=Text(state["library_id"]) is string id&&id.Length>0?id:null;
-            if(libraryId!=null&&nextLibrary!=libraryId&&!manual)
+            var nextLibraryAccount=(string?)state["library_account_id"];
+            if(libraryId!=null&&(nextLibrary!=libraryId||nextLibraryAccount!=libraryAccountId)&&!manual)
             {
                 var previousIds=new[]{(parentA.SelectedItem as EntryChoice)?.Id,(parentB.SelectedItem as EntryChoice)?.Id};
                 if(previousIds.Any(x=>x!=null)){unresolvedParentIds=previousIds;parentA.SelectedItem=parentB.SelectedItem=null;planStatus.Text="种马库已变化，原亲代保留为参考；请重新选择当前库内成品。";}
             }
+            libraryAccountId=nextLibraryAccount;
             stateRevision=Id(state["revision"])??0;libraryRevision=Id(state["library_revision"]);libraryId=nextLibrary;if(activePlanId==null&&unresolvedParentIds.Length==0)planLibraryId=libraryId;
             accounts=(state["accounts"] as JArray??new()).OfType<JObject>().Where(x=>Text(x["id"]).Length>0).Select(x=>new AccountChoice(Text(x["id"]),Text(x["label"]))).ToArray();
             var accountOptions=new[]{new AccountChoice(null,"所有资料（仅参考）")}.Concat(accounts).ToList();if(oldAccount!=null&&accounts.All(x=>x.Id!=oldAccount))accountOptions.Add(new AccountChoice(oldAccount,"原账号已缺失 · "+oldAccount));

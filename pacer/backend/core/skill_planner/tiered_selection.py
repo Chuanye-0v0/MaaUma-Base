@@ -2,6 +2,75 @@
 from __future__ import annotations
 
 
+def _affordable_sources(
+    ranked: list[tuple[str, str, int, bool]], count: int, budget: int, *, active: int | None = None,
+) -> list[str] | None:
+    """Pick the first affordable set in preference order, at most one per family.
+
+    For a reliable package, keep the original green-first order and exact
+    active count. Otherwise all sources share the same quota. A small DP
+    over the remaining families checks whether taking a source still leaves
+    a feasible completion. No subset enumeration or table indexed by Pt.
+    """
+    if count == 0:
+        return []
+    if count > len(ranked) or budget < 0:
+        return None
+    if active is not None:
+        ranked = sorted(ranked, key=lambda row: row[3])  # greens before actives
+
+    picked, used = [], set()
+
+    def can_finish(start, slots, acts, remaining):
+        if not 0 <= acts <= slots or remaining < 0:
+            return False
+        if not slots:
+            return True
+        families = {}
+        for _, family, price, is_active in ranked[start:]:
+            if family in used or price > remaining:
+                continue
+            category = int(is_active and active is not None)
+            prices = families.setdefault(family, {})
+            if category not in prices or price < prices[category]:
+                prices[category] = price
+        if len(families) < slots:
+            return False
+        costs = {(0, 0): 0}
+        for prices in families.values():
+            # All versions of a family extend the same previous states.
+            previous = tuple(costs.items())
+            for (n, a), spent in previous:
+                for category, price in prices.items():
+                    key = n + 1, a + category
+                    total = spent + price
+                    if key[0] > slots or key[1] > acts or total > remaining:
+                        continue
+                    if key == (slots, acts):
+                        return True
+                    if total < costs.get(key, remaining + 1):
+                        costs[key] = total
+        return False
+
+    acts = active or 0
+    if not can_finish(0, count, acts, budget):
+        return None
+    for i, (sid, family, price, is_active) in enumerate(ranked):
+        if family in used:
+            continue
+        after = acts - int(is_active and active is not None)
+        used.add(family)
+        if not can_finish(i + 1, count - len(picked) - 1, after, budget - price):
+            used.remove(family)
+            continue
+        picked.append(sid)
+        budget -= price
+        acts = after
+        if len(picked) == count:
+            return picked
+    return None
+
+
 class SelectionPasses:
     def add_unlisted_fallbacks(self):
         if self.ladder["unlisted_policy"] == "safe_cm_fallback":
@@ -182,41 +251,27 @@ class SelectionPasses:
                         fam,
                     ))
                 avail_sources.sort()
-                dedup_sources = []
-                picked_fams = set(owned_source_fams)
-                for _agw, _ct, _gb, _gspd, _c, _d, _gr, sid, fam in avail_sources:
-                    if fam in picked_fams:
-                        continue
-                    picked_fams.add(fam)
-                    dedup_sources.append(sid)
+                ranked = []
+                for *_, cost, _disc, _rank, sid, fam in avail_sources:
+                    kind = self.rows.get(sid, {}).get("type") or (self.masters.get(sid) or {}).get("type")
+                    ranked.append((sid, fam, cost, kind != "green"))
 
                 def _pick_groundwork_sources(req: int, gw_cost: int, gw_tier: int, extra_slots: int) -> list[str] | None:
                     missing = max(0, req - len(owned_source_fams))
-                    chosen = None
+                    slots = self.batch_cap - extra_slots
+                    budget = self.budget - gw_cost
                     if gw_cfg["reliable_active_pair"] and req >= 3:
-                        avail_green = [
-                            s for s in dedup_sources
-                            if (self.rows.get(s, {}).get("type") or (self.masters.get(s) or {}).get("type")) == "green"
-                        ]
-                        avail_active = [
-                            s for s in dedup_sources
-                            if (self.rows.get(s, {}).get("type") or (self.masters.get(s) or {}).get("type")) != "green"
-                        ]
                         need_g3 = max(0, req - len(owned_green_fams))
-                        need_g2 = max(0, (req - 1) - len(owned_green_fams))
+                        need_g2 = max(0, req - 1 - len(owned_green_fams))
                         need_a2 = max(0, 2 - len(owned_active_fams))
-                        rel_pkgs = []
-                        if len(avail_green) >= need_g3:
-                            rel_pkgs.append(avail_green[:need_g3])
-                        if len(avail_green) >= need_g2 and len(avail_active) >= need_a2:
-                            rel_pkgs.append(avail_green[:need_g2] + avail_active[:need_a2])
-                        valid_pkgs = [
-                            pkg for pkg in rel_pkgs
-                            if extra_slots + len(pkg) <= self.batch_cap
-                            and gw_cost + sum(self.learnable_clickable[x]["display_cost"] for x in pkg) <= self.budget
-                        ]
+                        valid_pkgs = []
+                        for count, active in ((need_g3, 0), (need_g2 + need_a2, need_a2)):
+                            if count <= slots and budget >= 0:
+                                pkg = _affordable_sources(ranked, count, budget, active=active)
+                                if pkg is not None:
+                                    valid_pkgs.append(pkg)
                         if valid_pkgs:
-                            chosen = min(
+                            return min(
                                 valid_pkgs,
                                 key=lambda pkg: (
                                     sum(
@@ -227,16 +282,9 @@ class SelectionPasses:
                                     sum(self.learnable_clickable[x]["display_cost"] for x in pkg),
                                 ),
                             )
-                            if not chosen:
-                                return []
-                    if chosen is None:
-                        if missing == 0:
-                            return []
-                        chosen = dedup_sources[:missing]
-                        bundle_cost = gw_cost + sum(self.learnable_clickable[x]["display_cost"] for x in chosen)
-                        if len(chosen) < missing or extra_slots + len(chosen) > self.batch_cap or bundle_cost > self.budget:
-                            return None
-                    return chosen
+                    if missing > slots:
+                        return None
+                    return _affordable_sources(ranked, missing, budget)
 
                 def _apply_chosen_sources(chosen: list[str], gw_tier: int) -> None:
                     for src in chosen:

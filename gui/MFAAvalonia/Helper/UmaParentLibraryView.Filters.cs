@@ -62,7 +62,7 @@ public sealed partial class UmaParentLibraryView
     }
     public async Task ApplyFilters()
     {
-        if(busy)return;await EnsureFactorCatalog();
+        if(busy)return;var generation=accountGeneration;await EnsureFactorCatalog();if(generation!=accountGeneration)return;
         var pending=new List<string>();
         foreach(var token in ParentLibraryUiLogic.Tokens(factorSearch.Text)){
             var match=ParentLibraryUiLogic.Exact(factorCatalog,token);
@@ -75,10 +75,27 @@ public sealed partial class UmaParentLibraryView
 
     public async Task Refresh()
     {
-        if(busy)return;if(explicitDeviceSelection&&!devicesLoaded)await RefreshDevices();Lock(true);var prior=Value(selected,"entry_id","");
+        if(busy)return;
+        var generation=accountGeneration;
+        Lock(true);
+        var prior=Value(selected,"entry_id","");
         try {
-            await EnsureFactorCatalog();var command=FilterRequest("parent_library_list");command["query"]=search.Text??"";
+            if(explicitDeviceSelection&&!devicesLoaded)await RefreshDevices();
+            await EnsureFactorCatalog();
+            if(generation!=accountGeneration)return;
+            var command=FilterRequest("parent_library_list");command["query"]=search.Text??"";
             var result=await request(command);
+            if(generation!=accountGeneration)return;
+            var owner=(string?)result["account_id"];
+            if(string.IsNullOrEmpty(owner))throw new InvalidOperationException("种马库未确认所属账号。");
+            if(libraryAccountId!=null&&libraryAccountId!=owner){
+                prior="";
+                observedRawNames.Clear();
+                selectionGeneration++;
+                selected=null;
+                ShowEmpty();
+            }
+            libraryAccountId=owner;
             ShowScan(result);revision=(int?)result.Obj("library").Val("revision");
             var loadedRows=(result["entries"] as JArray??new()).OfType<JObject>().ToArray();
             foreach(var item in loadedRows)foreach(var rawName in (item.Obj("assessment").Obj("summary").Obj("pedigree").Obj("known_raw_stars")??new()).Properties())observedRawNames.Add(rawName.Name);
@@ -86,9 +103,9 @@ public sealed partial class UmaParentLibraryView
             var rows=loadedRows.Where(x=>selectedFactors.Count==0||x.Obj("assessment").Str("status")=="known_satisfied").ToArray();
             selecting=true;entries.ItemsSource=rows;entries.SelectedItem=rows.FirstOrDefault(r=>Value(r,"entry_id","")==prior)??rows.FirstOrDefault();selecting=false;
             count.Text=selectedFactors.Count==0?$"共 {rows.Length} 匹":$"{(factorMode.SelectedIndex==1?"任意":"全部")}匹配：{rows.Length} 匹";status.Text="已读取本地种马库。";
-        }catch(Exception){status.Text="本地种马库未读成功，请重试。";}
-        finally{selecting=false;Lock(false);}
-        await LoadSelection();
+        }catch(Exception){if(generation==accountGeneration)status.Text="本地种马库未读成功，请重试。";return;}
+        finally{if(generation==accountGeneration){selecting=false;Lock(false);}}
+        if(generation==accountGeneration)await LoadSelection();
     }
 }
 

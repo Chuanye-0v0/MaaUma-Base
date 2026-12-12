@@ -12,6 +12,7 @@ FIELDS = ('vitality', 'speed', 'stamina', 'power', 'guts', 'wisdom', 'skill_pt',
 OPERATORS = ('lt', 'lte', 'eq', 'gte', 'gt')
 SS_SIEVE_MODE = 'ss_sieve_cycle'
 ACE_CYCLE_MODE = 'ace_career_cycle'
+PREVIEW_ONLY = 'preview_only_missing_revisions'
 
 
 def normalize_ss_sieve(value):
@@ -57,6 +58,8 @@ def cycle_sieve_config(document):
 
 
 def validate_start_document(document):
+    if isinstance(document, dict) and PREVIEW_ONLY in document:
+        return {'ok': False, 'errors': ['当前文档仅供预览，请先安装缺失的策略包或选择可用版本。'], 'warnings': []}
     try:
         doc = normalize(document)
     except ValueError as error:

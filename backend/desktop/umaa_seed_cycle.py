@@ -596,6 +596,15 @@ class SeedCycle:
                     raise RuntimeError('operator_stop')
                 if result.get('account_conflict') or result.get('account_paused') or result.get('action_outcome', {}).get('decision') == 'pause_account':
                     raise RuntimeError('seed_account_requires_user')
+                if task == 'plant' and cycle['adopt_existing'] and current['number'] == 1 and (not collected_during_plant):
+                    obs_page = (result.get('last_observation') or {}).get('page')
+                    if result.get('ok') is False and obs_page in {'history_summary', 'skill_learn', 'training_complete', 'factor_result'} and result.get('device_actions') == 0 and (not result.get('records')):
+                        current['adopted_existing'] = True
+                        current.update(phase='harvest')
+                        current.pop('attempt', None)
+                        save()
+                        progress('检测到已有育成已进入结算页，直接转入收菜与因子阶段')
+                        continue
                 if task == 'plant' and self._verified(task, result) and (not collected_during_plant):
                     adopting = result.get('skipped') is True and cycle['adopt_existing'] and current['number'] == 1
                     if cycle['integrated'] and cycle['max_cycles'] == 1 and not adopting:
