@@ -173,7 +173,8 @@ public sealed partial class UmaPacerView
         var request = (JObject)payload.DeepClone();
         request["endpoint"] = context().Endpoint;
         if(action == "start_workflow") {
-            if(NewCareerSelected(context())) {
+            if(ManualHandoffWaiting || ManualHandoffTerminal) {
+                if(!NewCareerSelected(context()))throw new InvalidOperationException("请先确认旧局已手动结束，并等待设备空闲。");
                 if(request["workflow_root"] is JValue)throw new InvalidOperationException("已选择开始新一轮；如需继续旧工作流，请先取消该选择。");
                 await EndPreviousHandoffTaskAsync();
             }

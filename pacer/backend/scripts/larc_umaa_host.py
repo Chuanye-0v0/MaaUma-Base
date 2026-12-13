@@ -196,7 +196,7 @@ class PacerHost:
         return fields
 
     def snapshot(self, endpoint=None, mode=None, selected_run_root=None):
-        state = self.service.snapshot() if self.service else {'state': 'idle', 'runtime': None}
+        state = self.service.snapshot() if self.service else {'state': 'idle', 'runtime': None, 'tap_in_flight': False}
         mode = self.mode if state['state'] in ACTIVE else mode or self.mode
         endpoint = self.endpoint if state['state'] in ACTIVE else endpoint or self.endpoint
         busy = self.lease.probe(self.umaa_root / 'runs/device-occupancy', endpoint) if endpoint in ENDPOINTS else None
@@ -295,6 +295,12 @@ class PacerHost:
         busy = self.snapshot(endpoint)
         if busy['device_owner'] or busy['daily_pending'] or request.get('daily_running') is True:
             raise ValueError('同设备仍被日活或其他任务占用，请停止原任务后再开始。')
+        # A new document may arrive after the UI observed a stopped handoff.
+        # Recheck the old controller before creating a batch or closing it.
+        handoff = busy.get('manual_handoff') or {}
+        if (not request.get('run_root') and (handoff.get('terminal') or handoff.get('status') in {'waiting', 'handed_off'})
+                and busy['control'].get('tap_in_flight') is not False):
+            raise ValueError('旧局操作输入尚未确认结束，请稍后再开始新一轮。')
         options = request.get('options') or {}
         career_resume=mode=='career' and self.immutable_career_settings and bool(request.get('run_root'))
         if career_resume:
@@ -445,26 +451,46 @@ class PacerHost:
         transaction, as history rather than acknowledging or replaying them.
         """
         endpoint = request.get('endpoint')
-        if request.get('mode', 'career') != 'career' or endpoint not in ENDPOINTS or not request.get('run_root'):
+        if endpoint not in ENDPOINTS or not request.get('run_root'):
             raise ValueError('请指定已手动结束的原育成记录和同一设备。')
+        from scripts.career_sieve_cycle import current_sieve_attempt
         path = Path(request['run_root']).resolve(strict=True)
-        progress = read_json(path / 'progress.json')
-        if (path.parent != self.root / 'runs' or not path.name.startswith('larc_panel_')
-                or progress.get('run_session_id') != path.name or progress.get('device') != endpoint
-                or self.mode != 'career' or self.run_root != path or self.endpoint != endpoint):
+        sieve = current_sieve_attempt(path, root=self.root, endpoint=endpoint)
+        # The batch owns the controller, but only its current attempt owns the handoff.
+        if sieve is not None:
+            attempt, owner_root, _ = sieve
+            mode = 'cut'
+            if path != attempt or request.get('mode', 'career') not in {'career', 'cut'}:
+                raise ValueError('请指定当前批次实际交接的育成记录。')
+        else:
+            mode, owner_root = 'career', path
+            progress = read_json(path / 'progress.json')
+            if (request.get('mode', 'career') != mode or path.parent != self.root / 'runs'
+                    or not path.name.startswith('larc_panel_') or progress.get('run_session_id') != path.name
+                    or progress.get('device') != endpoint):
+                raise ValueError('原任务或设备已改变，请刷新后重新选择。')
+        if self.mode != mode or self.run_root != owner_root or self.endpoint != endpoint:
             raise ValueError('原任务或设备已改变，请刷新后重新选择。')
         from core.auto_trainer.larc_manual_handoff import snapshot as manual_snapshot
         manual = manual_snapshot(path)
         if manual.get('status') != 'waiting' and manual.get('terminal') is not True:
             raise ValueError('当前记录没有待结束的人工交接。')
-        control = self.service.snapshot() if self.service else {'state': 'idle', 'tap_in_flight': False}
-        if (control['state'] not in {'paused', 'idle', 'stopped'}
-                or control.get('tap_in_flight') is True
-                or control['state'] == 'paused' and control.get('tap_in_flight') is not False):
+        if request.get('pause_id') is not None and request['pause_id'] != manual.get('pause_id'):
+            raise ValueError('交接停点已改变，请刷新后重新选择。')
+        current = self.snapshot(endpoint, mode)
+        control = current['control']
+        if control['state'] not in {'paused', 'idle', 'stopped'} or control.get('tap_in_flight') is not False:
             raise ValueError('请等待后台确认安全暂停或停止，再开始新一轮。')
+        owner = current.get('device_owner')
+        own_pause = (control['state'] == 'paused' and isinstance(owner, dict)
+                     and owner.get('owner') == 'pacer' and owner.get('pid') == os.getpid()
+                     and owner.get('endpoint', endpoint) == endpoint)
+        if (owner is not None and not own_pause) or current.get('daily_pending') or request.get('daily_running'):
+            raise ValueError('同设备仍被其他任务占用，请先等待原任务停止。')
         if control['state'] == 'paused':
             submit_button(self.service, 'stop', request_id=request['request_id'])
-        return self.snapshot(endpoint, 'career')
+            return self.snapshot(endpoint, mode)
+        return current
 
     def resume_manual_handoff(self, request):
         """An explicit human handoff confirmation, never an implicit Start."""

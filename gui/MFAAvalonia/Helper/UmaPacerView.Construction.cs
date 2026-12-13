@@ -333,10 +333,11 @@ public sealed partial class UmaPacerView
         newCareerAfterHandoff.IsCheckedChanged+=(_,_)=> {
             if(applying)return;
             if(newCareerAfterHandoff.IsChecked==true&&CanChooseNewCareer(context())) {
-                newCareerHandoffRun=(string?)snapshot?["run_root"];
+                newCareerHandoffRun=HandoffCareerRoot;
+                newCareerHandoffPoint=HandoffPoint;
                 newCareerHandoffEndpoint=(string?)snapshot?["endpoint"];
                 hint.Text="已选择新建下一局；点击开始后使用当前配置，原局不会恢复。";
-            } else {newCareerHandoffRun=null;newCareerHandoffEndpoint=null;}
+            } else {newCareerHandoffRun=null;newCareerHandoffEndpoint=null;newCareerHandoffPoint=default;}
             Render(context());
         };
         foreach(var button in buttons.Children.OfType<Button>())

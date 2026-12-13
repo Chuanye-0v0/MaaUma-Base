@@ -247,8 +247,17 @@ def _confirm_open_rest(
     if not confirm_verified:
         if self.scenario == 'larc' and opening_source is not None:
             from core.auto_trainer.optional_confirmation import direct_action_started
-            started = direct_action_started(confirm_path, before_path=opening_source)
+            started = None
+            if recovery_kind == 'outing':
+                started = direct_action_started(confirm_path, before_path=opening_source)
+            elif not frame_safety.get('dangerous') and not frame_safety.get('resource_terms'):
+                started = direct_action_started(
+                    confirm_path, before_path=opening_source,
+                    rest_decision=decision if expected_confirmation_pair is None else None,
+                )
             if started is not None:
+                if started.get('overseas_rest'):
+                    safety_checks[-1].update(accepted=True, reason='overseas_rest_dialogue')
                 return {
                     'performed':True, 'target':'normal' if recovery_kind=='outing' else None,
                     'reason':'executed_normal_outing' if recovery_kind=='outing' else 'executed_rest_confirmed',

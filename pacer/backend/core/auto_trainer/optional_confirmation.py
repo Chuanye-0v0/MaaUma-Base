@@ -36,7 +36,24 @@ def advanced_position(before, after):
     return a is not None and b is not None and b>a
 
 
-def direct_action_started(path, *, before_path=None, before_menu=None):
+def _overseas_rest_dialogue(decision, before_path):
+    """The Seine cutscene can show the story controls before a text box."""
+    if not isinstance(decision, dict) or before_path is None:
+        return False
+    page = (decision.get('evidence') or {}).get('larc_page') or {}
+    if page.get('page_id') != 'dialogue' or page.get('owner') != 'safe_advance':
+        return False
+    if (decision.get('action'), decision.get('reason')) not in {
+        ('wait', 'bottom_skip_double_enabled'), ('tap', 'enable_bottom_skip_toggle'),
+        ('tap', 'advance_dialogue'),
+    }:
+        return False
+    from core.auto_trainer.larc_calendar import is_overseas, period_ordinal
+    day = period_ordinal((_position(before_path) or {}).get('period') or {})
+    return day is not None and is_overseas(day)
+
+
+def direct_action_started(path, *, before_path=None, before_menu=None, rest_decision=None):
     """Return current UI evidence, or None for modals/unchanged/unknown pages."""
     from core.auto_trainer.safe_advance import SafeAdvanceExecutor, SafeAdvancePlanner
     from core.auto_trainer.event_options import event_option_rows_ready, help_carousel_visible
@@ -54,6 +71,9 @@ def direct_action_started(path, *, before_path=None, before_menu=None):
         after = _position(path)
         return {'screen':'main_menu','position':after} if advanced_position(before,after) else None
     if event_option_rows_ready(image):return {'screen':'event_choice'}
+    # Observe only. The normal advance loop owns any subsequent skip/tap.
+    if _overseas_rest_dialogue(rest_decision, before_path):
+        return {'screen':'dialogue', 'reason':rest_decision['reason'], 'overseas_rest':True}
     if (SafeAdvancePlanner._looks_like_active_bottom_skip_button(image)
             and (SafeAdvancePlanner._looks_like_training_result_dialogue(image)
                 or SafeAdvancePlanner._looks_like_training_story_dialogue(image)

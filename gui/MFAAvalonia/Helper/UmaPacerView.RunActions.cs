@@ -39,9 +39,16 @@ public sealed partial class UmaPacerView
     private bool ManualHandoffWaiting => pacerCenter&&(!IsCut||IsSieveRun)&&(string?)ManualHandoff?["status"]=="waiting";
     private bool ManualHandoffTerminal => pacerCenter&&(!IsCut||IsSieveRun)&&((bool?)ManualHandoff?["terminal"]==true
         ||(string?)ManualHandoff?["status"]=="handed_off");
+    // A cut batch can advance to another attempt without changing its root.
+    // Bind explicit consent to the actual career, not the outer workflow.
+    private string? HandoffCareerRoot => IsSieveRun ? SieveHandoffRun : (string?)snapshot?["run_root"];
+    private (string? Stage, string? PauseId) HandoffPoint => (ManualHandoff.Str("stage"), ManualHandoff.Str("pause_id"));
+    private (string? Stage, string? PauseId) newCareerHandoffPoint;
+    private bool HasHandoffChoice => (ManualHandoffWaiting || ManualHandoffTerminal)
+        && (!IsSieveRun || SieveHandoffRun != null);
     private bool CanChooseNewCareer(UmaPacerContext current)
     {
-        if(IsSieveRun||!(ManualHandoffWaiting||ManualHandoffTerminal)||submitting||presetBusy||pushBusy||current.DailyRunning
+        if(!HasHandoffChoice||submitting||presetBusy||pushBusy||current.DailyRunning
             ||(bool?)snapshot?["daily_pending"]==true||!endpointAllowed(current.Endpoint)
             ||string.IsNullOrWhiteSpace((string?)snapshot?["run_root"])
             ||!string.Equals((string?)snapshot?["endpoint"],current.Endpoint,StringComparison.OrdinalIgnoreCase))return false;
@@ -49,11 +56,12 @@ public sealed partial class UmaPacerView
         var occupant=snapshot?["device_owner"] as JObject;
         if(state=="paused")return snapshot.Obj("control").Bool("tap_in_flight")==false
             &&(occupant==null||(string?)occupant["owner"]=="pacer");
-        return state is "idle" or "stopped" && snapshot.Obj("control").Bool("tap_in_flight")!=true && occupant==null;
+        return state is "idle" or "stopped" && snapshot.Obj("control").Bool("tap_in_flight")==false && occupant==null;
     }
     private bool NewCareerSelected(UmaPacerContext current) => newCareerAfterHandoff.IsChecked==true
         &&CanChooseNewCareer(current)
-        &&string.Equals(newCareerHandoffRun,(string?)snapshot?["run_root"],StringComparison.OrdinalIgnoreCase)
+        &&newCareerHandoffPoint==HandoffPoint
+        &&string.Equals(newCareerHandoffRun,HandoffCareerRoot,StringComparison.OrdinalIgnoreCase)
         &&string.Equals(newCareerHandoffEndpoint,current.Endpoint,StringComparison.OrdinalIgnoreCase);
     private bool CanResumeManualHandoff(UmaPacerContext current)
     {
@@ -79,8 +87,12 @@ public sealed partial class UmaPacerView
         var current=context();
         if(!NewCareerSelected(current))throw new InvalidOperationException("请先选择旧局已手动结束，并等待当前操作安全停下。");
         var previousRun=(string)snapshot!["run_root"]!;var previousEndpoint=current.Endpoint;
-        if(snapshot.Obj("control").Str("state") is "idle" or "stopped"
-            &&snapshot.Obj("control").Bool("tap_in_flight")!=true&&snapshot?["device_owner"] is not JObject)return;
+        var sieve=IsSieveRun;
+        var previousMode=sieve?"cut":"career";
+        var previousCareer=HandoffCareerRoot!;
+        var previousPoint=HandoffPoint;
+        // NewCareerSelected has already verified an idle device and no pending tap.
+        if(snapshot.Obj("control").Str("state") is "idle" or "stopped")return;
         var watch=System.Diagnostics.Stopwatch.StartNew();var budget=TimeSpan.FromSeconds(10);
         async Task<JObject> BeforeDeadline(JObject request){
             var remaining=budget-watch.Elapsed;
@@ -90,24 +102,28 @@ public sealed partial class UmaPacerView
         submitting=true;Render(current);
         hint.Text="正在结束旧局脚本；连接释放后再按当前配置开始新一轮。";
         try {
-            snapshot=await BeforeDeadline(new JObject { ["action"]="end_manual_handoff_task",["mode"]="career",
-                ["endpoint"]=previousEndpoint,["run_root"]=previousRun,["request_id"]=Guid.NewGuid().ToString("N") });
+            var endRequest=new JObject { ["action"]="end_manual_handoff_task",["mode"]=previousMode,
+                ["endpoint"]=previousEndpoint,["run_root"]=previousCareer,["request_id"]=Guid.NewGuid().ToString("N") };
+            if(previousPoint.PauseId!=null)endRequest["pause_id"]=previousPoint.PauseId;
+            snapshot=await BeforeDeadline(endRequest);
             while(true) {
                 var latest=context();var state=snapshot.Obj("control").Str("state");
                 if(!string.Equals(latest.Endpoint,previousEndpoint,StringComparison.OrdinalIgnoreCase)
                     ||!string.Equals((string?)snapshot?["endpoint"],previousEndpoint,StringComparison.OrdinalIgnoreCase)
-                    ||!string.Equals((string?)snapshot?["run_root"],previousRun,StringComparison.OrdinalIgnoreCase))
+                    ||!string.Equals((string?)snapshot?["run_root"],previousRun,StringComparison.OrdinalIgnoreCase)
+                    ||(ManualHandoff!=null && HandoffPoint!=previousPoint)
+                    ||(sieve&&!string.Equals((string?)snapshot.Obj("cut")?["current_attempt_root"],previousCareer,StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidOperationException("连接或当前局已变化，未启动新一轮；当前配置保留。");
                 var occupant=snapshot?["device_owner"] as JObject;
                 if(latest.DailyRunning||(bool?)snapshot?["daily_pending"]==true
                     ||occupant!=null&&(string?)occupant["owner"]!="pacer")
                     throw new InvalidOperationException("连接仍被其他任务使用，未启动新一轮；当前配置保留。");
-                if(state is "idle" or "stopped" && snapshot.Obj("control").Bool("tap_in_flight")!=true&&occupant==null)return;
+                if(state is "idle" or "stopped" && snapshot.Obj("control").Bool("tap_in_flight")==false&&occupant==null)return;
                 if(state is "starting" or "running" or "resume_requested")
                     throw new InvalidOperationException("旧局尚未确认停止，未启动新一轮；当前配置保留。");
                 if(watch.Elapsed>=budget)throw new TimeoutException("旧局脚本仍在结束中，配置已保留；请等待连接释放后再开始。");
                 await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(0,Math.Min(250,(budget-watch.Elapsed).TotalMilliseconds))));
-                snapshot=await BeforeDeadline(new JObject { ["action"]="snapshot",["mode"]="career",["endpoint"]=previousEndpoint,["run_root"]=previousRun });
+                snapshot=await BeforeDeadline(new JObject { ["action"]="snapshot",["mode"]=previousMode,["endpoint"]=previousEndpoint,["run_root"]=previousRun });
             }
         } finally {submitting=false;}
     }
@@ -160,6 +176,7 @@ public sealed partial class UmaPacerView
             try {await EndPreviousHandoffTaskAsync();}
             catch (Exception error)
             {
+                newCareerAfterHandoff.IsChecked=false;
                 commandError = error.Message;
                 hint.Text = error.Message;
                 try

@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.7.10",
+  "based_on_version": "0.7.11",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2602,6 +2602,7 @@
     "scripts/check_source.py",
     "tests/_backend_isolation.py",
     "tests/conftest.py",
+    "tests/pacer_connection_probe/ManualHandoffProbe.cs",
     "tests/pacer_connection_probe/PacerConnectionProbe.csproj",
     "tests/pacer_connection_probe/Program.cs",
     "tests/pacer_connection_probe/PublicSelfTestProbe.cs",
@@ -2648,6 +2649,7 @@
     "tests/test_larc_expectation_ocr_guard.py",
     "tests/test_larc_input_parity.py",
     "tests/test_larc_outing_connecting_wait.py",
+    "tests/test_larc_overseas_rest.py",
     "tests/test_larc_overseas_rest_and_pt10_rootfix.py",
     "tests/test_larc_primary_gain_occlusion_guard.py",
     "tests/test_larc_race_day_entry_loading.py",
@@ -2686,6 +2688,7 @@
     "tests/test_senior_arc_policy_persistence.py",
     "tests/test_senior_arc_skill_scope.py",
     "tests/test_senior_arc_stage_budget.py",
+    "tests/test_sieve_end_manual_handoff.py",
     "tests/test_skill_forward_scroll_overlap.py",
     "tests/test_skill_overlap_full_row.py",
     "tests/test_skill_promotion_source_alignment.py",
@@ -2736,7 +2739,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.7.10",
+  "latest_ordinary_source_update": "0.7.11",
   "ordinary_updates": [
     {
       "version": "0.4.10",

@@ -294,14 +294,15 @@ public sealed partial class UmaPacerView
         resumeManualHandoff.IsVisible=ManualHandoffWaiting&&((string?)ManualHandoff?["stage"] is "first_arc" or "date")&&!ManualHandoffTerminal;
         resumeManualHandoff.Content=handoffManualSkills?"技能已学完，继续本局":"已处理完，继续本局";
         resumeManualHandoff.IsEnabled=CanResumeManualHandoff(current);
-        if(!(ManualHandoffWaiting||ManualHandoffTerminal)
-            ||!string.Equals(newCareerHandoffRun,(string?)snapshot["run_root"],StringComparison.OrdinalIgnoreCase)
+        if(!HasHandoffChoice
+            ||newCareerHandoffPoint!=HandoffPoint
+            ||!string.Equals(newCareerHandoffRun,HandoffCareerRoot,StringComparison.OrdinalIgnoreCase)
             ||!string.Equals(newCareerHandoffEndpoint,current.Endpoint,StringComparison.OrdinalIgnoreCase)) {
             var wasApplying=applying;applying=true;
-            try {newCareerAfterHandoff.IsChecked=false;newCareerHandoffRun=null;newCareerHandoffEndpoint=null;}
+            try {newCareerAfterHandoff.IsChecked=false;newCareerHandoffRun=null;newCareerHandoffEndpoint=null;newCareerHandoffPoint=default;}
             finally {applying=wasApplying;}
         }
-        newCareerAfterHandoff.IsVisible=!IsSieveRun&&(ManualHandoffWaiting||ManualHandoffTerminal);
+        newCareerAfterHandoff.IsVisible=HasHandoffChoice;
         newCareerAfterHandoff.IsEnabled=CanChooseNewCareer(current);
         if(NewCareerSelected(current))start.Content="开始新育成";
         else if(pacerCenter && workflowLibrary?.LibraryReady==true && state!="paused")start.Content="开始新一轮";

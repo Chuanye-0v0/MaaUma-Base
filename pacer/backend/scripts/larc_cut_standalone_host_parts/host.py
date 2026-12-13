@@ -129,7 +129,7 @@ class StandaloneHost(PacerHost):
         if result.get('mode')!=self.mode:
             # A stopped service belongs to its original mode. Its old
             # counters/error must not become the other mode's live status.
-            result['control']={'state':'idle','runtime':None}
+            result['control']={'state':'idle','runtime':None,'tap_in_flight':False}
         # Restarted history supplies diagnostics only, never a start/resume root.
         from scripts.larc_umaa_host import ACTIVE
         if (result.get('mode')=='career' and result.get('control',{}).get('state') not in ACTIVE
@@ -263,8 +263,9 @@ class StandaloneHost(PacerHost):
             # A newly opened view discovers the owned task; it cannot switch it.
             mode=self.mode;request={**request,'run_root':str(self.run_root)}
         sieve_manual = False
-        if (self._center_enabled and state == 'paused' and action == 'resume_manual_handoff'
-                and mode == 'career' and self.mode == 'cut' and request.get('run_root')
+        if (self._center_enabled and self.mode == 'cut' and request.get('run_root')
+                and ((action == 'resume_manual_handoff' and mode == 'career' and state == 'paused')
+                     or (action == 'end_manual_handoff_task' and state in {'paused','idle','stopped'}))
                 and request.get('endpoint') == endpoint == self.endpoint):
             from scripts.career_sieve_cycle import current_sieve_attempt
             current = current_sieve_attempt(request['run_root'], root=self.root, endpoint=endpoint)
@@ -310,7 +311,8 @@ class StandaloneHost(PacerHost):
         if request.get('action')=='probe_device':
             self._require_adb()
             return capture_probe(self._connection)
-        if action in {'resume_manual_handoff','end_manual_handoff_task','update_manual_handoff_plan'} and (not self._center_enabled or mode!='career'):
+        if (action in {'resume_manual_handoff','end_manual_handoff_task','update_manual_handoff_plan'}
+                and (not self._center_enabled or mode!='career' and not sieve_manual)):
             raise ValueError('人工交接及暂停计划仅用于育成中心的普通育成。')
         # Editing a pause plan is record-only, including while input is in
         # flight. Only an actual start/continue needs the existing ADB gate.
@@ -319,7 +321,7 @@ class StandaloneHost(PacerHost):
             raise ValueError('独立刷切不支持此操作。')
         replayed=request.get('request_id') in self.responses
         result=super().dispatch(request)
-        if action == 'resume_manual_handoff' and result.get('mode') == 'cut':
+        if action in {'resume_manual_handoff','end_manual_handoff_task'} and result.get('mode') == 'cut':
             mode = self._view_mode = 'cut'
         if action in {'start','resume','resume_manual_handoff'} and not replayed and result.get('run_root'):
             if mode=='career':self._successful_career=Path(result['run_root']).resolve()
