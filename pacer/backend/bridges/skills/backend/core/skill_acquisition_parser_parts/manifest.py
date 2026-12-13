@@ -90,17 +90,39 @@ def _bottom_clip_followed_by_full_row(parser, partial: dict[str, Any], complete:
     return False
 
 
+def _description_key(text: str) -> str:
+    return re.sub(r'[^0-9A-Za-z\u3400-\u9fff]+', '', text).lower()
+
+
+def _clipped_description_matches(visible: str, full: str) -> bool:
+    """Compare the visible prefix, locating tag boundaries in the complete row."""
+    expected = _description_key(full)
+    if not visible:
+        return False
+    if expected.startswith(visible):
+        return True
+    # OCR can read the opening angle of a distance/style tag as a Latin glyph.
+    # Ignore one such glyph only at a known delimiter, never edit the skill
+    # name, the body of the effect, numeric requirements or the tag itself.
+    for mark in re.finditer(r'[<＜〈《]', full):
+        pos = len(_description_key(full[:mark.start()]))
+        if (0 < pos < len(visible) - 1 and 'a' <= visible[pos] <= 'z'
+                and expected.startswith(visible[:pos] + visible[pos + 1:])):
+            return True
+    return False
+
+
 def _partial_agrees_with_complete(parser, partial: dict[str, Any], complete: dict[str, Any]) -> bool:
     for field in ('name', 'description', 'cost', 'hint_level', 'discount_percent'):
         partial_value = parser._entry_field_value(partial, field)
         complete_value = parser._entry_field_value(complete, field)
         if field == 'description' and isinstance(partial_value, str) and isinstance(complete_value, str):
             # Tolerate dropped ASCII/CJK angle brackets like '<泥地>' vs '泥地>' between scrolls.
-            partial_value = re.sub('[^0-9A-Za-z\\u3400-\\u9fff]+', '', partial_value).lower()
-            complete_value = re.sub('[^0-9A-Za-z\\u3400-\\u9fff]+', '', complete_value).lower()
-            if (partial_value and complete_value.startswith(partial_value)
+            partial_value = _description_key(partial_value)
+            if (_clipped_description_matches(partial_value, complete_value)
                     and parser._bottom_clip_followed_by_full_row(partial, complete)):
                 continue
+            complete_value = _description_key(complete_value)
         if partial_value is not None and partial_value != complete_value:
             return False
     return all((partial.get(field) == complete.get(field) for field in ('plus_available', 'minus_state', 'acquired')))

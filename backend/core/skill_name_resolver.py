@@ -198,7 +198,11 @@ def _score_candidate(skill: dict[str, Any], candidate: dict[str, Any], icon_colo
     if (skill.get('description') or skill.get('ocr_raw', {}).get('description')) and (candidate.get('description') or candidate.get('description_keywords')):
         components['description'] = _description_score(skill, candidate)
     if skill.get('cost') is not None and (candidate.get('base_cost') is not None or candidate.get('display_costs') or candidate.get('display_costs_by_discount')):
-        components['cost'] = _cost_score(skill, candidate)
+        # A catalog match can help disambiguate similar skills. A miss cannot
+        # contradict the UI: the visible quote already includes paid tiers and
+        # per-tier hint discounts. Do not replace it or discount it again.
+        if _cost_score(skill, candidate) == 1.0:
+            components['cost'] = 1.0
     observed_rarity = skill.get('rarity')
     if observed_rarity and observed_rarity != 'unknown':
         components['rarity'] = float(observed_rarity == candidate.get('rarity'))
@@ -209,12 +213,7 @@ def _score_candidate(skill: dict[str, Any], candidate: dict[str, Any], icon_colo
     weights = {'name': 0.36, 'description': 0.32, 'cost': 0.14, 'rarity': 0.09, 'icon_color': 0.09, 'adjacent_page': 0.05}
     denominator = sum((weights[key] for key in components))
     score = sum((weights[key] * value for key, value in components.items())) / denominator if denominator else 0.0
-    strong_without_cost = components.get('name', 0.0) >= 0.75 and components.get('description', 0.0) >= 0.75 and (components.get('icon_color', 0.0) >= 0.75) and (components.get('rarity', 0.0) >= 0.75)
-    if strong_without_cost and components.get('cost', 0.0) == 0.0 and (not _has_trusted_display_cost(skill)):
-        components.pop('cost', None)
-        denominator = sum((weights[key] for key in components))
-        score = sum((weights[key] * value for key, value in components.items())) / denominator if denominator else 0.0
-    conflicts = [key for key in ('cost', 'rarity', 'icon_color') if key in components and components[key] == 0.0]
+    conflicts = [key for key in ('rarity', 'icon_color') if key in components and components[key] == 0.0]
     observed_distance = re.fullmatch('(非标准距离|标准距离)[○◎×]?', str(skill.get('name', '')).strip())
     candidate_distance = re.fullmatch('(非标准距离|标准距离)[○◎×]', str(candidate.get('name', '')))
     description = _normalize_text(skill.get('description'))

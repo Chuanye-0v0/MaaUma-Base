@@ -267,7 +267,10 @@ def _score_candidate(
         or candidate.get("display_costs")
         or candidate.get("display_costs_by_discount")
     ):
-        components["cost"] = _cost_score(skill, candidate)
+        # Only positive price corroboration is useful for identity. The UI
+        # quote already includes paid tiers and per-tier hint discounts.
+        if _cost_score(skill, candidate) == 1.0:
+            components["cost"] = 1.0
     observed_rarity = skill.get("rarity")
     if observed_rarity and observed_rarity != "unknown":
         components["rarity"] = float(observed_rarity == candidate.get("rarity"))
@@ -290,27 +293,9 @@ def _score_candidate(
         if denominator
         else 0.0
     )
-    # The skill-page cost OCR is noisy (discounted final price is often
-    # misread).  When name, description, icon color and rarity all agree at a
-    # high bar, drop a conflicting cost component instead of letting it block
-    # an otherwise unambiguous match.
-    strong_without_cost = (
-        components.get("name", 0.0) >= 0.75
-        and components.get("description", 0.0) >= 0.75
-        and components.get("icon_color", 0.0) >= 0.75
-        and components.get("rarity", 0.0) >= 0.75
-    )
-    if strong_without_cost and components.get("cost", 0.0) == 0.0:
-        components.pop("cost", None)
-        denominator = sum(weights[key] for key in components)
-        score = (
-            sum(weights[key] * value for key, value in components.items()) / denominator
-            if denominator
-            else 0.0
-        )
     conflicts = [
         key
-        for key in ("cost", "rarity", "icon_color")
+        for key in ("rarity", "icon_color")
         if key in components and components[key] == 0.0
     ]
     score = max(0.0, score - 0.22 * len(conflicts))

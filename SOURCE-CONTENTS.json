@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.7.9",
+  "based_on_version": "0.7.10",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2604,6 +2604,7 @@
     "tests/conftest.py",
     "tests/pacer_connection_probe/PacerConnectionProbe.csproj",
     "tests/pacer_connection_probe/Program.cs",
+    "tests/pacer_connection_probe/PublicSelfTestProbe.cs",
     "tests/pacer_connection_probe/RuntimeLayoutProbe.cs",
     "tests/phase2_workflow_gui_probe/Phase2WorkflowGuiProbe.csproj",
     "tests/phase2_workflow_gui_probe/Program.cs",
@@ -2630,6 +2631,7 @@
     "tests/test_daily_course_binding.py",
     "tests/test_daily_runtime_permission_feedback.py",
     "tests/test_daily_tasks_and_legend_replays.py",
+    "tests/test_displayed_skill_price.py",
     "tests/test_feedback_submission_hardening.py",
     "tests/test_friendship_freeze_recovery.py",
     "tests/test_gold_skill_preference_and_snapshot_cache.py",
@@ -2685,6 +2687,7 @@
     "tests/test_senior_arc_skill_scope.py",
     "tests/test_senior_arc_stage_budget.py",
     "tests/test_skill_forward_scroll_overlap.py",
+    "tests/test_skill_overlap_full_row.py",
     "tests/test_skill_promotion_source_alignment.py",
     "tests/test_stop_fixes_overlay_ocr_longpath.py",
     "tests/test_strategy_extension_spi.py",
@@ -2692,6 +2695,7 @@
     "tests/test_support_deck_current.py",
     "tests/test_support_library_scanner.py",
     "tests/test_terminal_skill_scroll_and_stop_diag_fixes.py",
+    "tests/test_terminal_t0_reveal.py",
     "tests/test_tp_refill_rows.py",
     "tests/test_updater_bootstrap_allowlist.py",
     "tests/test_w6_pacer_split_compat.py",
@@ -2732,7 +2736,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.7.9",
+  "latest_ordinary_source_update": "0.7.10",
   "ordinary_updates": [
     {
       "version": "0.4.10",

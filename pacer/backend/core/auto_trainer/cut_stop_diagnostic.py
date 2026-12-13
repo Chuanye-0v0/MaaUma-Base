@@ -314,6 +314,8 @@ def _skill_worker_saved_frame(run,segment,summary,best,best_time,now):
         ('capture',re.compile(r'[0-9]{10,}\.png')),
         ('transaction/selection/live_capture',re.compile(r'batch_[0-9]{3,}\.png')),
         ('transaction/prepare/capture',re.compile(r'page_[0-9]{2,}\.png')),
+        ('transaction/prepare/t0/capture',re.compile(r'page_[0-9]{2,}\.png')),
+        ('transaction/selection_forward/live_capture',re.compile(r'batch_[0-9]{3,}\.png')),
     )
     for value,source_scope in candidates:
         if not isinstance(value,str):continue

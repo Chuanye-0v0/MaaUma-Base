@@ -211,6 +211,16 @@ def _capture_bindings_match(report_binding: Any, inventory_binding: Any) -> bool
     shared = ('turn_id', 'capture_sha256', 'captured_at_unix_ms', 'expires_at_unix_ms', 'page_hashes')
     return isinstance(report_binding, Mapping) and report_binding.get('schema_version') == 'uma.skill_capture_binding.v1' and isinstance(inventory_binding, Mapping) and all((report_binding.get(key) == inventory_binding.get(key) for key in shared))
 
+def _forward_profile(manifest, page_index, default):
+    """Reproduce the one measured reveal step on a zero-input forward fallback."""
+    for edge in manifest.get('overlap_evidence') or ():
+        if (isinstance(edge, Mapping) and edge.get('verified') is True
+                and edge.get('page_index') == page_index
+                and edge.get('capture_action') == 'scroll_skill_reveal_bottom'):
+            return 'reveal-bottom'
+    return default
+
+
 def _validate_capture_manifest(manifest: Mapping[str, Any], capture_binding: Mapping[str, Any]) -> str:
     evidence = manifest.get('page_evidence')
     expected = capture_binding.get('page_hashes')
@@ -383,6 +393,15 @@ def select_and_open_purchase_confirmation(*, device: Any, inventory_path: str | 
         from scripts.ug_parent_skill_purchase_batch import _LiveBatchAdapter
 
         class _LedgerRecordingLiveBatchAdapter(_LiveBatchAdapter):
+
+            def swipe_forward(self) -> None:
+                self._forward_page = getattr(self, '_forward_page', 0) + 1
+                original = self.swipe_profile
+                self.swipe_profile = _forward_profile(manifest, self._forward_page, original)
+                try:
+                    super().swipe_forward()
+                finally:
+                    self.swipe_profile = original
 
             def __init__(self, **kwargs: Any) -> None:
                 super().__init__(**kwargs)

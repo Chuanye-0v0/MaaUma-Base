@@ -261,6 +261,48 @@ public static class UmaPublicRuntime
         foreach (var node in nodes) Check(JToken.Parse(node.Param ?? "[]"));
     }
 
+    // Pacer ships in the public desktop assembly. Its presence does not grant
+    // access to a strategy extension; those are installed and verified separately.
+    private static void CheckPublicExtensions(IEnumerable<Type> types, JObject? suite, JObject payload)
+    {
+        var allowed = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "UmaHarvestPresets", "UmaIconRendering", "UmaKnowledgeToolsClient",
+            "UmaKnowledgeToolsContext", "UmaKnowledgeToolsLauncher", "UmaParentCompatibilityView",
+            "UmaParentLibraryPage", "UmaParentLibraryView", "UmaParentPlannerBrowser",
+            "UmaParentPlannerPage", "UmaParentPlannerView", "UmaPublicPlant",
+            "UmaPublicRuntime", "UmaPublicUpdateView", "UmaSeedCycle",
+            "UmaSkillReferenceView", "UmaSupportChoice", "UmaSupportPicker",
+            "UmaTraineeChoice", "UmaTraineePicker",
+        };
+        if ((string?)suite?["schema_version"] == "maauma.suite.v1"
+            && (string?)suite?["base_product_id"] == "umaa-public"
+            && (string?)suite?["component_id"] == "pacer"
+            && (string?)suite?["component_product_id"] == "uma-cut")
+        {
+            allowed.UnionWith(new[]
+            {
+                "UmaAccountChoice", "UmaAccountManageDialog", "UmaAiOptions",
+                "UmaArcSkillPolicyEditor", "UmaAttributeGoalEditor", "UmaCareerPauseDates",
+                "UmaCareerWorkflowEditor", "UmaContinuationOptions", "UmaCustomRaceCalendarEditor",
+                "UmaCustomRaceEntry", "UmaDecisionPreferences", "UmaKnowledgeToolsPage",
+                "UmaPacerBridge", "UmaPacerContext", "UmaPacerView",
+                "UmaParentWorkspacePage", "UmaRaceSchedulePreset", "UmaScoreEditor",
+                "UmaSpecialRaceTarget", "UmaStrategySheetModel", "UmaSupportBoxScanDialog",
+                "UmaSupportDeckCardChoice", "UmaSupportDeckInputEditor", "UmaUmaBoxScanDialog",
+                "UmaWeightCanvasSections", "UmaWeightGraphEditor", "UmaWeightGraphModel",
+                "UmaWeightScorePreview", "UmaWeightTheme", "UmaWeightTimelineEditor",
+                "UmaWorkflowLibraryModel", "UmaWorkflowLibraryView", "UmaWorkflowRunConfigurationEditor",
+            });
+        }
+        foreach (var type in types)
+            if (type.Name.StartsWith("Uma", StringComparison.Ordinal)
+                && (type.FullName != "MFAAvalonia.Helper." + type.Name || !allowed.Contains(type.Name)))
+                throw new Exception($"公开 GUI 包含未登记的扩展类型 {type.FullName}。");
+        if (payload.RequireArr("task").Any(task => task.Str("entry") == "UmaBatch"))
+            throw new Exception("包含多账号入口");
+    }
+
     public static int SelfTest()
     {
         UmaSeedCycle.SelfTest();
@@ -271,12 +313,10 @@ public static class UmaPublicRuntime
             try {NormalizeAddress(value);} catch(InvalidOperationException) {continue;}
             throw new Exception("接受了无效或非本机模拟器地址");
         }
-        var ownAssembly=typeof(UmaPublicRuntime).Assembly;
-        var allowed=new[]{"UmaPublicRuntime","UmaHarvestPresets","UmaPublicUpdateView","UmaPublicPlant","UmaSeedCycle","UmaParentLibraryView","UmaParentLibraryPage","UmaSupportChoice","UmaSupportPicker","UmaTraineeChoice","UmaTraineePicker","UmaSkillReferenceView","UmaParentCompatibilityView","UmaParentPlannerView","UmaParentPlannerPage","UmaParentPlannerBrowser","UmaIconRendering","UmaKnowledgeToolsLauncher","UmaKnowledgeToolsClient","UmaKnowledgeToolsContext"};
-        if(ownAssembly.GetTypes().Any(type=>type.Name.StartsWith("Uma",StringComparison.Ordinal) && !allowed.Contains(type.Name)))
-            throw new Exception("公开 GUI 包含未登记的扩展类型。");
-        var payload=JObject.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"interface.json")));
-        if(payload.RequireArr("task").Any(task=>task.Str("entry")=="UmaBatch"))throw new Exception("包含多账号入口");
+        var suitePath = Path.Combine(AppContext.BaseDirectory, "maauma-suite.json");
+        var suite = File.Exists(suitePath) ? JObject.Parse(File.ReadAllText(suitePath)) : null;
+        var payload = JObject.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "interface.json")));
+        CheckPublicExtensions(typeof(UmaPublicRuntime).Assembly.GetTypes(), suite, payload);
         Console.WriteLine("UMAA public GUI assembly and task interface verified; no device discovery or connection.");
         return 0;
     }

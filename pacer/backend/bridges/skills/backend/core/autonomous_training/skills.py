@@ -193,8 +193,59 @@ def _save_overlap_forensic_frame(destination: Path, screenshot_path: Any, page_i
         return None
     return str(target)
 
+def _t0_reveal_request(context, report, page_count):
+    """At most one extra sweep, before the first terminal cart is built."""
+    if (context.get('terminal_build') is not True or context.get('target_mode') != 'race'
+            or not str(context.get('turn_id', '')).endswith('_terminal_batch_001')
+            or not 1 < page_count < MAX_SKILL_CAPTURE_PAGES):
+        return None
+    policy = context.get('arc_policy') or {}
+    if not isinstance(policy, Mapping) or policy.get('enabled') is not True:
+        return None
+    ladder = policy.get('ladder')
+    if not isinstance(ladder, Mapping):
+        return None
+    wanted = {name for tier in ladder.get('tiers') or () if isinstance(tier, Mapping)
+              and tier.get('id') == 'T0' for name in tier.get('skills') or () if isinstance(name, str)}
+    if not wanted:
+        return None
+    obs = report.get('planner_observation') or {}
+    excluded = set(context.get('excluded_skill_ids') or ()) | set(obs.get('owned_skills') or ())
+    excluded.update(report['inventory_packet'].get('allowed_action_ids') or ())
+    from core.skill_acquisition_parser import LIST_VIEWPORT, ROW_HEIGHT
+    for item in obs.get('skipped') or ():
+        if not isinstance(item, Mapping) or item.get('reason') != 'partial_row_not_planner_safe':
+            continue
+        sid = item.get('skill_id')
+        if not sid or sid in excluded or (sid not in wanted and item.get('name') not in wanted):
+            continue
+        # A full row and a conflicting crop are not a missing observation.
+        anchor = None
+        for ev in item.get('source_evidence') or ():
+            if not isinstance(ev, Mapping) or ev.get('fragment_only'):
+                continue
+            box, index = ev.get('normalized_row_bbox'), ev.get('page_index')
+            if (not isinstance(box, list) or len(box) != 4 or not all(type(n) is int for n in box)
+                    or type(index) is not int or not 0 <= index < page_count):
+                continue
+            if box[3] - box[1] >= ROW_HEIGHT:
+                anchor = None
+                break
+            if box[3] == LIST_VIEWPORT[3]:
+                anchor = min(index, page_count - 2)
+            elif box[1] == LIST_VIEWPORT[1]:
+                anchor = max(0, index - 1)
+        if anchor is not None:
+            return sid, anchor
+    return None
+
+
 @harvest_skill_ocr()
 def prepare_skills(device: Any, output_dir: Path, build_context: dict[str, Any] | None, *, expected_endpoint: str=_ALLOWED_ENDPOINT) -> dict[str, Any]:
+    return _prepare_skill_pass(device, output_dir, build_context, expected_endpoint=expected_endpoint)
+
+
+def _prepare_skill_pass(device, output_dir, build_context, *, expected_endpoint, reveal=None):
     """Capture an entire observed skill list and create offline-only plan artifacts.
 
     ``device`` must already be bound to the intended endpoint.  The only
@@ -220,6 +271,8 @@ def prepare_skills(device: Any, output_dir: Path, build_context: dict[str, Any] 
         return _blocked(destination, 'explicit_device_context_required')
     context['mode'] = 'harvest'
     observation = capture()
+    if reveal and isinstance(observation, Mapping) and _skill_points_changed(reveal, observation):
+        return _blocked(destination, 'skill_points_changed_during_rewind')
     observation, rewind_count, rewind_error = _rewind_to_top(observation, step=step, rewind_count=0)
     if rewind_error is not None:
         return _blocked(destination, rewind_error)
@@ -240,6 +293,7 @@ def prepare_skills(device: Any, output_dir: Path, build_context: dict[str, Any] 
         swipe_profile = {'name': 'full-page', 'start': [360, 900], 'end': [360, 610], 'duration_ms': 450}
     unknown_forwards = 0
     overlap_fallback_used = False
+    short_step_used = False
     failed_overlap_attempts: list[dict[str, Any]] = []
     harvest_state = active_harvest_ocr()
     bg_enabled = (
@@ -336,10 +390,15 @@ def prepare_skills(device: Any, output_dir: Path, build_context: dict[str, Any] 
             actions = observation.get('actions')
             if not isinstance(actions, Mapping) or forward_action not in actions:
                 return _blocked(destination, 'skill_scroll_action_missing', capture_manifest={'page_evidence': page_evidence})
+            step_action = forward_action
+            if (reveal and not short_step_used and forward_action == 'scroll_skill_overlap'
+                    and len(pages) - 1 == reveal['after_page'] and 'scroll_skill_reveal_bottom' in actions):
+                step_action = 'scroll_skill_reveal_bottom'
+                short_step_used = True
             try:
-                response = step(forward_action)
+                response = step(step_action)
             except RuntimeError as error:
-                if str(error) != f'action_not_allowed:{forward_action}':
+                if str(error) != f'action_not_allowed:{step_action}':
                     raise
                 settled = capture()
                 if not isinstance(settled, Mapping) or settled.get('page') != 'skills' or settled.get('skill_list_at_bottom') is not True or _skill_points_changed(observation, settled):
@@ -417,6 +476,8 @@ def prepare_skills(device: Any, output_dir: Path, build_context: dict[str, Any] 
                             forward_action = 'scroll_skill_list'
                             swipe_profile = {'name': 'full-page', 'start': [360, 900], 'end': [360, 610], 'duration_ms': 450}
                         continue
+                if step_action != forward_action:
+                    coverage['capture_action'] = step_action
                 overlap_evidence.append(coverage)
                 if next_observation.get('page') != 'skills' or _skill_points_changed(observation, next_observation):
                     return _blocked(destination, 'skill_scroll_overlap_not_verified', capture_manifest=dict(page_evidence=page_evidence, overlap_evidence=overlap_evidence, swipe_profile=swipe_profile))
@@ -452,7 +513,49 @@ def prepare_skills(device: Any, output_dir: Path, build_context: dict[str, Any] 
             return result
         except Exception as error:
             return _planner_failure(destination, error, manifest, manifest_path)
-        return publish_skill_plan(destination, planner_report, manifest)
+        if reveal:
+            if _skill_points_changed(reveal, planner_report.get('parser_manifest') or {}):
+                return _blocked(destination, 'skill_points_changed_during_rewind', capture_manifest=manifest)
+            recovered = reveal['skill_id'] in ((planner_report.get('inventory_packet') or {}).get('allowed_action_ids') or ())
+            available = set((planner_report.get('inventory_packet') or {}).get('allowed_action_ids') or ())
+            manifest['t0_reveal'] = dict(reveal, short_step_used=short_step_used, recovered=recovered,
+                                         lost_candidates=available < set(reveal['first_allowed']))
+            _write_json(manifest_path, manifest)
+        result = publish_skill_plan(destination, planner_report, manifest)
+        if reveal:
+            result['t0_reveal'] = manifest['t0_reveal']
+            _write_json(Path(result['report_path']), result)
+            return result
+        if result['status'] != 'ready' or forward_action != 'scroll_skill_overlap':
+            return result
+        missing = _t0_reveal_request(build_context, planner_report, len(pages))
+        if not missing:
+            return result
+        # An independent capture keeps page hashes, OCR rows and reverse distances
+        # together. A second unresolved crop stays skipped; never loop or tap it.
+        request = dict(skill_id=missing[0], after_page=missing[1],
+                       first_allowed=planner_report['inventory_packet'].get('allowed_action_ids') or [],
+                       current_skill_points=planner_report['parser_manifest']['current_skill_points'])
+        _reset_bg_pipeline()
+        retry = _prepare_skill_pass(device, destination / 't0', build_context,
+                                    expected_endpoint=expected_endpoint, reveal=request)
+        # A failed optional OCR pass must not discard an otherwise usable scan.
+        # Reuse it only at the original bottom with the same Pt and visible rows.
+        fallback = retry.get('reason')
+        if retry.get('status') == 'ready' and retry.get('t0_reveal', {}).get('lost_candidates'):
+            fallback = 't0_retry_lost_candidates'
+        if fallback in {'skill_planner_failed', 'skill_planner_ocr_runtime_unavailable',
+                        'skill_points_unknown', 'skill_planner_blocked', 't0_retry_lost_candidates'}:
+            last = capture()
+            if (isinstance(last, Mapping) and last.get('page') == 'skills'
+                    and last.get('skill_list_at_bottom') is True
+                    and last.get('current_skill_points') == request['current_skill_points']
+                    and last.get('screenshot_path')
+                    and skill_list_frames_match(read_image(str(pages[-1])), read_image(str(last['screenshot_path'])))):
+                result['t0_reveal'] = dict(request, recovered=False, fallback=fallback)
+                _write_json(Path(result['report_path']), result)
+                return result
+        return retry
     finally:
         if executor is not None:
             executor.shutdown(wait=True, cancel_futures=True)

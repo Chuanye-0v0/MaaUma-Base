@@ -15,6 +15,12 @@ if (args is ["--guard", var mode, var signal])
     return mode == "mismatch" ? 78 : 0;
 }
 
+if (args is ["--public-selftest"])
+{
+    PublicSelfTestProbe.Run();
+    return 0;
+}
+
 static void Check(bool pass, string name)
 {
     if (!pass) throw new InvalidOperationException(name);
