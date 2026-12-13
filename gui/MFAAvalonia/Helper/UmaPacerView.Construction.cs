@@ -426,7 +426,9 @@ public sealed partial class UmaPacerView
             if(standaloneCutProfiles&&!pacerCenter)try {var info=await bridge.Request(new JObject {["action"]="pushplus_settings"});if(string.IsNullOrWhiteSpace(cutPushToken.Text))pushStatus.Text=(string?)info["message"] ?? "可直接填写推送令牌。";}
                 catch {pushStatus.Text="推送设置暂未读取，可以重新填写后保存。";}
         };
-        Unloaded += (_,_) => {if(!settingsHostedSeparately)timer.Stop();}; // Presentation only. No stop request.
+        Unloaded += (_,_) => {
+            if(!settingsHostedSeparately) {timer.Stop();schemaAttempts.Clear();}
+        }; // Presentation only. No stop request.
         timer.Tick += RuntimeTimerTick;
     }
 }

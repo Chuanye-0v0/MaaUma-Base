@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 import logging
+import time
 import uuid
 
 from core.auto_trainer.ace_graduation import (
@@ -83,6 +84,21 @@ def sieve_resumable(data):
             and bool(data.get('attempts')) and not data['attempts'][-1].get('ss_sieve_outcome'))
 
 
+def sieve_resume_reason(data):
+    if data.get('pending_action') or data.get('tp_refill_pending'):
+        return '本批有未确认的操作或补给，不能重复提交。'
+    phase = (data.get(CYCLE) or {}).get('phase')
+    attempt = (data.get('attempts') or [{}])[-1]
+    reason = (data.get('stop') or {}).get('reason') or attempt.get('stop_reason')
+    if phase == 'completed':
+        return '本批育成已结束。'
+    if phase in {'career_failed', 'growing'}:
+        return f'本局育成中断（{reason or "待核实"}），请核对原局进度与操作记录。'
+    if phase == 'between_attempts':
+        return '上一局已结束，没有正在育成的原局可以接回。'
+    return f'开局或弃养步骤尚未完成（{reason or phase or "待确认"}），不能重复提交。'
+
+
 def current_sieve_attempt(value, *, root, endpoint):
     """Resolve only the exact current attempt for an explicit manual action."""
     path = Path(value).resolve(strict=True)
@@ -148,7 +164,8 @@ def _ordinary_attempt(session, endpoint):
 
 class SieveCycle:
     def __init__(self, session, control, *, runner=None, restart=None, opening=None,
-                 graduation_inspector=None, takeover_observer=None, friendship_recovery=None):
+                 graduation_inspector=None, takeover_observer=None, friendship_recovery=None,
+                 race_recovery=None):
         self.session = session
         self.control = control
         self.runner = runner
@@ -157,6 +174,7 @@ class SieveCycle:
         self.graduation_inspector = graduation_inspector
         self.takeover_observer = takeover_observer
         self.friendship_recovery = friendship_recovery
+        self.race_recovery = race_recovery
         self.cycle = session.data[CYCLE]
         self.port = session.config.device_port
         self.endpoint = f'127.0.0.1:{self.port}'
@@ -182,9 +200,42 @@ class SieveCycle:
             extras = {'normal_stop': True, 'resource_status': route.get('resource_status'),
                       'message': route.get('message')}
         self.session.stop(status, reason=reason, **extras)
-        state = self._publish_state(status)
+        try:
+            state = self._publish_state(status)
+        except PermissionError:
+            # The independent batch receipt was already saved. An unavailable
+            # workflow file must not turn a safe stop into a failed career.
+            state = {'status': status, 'save_pending': True}
         return {'status': status, 'reason': reason, 'session_root': str(self.session.root),
                 'attempts': len(self.session.data['attempts']), 'workflow': state, **extras}
+
+    def _record_segment(self, root, report):
+        store = load_for_run(root)
+        try:
+            store.record_segment(report)
+        except PermissionError:
+            # record_segment adds the output and consumption once, then
+            # saves. Retry that same mutation, never call the runner again.
+            time.sleep(.08)
+            store.save()
+        return store
+
+    def _recover_race(self, root, report, attempt, started, clock):
+        from scripts.cut_farming_parts.attempts import record_career_run
+        from core.auto_trainer.cut_race_freeze_recovery import CutRaceFreezeRecovery
+        recover = self.race_recovery or CutRaceFreezeRecovery(self.session)
+        record_career_run(attempt, report, started, clock)
+        try:
+            result = recover(root, report, career_run_index=len(attempt['career_runs'])-1)
+        except RunStopped:
+            raise
+        except Exception as exc:
+            result = {'handled': False, 'reason': 'race_recovery_error:' + type(exc).__name__}
+        attempt.setdefault('recovery_checks', []).append({
+            'stop_reason': report.get('stop_reason'),
+            **{k: result[k] for k in ('handled','reason','ok','restart_performed') if k in result}})
+        self.session.save()
+        return result
 
     def _args(self, root):
         from scripts import larc_autonomous_run as career
@@ -349,6 +400,7 @@ class SieveCycle:
         recovery_actions_left = None
         recovery_history = []
         automatic_resume_pending = False
+        resume_race = False
         try:
             root = self.session.resume_attempt() if resume else None
             with bind(self.control, self.endpoint):
@@ -373,17 +425,51 @@ class SieveCycle:
                         self._maintain(root)
                     else:
                         args = self._args(root)
-                        args._player_live_takeover = True
+                        # A post-result recovery resumes the persisted race
+                        # owner. Live takeover would archive its entry receipt.
+                        args._player_live_takeover = not resume_race
+                        if resume_race:
+                            args.live_takeover = False
+                            resume_race = False
                         args._continuation_user_continue = not automatic_resume_pending
                         automatic_resume_pending = False
                         if recovery_actions_left is not None:
                             args.max_actions = recovery_actions_left
                             args._panel_player_resume_history = list(recovery_history)
-                        self._publish_state()
-                    with current_page_resume(self.control):
-                        report, code = runner(args)
-                    store = load_for_run(root)
-                    store.record_segment(report)
+                        try:
+                            self._publish_state()
+                        except PermissionError:
+                            return self._stop('stopped', 'workflow_storage_permission_denied')
+                    attempt = data['attempts'][-1]
+                    pending = attempt.get('pending_segment_save')
+                    started, clock = int(time.time()*1000), time.monotonic()
+                    if pending:
+                        # On a later explicit resume, commit the previous
+                        # result before allowing any further game operation.
+                        output = Path(pending['output']).resolve()
+                        if output.parent != root.resolve():
+                            return self._stop('stopped', 'workflow_segment_source_unverified')
+                        try:
+                            report = read(output / 'summary.json')
+                        except (OSError,ValueError):
+                            return self._stop('stopped', 'workflow_segment_source_unverified')
+                        if (report.get('run_session_id') != root.name or report.get('device') != self.endpoint
+                                or report.get('output') != pending['output']
+                                or report.get('stop_reason') != pending['stop_reason']):
+                            return self._stop('stopped', 'workflow_segment_source_unverified')
+                        code = pending['code']
+                    else:
+                        with current_page_resume(self.control):
+                            report, code = runner(args)
+                    try:
+                        store = self._record_segment(root, report)
+                    except PermissionError:
+                        attempt['pending_segment_save'] = {'output': report.get('output') or '',
+                            'stop_reason': report.get('stop_reason'), 'code': code}
+                        return self._stop('stopped', 'workflow_segment_save_failed')
+                    if pending:
+                        attempt.pop('pending_segment_save')
+                        self.session.save()
                     reason = report.get('stop_reason') or 'career_stopped'
                     if reason == 'player_resume_current_page' and not self.control.stopping:
                         if recovery_actions_left is not None:
@@ -391,7 +477,29 @@ class SieveCycle:
                             if recovery_actions_left == 0:
                                 return self._stop('stopped', 'batch_limit_reached')
                         continue
-                    attempt = data['attempts'][-1]
+                    if (reason == 'race_transition_no_progress_timeout' and code != 0
+                            and not self.control.stopping and not report.get('stopped_by_control')):
+                        owned = (getattr(args, 'execute', False) and getattr(args, 'confirm_token', None) == career.CONFIRM_TOKEN
+                            and self.cycle['phase'] == 'growing' and data.get('status') == 'running'
+                            and report.get('run_session_id') == attempt.get('run_id') == root.name
+                            and report.get('device', self.endpoint) == self.endpoint
+                            and Path(attempt['run_root']).resolve() == root.resolve()
+                            and not data.get('pending_action') and not data.get('tp_refill_pending'))
+                        remaining = max(0, args.max_actions - max(0, int(report.get('consumed_turns_this_run') or 0)))
+                        if owned and remaining > 0:
+                            recovered = self._recover_race(root, report, attempt, started, clock)
+                            if self.control.stopping:
+                                return self._stop('stopped', 'user_stop')
+                            if recovered.get('ok') is True and recovered.get('handled') is not False:
+                                recovery_actions_left = remaining
+                                automatic_resume_pending = resume_race = True
+                                recovery_history.append({'previous_output': report.get('output'),
+                                    'automatic_recovery': 'post_race_white_screen', 'race_entry_replayed': False})
+                                continue
+                        # Do not fall through to abandonment or a fresh entry.
+                        attempt['ss_sieve_outcome'] = 'failed'
+                        self.cycle['phase'] = 'career_failed'
+                        return self._stop('route_failed', reason)
                     if (reason == 'career_transition_no_progress_timeout'
                             and (report.get('friendship_freeze_candidate') or report.get('friendship_freeze_proof')) and code != 0
                             and getattr(args, 'execute', False) and getattr(args, 'confirm_token', None) == career.CONFIRM_TOKEN

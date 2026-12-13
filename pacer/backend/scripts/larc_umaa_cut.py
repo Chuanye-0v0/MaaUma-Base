@@ -94,9 +94,9 @@ def resume_status(path, data, config):
     """Use the business validator on an in-memory copy, without any writes."""
     try:
         if data.get('ss_sieve_cycle'):
-            from scripts.career_sieve_cycle import sieve_resumable
+            from scripts.career_sieve_cycle import sieve_resumable, sieve_resume_reason
             if not sieve_resumable(data):
-                return False, '筛局开局或弃养阶段尚未确认，不能续跑或重复提交。'
+                return False, sieve_resume_reason(data)
         session = object.__new__(CutSession)
         session.root, session.path, session.config = path, path / 'cut_farming.json', config
         session.data = deepcopy(data)

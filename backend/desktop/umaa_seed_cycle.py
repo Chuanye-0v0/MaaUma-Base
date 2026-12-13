@@ -21,6 +21,7 @@ REASONS['seed_scenario_observation_unverified'] = '上次剧本导航尚未核�
 REASONS['seed_new_start_previous_transaction_unverified'] = '上次操作尚未核实；请继续上次连续育成。若仅为未提交的开种准备，可回游戏主页后使用「放弃未完成准备」；未知消耗不得直接新开。'
 REASONS['seed_previous_navigation_home_required'] = '上次开种准备尚未完成。可继续原设置，或手动回主页后放弃旧准备再开始。'
 REASONS['operator_abandon_preparation'] = '已放弃未提交的开种准备，原记录和累计消耗保留'
+REASONS['seed_resume_target_changed'] = '已选连续育成批次缺失或已变化，请核对设备并重新选择「继续上次连续育成」。未新开种。'
 
 _ABANDON_MESSAGES = {
     'seed_previous_setup_abandoned': '已归档上次未提交的开种准备，原回执和累计消耗保留；未执行游戏操作。确认游戏状态后可另点开始。',
@@ -54,11 +55,29 @@ def settings(value, library=None, *, require_targets=True):
         raise ValueError('目标因子无效')
     return result
 
+def _resume_target(value):
+    """Request-only identity. A client cannot supply a filesystem path."""
+    from desktop.umaa_public_context import normalize_endpoint
+    error = REASONS['seed_resume_target_changed']
+    if not isinstance(value, dict) or set(value) != {'endpoint', 'batch_id'}:
+        raise ValueError(error)
+    batch_id = value['batch_id']
+    if not isinstance(batch_id, str) or not batch_id.isascii() or not batch_id.isdigit():
+        raise ValueError(error)
+    if normalize_endpoint(value['endpoint']) != value['endpoint']:
+        raise ValueError(error)
+    return dict(value)
+
+
 def validate(options, library=None):
     from desktop.mfa_backend import validate_options
-    if not isinstance(options, dict) or set(options) - {'cycle', 'plant', 'harvest'}:
+    if not isinstance(options, dict) or set(options) - {'cycle', 'plant', 'harvest', 'resume_target'}:
         raise ValueError('seed_cycle_options_invalid')
     result = dict(cycle=settings(options.get('cycle', {}), library), plant=validate_options('plant', options.get('plant', {})), harvest=validate_options('harvest', options.get('harvest', {})))
+    if result['cycle']['resume']:
+        result['resume_target'] = _resume_target(options.get('resume_target'))
+    elif 'resume_target' in options:
+        raise ValueError('seed_cycle_options_invalid')
     result['harvest']['return_home'] = False
     preset = result['harvest'].get('preset')
     if preset is None:
@@ -313,6 +332,10 @@ def _public_latest_state(selected):
     scope = (root / 'runs/seed-cycles' / selected.rpartition(':')[2]).resolve()
     if not scope.is_relative_to(root):
         raise RuntimeError('seed_journal_scope_invalid')
+    return _latest_state(scope)
+
+
+def _latest_state(scope, *, expected_batch=None):
     latest = scope / 'latest.json'
     if not latest.exists():
         return None, None
@@ -325,6 +348,8 @@ def _public_latest_state(selected):
     directory = supplied.resolve()
     if not supplied.is_absolute() or directory.parent != scope or (not directory.name.isdigit()) or (not directory.is_dir()):
         raise RuntimeError('seed_journal_scope_invalid')
+    if expected_batch is not None and (supplied.name != expected_batch or directory.name != expected_batch):
+        raise RuntimeError('seed_resume_target_changed')
     state_path = directory / 'state.json'
     if not state_path.is_file() or not state_path.resolve().is_relative_to(directory):
         raise RuntimeError('seed_journal_scope_invalid')
@@ -487,31 +512,43 @@ class SeedCycle:
             return dict(ok=False, kind='seed_cycle', game_task_complete=False, reason='device_busy')
 
     def _run(self, options, emit, stop):
-        scope = self.root / self.endpoint.rpartition(':')[2]
+        scope = (self.root / self.endpoint.rpartition(':')[2]).resolve()
         latest = scope / 'latest.json'
-        saved = json.loads(latest.read_text(encoding='utf-8-sig')) if latest.exists() else None
         config = deepcopy(options)
         resume = config['cycle'].pop('resume')
-        if saved:
-            directory = Path(saved['directory']).resolve()
-            if directory.parent != scope.resolve() or not directory.name.isdigit():
-                raise RuntimeError('seed_journal_scope_invalid')
-            state = json.loads((directory / 'state.json').read_text(encoding='utf-8-sig'))
-            if state.get('endpoint') != self.endpoint:
-                raise RuntimeError('seed_endpoint_changed')
-            if resume:
-                old = deepcopy(state['config'])
-                old['cycle'].setdefault('integrated', False)
-                compatible = deepcopy(old)
-                compatible['cycle']['integrated'] = config['cycle']['integrated']
-                compatible['cycle']['adopt_existing'] = config['cycle']['adopt_existing']
-                if compatible == config:
-                    state['config'] = config
-                elif state['config'] != config:
-                    raise ValueError('本次连续任务的设置已固定；继续时请沿用原设置')
-                if state['status'] in {'completed', 'ended'}:
-                    return self._summary(state, directory)
-            else:
+        if resume:
+            # run() holds the device lease here. Only the originally selected
+            # owner may continue, even when another batch has identical settings.
+            try:
+                target = _resume_target(config.pop('resume_target', None))
+                if target['endpoint'] != self.endpoint:
+                    raise RuntimeError('seed_endpoint_changed')
+                directory, state = _latest_state(scope, expected_batch=target['batch_id'])
+                if (not isinstance(state, dict) or state.get('endpoint') != self.endpoint
+                        or state.get('status') not in ('paused', 'running', 'completed', 'ended')
+                        or not isinstance(state.get('config'), dict)
+                        or not isinstance(state['config'].get('cycle'), dict)):
+                    raise RuntimeError('seed_resume_target_changed')
+            except (OSError, RuntimeError, ValueError):
+                return dict(ok=False, kind='seed_cycle', stop_queue=True, game_task_complete=False,
+                            reason='seed_resume_target_changed', reason_text=REASONS['seed_resume_target_changed'],
+                            device_actions=0, device_action_count_complete=True)
+            old = deepcopy(state['config'])
+            old['cycle'].setdefault('integrated', False)
+            compatible = deepcopy(old)
+            compatible['cycle']['integrated'] = config['cycle']['integrated']
+            compatible['cycle']['adopt_existing'] = config['cycle']['adopt_existing']
+            if compatible == config:
+                state['config'] = config
+            elif state['config'] != config:
+                raise ValueError('本次连续任务的设置已固定；继续时请沿用原设置')
+            if state['status'] in {'completed', 'ended'}:
+                return self._summary(state, directory)
+        else:
+            directory, state = _latest_state(scope)
+            if directory is not None:
+                if not isinstance(state, dict) or state.get('endpoint') != self.endpoint:
+                    raise RuntimeError('seed_endpoint_changed')
                 if _public_fresh_start_guard(self, state, directory) == 'verified_navigation':
                     # Incomplete preparation may have left the game inside its
                     # old setup screens. A different plan must not start from
@@ -524,10 +561,8 @@ class SeedCycle:
                                     device_actions=0)
                     # Keep the original owner if it was changed during the
                     # readonly check (e.g. an external file edit).
-                    if (json.loads(latest.read_text(encoding='utf-8-sig')) != saved
-                            or json.loads((directory / 'state.json').read_text(encoding='utf-8-sig')) != state):
+                    if _latest_state(scope) != (directory, state):
                         raise RuntimeError('seed_new_start_previous_owner_unverified')
-        if not saved or not resume:
             if not config['cycle']['integrated'] and config['cycle']['total_tp_budget'] == 0 and (not config['cycle']['adopt_existing']):
                 raise ValueError('本次TP总上限为0，尚未授权开种；请设置TP总上限并保存')
             directory = scope / str(time.time_ns())

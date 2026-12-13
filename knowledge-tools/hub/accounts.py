@@ -17,6 +17,8 @@ PARENT_LIBRARY_SCHEMA = 'uma.parent_library.v1'
 DEFAULT_ACCOUNT_ID = 'default'
 DEFAULT_ACCOUNT_LABEL = '默认账号'
 
+# Registry and both account-indexed boxes share one reentrant critical section.
+# This also covers legacy box -> registry updates without reversing lock order.
 ACCOUNTS_LOCK = RLock()
 
 
@@ -236,6 +238,15 @@ def sync_registry_from_external(accounts_map: dict, active_account: str, storage
 
 
 def _sync_support_and_uma_boxes(registry: dict, storage_root=None, deleted_id: str | None = None) -> None:
+    with ACCOUNTS_LOCK:
+        # A newer switch can finish while an earlier request is about to sync.
+        # Never republish the old active account over the newer registry.
+        if registry != _read_registry(storage_root, persist_seed=False):
+            return
+        _sync_boxes_locked(registry, storage_root, deleted_id)
+
+
+def _sync_boxes_locked(registry, storage_root, deleted_id):
     """Propagate active_account, account labels, and deletions to support_card_box.json and uma_box.json."""
     from hub import knowledge, uma_box
 
@@ -439,7 +450,7 @@ def dispatch(request, *, storage_root=None):
             if reg['active_account'] == aid:
                 reg['active_account'] = DEFAULT_ACCOUNT_ID if DEFAULT_ACCOUNT_ID in accounts else next(iter(accounts))
             reg = _write_registry(reg, storage_root)
-        _sync_support_and_uma_boxes(reg, storage_root, deleted_id=aid)
+            _sync_support_and_uma_boxes(reg, storage_root, deleted_id=aid)
         return {
             'ok': True,
             'active_account': reg['active_account'],
@@ -515,7 +526,7 @@ def dispatch(request, *, storage_root=None):
 
         # Share the panel's exact library.lock protocol. The lock outlives
         # registration and both box updates, through the final atomic replace.
-        with ExitStack() as guard:
+        with ACCOUNTS_LOCK, ExitStack() as guard:
             with ACCOUNTS_LOCK:
                 reg = _read_registry(storage_root, persist_seed=False)
                 if reg.get('ok') is False:

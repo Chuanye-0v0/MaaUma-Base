@@ -152,7 +152,8 @@ class CutFarmingController:
             if not execute:
                 return {'status':'dry_run','config':config.public_dict(),'device_actions':0}
             from scripts.career_sieve_cycle import SieveCycle
-            return SieveCycle(self.session,self.control,runner=self.career_runner,restart=self.restart).run(resume=resume)
+            return SieveCycle(self.session,self.control,runner=self.career_runner,restart=self.restart,
+                race_recovery=self.race_freeze_recovery).run(resume=resume)
         if not execute:
             references=load_event_references(config)
             return {'status':'dry_run','config':config.public_dict(),'target_events':list(references),'device_actions':0}

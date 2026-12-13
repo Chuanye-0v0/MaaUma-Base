@@ -26,6 +26,36 @@ def white_transition(image):
     return float(((pixels.min(axis=2)>240)&(pixels.max(axis=2)-pixels.min(axis=2)<20)).mean())>.97
 
 
+def _sieve_recovery_block(root, saved, history):
+    """The sieve owner may only restart after a proved idle post-result wait."""
+    turn = saved['turn_index']
+    if any(event.get('turn_index') == turn for event in history):
+        return 'race_turn_recovery_already_attempted'
+    stops = saved.get('technical_wait_stops') or []
+    stop = stops[-1] if stops else {}
+    if (stop.get('owner') != 'race' or stop.get('run_session_id') != root.name
+            or stop.get('turn_index') != turn or stop.get('reason') != saved['stop_reason']
+            or 'idle' not in (stop.get('wait') or {}).get('expired_by', [])):
+        return 'race_idle_timeout_not_verified'
+    if ((saved.get('career_clock_budget') or {}).get('input_outcome_pending')
+            or (saved.get('session') or {}).get('clock_retry_entry_pending')):
+        return 'race_clock_pending'
+    session = root / 'session'
+    if (session/'joint_trial_owner.json').exists():
+        return 'race_recovery_other_action_pending'
+    for name in ('larc_support_skill_startup.json', 'larc_terminal_skills.json'):
+        path = session/name
+        if path.is_file():
+            state = _read(path)
+            if state.get('pending') or state.get('status') in {'pending', 'pending_purchase', 'in_flight', 'blocked'}:
+                return 'race_recovery_skill_pending'
+    arc = session/'larc_arc_skills.json'
+    if arc.is_file() and any(stage.get('pending_worker') or stage.get('status') == 'pending'
+            for stage in _read(arc).get('stages', {}).values()):
+        return 'race_recovery_skill_pending'
+    return None
+
+
 class CutRaceFreezeRecovery:
     def __init__(self,session,*,adb_factory=None,resume=None,sleep=time.sleep,clock=time.monotonic,max_recoveries=2):
         self.session=session;self.adb_factory=adb_factory or (lambda:adb_for_capture(session.config.device_port))
@@ -39,7 +69,8 @@ class CutRaceFreezeRecovery:
         scope=(config.device_port in device_ports() and screenshot_output_allowed(root)) if portable else (
             config.validation_mode and config.device_port==16448 and root.drive.upper()=='E:')
         if not scope:return ignored('race_recovery_device_or_output_scope')
-        if self.session.data.get('pending_action') or self.session.data.get('status')!='running':
+        if (self.session.data.get('pending_action') or self.session.data.get('tp_refill_pending')
+                or self.session.data.get('status')!='running'):
             return ignored('race_recovery_session_protected')
         attempt=self.session.data['attempts'][-1]
         if attempt.get('run_id')!=root.name or attempt.get('cut_found'):return ignored('race_recovery_attempt_protected')
@@ -58,15 +89,52 @@ class CutRaceFreezeRecovery:
         from scripts.larc_autonomy_race import _fixed_race_entry_confirmed
         steps=saved.get('steps') or []
         if not _fixed_race_entry_confirmed(steps):return ignored('race_entry_not_confirmed')
+        # The inner transition budget can append a read-only stop marker
+        # after one or more successful wait observations.
+        def read_only(result):
+            return not (result.get('decision', {}).get('tap')
+                        or any(result.get(k) for k in ('tap_performed', 'input_receipts',
+                                                       'input_may_have_occurred', 'tap_outcome')))
+        tail = steps[-1].get('result', {})
+        decision = tail.get('decision') or {}
+        if (decision.get('action') == 'stop' and decision.get('reason') == 'no_progress_timeout'
+                and tail.get('reason') == 'no_progress_timeout' and tail.get('performed') is False
+                and read_only(tail)):
+            steps = steps[:-1]
         if not steps or steps[-1].get('result',{}).get('decision',{}).get('action')!='wait':
             return ignored('race_recovery_not_loading')
-        last_input=next((s.get('result',{}) for s in reversed(steps)
-            if any(s.get('result',{}).get(k) for k in ('performed','tap_performed','input_receipts'))),{})
+        # Waiting itself is a successful executor step (performed=True), but
+        # it is never evidence of a click. Never skip an ambiguous input.
+        last_input = {}
+        for step in reversed(steps):
+            result = step.get('result', {})
+            if result.get('decision', {}).get('action') == 'wait' and read_only(result):
+                continue
+            last_input = result
+            break
         if last_input.get('decision',{}).get('reason') not in {'view_race_result','race_result_continue'}:
             return ignored('race_recovery_not_post_result')
         if (last_input.get('performed') is not True or last_input.get('tap_performed') is not True
-                or any(r.get('outcome')!='confirmed' for r in last_input.get('input_receipts') or [])):
+                or last_input.get('decision',{}).get('action') != 'tap'
+                or not last_input.get('input_receipts')
+                or last_input.get('tap_outcome') in {'unknown','failed','pending'}
+                or any(r.get('outcome')!='confirmed' for r in last_input['input_receipts'])):
             return ignored('race_result_input_unconfirmed')
+        if self.session.data.get('ss_sieve_cycle'):
+            reason = _sieve_recovery_block(root, saved, history)
+            if reason:
+                return ignored(reason)
+            if last_input.get('frame_safety', {}).get('dangerous'):
+                return ignored('race_result_input_unconfirmed')
+            if len(last_input['input_receipts']) != 1:
+                return ignored('race_result_input_unconfirmed')
+            receipt = last_input['input_receipts'][0]
+            tap = last_input['decision'].get('tap') or {}
+            source = last_input.get('frame_safety', {}).get('source_image_sha256')
+            if (not source or receipt.get('source_sha256') != source
+                    or receipt.get('source_path') != last_input['decision'].get('evidence', {}).get('image')
+                    or any(receipt.get(k) != tap.get(k) for k in ('x','y','scaled'))):
+                return ignored('race_result_input_unconfirmed')
         if (root/'session/larc_autonomous_pending.json').exists():return ignored('race_recovery_other_action_pending')
         for name in ('larc_friend_outing.json',):
             path=root/'session'/name
@@ -84,7 +152,7 @@ class CutRaceFreezeRecovery:
             if not white_transition(image):return ignored('race_white_transition_not_present')
             self.sleep(.5)
         record={'automatic':True,'kind':'post_race_white_screen','status':'started','ok':False,
-            'run_id':root.name,'career_run_index':career_run_index,'started_at_unix_ms':int(time.time()*1000),
+            'run_id':root.name,'turn_index':saved['turn_index'],'career_run_index':career_run_index,'started_at_unix_ms':int(time.time()*1000),
             'failed_stopped_at_unix_ms':attempt['career_runs'][career_run_index]['stopped_at_unix_ms'],
             'restart_performed':False,'commands':[],'race_entry_replayed':False,'new_career_started':False}
         history.append(record);started=self.clock()

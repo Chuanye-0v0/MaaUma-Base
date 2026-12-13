@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import sys
+import tempfile
 import time
 from contextlib import ExitStack
 from pathlib import Path
@@ -363,6 +364,22 @@ def confirmed_return_state(worker_path: Path, *, run_root: Path, endpoint: str,
     try:
         root, path = Path(run_root).resolve(), Path(worker_path).resolve()
         saved = json.loads(path.read_text(encoding="utf-8"))
+        # A pre-fix retry wrote "loading" over the only discoverable receipt.
+        # Accept its own sibling backup only when the interrupted retry still
+        # identifies exactly that confirmed batch. Never search other runs.
+        if saved.get("stage") == "loading" and path.name == "worker_report.json":
+            recovery = saved.get("return_recovery") or {}
+            backup = path.with_name("worker_report.before_return_recovery.json")
+            if (not path.is_relative_to(root) or backup.resolve() != backup
+                    or recovery.get("original_report") != str(backup)
+                    or recovery.get("purchase_replayed") is not False):
+                return None
+            original = json.loads(backup.read_bytes())
+            if any(saved.get(k) != original.get(k) for k in (
+                    "run_session_id", "turn_id", "endpoint", "output_dir", "return_proof_path",
+                    "return_proof_sha256", "learning_result")):
+                return None
+            saved = original
         learned = saved.get("learning_result", {})
         if (not path.is_relative_to(root) or saved.get("output_dir") != str(path.parent)
                 or saved.get("run_session_id") != root.name or saved.get("endpoint") != endpoint
@@ -376,10 +393,17 @@ def confirmed_return_state(worker_path: Path, *, run_root: Path, endpoint: str,
         proof_path = Path(saved["return_proof_path"]).resolve()
         if not proof_path.is_relative_to(path.parent):
             return None
-        returned = json.loads(proof_path.read_text(encoding="utf-8"))
+        proof_bytes = proof_path.read_bytes()
+        if saved.get("return_proof_sha256") != hashlib.sha256(proof_bytes).hexdigest():
+            return None
+        returned = json.loads(proof_bytes)
         final_path = path.parent / "transaction/confirmation/final_confirmation_report.json"
-        final = json.loads(final_path.read_text(encoding="utf-8"))
+        final_bytes = final_path.read_bytes()
+        final = json.loads(final_bytes)
         if (returned.get("return_performed") is not True
+                or returned.get("plan_id") != final.get("plan_id")
+                or ("final_confirmation_report_sha256" in returned
+                    and returned["final_confirmation_report_sha256"] != hashlib.sha256(final_bytes).hexdigest())
                 or returned.get("device_endpoint") != endpoint
                 or returned.get("verified_current_skill_points") != learned["remaining_skill_points"]
                 or final.get("final_confirmation_performed") is not True
@@ -387,7 +411,7 @@ def confirmed_return_state(worker_path: Path, *, run_root: Path, endpoint: str,
                 or final.get("mode") != "live" or final.get("execute") is not True):
             return None
         return saved
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
@@ -577,6 +601,20 @@ def _propagate_verified_purchase(report, output):
         return
 
 
+def _write_worker_report(path: Path, report: dict) -> None:
+    """Use a sibling temp so a crash cannot truncate the last usable receipt."""
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".skill-", suffix=".tmp",
+                                        mode="w", encoding="utf-8", delete=False) as stream:
+            temp = Path(stream.name)
+            json.dump(report, stream, ensure_ascii=False, indent=2)
+        os.replace(temp, path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
 def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id: str,
                     resolver_catalog: Path, planner_catalog: Path,
                     external_skill_db_path: Path, endpoint: str = ENDPOINT,
@@ -597,8 +635,10 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
 
     def save():
         if destination is not None:
-            (destination / "worker_report.json").write_text(
-                json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+            complete = report.get("ok") is True and report.get("stage") == "complete"
+            name = ("worker_report.return_recovery.json" if resume_confirmed_return and not complete
+                    else "worker_report.json")
+            _write_worker_report(destination / name, report)
 
     try:
         root, output, source = Path(run_root).resolve(), Path(output_dir).resolve(), Path(d1_root).resolve()
@@ -631,7 +671,7 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
         else:
             original = output / "worker_report.before_return_recovery.json"
             if not original.exists():
-                original.write_text(json.dumps(saved_return, ensure_ascii=False, indent=2), encoding="utf-8")
+                _write_worker_report(original, saved_return)
             report = dict(saved_return)
             report.update(ok=False, return_recovery={"original_report": str(original),
                 "original_reason": saved_return.get("reason"), "purchase_replayed": False})

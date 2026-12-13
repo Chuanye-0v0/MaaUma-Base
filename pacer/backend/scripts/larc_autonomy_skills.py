@@ -137,7 +137,7 @@ def run_larc_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db
                 report.setdefault('readonly_prepare_recoveries',[]).append({
                     'prior_worker':str(readonly_recovery),'prior_report':str(original),'purchase_replayed':False})
             else:output=original.parent
-        if os.name=='nt' and len(str(output))>180 and pending_return is None:
+        if os.name=='nt' and len(str(output))>180 and pending_return is None and readonly_recovery is None:
             output=root/'s'
         if output == root or not output.is_relative_to(root) or output.is_relative_to(d1):
             raise ValueError("terminal_skill_output_outside_run")
@@ -180,7 +180,7 @@ def run_larc_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db
             if pending_return is not None:
                 argv.append("--resume-confirmed-return")
             if readonly_recovery is not None:
-                argv[-1:-1]=['--resume-readonly-prepare',str(readonly_recovery)]
+                argv.extend(["--resume-readonly-prepare", str(readonly_recovery)])
             worker_path = batch / "worker_report.json"
             if completed_worker is not None:
                 worker, child_code = completed_worker, 0
@@ -231,6 +231,20 @@ def run_larc_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db
                     stalled = bool(getattr(child, "startup_stalled", False))
                     raise ValueError(f"terminal_skill_worker_missing_report:rc={child_code}:stalled={stalled}")
                 worker = json.loads(worker_path.read_text(encoding="utf-8"))
+                if child_code and pending_return is not None:
+                    # A failed return attempt never replaces the confirmed transaction.
+                    # Use its diagnostic only for display, never as purchase evidence.
+                    diagnostic = batch / "worker_report.return_recovery.json"
+                    if diagnostic.is_file():
+                        try:
+                            attempted = json.loads(diagnostic.read_bytes())
+                            if (isinstance(attempted, dict) and attempted.get("turn_id") == turn_id
+                                    and attempted.get("run_session_id") == root.name
+                                    and attempted.get("endpoint") == report["device"]
+                                    and attempted.get("ok") is False):
+                                worker["reason"] = attempted.get("reason", worker.get("reason"))
+                        except (OSError, ValueError):
+                            pass  # The original receipt still owns the recovery decision.
             if str(worker_path) not in report["batches"]:
                 report["batches"].append(str(worker_path))
             if (child_code or worker.get("ok") is not True or worker.get("stage") != "complete"):

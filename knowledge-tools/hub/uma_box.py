@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from threading import RLock
+from hub.accounts import ACCOUNTS_LOCK as UMA_BOX_LOCK
 import unicodedata
 
 DATA_DIR = Path(__file__).resolve().parents[1] / 'data' / 'knowledge'
@@ -18,7 +18,6 @@ UMA_BOX_EXPORT_SCHEMA = 'uma.uma_box.export.v1'
 DEFAULT_ACCOUNT_ID = 'default'
 DEFAULT_ACCOUNT_LABEL = '默认账号'
 
-UMA_BOX_LOCK = RLock()
 
 
 def _now_iso() -> str:
@@ -343,8 +342,10 @@ def _write_uma_box(data: dict, storage_root=None) -> dict:
     return payload
 
 
-def _resolve_account(data: dict, account_id=None) -> tuple[str | None, dict | None]:
+def _resolve_account(data: dict, account_id=None, expected_active=None) -> tuple[str | None, dict | None]:
     aid = str(account_id or '').strip() or data['active_account']
+    if expected_active is not None and (expected_active != data['active_account'] or aid != expected_active):
+        return None, {'ok': False, 'error': 'box_account_changed', 'message': '账号已切换，未写入本次修改。请刷新后重试。'}
     if aid not in data['accounts']:
         return None, {'ok': False, 'error': 'account_not_found', 'message': f'未找到赛马娘盒账号：{aid}'}
     return aid, None
@@ -470,7 +471,7 @@ def dispatch(request, *, storage_root=None):
             if not existing['ok']:
                 return existing
             data = existing['data']
-            aid, err = _resolve_account(data, request.get('account_id'))
+            aid, err = _resolve_account(data, request.get('account_id'), request.get('expected_active_account_id'))
             if err:
                 return err
             umas = data['accounts'][aid]['umas']
@@ -499,7 +500,7 @@ def dispatch(request, *, storage_root=None):
             if not existing['ok']:
                 return existing
             data = existing['data']
-            aid, err = _resolve_account(data, request.get('account_id'))
+            aid, err = _resolve_account(data, request.get('account_id'), request.get('expected_active_account_id'))
             if err:
                 return err
             umas = data['accounts'][aid]['umas']
@@ -516,7 +517,7 @@ def dispatch(request, *, storage_root=None):
             if not existing['ok']:
                 return existing
             data = existing['data']
-            aid, err = _resolve_account(data, request.get('account_id'))
+            aid, err = _resolve_account(data, request.get('account_id'), request.get('expected_active_account_id'))
             if err:
                 return err
             cleared = len(data['accounts'][aid]['umas'])
@@ -536,7 +537,7 @@ def dispatch(request, *, storage_root=None):
             if not existing['ok']:
                 return existing
             data = existing['data']
-            aid, err = _resolve_account(data, request.get('account_id'))
+            aid, err = _resolve_account(data, request.get('account_id'), request.get('expected_active_account_id'))
             if err:
                 return err
             target_umas = {} if replace else dict(data['accounts'][aid]['umas'])
@@ -567,7 +568,7 @@ def dispatch(request, *, storage_root=None):
         if not res['ok']:
             return res
         data = res['data']
-        aid, err = _resolve_account(data, request.get('account_id'))
+        aid, err = _resolve_account(data, request.get('account_id'), request.get('expected_active_account_id'))
         if err:
             return err
         acc = data['accounts'][aid]
@@ -599,7 +600,7 @@ def dispatch(request, *, storage_root=None):
             if not existing['ok']:
                 return existing
             data = existing['data']
-            aid, err = _resolve_account(data, request.get('account_id'))
+            aid, err = _resolve_account(data, request.get('account_id'), request.get('expected_active_account_id'))
             if err:
                 return err
             target_umas = {} if mode == 'replace' else dict(data['accounts'][aid]['umas'])

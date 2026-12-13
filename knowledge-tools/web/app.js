@@ -196,6 +196,16 @@ function applyAccountState(result){
   const activeEntry=accounts.find(acc=>acc.id===activeId);
   const activeLabel=String(result.account_label||result.label||activeEntry?.label||prev.account_label||"默认账号");
   state.accountsState={active_account:activeId,account_label:activeLabel,accounts};
+  if(prev.active_account!==activeId){
+    // Never relabel a previous owner's rows while loading the next two boxes.
+    state.supportBox=null;
+    state.umaBox=null;
+    state.recommendedDeck=[];
+    if($("recommend-apply-deck"))$("recommend-apply-deck").disabled=true;
+    $("recommend-result")?.replaceChildren();
+    renderSupportBox();
+    renderUmaBox();
+  }
   if(state.supportBox){
     state.supportBox.active_account=activeId;
     state.supportBox.account_id=activeId;
@@ -314,63 +324,94 @@ function renderSupportBox(){
     body.append(tr);
   }
 }
-async function loadSupportBox(){
-  const result=await api({action:"support.box.get"});
-  applySupportBoxResult(result);
+// Keep account changes in click order. Epoch protects A -> B -> A, including
+// delayed loads, writes and file reads that outlive their original owner.
+let accountEpoch=0, changingAccount=false, accountQueue=Promise.resolve();
+function boxOwner(){
+  return state.accountsState?.active_account||state.supportBox?.active_account||state.umaBox?.active_account||"default";
+}
+function boxBinding(){
+  if(changingAccount)throw new Error("正在切换账号，请稍后重试。");
+  return {owner:boxOwner(),epoch:accountEpoch};
+}
+function currentBinding(binding){
+  return binding.epoch===accountEpoch && binding.owner===boxOwner();
+}
+async function boxRequest(payload,binding=boxBinding()){
+  if(!currentBinding(binding))return null;
+  const result=await api({...payload,account_id:binding.owner,expected_active_account_id:binding.owner});
+  if(!currentBinding(binding))return null;
+  if((result.active_account&&result.active_account!==binding.owner)||(result.account_id&&result.account_id!==binding.owner))
+    throw new Error("账号已切换，请刷新账号资料。");
+  return result;
+}
+async function loadSupportBox(binding=boxBinding()){
+  const result=await boxRequest({action:"support.box.get"},binding);
+  if(result)applySupportBoxResult(result);
 }
 async function upsertSupportBoxCard(cardId,limitBreaks=null,level=null){
-  const result=await api({action:"support.box.upsert",card_id:cardId,limit_breaks:limitBreaks,level});
+  const result=await boxRequest({action:"support.box.upsert",card_id:cardId,limit_breaks:limitBreaks,level});
+  if(!result)return;
   applySupportBoxResult(result);
   status(`已保存支援卡 #${cardId} 到当前卡盒。`);
 }
 async function removeSupportBoxCard(cardId){
-  const result=await api({action:"support.box.remove",card_id:cardId});
+  const result=await boxRequest({action:"support.box.remove",card_id:cardId});
+  if(!result)return;
   applySupportBoxResult(result);
   status(`已从当前卡盒移除 #${cardId}。`);
 }
-async function loadAccountState(){
-  try{
-    const result=await api({action:"accounts.list"});
-    applyAccountState(result);
-    return result;
-  }catch(_err){
-    return null;
-  }
-}
-async function reloadAccountAssets(){
-  await loadAccountState();
-  await Promise.allSettled([loadSupportBox(),loadUmaBox()]);
+async function refreshBoxes(epoch,result){
+  if(epoch!==accountEpoch)return;
+  applyAccountState(result);
+  const binding={epoch,owner:boxOwner()};
+  await Promise.allSettled([loadSupportBox(binding),loadUmaBox(binding)]);
+  if(!currentBinding(binding))return;
   renderSupportBox();
   renderUmaBox();
 }
+async function reloadAccountAssets(){
+  if(changingAccount)return accountQueue;
+  const epoch=++accountEpoch;
+  await refreshBoxes(epoch,await api({action:"accounts.list"}));
+}
 window.__maaumaReloadAccountAssets=reloadAccountAssets;
+async function changeBoxAccount(payload){
+  const epoch=++accountEpoch;
+  changingAccount=true;
+  const task=accountQueue.then(async()=>{
+    try {
+      await refreshBoxes(epoch,await api(payload));
+      return epoch===accountEpoch;
+    }catch(error){
+      if(epoch!==accountEpoch)return false;
+      // A previous queued switch may already have completed.
+      await refreshBoxes(epoch,await api({action:"accounts.list"}));
+      throw error;
+    }finally{
+      if(epoch===accountEpoch)changingAccount=false;
+    }
+  });
+  accountQueue=task.catch(()=>{});
+  return task;
+}
 async function switchSupportBoxAccount(accountId){
-  const result=await api({action:"accounts.switch",account_id:accountId});
-  applyAccountState(result);
-  await reloadAccountAssets();
+  if(!await changeBoxAccount({action:"accounts.switch",account_id:accountId}))return;
   status(`已切换到账号「${state.accountsState?.account_label||accountId}」。`);
 }
 async function createSupportBoxAccount(label){
-  const result=await api({action:"accounts.create",label});
-  applyAccountState(result);
-  const createdId=result.account?.id||result.account_id||result.created_id||result.active_account;
-  if(createdId&&result.active_account!==createdId){
-    const sw=await api({action:"accounts.switch",account_id:createdId});
-    applyAccountState(sw);
-  }
-  await reloadAccountAssets();
+  if(!await changeBoxAccount({action:"accounts.create",label,activate:true}))return;
   status(`已创建并切换到账号「${state.accountsState?.account_label||label}」。`);
 }
 async function deleteCurrentSupportBoxAccount(){
-  const aid=state.accountsState?.active_account||state.supportBox?.active_account||"default";
-  const result=await api({action:"accounts.delete",account_id:aid});
-  applyAccountState(result);
-  await reloadAccountAssets();
+  const aid=boxBinding().owner;
+  if(!await changeBoxAccount({action:"accounts.delete",account_id:aid}))return;
   status(`已删除账号，当前已切换回「${state.accountsState?.account_label||"默认账号"}」。`);
 }
 async function exportSupportBox(){
-  const aid=state.supportBox?.active_account||"default";
-  const result=await api({action:"support.box.export",account_id:aid});
+  const binding=boxBinding(), aid=binding.owner;
+  const result=await boxRequest({action:"support.box.export"},binding);
+  if(!result)return;
   const payload=result.export||{};
   const blob=new Blob([JSON.stringify(payload,null,2)+"\n"],{type:"application/json;charset=utf-8"});
   const url=URL.createObjectURL(blob);
@@ -381,8 +422,11 @@ async function exportSupportBox(){
   status(`已导出账号「${payload.label||aid}」的支援卡库（${(payload.cards||[]).length} 张）。`);
 }
 async function importSupportBoxFile(file){
+  const binding=boxBinding();
   const data=JSON.parse(await file.text());
-  const result=await api({action:"support.box.import",data,account_id:state.supportBox?.active_account});
+  if(!currentBinding(binding))throw new Error("账号已切换，未导入支援卡。请确认账号后重新选择文件。");
+  const result=await boxRequest({action:"support.box.import",data},binding);
+  if(!result)return;
   applySupportBoxResult(result);
   status(`已导入 ${result.imported_count??0} 张支援卡（跳过未知 ${result.skipped_unknown??0} 张）。`);
 }
@@ -489,10 +533,10 @@ function renderUmaBox(){
     body.append(tr);
   }
 }
-async function loadUmaBox(){
+async function loadUmaBox(binding=boxBinding()){
   try{
-    const result=await api({action:"uma.box.get"});
-    applyUmaBoxResult(result);
+    const result=await boxRequest({action:"uma.box.get"},binding);
+    if(result)applyUmaBoxResult(result);
   }catch(_err){
     renderUmaBox();
   }
@@ -501,12 +545,14 @@ async function upsertUmaBoxEntry(umaId,stars=3,awakening=1,extra={}){
   const req={action:"uma.box.upsert",costume_id:umaId,uma_id:umaId,id:umaId,stars:Number(stars),awakening:Number(awakening)};
   if(extra.character_id)req.character_id=extra.character_id;
   if(extra.source)req.source=extra.source;
-  const result=await api(req);
+  const result=await boxRequest(req);
+  if(!result)return;
   applyUmaBoxResult(result);
   status(`已保存马娘 #${umaId} 到当前账号马娘库。`);
 }
 async function removeUmaBoxEntry(umaId){
-  const result=await api({action:"uma.box.remove",costume_id:umaId,uma_id:umaId,id:umaId});
+  const result=await boxRequest({action:"uma.box.remove",costume_id:umaId,uma_id:umaId,id:umaId});
+  if(!result)return;
   applyUmaBoxResult(result);
   status(`已从当前账号马娘库移除 #${umaId}。`);
 }
@@ -536,8 +582,9 @@ async function addOrUpdateSelectedUma(){
   await upsertUmaBoxEntry(uid,stars,awakening,{source:"manual",character_id:item.character_id});
 }
 async function exportUmaBox(){
-  const aid=state.umaBox?.active_account||state.accountsState?.active_account||"default";
-  const result=await api({action:"uma.box.export",account_id:aid});
+  const binding=boxBinding(), aid=binding.owner;
+  const result=await boxRequest({action:"uma.box.export"},binding);
+  if(!result)return;
   const payload=result.export||result.data||result;
   const blob=new Blob([JSON.stringify(payload,null,2)+"\n"],{type:"application/json;charset=utf-8"});
   const url=URL.createObjectURL(blob);
@@ -549,11 +596,13 @@ async function exportUmaBox(){
   status(`已导出账号「${payload.label||aid}」的马娘库（${count} 位）。`);
 }
 async function importUmaBoxFile(file){
+  const binding=boxBinding();
   const data=JSON.parse(await file.text());
-  const aid=state.umaBox?.active_account||state.accountsState?.active_account;
-  const result=await api({action:"uma.box.import",data,account_id:aid});
+  if(!currentBinding(binding))throw new Error("账号已切换，未导入马娘。请确认账号后重新选择文件。");
+  const result=await boxRequest({action:"uma.box.import",data},binding);
+  if(!result)return;
   applyUmaBoxResult(result);
-  status(`已导入 ${result.imported_count??0} 位马娘（跳过未知 ${result.skipped_unknown??0} 条）。`);
+  status(`已导入 ${result.imported??result.imported_count??"—"} 位马娘（跳过 ${result.skipped??result.skipped_unknown??"—"} 条）。`);
 }
 async function recommendSupportDeck(){
   const target=$("recommend-result");
@@ -565,7 +614,8 @@ async function recommendSupportDeck(){
   const allowOneBorrow=$("recommend-allow-borrow")?.checked===true;
   const useSavedBox=(state.supportBox?.count||0)>0||ownedOnly;
   const excludeCharIds=Number(state.nodes?.target?.character_id)>0?[String(state.nodes.target.character_id)]:[];
-  const result=await api({action:"support.recommend",skills,deck_purpose:purpose,prefer_race_bonus:preferRaceBonus,use_saved_box:useSavedBox,owned_only:ownedOnly,allow_one_borrow:allowOneBorrow,max_cards:6,exclude_character_ids:excludeCharIds});
+  const result=await boxRequest({action:"support.recommend",skills,deck_purpose:purpose,prefer_race_bonus:preferRaceBonus,use_saved_box:useSavedBox,owned_only:ownedOnly,allow_one_borrow:allowOneBorrow,max_cards:6,exclude_character_ids:excludeCharIds});
+  if(!result)return;
   state.recommendedDeck=result.recommended_cards||[];
   $("recommend-apply-deck").disabled=state.recommendedDeck.length===0;
   target.replaceChildren();

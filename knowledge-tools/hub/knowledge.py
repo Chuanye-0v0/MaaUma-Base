@@ -3,7 +3,7 @@ from collections import defaultdict
 from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
-from threading import RLock
+from hub.accounts import ACCOUNTS_LOCK as SUPPORT_BOX_LOCK
 import importlib.util
 import json
 import math
@@ -33,7 +33,6 @@ SUPPORT_BOX_SCHEMA_V1='uma.support_box.v1'
 SUPPORT_BOX_EXPORT_SCHEMA='uma.support_box.export.v1'
 DEFAULT_ACCOUNT_ID='default'
 DEFAULT_ACCOUNT_LABEL='默认账号'
-SUPPORT_BOX_LOCK=RLock()
 RARITY_LB_CAPS={'R':[20,25,30,35,40],'SR':[25,30,35,40,45],'SSR':[30,35,40,45,50]}
 EFFECT_BREAKPOINTS=[0,5,10,15,20,25,30,35,40,45,50]
 KNOWN_UNCONDITIONAL_UNIQUE_TYPES={3,4,5,6,7,9,10,11,12,13,14,27,28}
@@ -75,6 +74,24 @@ def _default_box_data():
     )
 
 def _read_support_box(storage_root=None):
+    from hub import accounts
+    with SUPPORT_BOX_LOCK:
+        result=_read_box_file(storage_root)
+        if not result.get('ok') or not accounts._accounts_file(storage_root).exists():
+            return result
+        registry=accounts._read_registry(storage_root,persist_seed=False)
+        if registry.get('ok') is False:
+            return registry
+        # Old releases could leave the card store pointing at a stale owner.
+        data=result['data']
+        for key,meta in registry['accounts'].items():
+            account=data['accounts'].setdefault(key,dict(id=key,cards={}))
+            account['label']=meta['label']
+        active=data['active_account']=registry['active_account']
+        data['cards']=deepcopy(data['accounts'][active]['cards'])
+        return result
+
+def _read_box_file(storage_root=None):
     path=_box_file(storage_root)
     with SUPPORT_BOX_LOCK:
         if not path.exists():
@@ -761,8 +778,10 @@ def _validate_box_entry(c,cid,limit_breaks,level):
         return None,dict(ok=False,error='invalid_level',message='等级必须为 1~50 的整数或 null。')
     return dict(card_id=cid,limit_breaks=limit_breaks,level=level),None
 
-def _resolve_box_account(data,account_id=None):
+def _resolve_box_account(data,account_id=None,expected_active=None):
     aid=_id(account_id) or data['active_account']
+    if expected_active is not None and (expected_active!=data['active_account'] or aid!=expected_active):
+        return None,dict(ok=False,error='box_account_changed',message='账号已切换，未写入本次修改。请刷新后重试。')
     if aid not in data['accounts']:
         return None,dict(ok=False,error='account_not_found',message=f'未找到支援卡库账号：{aid}')
     return aid,None
@@ -864,7 +883,7 @@ def dispatch(request,*,storage_root=None):
             existing=_read_support_box(storage_root)
             if not existing['ok']:return existing
             data=existing['data']
-            aid,err=_resolve_box_account(data,request.get('account_id'))
+            aid,err=_resolve_box_account(data,request.get('account_id'),request.get('expected_active_account_id'))
             if err:return err
             data['accounts'][aid]['cards']=normalized
             _write_support_box(data,storage_root)
@@ -875,7 +894,7 @@ def dispatch(request,*,storage_root=None):
             existing=_read_support_box(storage_root)
             if not existing['ok']:return existing
             data=existing['data']
-            aid,err=_resolve_box_account(data,request.get('account_id'))
+            aid,err=_resolve_box_account(data,request.get('account_id'),request.get('expected_active_account_id'))
             if err:return err
             cards=data['accounts'][aid]['cards']
             prev=cards.get(cid)or{}
@@ -894,7 +913,7 @@ def dispatch(request,*,storage_root=None):
             existing=_read_support_box(storage_root)
             if not existing['ok']:return existing
             data=existing['data']
-            aid,err=_resolve_box_account(data,request.get('account_id'))
+            aid,err=_resolve_box_account(data,request.get('account_id'),request.get('expected_active_account_id'))
             if err:return err
             cards=data['accounts'][aid]['cards']
             removed=cards.pop(cid,None) is not None
@@ -939,7 +958,7 @@ def dispatch(request,*,storage_root=None):
                 accounts[aid]=dict(id=aid,label=req_label or aid,cards={})
             data['active_account']=aid
             _write_support_box(data,storage_root)
-        _sync_external_account_stores(data,storage_root)
+            _sync_external_account_stores(data,storage_root)
         return _box_payload(c,data,server,account_id=aid)
     if action=='support.box.accounts.delete':
         aid=_id(request.get('account_id'))
@@ -960,13 +979,13 @@ def dispatch(request,*,storage_root=None):
             if data['active_account']==aid:
                 data['active_account']=DEFAULT_ACCOUNT_ID if DEFAULT_ACCOUNT_ID in accounts else next(iter(accounts))
             _write_support_box(data,storage_root)
-        _sync_external_account_stores(data,storage_root,deleted_id=aid)
+            _sync_external_account_stores(data,storage_root,deleted_id=aid)
         return _box_payload(c,data,server)
     if action=='support.box.export':
         res=_read_support_box(storage_root)
         if not res['ok']:return res
         data=res['data']
-        aid,err=_resolve_box_account(data,request.get('account_id'))
+        aid,err=_resolve_box_account(data,request.get('account_id'),request.get('expected_active_account_id'))
         if err:return err
         acc=data['accounts'][aid]
         cards_list=[dict(card_id=cid,limit_breaks=entry.get('limit_breaks'),level=entry.get('level'))for cid,entry in sorted(acc['cards'].items())]
@@ -996,7 +1015,7 @@ def dispatch(request,*,storage_root=None):
             existing=_read_support_box(storage_root)
             if not existing['ok']:return existing
             data=existing['data']
-            aid,err=_resolve_box_account(data,request.get('account_id'))
+            aid,err=_resolve_box_account(data,request.get('account_id'),request.get('expected_active_account_id'))
             if err:return err
             target_cards={} if replace else dict(data['accounts'][aid]['cards'])
             target_cards.update(valid_entries)

@@ -155,8 +155,14 @@ public static class UmaSeedCycle
         if(state["config"] is not JObject config || config["cycle"] is not JObject
             || config["plant"] is not JObject || config["harvest"] is not JObject)
             throw new InvalidOperationException("旧连续育成设置不完整，未启动。");
+        return BuildResumeOptions(config,endpoint,Path.GetFileName(directory));
+    }
+    private static JObject BuildResumeOptions(JObject config,string endpoint,string batchId) {
+        // Bind the request to the exact endpoint and numeric directory read above.
+        // Keep the ID as text; nanosecond directory names exceed JS integer precision.
         var snapshot=(JObject)config.DeepClone();
         snapshot["cycle"]!["resume"]=true;
+        snapshot["resume_target"]=new JObject { ["endpoint"]=endpoint, ["batch_id"]=batchId };
         return snapshot;
     }
     private static void ConvertPlantNode(MaaProcessor.NodeAndParam node) {
@@ -376,5 +382,14 @@ public static class UmaSeedCycle
             || (int?)options["plant"]?["support_deck"]!=3 || (int?)options["plant"]?["borrow_card_id"]!=30028
             || ((JArray)options["cycle"]!["targets"]!).Count!=1)
             throw new Exception("连续任务的原开种设置／目标快照合并错误。");
+        var saved=new JObject { ["cycle"]=new JObject(), ["plant"]=new JObject(), ["harvest"]=new JObject() };
+        const string batchId="1797130298667780123";
+        Inject(node,"UmaSeedCycle",BuildResumeOptions(saved,"127.0.0.1:5555",batchId));
+        var bound=JArray.Parse(node.Param!).Last!["UmaSeedCycle"]!["custom_action_param"]!;
+        if((bool?)bound["cycle"]?["resume"]!=true
+            || (string?)bound["resume_target"]?["batch_id"]!=batchId
+            || (string?)bound["resume_target"]?["endpoint"]!="127.0.0.1:5555"
+            || saved["resume_target"]!=null || saved["cycle"]?["resume"]!=null)
+            throw new Exception("连续育成恢复请求必须绑定原设备和原批次。");
     }
 }

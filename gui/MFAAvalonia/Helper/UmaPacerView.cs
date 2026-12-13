@@ -58,18 +58,18 @@ public sealed partial class UmaPacerView : UserControl
     private readonly UmaDecisionPreferences decisionPreferences = new();
     private readonly Expander decisionPreferencesSection;
     private bool decisionPreferencesAvailable;
-    private bool decisionPreferencesQueried;
+    private readonly HashSet<string> resolvedSchemas = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> schemaAttempts = new(StringComparer.Ordinal);
     private readonly UmaAiOptions aiOptions=new();
     private readonly MaaUmaAiStatusPanel aiStatus=new();
     private readonly Expander aiSection;
-    private bool aiAvailable,aiQueried;
+    private bool aiAvailable;
     private readonly UmaContinuationOptions continuation = new() { Name="PacerContinuationOptions" };
     private readonly Expander continuationSection;
     private readonly TextBlock continuationStatus = Label("续养节点：尚未启用",12);
     private readonly TextBlock continuationDetails = Label("",12);
     private readonly Expander continuationResults;
     private bool continuationAvailable;
-    private bool continuationQueried;
     private readonly ComboBox careerCharacter = new() { Name="PacerCareerCharacter" };
     private readonly IReadOnlyList<UmaTraineeChoice> careerCharacters;
     private readonly TextBox careerCharacterName = new() { Name="PacerCareerCharacterName", Watermark="当前角色的确切中文名" };
@@ -309,7 +309,8 @@ public sealed partial class UmaPacerView : UserControl
     public void SetSettingsHostVisible(bool visible)
     {
         if(!settingsHostedSeparately)return;
-        if(visible)timer.Start();else timer.Stop();
+        if(visible)timer.Start();
+        else {timer.Stop();schemaAttempts.Clear();}
     }
 
     private static TextBlock Label(string text, double size=14) => new() { Text=text, FontSize=size, TextWrapping=TextWrapping.Wrap };
@@ -342,6 +343,23 @@ public sealed partial class UmaPacerView : UserControl
         Grid.SetColumn(runtimeCard,narrow ? 0 : 1); Grid.SetRow(runtimeCard,narrow&&!pacerCenter?1:0);
         runtimeCard.Margin = narrow ? (pacerCenter?new Thickness(0,0,0,16):new Thickness(0,16,0,0)) : new Thickness(16,0,0,0);
     }
+    private async Task ReadSchemaAsync(string action, Action<JObject> configure, Action<bool> show)
+    {
+        // Cache an explicit unsupported response too. Transport failures get
+        // one retry on a later refresh, with a fresh budget on reattachment.
+        if(resolvedSchemas.Contains(action) || schemaAttempts.GetValueOrDefault(action)>=2)return;
+        schemaAttempts[action]=schemaAttempts.GetValueOrDefault(action)+1;
+        try {
+            var schema=await bridge.Request(new JObject {["action"]=action});
+            if(schema.Bool("available") is not bool available) { show(false); return; }
+            if(available)configure(schema);
+            show(available);
+            resolvedSchemas.Add(action);
+        } catch (Exception) {
+            show(false);
+        }
+    }
+
     public async Task Refresh()
     {
         if (refreshing || submitting || presetBusy) return;
@@ -355,33 +373,15 @@ public sealed partial class UmaPacerView : UserControl
                 hint.Text = "请先在系统设置中选择模拟器，任务会沿用同一连接。";
                 return;
             }
-            if(!decisionPreferencesQueried) {
-                decisionPreferencesQueried=true;
-                try {var schema=await bridge.Request(new JObject {["action"]="decision_preferences_schema"});
-                    decisionPreferencesAvailable=(bool?)schema["available"]==true;
-                    if(decisionPreferencesAvailable)decisionPreferences.Configure(schema["tuning_schema"] as JObject,
-                        value=>bridge.Request(new JObject {["action"]="validate_decision_preferences",["profile"]=value}),
-                        value=>bridge.Request(new JObject {["action"]="preview_decision_preferences",["profile"]=value["profile"],["scenario"]=value["scenario"]}));}
-                catch {decisionPreferencesAvailable=false;}
-                decisionPreferencesSection.IsVisible=decisionPreferencesAvailable;
-            }
-            if(!aiQueried) {
-                aiQueried=true;
-                try {
-                    var schema=await bridge.Request(new JObject {["action"]="ai_schema"});
-                    aiAvailable=(bool?)schema["available"]==true;
-                    aiOptions.SetProvider(schema["provider"] as JObject);
-                } catch {aiAvailable=false;}
-                aiSection.IsVisible=aiAvailable;
-            }
-            if(!continuationQueried) {
-                continuationQueried=true;
-                try {
-                    var schema=await bridge.Request(new JObject {["action"]="continuation_schema"});
-                    continuationAvailable=(bool?)schema["available"]==true;
-                } catch { continuationAvailable=false; } // Older and stable backends keep the original page.
-                continuationSection.IsVisible=continuationAvailable;
-            }
+            await ReadSchemaAsync("decision_preferences_schema",
+                schema=>decisionPreferences.Configure(schema["tuning_schema"] as JObject,
+                    value=>bridge.Request(new JObject {["action"]="validate_decision_preferences",["profile"]=value}),
+                    value=>bridge.Request(new JObject {["action"]="preview_decision_preferences",["profile"]=value["profile"],["scenario"]=value["scenario"]})),
+                available=>decisionPreferencesSection.IsVisible=decisionPreferencesAvailable=available);
+            await ReadSchemaAsync("ai_schema", schema=>aiOptions.SetProvider(schema["provider"] as JObject),
+                available=>aiSection.IsVisible=aiAvailable=available);
+            await ReadSchemaAsync("continuation_schema", _=>{},
+                available=>continuationSection.IsVisible=continuationAvailable=available);
             var current = context();
             var endpoint = current.Endpoint;
             ApplyIdleModeFromWorkflowLibrary();
