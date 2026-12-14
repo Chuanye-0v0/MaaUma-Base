@@ -36,13 +36,37 @@ def install_skill_points_consensus(parser_module):
             value, votes = counts.most_common(1)[0]
             if votes >= 2 and sum(count == votes for count in counts.values()) == 1:
                 return value
-            return None
 
         raw_values = parser_module._read_numeric_tokens(crop, psm=7, runtime=runtime)
         raw_plausible = [value for value in raw_values if 0 <= value <= 99999]
         if (len(threshold_values) == 1 and len(raw_plausible) == 1
                 and threshold_values[0] == raw_plausible[0]):
             return threshold_values[0]
+
+        blue_crop = normalized[395:445, 520:650]
+        blue = cv2.resize(blue_crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)[:, :, 0]
+        blue_values = []
+        for threshold in (110, 140, 170):
+            _ignored, binary = cv2.threshold(blue, threshold, 255, cv2.THRESH_BINARY)
+            text, _confidence = parser_module._ocr_data(
+                binary, lang="eng", psm=7, whitelist="0123456789", runtime=runtime,
+            )
+            tokens = [int(token) for token in re.findall(r"\d+", text)
+                      if 0 <= int(token) <= 99999]
+            if len(tokens) == 1:
+                blue_values.append(tokens[0])
+        if len(blue_values) >= 2:
+            counts = Counter(blue_values)
+            voted_blue, votes = counts.most_common(1)[0]
+            if votes >= 2 and sum(count == votes for count in counts.values()) == 1:
+                if len(raw_plausible) == 1 and raw_plausible[0] != voted_blue:
+                    return None
+                if len(raw_plausible) == 1 and raw_plausible[0] == voted_blue:
+                    return voted_blue
+                if not raw_plausible and blue_values.count(voted_blue) >= 3 and (
+                    not threshold_values or voted_blue in threshold_values
+                ):
+                    return voted_blue
         return None
 
     parser_module.read_current_skill_points = read_current_skill_points

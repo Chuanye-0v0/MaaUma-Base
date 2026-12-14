@@ -18,32 +18,45 @@ def read_current_skill_points(
     enlarged = facade.cv2.resize(
         crop, None, fx=3, fy=3, interpolation=facade.cv2.INTER_CUBIC
     )
-    gray = facade.cv2.cvtColor(enlarged, facade.cv2.COLOR_BGR2GRAY)
-    threshold_values: list[int] = []
-    for threshold in (170, 190, 200):
-        _ignored, binary = facade.cv2.threshold(
-            gray, threshold, 255, facade.cv2.THRESH_BINARY
-        )
-        text, _confidence = facade._ocr_data(
-            binary,
-            lang="eng",
-            psm=7,
-            whitelist="0123456789",
-            runtime=runtime,
-        )
-        tokens = [
-            int(token)
-            for token in facade.re.findall(r"\d+", text)
-            if 0 <= int(token) <= 99999
-        ]
-        if len(tokens) == 1:
-            threshold_values.append(tokens[0])
-    if len(threshold_values) >= 2:
-        counts = facade.Counter(threshold_values)
+
+    def _vote(values: list[int]) -> int | None:
+        if len(values) < 2:
+            return None
+        counts = facade.Counter(values)
         value, votes = counts.most_common(1)[0]
         if votes >= 2 and sum(count == votes for count in counts.values()) == 1:
             return value
         return None
+
+    def _read_channel_thresholds(
+        channel: np.ndarray, thresholds: tuple[int, ...]
+    ) -> list[int]:
+        found: list[int] = []
+        for threshold in thresholds:
+            _ignored, binary = facade.cv2.threshold(
+                channel, threshold, 255, facade.cv2.THRESH_BINARY
+            )
+            text, _confidence = facade._ocr_data(
+                binary,
+                lang="eng",
+                psm=7,
+                whitelist="0123456789",
+                runtime=runtime,
+            )
+            tokens = [
+                int(token)
+                for token in facade.re.findall(r"\d+", text)
+                if 0 <= int(token) <= 99999
+            ]
+            if len(tokens) == 1:
+                found.append(tokens[0])
+        return found
+
+    gray = facade.cv2.cvtColor(enlarged, facade.cv2.COLOR_BGR2GRAY)
+    threshold_values = _read_channel_thresholds(gray, (170, 190, 200))
+    voted_gray = _vote(threshold_values)
+    if voted_gray is not None:
+        return voted_gray
 
     raw_values = facade._read_numeric_tokens(crop, psm=7, runtime=runtime)
     raw_plausible = [value for value in raw_values if 0 <= value <= 99999]
@@ -53,6 +66,20 @@ def read_current_skill_points(
         and threshold_values[0] == raw_plausible[0]
     ):
         return threshold_values[0]
+
+    # Orange skill-point digits can split in grayscale; the blue channel gives
+    # higher contrast against the light background.
+    blue_values = _read_channel_thresholds(enlarged[:, :, 0], (110, 140, 170))
+    voted_blue = _vote(blue_values)
+    if voted_blue is not None:
+        if len(raw_plausible) == 1 and raw_plausible[0] != voted_blue:
+            return None
+        if len(raw_plausible) == 1 and raw_plausible[0] == voted_blue:
+            return voted_blue
+        if not raw_plausible and blue_values.count(voted_blue) >= 3 and (
+            not threshold_values or voted_blue in threshold_values
+        ):
+            return voted_blue
     return None
 
 
