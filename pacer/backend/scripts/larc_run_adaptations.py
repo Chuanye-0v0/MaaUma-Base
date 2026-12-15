@@ -119,20 +119,39 @@ def _partial_first_arc_race_ready(report):
     session = report.get("session") or {}
     receipt = session.get("receipt") or {}
     plan = session.get("plan") or {}
-    levels = receipt.get("levels") or []
+    phase = report.get("phase")
+    if (report.get("stop_reason") != "larc_adaptation_phase_incomplete"
+            or phase != session.get("phase")
+            or phase not in {"first_arc", "first_arc_defer_language"}
+            or session.get("returned") is not True):
+        return False
     deferred = plan.get("deferred_slots") or []
-    after_points = receipt.get("after_points")
-    return bool(
-        report.get("stop_reason") == "larc_adaptation_phase_incomplete"
-        and report.get("phase") == session.get("phase") == "first_arc"
-        and session.get("stage") == "complete" and session.get("returned") is True
-        and receipt.get("pending_cost") == 0
-        and len(levels) == 10 and all(type(v) is int for v in levels)
-        and min(levels[:6]) >= 2 and min(levels[6:8]) >= 1
-        and levels == plan.get("targets")
-        and deferred and set(deferred).issubset({6, 7})
-        and type(after_points) is int and 0 <= after_points < 200
-    )
+    if not deferred or not set(deferred).issubset({6, 7}):
+        return False
+    required_early = (0, 1, 2, 3, 5) if phase == "first_arc_defer_language" else (0, 1, 2, 3, 4, 5)
+    if session.get("stage") == "complete":
+        levels = receipt.get("levels") or []
+        after_points = receipt.get("after_points")
+        return bool(
+            receipt.get("pending_cost") == 0
+            and len(levels) == 10 and all(type(v) is int for v in levels)
+            and all(levels[i] >= 2 for i in required_early) and min(levels[6:8]) >= 1
+            and levels == plan.get("targets")
+            and type(after_points) is int and 0 <= after_points < 200
+        )
+    if (session.get("stage") == "selecting"
+            and session.get("submitted_source_sha256") is None
+            and session.get("receipt") is None
+            and plan.get("cost") == 0):
+        levels = plan.get("targets") or []
+        baseline_points = plan.get("baseline_points")
+        return bool(
+            plan.get("baseline_levels") == levels
+            and len(levels) == 10 and all(type(v) is int for v in levels)
+            and all(levels[i] >= 2 for i in required_early) and min(levels[6:8]) >= 1
+            and type(baseline_points) is int and 0 <= baseline_points < 200
+        )
+    return False
 
 
 def _locked_hope_final_race_ready(report):

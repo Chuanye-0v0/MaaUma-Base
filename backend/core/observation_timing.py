@@ -26,6 +26,8 @@ def action_kind(observed, action):
         return 'presentation'
     if role in CHAMPIONS_PROGRESS_PAGES and CHAMPIONS_PROGRESS_PAGES[role] == page:
         return 'non_resource'
+    if (page, action) in {('limited_missions', 'claim_daily'), ('limited_missions', 'claim_period')}:
+        return 'non_resource'
     if page in INVENTORY_NAVIGATION_PAGES.get(action, ()):
         return 'navigation'
     from core.location_navigation import SETTLEMENT_ROUTES

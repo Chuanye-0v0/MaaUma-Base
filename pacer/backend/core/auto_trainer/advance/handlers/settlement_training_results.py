@@ -401,13 +401,15 @@ def _looks_like_final_training_rating(
     # training animation. Layout-only must not bypass its own HUD evidence.
     if ("体力" in normalized and "回合" in normalized
             and any(term in normalized for term in ("还剩", "剩余"))
-            and hooks.re.search(r"(?:初级|经典|高级)(?:\d{1,2}月|出道前)", normalized)):
+            and hooks.re.search(r"(?:初级|经典级?|高级|资深级?)(?:\d{1,2}月|出道前)", normalized)):
         return False
     # An event's green scenery/buttons can satisfy the rating palette.
     # Use its actual controls/header, independently of the character art.
     from core.auto_trainer.event_options import event_option_rows_ready
     if ("选项效果" in normalized and any(header in normalized for header in
             ("养成优俊少女事件","养成赛马娘事件","协助卡事件","支援卡事件","剧本事件","主线事件"))):
+        return False
+    if "缩短版" in normalized and "跳过" in normalized and "记录" in normalized:
         return False
     if rating_layout_only:
         return hooks.rating_continue_point(img) is not None and not event_option_rows_ready(img)

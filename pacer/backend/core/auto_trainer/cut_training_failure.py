@@ -41,6 +41,12 @@ def completed_training_failure(report, run_id):
         count=(evidence.get('event_option_layout') or {}).get('option_count')
         expected=selection.get('expected_event')
         if count is None and isinstance(expected,(list,tuple)):count=len(expected)-1
+        if count is None:
+            ref=selection.get('library_reference')
+            cands=ref.get('candidates') if isinstance(ref,dict) else None
+            if (isinstance(cands,list) and cands
+                    and all(isinstance(c,dict) and len(c.get('options') or ())==2 for c in cands)):
+                count=2
         if type(choice) is not int or choice not in (1,2) or count!=2:continue
         text=(evidence.get('screen_text') or {}).get('normalized_text') or (result.get('frame_safety') or {}).get('visible_text','')
         lines=[title_key(line) for line in str(text).splitlines() if line.strip()]

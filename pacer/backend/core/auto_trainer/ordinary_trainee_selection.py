@@ -37,7 +37,7 @@ class OrdinaryTraineeSelection:
         worker=Path(__file__).resolve().parents[2]/'scripts/larc_d1_trainee_observer.py'
         result=subprocess.run([sys.executable,str(worker),'--d1-root',str(self.d1_root),
             '--image',str(source),'--tokens',str(token_file),'--variant',self.variant],
-            capture_output=True,text=True,encoding='utf-8',timeout=30,
+            stdin=subprocess.DEVNULL,capture_output=True,text=True,encoding='utf-8',timeout=30,
             creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         if result.returncode:
             raise ValueError('ordinary_trainee_observer_failed')
@@ -52,7 +52,8 @@ class OrdinaryTraineeSelection:
         if (observed.get('selected_variant') != self.variant
                 and self.observer == self.observe
                 and image is not None and image.shape[:2] == (1280, 720)
-                and not any(0 <= t['bbox'][0] < 380 and 380 <= t['bbox'][1] < 415 for t in tokens)):
+                and not any(0 <= t['bbox'][0] < 380 and 375 <= t['bbox'][1] < 415
+                            and ('[' in t['text'] or '［' in t['text'] or '【' in t['text']) for t in tokens)):
             import cv2
             from core.auto_trainer.cut_condition_probe import ocr_tokens
             strip = image[382:422, 30:380]

@@ -98,6 +98,32 @@ def handle_race_day(routing, page):
         if race_context:
             summary['route_reports'][-1]['race_day_context'] = race_context
             save_summary()
+    if page.reason == 'race_day_main_menu' and getattr(ctx, 'cut_farming_hook', None) is None:
+        binding_path = ctx.root / 'session/ace_cycle_binding.json'
+        binding_cfg = hooks._read(binding_path) if binding_path.is_file() else None
+        tf_cfg = binding_cfg.get('training_failure_restart') if isinstance(binding_cfg, dict) else None
+        if (isinstance(binding_cfg, dict)
+                and binding_cfg.get('run_session_id') == ctx.run_id
+                and isinstance(tf_cfg, dict) and tf_cfg.get('enabled') is True):
+            if not race_context:
+                page.rows = page.report.get('step_reports') or []
+                if page.rows:
+                    row = page.rows[-1]
+                    result = row.get('result', {})
+                    text = result.get('decision', {}).get('evidence', {}).get('screen_text', {}).get('normalized_text', '')
+                    race_context = hooks.read_larc_race_day_context(
+                        row.get('screenshot_path', ''),
+                        source_sha256=result.get('frame_safety', {}).get('source_image_sha256'),
+                        visible_text=text,
+                    )
+                    summary['route_reports'][-1]['race_day_context'] = race_context
+                    save_summary()
+            tf_reason = hooks._training_failure_restart(
+                ctx, {'larc_period': race_context.get('period') or {}},
+                ctx.progress['next_turn'], summary, save_summary,
+            )
+            if tf_reason is not None:
+                return None, tf_reason
     if page.reason == "race_day_main_menu" and ctx.allow_adaptations:
         if exchange_hub:
             if getattr(ctx, "live_takeover_year1_adapt_recheck", False):

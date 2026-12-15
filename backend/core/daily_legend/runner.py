@@ -245,7 +245,23 @@ class DailyLegendRunner(LegendRaceRunner):
             if self.current['page'] in results:
                 return
             if 'skip_race' in self.current.get('actions', {}):
-                self._act('skip_race')
+                try:
+                    self._act('skip_race')
+                except ReobserveRequired as error:
+                    outcome = getattr(error, 'action_outcome', {})
+                    fresh = error.observation
+                    if (
+                        outcome.get('execution_status') != 'not_executed'
+                        or outcome.get('input_attempts') != 0
+                        or outcome.get('acknowledged_inputs') != 0
+                        or fresh.get('endpoint') != self.device.endpoint
+                        or fresh.get('page') not in (results | {'animation', 'loading', 'unknown'})
+                    ):
+                        raise
+                    self.current = fresh
+                    self._remember_event()
+                    if self.current['page'] in results:
+                        return
             else:
                 if self.stop.wait(0.5):
                     raise RuntimeError('operator_stop')

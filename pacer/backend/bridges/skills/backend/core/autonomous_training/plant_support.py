@@ -262,8 +262,10 @@ def enrich(observed, image, tokens, context, ocr=None):
             observed['support_rows'].append(card)
             if card['selectable'] and matches(card, options) and ('support_select_friend' not in observed['actions']):
                 observed['actions']['support_select_friend'] = dict(point=[(box[0] + box[2]) // 2, (box[1] + box[3]) // 2], card=card)
+        observed['support_list_empty'] = any('无符合筛选条件' in t['text'] for t in good)
         if panels:
             observed['actions']['support_scroll'] = dict(point=[620, 920], end=[620, 360], gesture='swipe')
+        if panels or observed['support_list_empty']:
             hsv = cv2.cvtColor(image[970:1046, 615:688], cv2.COLOR_BGR2HSV)
             if float(((hsv[:, :, 0] >= 5) & (hsv[:, :, 0] <= 30) & (hsv[:, :, 1] > 70)).mean()) > 0.06:
                 observed['actions']['support_refresh'] = dict(point=[652, 1007])
@@ -371,6 +373,8 @@ def choose(observed, context):
         if 'support_select_friend' in actions:
             return 'support_select_friend'
         if not observed.get('support_rows'):
+            if observed.get('support_list_empty') and context.get('support_refreshes', 0) < MAX_REFRESHES and 'support_refresh' in actions:
+                return 'support_refresh'
             raise RuntimeError('support_friend_list_not_ready')
         if not observed.get('support_list_bottom') and context.get('support_scrolls', 0) < MAX_SCAN_SCROLLS:
             return 'support_scroll'

@@ -62,9 +62,39 @@ def observe(raw, tokens, *, navigation=False, event=None, daily=False):
         if len(courses) == len(opponents) == 1 and courses[0]:
             bind_event(course=courses[0], opponent=opponents[0])
     elif result['page'] == 'details':
-        titles = [t for t in good if 190 <= t['bbox'][1] < 360 and t['text'] != '困难']
+        titles = sorted(
+            [
+                dict(t, text=t['text'].replace(' ', ''))
+                for t in tokens
+                if t.get('confidence', 0) >= 0.80
+                and 190 <= t['bbox'][1] < 360
+                and 80 <= t['bbox'][0] < t['bbox'][2] <= 640
+                and t['text'].replace(' ', '') not in {'', '困难', '传奇赛事', '特殊'}
+            ],
+            key=lambda t: (t['bbox'][1], t['bbox'][0]),
+        )
+        joined_title = ''.join(t['text'] for t in titles)
         course = bound_course(titles)
-        courses = [course] if isinstance(event, dict) and event.get('course') and course else [t['text'] for t in titles]
+        if (
+            not course
+            and isinstance(event, dict)
+            and isinstance(event.get('course'), str)
+            and event['course']
+            and event['course'] in joined_title
+        ):
+            course = event['course']
+        if isinstance(event, dict) and event.get('course'):
+            courses = [course] if course else []
+        elif len(titles) == 1:
+            courses = [titles[0]['text']]
+        elif len(titles) >= 2 and all(
+            titles[i]['bbox'][1] >= titles[i - 1]['bbox'][1]
+            and titles[i]['bbox'][1] - titles[i - 1]['bbox'][3] <= 40
+            for i in range(1, len(titles))
+        ):
+            courses = [joined_title]
+        else:
+            courses = [t['text'] for t in titles]
         info = find('传奇优俊少女信息', (0, 470, 260, 550))
         opponents = [t['text'] for t in good if info and info['bbox'][3] + 25 <= t['bbox'][1] < 640 and (t['bbox'][0] < 360)]
         if info and len(courses) == len(opponents) == 1 and courses[0]:
