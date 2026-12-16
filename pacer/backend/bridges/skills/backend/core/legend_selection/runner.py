@@ -14,9 +14,12 @@ def next_list_overlap(before, after):
     if not a or not b or (not grid_ready(after)):
         return None
     matches = []
-    for count in range(1, min(len(a), len(b))):
+    # A short swipe can retain the entire old or new viewport.
+    for count in range(1, min(len(a), len(b)) + 1):
+        if any(x.get('dimmed') and not y.get('dimmed') for x, y in zip(a[-count:], b[:count])):
+            continue
         if all((same_candidate(x, y) for x, y in zip(a[-count:], b[:count]))) and any((type(x.get('score')) is int and x.get('score') == y.get('score') for x, y in zip(a[-count:], b[:count]))):
-            if b[count]['score'] is None or a[-1]['score'] is None or b[count]['score'] <= a[-1]['score']:
+            if count == len(b) or b[count]['score'] is None or a[-1]['score'] is None or b[count]['score'] <= a[-1]['score']:
                 matches.append(count)
     return matches[0] if len(matches) == 1 else None
 
@@ -65,6 +68,27 @@ class LegendSelectionRunner:
             self.current = self.device.capture()
         raise RuntimeError(reason)
 
+    def _scroll(self, action):
+        """A changed list can still be moving. Bind the next input to a settled page."""
+        before = self.current
+        self._act(action)
+        top = action == 'scroll_top'
+        self._wait(lambda o: o.get('page') == 'selection' and grid_ready(o)
+                   and ((top and o.get('at_top')) or not same_list(before, o)),
+                   'scroll_top_not_observed' if top else 'scroll_not_observed')
+        previous = None
+
+        def settled(observation):
+            nonlocal previous
+            stable = (observation.get('page') == 'selection' and previous is not None
+                      and same_list(previous, observation))
+            previous = observation
+            return stable
+
+        self._wait(settled, 'candidate_list_not_settled')
+        self._selection()
+        return before
+
     def _selection(self):
         if self.current.get('page') != 'selection':
             raise RuntimeError('selection_page_changed')
@@ -82,26 +106,44 @@ class LegendSelectionRunner:
 
     def _stable_horse(self, index, expected):
         previous = None
-        for attempt in range(4):
+        complete_reads = 0
+        for attempt in range(8):
             self._check_stop()
-            page = self.current.get('page')
+            obs = self.current
+            page = obs.get('page')
             if page not in ('selection', 'unknown', 'loading'):
                 raise RuntimeError('selection_page_changed')
             if page == 'selection':
-                if self.current.get('sort_field') not in (None, '评价') or self.current.get('direction') not in (None, '降序'):
+                if (obs.get('sort_field') not in (None, '评价')
+                        or obs.get('direction') not in (None, '降序')):
                     raise RuntimeError('selection_not_sorted')
-                if self.current.get('filter_off') is False and ('filter_state' not in self.current or self.current.get('filter_state') == 'on'):
+                if obs.get('filter_off') is False and obs.get('filter_state', 'on') == 'on':
                     raise RuntimeError('filter_not_off')
-            unsuitable = qualifies(self.current) is False
-            key = (self.current.get('selected'), None if unsuitable else self.current.get('name'), self.current.get('surface'), self.current.get('distance'), self.current['candidates'][index].get('score')) if page == 'selection' and same_list(expected, self.current) and (self.current.get('sort_field') == '评价') and (self.current.get('direction') == '降序') and (self.current.get('filter_off') is True) and (unsuitable or self.current.get('name')) else None
-            if key is not None and key[0] != index and (self.current.get('selection_rejection') == 'opponent_duplicate'):
-                return False
-            if key is not None and key[0] == index and (key == previous):
-                if qualifies(self.current) is not None:
-                    self._selection()
-                    return True
+
+            suitable = qualifies(obs)
+            need_name = suitable is not False
+            rows = obs.get('candidates') or []
+            ready = (page == 'selection' and index < len(rows) and grid_ready(obs)
+                     and obs.get('sort_field') == '评价'
+                     and obs.get('direction') == '降序'
+                     and obs.get('filter_off') is True and (not need_name or obs.get('name')))
+            score = rows[index].get('score') if ready else None
+            if ready and suitable is not None and obs.get('selected') is not None and type(score) is int:
+                complete_reads += 1
+            key = None
+            if ready and same_list(expected, obs):
+                if obs.get('selected') != index and obs.get('selection_rejection') == 'opponent_duplicate':
+                    return False
+                if obs.get('selected') == index and suitable is not None:
+                    key = (obs.get('name') if need_name else None,
+                           obs['surface'], obs['distance'], score)
+                    if key == previous and (not need_name or type(score) is int or attempt == 7):
+                        self._selection()
+                        return True
             previous = key
-            if attempt == 3:
+            # Allow slow transitions or missing OCR a few extra reads. Four
+            # complete, contradictory frames do not justify another input.
+            if complete_reads >= 4 or attempt == 7:
                 break
             if self.stop.wait(0.4):
                 raise RuntimeError('operator_stop')
@@ -141,10 +183,7 @@ class LegendSelectionRunner:
         for _ in range(200):
             if self.current.get('at_top'):
                 break
-            before = self.current
-            self._act('scroll_top')
-            self._wait(lambda o: o.get('page') == 'selection' and (o.get('at_top') or not same_list(before, o)), 'scroll_top_not_observed')
-            self._selection()
+            self._scroll('scroll_top')
         else:
             raise RuntimeError('list_top_unverified')
         first_unchecked = 0
@@ -152,6 +191,9 @@ class LegendSelectionRunner:
             self._selection()
             viewport = self.current
             for index in range(first_unchecked, len(viewport['candidates'])):
+                if viewport['candidates'][index].get('dimmed') is True:
+                    self.rejected += 1
+                    continue
                 self._act('horse_' + str(index))
                 if self._stable_horse(index, viewport) is False:
                     self.rejected += 1
@@ -164,17 +206,7 @@ class LegendSelectionRunner:
                     return dict(name=self.current.get('name'), score=self.current['candidates'][index]['score'], surface=self.current['surface'], distance=self.current['distance'])
             if self.current.get('at_bottom'):
                 raise RuntimeError('no_qualified_horse')
-            before = self.current
-            self._act('scroll_next')
-            self._wait(lambda o: o.get('page') == 'selection' and (not same_list(before, o)), 'scroll_not_observed')
-            previous = None
-
-            def settled(observation):
-                nonlocal previous
-                stable = observation.get('page') == 'selection' and grid_ready(observation) and (previous is not None) and same_list(previous, observation)
-                previous = observation
-                return stable
-            self._wait(settled, 'candidate_list_not_settled')
+            before = self._scroll('scroll_next')
             first_unchecked = next_list_overlap(before, self.current) or 0
         raise RuntimeError('page_limit')
 

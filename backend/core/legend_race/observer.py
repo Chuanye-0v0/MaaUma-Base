@@ -154,7 +154,13 @@ def observe(raw, tokens, *, navigation=False, event=None, daily=False):
             bind_event(opponent=opponents[0])
         result['actions']['continue_victory'] = dict(point=[(x0 + x1) // 2, (y0 + y1) // 2])
         return result
-    race_names = [t for t in good if 300 <= t['bbox'][0] < t['bbox'][2] <= 480 and 820 <= t['bbox'][1] < t['bbox'][3] <= 875]
+    # Long names extend both sides of the same centered horse label.
+    race_names = [
+        t for t in good
+        if 275 <= t['bbox'][0] < t['bbox'][2] <= 495
+        and 330 <= (t['bbox'][0] + t['bbox'][2]) / 2 <= 400
+        and 820 <= t['bbox'][1] < t['bbox'][3] <= 875
+    ]
     race_buttons = [t for t in good if t['text'] == '前往赛事' and 380 <= t['bbox'][0] < 540 and (1140 <= t['bbox'][1] < 1210)]
     course = header_course()
     if course and len(race_names) == len(race_buttons) == 1:
@@ -205,7 +211,9 @@ def observe(raw, tokens, *, navigation=False, event=None, daily=False):
         own = []
         for t in good:
             x0, y0, x1, y1 = t['bbox']
-            if 315 <= x0 < x1 <= 430 and 240 <= y0 < y1 <= 1080:
+            # The roster column is left aligned. Check its highlighted
+            # row after the actual text end, not a fixed name length.
+            if 305 <= x0 <= 345 and x0 < x1 <= 540 and 240 <= y0 < y1 <= 1080:
                 hsv = cv2.cvtColor(image[y0:y1, x1 + 5:x1 + 35], cv2.COLOR_BGR2HSV)
                 if ((hsv[:, :, 0] >= 15) & (hsv[:, :, 0] <= 35) & (hsv[:, :, 1] > 35)).mean() > 0.8:
                     own.append(t['text'])

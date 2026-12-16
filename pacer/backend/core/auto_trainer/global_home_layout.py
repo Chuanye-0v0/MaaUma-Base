@@ -68,8 +68,13 @@ def home_layout_anchors(image: np.ndarray | None) -> tuple[bool, bool, bool]:
                     & (region[:, :, 1] > 70) & (region[:, :, 2] > 80))
         return float(np.mean(mask))
 
-    hud = ((ratio(.02, .13, 0, .18, "blue") > .15 or _gold_rank_hud(hsv) or _tp_rp_status_hud(hsv))
-           and ratio(0, .13, .20, .82, "white") > .35
+    tp_rp_hud = _tp_rp_status_hud(hsv)
+    white_hud = (
+        ratio(0, .13, .20, .82, "white") > .35
+        or (tp_rp_hud and ratio(.061, .097, .236, .743, "white") > .30)
+    )
+    hud = ((ratio(.02, .13, 0, .18, "blue") > .15 or _gold_rank_hud(hsv) or tp_rp_hud)
+           and white_hud
            and ratio(0, .12, .80, 1, "green") > .10)
     selected = ratio(.90, .99, .35, .65, "blue") > .30
     # Home artwork overlaps the footer: .45 rejected the real decorated home.
@@ -107,8 +112,10 @@ def has_blocking_home_overlay(image: np.ndarray, buttons: Sequence[object] = ())
         middle = hsv[704:960, 180:541]
         green = cv2.inRange(middle, (38, 70, 80), (92, 255, 255))
         _count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(green, 8)
-        middle_green = any(w >= 70 and h >= 25 and area >= 1500
-                           for _x, _y, w, h, area in stats[1:])
+        middle_green = any(
+            w >= 90 and h >= 30 and area >= 2000 and area >= 0.50 * w * h
+            for _x, _y, w, h, area in stats[1:]
+        )
     return bool(light > .35 and middle_green)
 
 

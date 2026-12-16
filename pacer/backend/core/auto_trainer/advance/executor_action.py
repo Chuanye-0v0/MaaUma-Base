@@ -302,6 +302,17 @@ def _submit_tap(ctx, tap, adaptation_tap):
             "decision": decision,
             **safety_evidence,
         }
+    if adaptation_tap and tap["coordinate_name"] == "safe_advance.larc_adaptation_level_up":
+        larc_adaptation_session.note_level_up(decision["evidence"]["larc_adaptation"])
+        larc_adaptation_session.save()
+    if (adaptation_tap and tap["coordinate_name"] == "safe_advance.larc_adaptation_open"
+            and larc_adaptation_session.requested_levels is not None
+            and larc_adaptation_session.stage == "selecting"):
+        # A successful entry from the home page opens a new preview. Merely
+        # changing the selected slot, waiting, or loading a session does not.
+        larc_adaptation_session.requested_levels = None
+        larc_adaptation_session.selection_ready = False
+        larc_adaptation_session.save()
     if adaptation_tap and tap["coordinate_name"] == "safe_advance.larc_adaptation_upgrade":
         larc_adaptation_session.mark_submitted(packet.source_image_sha256)
         larc_adaptation_session.save()

@@ -70,6 +70,10 @@ class LimitedLegendDevice(DailyLegendDevice):
         if image.shape[:2] != (1280, 720):
             raise RuntimeError('portrait_720_required')
         fast = fast_display(raw, image, self.ocr, self.event, bool(self.horse and self.target_verified))
+        # The fast trophy template identifies the close control, not the
+        # opponent. Read the same frame in full before resuming settlement.
+        if fast and fast.get('page') == 'trophy' and self.event and not fast.get('event', {}).get('opponent'):
+            fast = None
         if fast and fast['frame_sha256'] != getattr(self, '_last_display_dispatch', None):
             return fast
         if self.horse and self.target_verified:

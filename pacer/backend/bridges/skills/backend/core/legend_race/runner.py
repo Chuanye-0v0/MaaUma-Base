@@ -10,6 +10,7 @@ from core.action_recovery import ReobserveRequired, ReobserveBudget, failure_det
 
 class LegendRaceRunner:
     settlement_pages = {'legend'}
+    verify_ticket_debit = False
 
     def __init__(self, device, emit, stop_event):
         self.device, self.emit, self.stop = (device, emit, stop_event)
@@ -246,14 +247,21 @@ class LegendRaceRunner:
 
     def _record_settlement(self, outcome):
         for _ in range(6):
-            if self.current.get('tickets') is not None:
+            count = self.current.get('tickets')
+            # The ticket label can briefly show the old balance or the
+            # capacity (3). Only a one-ticket debit completes a limited race.
+            if self.verify_ticket_debit:
+                if type(count) is int and count == self.remaining - 1:
+                    break
+            elif count is not None:
                 break
             if self.stop.wait(0.3):
                 raise RuntimeError('operator_stop')
             self._capture()
             self._wait(self.settlement_pages, 'settlement_not_observed')
         after = self.current.get('tickets')
-        if type(after) is not int or not 0 <= after <= 3:
+        if (type(after) is not int or not 0 <= after <= 3
+                or (self.verify_ticket_debit and after != self.remaining - 1)):
             raise RuntimeError('ticket_delta_unverified')
         self.races.append(dict(number=len(self.races) + 1, horse=self.device.horse.copy(), event=self.event.copy(), result=outcome, tickets_before=self.remaining, tickets_after=after, evidence_dir=str(self.device.output_dir)))
         self.remaining = after

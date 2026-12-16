@@ -110,12 +110,13 @@ def analyze_screen_text(value: Any) -> dict[str, Any]:
     """Analyze visible/OCR text and return safety + screen-state hints."""
     visible_text = _flatten_text(value)
     normalized = _normalize_text(visible_text)
-    resource_terms = _matched_terms(normalized, RESOURCE_TERMS)
+    raw_resource_terms = _matched_terms(normalized, RESOURCE_TERMS)
+    resource_terms = raw_resource_terms
     resource_terms = _filter_contextual_resource_false_positives(
         normalized,
         resource_terms,
     )
-    if "\u65f6\u949f\u4e4b\u9488" in normalized:
+    if "时钟之针" in normalized and "时钟" not in normalized.replace("时钟之针", ""):
         resource_terms = [
             term for term in resource_terms if term != "\u65f6\u949f"
         ]
@@ -160,14 +161,34 @@ def analyze_screen_text(value: Any) -> dict[str, Any]:
         and any(term in compact for term in ("启发等级", "已获得", "当前技能点数"))
         and any(term in compact for term in ("赛事", "弯道", "直道", "梯队", "%OFF", "跳过", "缩短版"))
     )
-    keyword_policy = ("disabled_in_career" if career_hud and not (retry_prompt or factor_redraw)
+    # A dialog title and button can be merged into one OCR line. Do not
+    # exempt a purchase or refill just because the underlying HUD is visible.
+    # Tips and dialogue can describe shopping. A real button or named
+    # currency on the same screen must still win over that narrative.
+    narrative = (career_hud or loading_advice) and not spend_buttons
+    transaction = (
+        any(term in compact for term in ("充值", "支付", "有偿", "付费", "是否购买", "是否购入"))
+        or (not narrative and any(term in compact for term in ("购买", "购入")))
+        or bool(re.search(r"(?:购买|购入|使用|消耗|花费|补充|兑换).{0,10}(?:宝石|萝卜|闹钟|时钟|TP|RP)", compact))
+        or any(term in compact for term in ("恢复TP", "恢复RP", "回复TP", "回复RP", "宝石不足"))
+    )
+    deck_info_modal = (
+        "编成信息" in compact
+        and ("养成优俊少女" in compact or "育成优俊少女" in compact)
+        and ("协助卡" in compact or "继承优俊少女" in compact or "活动加成总计" in compact)
+        and "关闭" in lines
+        and not (spend_buttons or skill_spend_controls or retry_prompt or factor_redraw)
+    )
+    keyword_policy = ("enabled" if transaction
+                      else "disabled_in_career" if career_hud and not (retry_prompt or factor_redraw)
                       else "disabled_in_loading_advice" if loading_advice
                       else "disabled_in_skill_list" if skill_description_recovery
+                      else "disabled_in_deck_info" if deck_info_modal
                       else "enabled")
     # Story words are not spend controls. Career actions still require their
     # own page/layout contract; retry and factor-redraw prompts remain blocked.
     matched_resource_terms = list(resource_terms)
-    if keyword_policy in {"disabled_in_career", "disabled_in_loading_advice", "disabled_in_skill_list"}:
+    if keyword_policy in {"disabled_in_career", "disabled_in_loading_advice", "disabled_in_skill_list", "disabled_in_deck_info"}:
         resource_terms = []
 
     hints: list[dict[str, Any]] = []
@@ -249,6 +270,7 @@ def analyze_screen_text(value: Any) -> dict[str, Any]:
         "dangerous": bool(resource_terms),
         "resource_terms": resource_terms,
         "matched_resource_terms": matched_resource_terms,
+        "ignored_resource_terms": [term for term in raw_resource_terms if term not in resource_terms],
         "resource_keyword_policy": keyword_policy,
         "screen_hints": hints,
         "primary_hint": primary_hint,
@@ -290,7 +312,16 @@ def _filter_contextual_resource_false_positives(
         r"[0-9\uff10-\uff19]+\s*\u7684\s*\u662f\s*[0-9\uff10-\uff19]+\s*\u53f7",
         normalized,
     )
-    if (race_result_context or race_commentary_context) and action_context is None:
+    gem_color_or_name_only = (
+        re.sub(
+            r"\u7ea2\s*\u5b9d\s*\u77f3|\u5b9d\s*\u77f3\s*\u84dd|"
+            r"\u84dd\s*\u5b9d\s*\u77f3|\u7eff\s*\u5b9d\s*\u77f3",
+            "",
+            normalized,
+        ).find(gem)
+        == -1
+    )
+    if (race_result_context or race_commentary_context or gem_color_or_name_only) and action_context is None:
         return [term for term in resource_terms if term != gem]
     return resource_terms
 
@@ -353,10 +384,7 @@ def resource_terms_from_state(state: dict[str, Any]) -> list[str]:
 
     normalized = _normalize_text(_flatten_text(text_values))
     analysis = analyze_screen_text(normalized)
-    if analysis["resource_keyword_policy"] in {"disabled_in_career", "disabled_in_loading_advice", "disabled_in_skill_list"}:
-        return []
-    terms = _matched_terms(normalized, RESOURCE_TERMS)
-    return _unique([*terms, *explicit_terms, *analysis["resource_terms"]])
+    return _unique([*explicit_terms, *analysis["resource_terms"]])
 
 
 def _flatten_text(value: Any) -> str:

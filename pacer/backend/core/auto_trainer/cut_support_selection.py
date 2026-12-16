@@ -189,12 +189,13 @@ class SupportPreparation:
             self.api.authorize(action, observed, self.context)
         except RuntimeError as error:
             reason = str(error)
-            if reason=='requested_borrow_card_not_found' and self.reused_filters:
+            if (reason=='requested_borrow_card_not_found' and self.reused_filters
+                    and self.context.get('support_refreshes', 0) < self.api.MAX_REFRESHES):
                 # Game settings usually persist. If the remembered filter no
                 # longer exposes a valid target, rebuild it once from this
                 # fresh page; never weaken card/level/break requirements.
                 self.reused_filters=False;self.filter_cache.clear()
-                for key in ('support_filters_applied','support_filter_reset','support_scrolls','support_refreshes'):
+                for key in ('support_filters_applied','support_filter_reset','support_scrolls'):
                     self.context.pop(key,None)
                 try:
                     action=self.api.choose(observed,self.context)
@@ -208,7 +209,7 @@ class SupportPreparation:
                 if reason=='owned_support_incomplete':
                     return {'state':'unknown','reason':'support_self_cards_unreadable',
                         'support_slots':observed.get('support_slots')}
-                if reason in {'support_deck_index_unverified', 'support_friend_list_not_ready', 'support_filter_state_unverified'}:
+                if reason in {'support_deck_index_unverified', 'support_friend_list_not_ready', 'support_refresh_not_ready', 'support_filter_state_unverified'}:
                     return {'state': 'wait', 'reason': reason, 'next_phase': 'setup'}
                 if reason == 'requested_borrow_card_not_found':
                     return {

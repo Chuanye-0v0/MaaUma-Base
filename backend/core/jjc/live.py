@@ -25,6 +25,10 @@ def authorize_action(action, observed, context):
         raise RuntimeError('matchup_resume_not_bound')
 
 def transition_pending(action, before, after):
+    # Once results are visible the runner alone waits for Continue, including
+    # when the animation ended before a scheduled Skip could be sent.
+    if after['page'] == 'results' and action in {'skip', 'view_results', 'resume_race', 'open_pending_race'}:
+        return False
     if after.get('arena_tallying'):
         return False
     if after['page'] in ('unknown', 'loading'):
@@ -99,10 +103,6 @@ class JjcDevice(SupportDevice):
                 raise RuntimeError('operator_stop')
             before = self.capture()
         if action_id == 'skip' and before['page'] == 'results':
-            while not before['actions'] and time.monotonic() < deadline:
-                if stop_event.wait(0.5):
-                    raise RuntimeError('operator_stop')
-                before = self.capture()
             return dict(action_id=action_id, performed=False, observation=before)
         for _ in range(2):
             if action_id not in before['actions'] and action_id not in before.get('navigation_actions', {}):

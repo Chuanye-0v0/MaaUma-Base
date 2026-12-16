@@ -25,7 +25,7 @@ TYPE_LABELS = dict(speed='速度', stamina='耐力', power='力量', guts='毅�
                    intelligence='智力', friend='友人', group='小组')
 FILTER_LABELS = ['普通', '稀有', '超稀有', *TYPE_LABELS.values()]
 MAX_SCAN_SCROLLS = 12
-MAX_REFRESHES = 8
+MAX_REFRESHES = 12
 SEARCH_ACTION_LIMITS = dict(support_scroll=MAX_SCAN_SCROLLS*(MAX_REFRESHES+1),
                           support_refresh=MAX_REFRESHES)
 ACTION_PAGES = dict(support_prev='support_deck', support_next='support_deck',
@@ -72,25 +72,105 @@ def validate(options):
     return result  # Legacy options remain byte-for-byte compatible on batch resume.
 
 
-def deck_index(image):
-    """Ten aligned page dots, one lime and nine orange; titles are editable."""
+def _deck_index_evidence(image):
+    """Ten aligned page dots, one lime and nine orange; titles are editable.
+
+    Preserve the strict original read first. A dim theme can lower saturation
+    without changing the relative positions or green/orange distinction.
+    Never infer an active page from brightness alone.
+    """
     import cv2
     import numpy as np
     if image.shape[:2] != (1280, 720):
-        return None
-    hsv = cv2.cvtColor(image[970:998, 275:448], cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, np.array([5, 100, 80]), np.array([90, 255, 255]))
-    count, labels, stats, centres = cv2.connectedComponentsWithStats(mask)
-    dots = [i for i in range(1, count) if 4 <= stats[i, 2] <= 13
-            and 4 <= stats[i, 3] <= 14 and 18 <= stats[i, 4] <= 145]
-    dots.sort(key=lambda i: centres[i, 0])
-    if (len(dots) != 10 or max(centres[i, 1] for i in dots)-min(centres[i, 1] for i in dots) > 3
-            or any(not 12 <= centres[b, 0]-centres[a, 0] <= 20 for a, b in zip(dots, dots[1:]))):
-        return None
-    hues = [float(np.median(hsv[:, :, 0][labels == i])) for i in dots]
-    active = [n+1 for n, hue in enumerate(hues) if 30 <= hue <= 80]
-    return active[0] if len(active) == 1 and all(5 <= h <= 25 or 30 <= h <= 80 for h in hues) else None
+        return (None, 'layout_unverified')
+    region = image[970:998, 275:448]
+    hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
 
+    def aligned(points):
+        return (len(points) == 10 and max(y for x, y in points) - min(y for x, y in points) <= 3
+                and all(12 <= b[0] - a[0] <= 20 for a, b in zip(points, points[1:])))
+
+    for saturation, basis in ((100, 'page_dots_color'), (30, 'page_dots_dim_color')):
+        mask = cv2.inRange(hsv, np.array([5, saturation, 80]), np.array([90, 255, 255]))
+        count, labels, stats, centres = cv2.connectedComponentsWithStats(mask)
+        dots = [i for i in range(1, count) if 4 <= stats[i, 2] <= 13 and 4 <= stats[i, 3] <= 14 and (18 <= stats[i, 4] <= 145)]
+        dots.sort(key=lambda i: centres[i, 0])
+        if not aligned([centres[i] for i in dots]):
+            continue
+        hues = [float(np.median(hsv[:, :, 0][labels == i])) for i in dots]
+        active = [n + 1 for n, hue in enumerate(hues) if 30 <= hue <= 80]
+        if len(active) == 1 and all(5 <= h <= 25 or 30 <= h <= 80 for h in hues):
+            return (active[0], basis)
+    # Neutral inactive dots can disappear from a saturation mask. Require their
+    # actual ten small aligned outlines and a single independently green core.
+    # A row of entirely white dots, or arbitrary brightness outliers, is unknown.
+    gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
+    contours, _ = cv2.findContours(cv2.Canny(gray, 12, 36), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    points = []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if not (4 <= w <= 15 and 4 <= h <= 15 and 10 <= cv2.contourArea(contour) <= 145):
+            continue
+        cx, cy = x + (w - 1) / 2, y + (h - 1) / 2
+        if not any(abs(cx - px) <= 2 and abs(cy - py) <= 2 for px, py in points):
+            points.append((cx, cy))
+    points.sort()
+    if aligned(points):
+        active = []
+        inactive = 0
+        for n, (x, y) in enumerate(points, 1):
+            x, y = round(x), round(y)
+            core = hsv[max(0, y - 1):y + 2, max(0, x - 1):x + 2]
+            hue, saturation, value = np.median(core.reshape(-1, 3), axis=0)
+            if 30 <= hue <= 80 and saturation >= 30 and value >= 80:
+                active.append(n)
+            elif saturation <= 22 or (5 <= hue <= 25 and value >= 80):
+                inactive += 1
+        if len(active) == 1 and inactive == 9:
+            return (active[0], 'page_dots_neutral_outline')
+    return (None, 'page_dots_unverified')
+
+
+def deck_index(image):
+    return _deck_index_evidence(image)[0]
+
+
+def _required_deck(options, context):
+    # validate() omits the option when the user chooses to keep the current group.
+    explicit = options.get('support_deck')
+    if type(explicit) is int and 1 <= explicit <= 10:
+        return explicit
+    original = context.get('support_origin_deck')
+    return original if type(original) is int and 1 <= original <= 10 else None
+
+
+def _friend_slot_basis(image, box, tokens, card, support_full):
+    """Verify the sixth slot from the present deck page, not from a page index."""
+    if card.get('card_id') is not None:
+        return 'recognized_friend_card'
+    if support_full is True:
+        return 'visible_full_deck'
+    x, y, r, b = box
+    # These are localized labels/controls inside the sixth card only. The title
+    # or a label elsewhere in the page cannot identify this slot.
+    if any(t['text'] in {'请选择', '选择', '选择好友', '好友协助卡', '好友', '借用', '+', '＋'}
+           and x <= t['bbox'][0] and y <= t['bbox'][1] and t['bbox'][2] <= r and t['bbox'][3] <= b
+           for t in tokens):
+        return 'visible_friend_slot_label'
+    # Empty cards can show only an outline. Bind a large panel centered on the
+    # known sixth slot; do not mistake a small plus elsewhere for that slot.
+    import cv2
+    left, top = max(0, x - 10), max(0, y - 10)
+    crop = image[top:min(image.shape[0], b + 10), left:min(image.shape[1], r + 10)]
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    contours, _ = cv2.findContours(cv2.Canny(gray, 35, 90), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in contours:
+        cx, cy, w, h = cv2.boundingRect(contour)
+        if (0.78 * (r - x) <= w <= 1.1 * (r - x) and 0.78 * (b - y) <= h <= 1.1 * (b - y)
+                and abs(left + cx + w / 2 - (x + r) / 2) <= 14
+                and abs(top + cy + h / 2 - (y + b) / 2) <= 15):
+            return 'visible_friend_slot_frame'
+    return None
 
 def friend_rectangles(image):
     """Locate full list panels afresh; never infer a row from a previous scroll."""
@@ -246,6 +326,8 @@ def enrich(observed, image, tokens, context, ocr=None):
             hsv = cv2.cvtColor(image[970:1046,615:688], cv2.COLOR_BGR2HSV)
             if float(((hsv[:,:,0] >= 5) & (hsv[:,:,0] <= 30) & (hsv[:,:,1] > 70)).mean()) > .06:
                 observed['actions']['support_refresh'] = dict(point=[652,1007])
+            else:
+                observed['support_refresh_cooling'] = True
         settings = next((t for t in good if t['text'] in ('最后登录时间','等级','突破次数','技能Pt加成','友情加成')
                          and 360 <= t['bbox'][0] < 570 and 1050 <= t['bbox'][1] and t['bbox'][3] <= 1120), None)
         button('support_settings', settings)
@@ -273,22 +355,37 @@ def enrich(observed, image, tokens, context, ocr=None):
         return
     if observed['page'] != 'support_deck':
         return
-    index = deck_index(image)
+    index, basis = _deck_index_evidence(image)
     observed['support_deck_index'] = index
+    observed['support_deck_index_basis'] = basis
+    # Default-looking titles are only corroborating diagnostics: users can
+    # rename any group to this text, so title alone never supplies an index.
+    titles = [int(m.group(1)) for t in good
+              if t['bbox'][1] >= 60 and t['bbox'][3] <= 250
+              if (m := re.fullmatch(r'卡组(10|[1-9])', t['text']))]
+    if len(titles) == 1:
+        observed['support_deck_title_index'] = titles[0]
+        if index is not None:
+            observed['support_deck_title_matches'] = titles[0] == index
     observed['actions'].pop('auto_support', None)
-    boxes = [(x,y,x+196,y+260) for y in (260,535) for x in (50,265,478)]
-    observed['owned_support_full'] = all(
-        float(cv2.cvtColor(image[y+55:b-50,x+30:r-30],cv2.COLOR_BGR2HSV)[:,:,1].mean()) > 45
-        for x,y,r,b in boxes[:5])
+    boxes = [(x, y, x + 196, y + 260) for y in (260, 535) for x in (50, 265, 478)]
+    observed['owned_support_full'] = all((float(cv2.cvtColor(image[y + 55:b - 50, x + 30:r - 30], cv2.COLOR_BGR2HSV)[:, :, 1].mean()) > 45 for x, y, r, b in boxes[:5]))
     if index is not None:
         for name, x in [('support_prev', 32), ('support_next', 690)]:
-            patch=cv2.cvtColor(image[530:608,max(0,x-24):min(720,x+24)],cv2.COLOR_BGR2HSV)
-            if float(((patch[:,:,0]>=30)&(patch[:,:,0]<=85)&(patch[:,:,1]>90)).mean()) > .025:
-                observed['actions'][name] = dict(point=[x,570], from_deck=index)
-        if options.get('borrow_card_id'):
-            observed['borrowed_support'] = card_details(image, boxes[5], tokens, ocr, friend_slot=True)
-            observed['actions']['support_open_friend'] = dict(point=[575,650])
-
+            patch = cv2.cvtColor(image[530:608, max(0, x - 24):min(720, x + 24)], cv2.COLOR_BGR2HSV)
+            if float(((patch[:, :, 0] >= 30) & (patch[:, :, 0] <= 85) & (patch[:, :, 1] > 90)).mean()) > 0.025:
+                observed['actions'][name] = dict(point=[x, 570], from_deck=index)
+    desired = _required_deck(options, context)
+    if options.get('borrow_card_id') and (desired is None or index == desired) and observed['owned_support_full']:
+        observed['borrowed_support'] = card_details(image, boxes[5], tokens, ocr, friend_slot=True)
+        slot_basis = _friend_slot_basis(image, boxes[5], good, observed['borrowed_support'], observed.get('support_full'))
+        if slot_basis is None and index is not None:
+            # The original verified numbered-card grid remains a valid
+            # location anchor. Don't add a new OCR gate to that working path.
+            slot_basis = 'verified_numbered_deck_grid'
+        observed['support_friend_slot_basis'] = slot_basis
+        if slot_basis is not None:
+            observed['actions']['support_open_friend'] = dict(point=[575, 650])
 
 def target_filters(options):
     card = catalog()[options['borrow_card_id']]
@@ -302,16 +399,19 @@ def choose(observed, context):
     page, actions = observed['page'], observed.get('actions', {})
     if page == 'support_deck':
         current = observed.get('support_deck_index')
-        if type(current) is not int:
-            raise RuntimeError('support_deck_index_unverified')
-        desired = options.get('support_deck', context.get('support_origin_deck', current))
-        if current != desired:
-            return 'support_next' if current < desired else 'support_prev'
+        desired = _required_deck(options, context)
+        if desired is not None:
+            if type(current) is not int or not 1 <= current <= 10:
+                raise RuntimeError('support_deck_index_unverified')
+            if current != desired:
+                return 'support_next' if current < desired else 'support_prev'
         if observed.get('owned_support_full') is not True:
             raise RuntimeError('owned_support_incomplete')
-        if options.get('borrow_card_id') and not matches(observed.get('borrowed_support') or {}, options):
+        if options.get('borrow_card_id') and (not matches(observed.get('borrowed_support') or {}, options)):
             if context.get('support_selected'):
                 raise RuntimeError('borrowed_support_selection_unverified')
+            if 'support_open_friend' not in actions or not observed.get('support_friend_slot_basis'):
+                raise RuntimeError('support_friend_slot_unverified')
             return 'support_open_friend'
         if observed.get('support_full') is not True:
             raise RuntimeError('support_not_full')
@@ -335,14 +435,19 @@ def choose(observed, context):
         if 'support_select_friend' in actions:
             return 'support_select_friend'
         if not observed.get('support_rows'):
-            if observed.get('support_list_empty') and context.get('support_refreshes', 0) < MAX_REFRESHES and 'support_refresh' in actions:
-                return 'support_refresh'
-            raise RuntimeError('support_friend_list_not_ready')
-        if not observed.get('support_list_bottom') and context.get('support_scrolls', 0) < MAX_SCAN_SCROLLS:
+            if not observed.get('support_list_empty'):
+                raise RuntimeError('support_friend_list_not_ready')
+        elif not observed.get('support_list_bottom') and context.get('support_scrolls', 0) < MAX_SCAN_SCROLLS:
             return 'support_scroll'
-        if context.get('support_refreshes', 0) < MAX_REFRESHES and 'support_refresh' in actions:
+        if context.get('support_refreshes', 0) >= MAX_REFRESHES:
+            raise RuntimeError('requested_borrow_card_not_found')
+        if 'support_refresh' in actions:
             return 'support_refresh'
-        raise RuntimeError('requested_borrow_card_not_found')
+        if observed.get('support_refresh_cooling'):
+            raise RuntimeError('support_refresh_not_ready')
+        if observed.get('support_rows'):
+            raise RuntimeError('requested_borrow_card_not_found')
+        raise RuntimeError('support_friend_list_not_ready')
     return None
 
 
@@ -364,11 +469,12 @@ def authorize(action, observed, context):
             if candidate.get('selectable') is not True or not matches(candidate, options):
                 raise RuntimeError('borrow_candidate_unverified')
     if action == 'continue_support':
-        if (observed.get('support_deck_index') != options.get('support_deck', context.get('support_origin_deck', observed.get('support_deck_index')))
-                or type(observed.get('support_deck_index')) is not int
+        desired = _required_deck(options, context)
+        current = observed.get('support_deck_index')
+        if (observed.get('page') != 'support_deck' or (desired is not None and (type(current) is not int or current != desired))
                 or observed.get('owned_support_full') is not True):
             raise RuntimeError('support_deck_unverified')
-        if options.get('borrow_card_id') and not matches(observed.get('borrowed_support') or {}, options):
+        if options.get('borrow_card_id') and (not matches(observed.get('borrowed_support') or {}, options)):
             raise RuntimeError('borrowed_support_unverified')
     if action == 'start_autonomous' and context.get('verified_support', {}).get('options') != options:
         raise RuntimeError('support_preparation_incomplete')
@@ -386,7 +492,8 @@ def after_action(action, before, after, context):
         if after.get('support_deck_index') != expected:
             raise RuntimeError('support_deck_switch_unverified')
     if action == 'support_open_friend':
-        context['support_origin_deck'] = before['support_deck_index']
+        index = before.get('support_deck_index')
+        context['support_origin_deck'] = index if type(index) is int and 1 <= index <= 10 else None
     elif action == 'support_settings':
         context['support_filter_open'] = True
     elif action == 'support_filter_reset':
@@ -413,5 +520,8 @@ def after_action(action, before, after, context):
         if after['page'] not in ('final_confirm','final_autonomous','autonomous_tutorial'):
             raise RuntimeError('support_continue_unverified')
         context['verified_support'] = dict(options=dict(context['support_options']),
-            deck=before['support_deck_index'], borrowed_support=before.get('borrowed_support'),
+            deck=before.get('support_deck_index'),
+            deck_basis=(before.get('support_deck_index_basis') if before.get('support_deck_index') is not None
+                        else 'current_deck_without_index'),
+            borrowed_support=before.get('borrowed_support'),
             source_frame_sha256=before.get('frame_sha256'))

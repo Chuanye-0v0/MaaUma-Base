@@ -220,6 +220,19 @@ def _manual_scope_allows_wild(row,text,context):
     return True
 
 
+def _ordered_option_text_match(row, visible_compact_lines):
+    from core.auto_trainer.larc_event_choice import _compact
+    opt_texts = [_compact(opt.get('text', '')) for opt in row.get('options', [])]
+    if len(opt_texts) < 2 or any(len(t) < 4 for t in opt_texts) or len(set(opt_texts)) != len(opt_texts):
+        return None
+    if not all(visible_compact_lines.count(t) == 1 for t in opt_texts):
+        return None
+    start = visible_compact_lines.index(opt_texts[0])
+    if visible_compact_lines[start:start + len(opt_texts)] != opt_texts:
+        return None
+    return tuple(opt_texts)
+
+
 def manual_event_choice(text,count,context,preferences):
     rules=preferences.get('manual_choices') or {}
     if not isinstance(rules,dict) or not rules:return None
@@ -228,7 +241,7 @@ def manual_event_choice(text,count,context,preferences):
     if identity is not None and identity['status']=='owner_conflict':return None
     scoped_context=context if 'screen_text' in context else {**context,'screen_text':text}
     lines=[line.strip() for line in text.splitlines() if line.strip()]
-    hits=[];wild_hits=[];has_wild_rules=False
+    hits=[];wild_hits=[];has_wild_rules=False;scoped_rules=[]
     for key,index in rules.items():
         row=event_catalog().get(key)
         if not row or type(index) is not int or not 1<=index<=count or row['option_count']!=count:continue
@@ -236,6 +249,7 @@ def manual_event_choice(text,count,context,preferences):
         wild_allowed=(not in_scope) and _manual_scope_allows_wild(row,text,scoped_context)
         if not in_scope and not wild_allowed:continue
         if wild_allowed:has_wild_rules=True
+        scoped_rules.append((row,index,in_scope))
         titles={title_key(v) for v in row['titles']}
         visible=[line for line in lines if title_key(line) in titles]
         if len(visible)==1:(hits if in_scope else wild_hits).append((row,index,visible[0]))
@@ -253,19 +267,37 @@ def manual_event_choice(text,count,context,preferences):
                     used_hits.append((row,index,hit['title_match']['observed_title']))
     elif resolved['status']=='unmatched' and has_wild_rules:
         wild_resolved=catalog_title_match(text,count,scoped_context,allow_wild_support=True)
-        if wild_resolved['status']!='matched':return None
-        effective_resolved=wild_resolved
-        applicable={hit['row']['key'] for hit in wild_resolved['matches']}
-        used_hits=[hit for hit in wild_hits if hit[0]['key'] in applicable]
-        if not used_hits:
-            for hit in wild_resolved['matches']:
-                row=hit['row'];index=rules.get(row['key'])
-                if (hit['title_match']['mode']=='one_edit' and type(index) is int and 1<=index<=count
-                        and _manual_scope_allows_wild(row,text,scoped_context)):
-                    used_hits.append((row,index,hit['title_match']['observed_title']))
-    else:
+        if wild_resolved['status']=='matched':
+            effective_resolved=wild_resolved
+            applicable={hit['row']['key'] for hit in wild_resolved['matches']}
+            used_hits=[hit for hit in wild_hits if hit[0]['key'] in applicable]
+            if not used_hits:
+                for hit in wild_resolved['matches']:
+                    row=hit['row'];index=rules.get(row['key'])
+                    if (hit['title_match']['mode']=='one_edit' and type(index) is int and 1<=index<=count
+                            and _manual_scope_allows_wild(row,text,scoped_context)):
+                        used_hits.append((row,index,hit['title_match']['observed_title']))
+    if not used_hits:
+        from core.auto_trainer.larc_event_choice import _compact
+        visible_compact=[_compact(line) for line in lines if _compact(line)]
+        option_hits=[]
+        for row,index,_in_scope in scoped_rules:
+            matched_opts=_ordered_option_text_match(row,visible_compact)
+            if matched_opts is not None:
+                option_hits.append((row,index,matched_opts))
+        if len({r['key'] for r,_,_ in option_hits})==1 and len({(idx,opts) for _,idx,opts in option_hits})==1:
+            row,index,matched_opts=option_hits[0]
+            return {'status':'selected','reason':'user_event_choice','choice_index':index,
+                'expected_event':(_compact(row['title']),*matched_opts),
+                'event_id':row['key'],'story_id':row.get('story_id'),'event_policy_version':'larc_events_v4',
+                'matched_rule_ids':[row['key']],'position':_position(index,count),
+                'scope':row['scope_label'],'effect_basis':'explicit_user_preference; matched_by_ordered_option_texts',
+                'non_deck_wild_support':_manual_scope_allows_wild(row,text,scoped_context),
+                'title_match':{'mode':'option_text_fallback','observed_title':None,'canonical_title':row['title']},
+                'title_resolution':title_diagnostic(resolved),
+                'candidates':[],'learned_skills_written':False}
         return None
-    if not used_hits or len({(index,title_key(title)) for _,index,title in used_hits})!=1:return None
+    if len({(index,title_key(title)) for _,index,title in used_hits})!=1:return None
     row,index,title=used_hits[0]
     from core.auto_trainer.larc_event_choice import _compact
     from core.event_titles import compare_title

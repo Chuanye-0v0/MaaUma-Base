@@ -215,7 +215,7 @@ public static class PacerConfigTransfer
             var packRootDir = Path.Combine(Path.GetFullPath(pacerRoot), "strategy_pack");
             Directory.CreateDirectory(packRootDir);
             var installed = new List<InstalledPackInfo>();
-            var timestamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            var timestamp = DateTime.Now.ToString("yyyyMMdd-HHmmss-fffffff");
 
             foreach (var item in packCandidates)
             {
@@ -274,37 +274,126 @@ public static class PacerConfigTransfer
                         copiedTotal += CopyBounded(src, dst, MaxZipBytes - copiedTotal);
                     }
 
-                    var targetDir = Path.Combine(packRootDir, item.PackId);
-                    var targetFull = Path.GetFullPath(targetDir);
+                    var targetFull = ResolveNonCollidingTargetDir(packRootDir, item.PackId);
                     var stagingFullNoSlash = Path.GetFullPath(stagingDir);
                     var pacerRootFull = Path.GetFullPath(pacerRoot);
+                    var entryRel = ((string?)item.Manifest["entry"] ?? "").Trim();
+                    // The backend defaults to pack.py when the manifest omits entry.
+                    // A preset-only legacy archive must not replace an executable pack.
+                    var expectedEntry = entryRel.Length == 0 ? "pack.py" : entryRel;
                     string? backupDir = null;
 
+                    var matchingDirs = new List<(string FullPath, string FolderName, bool HasEntry)>();
                     foreach (var existingDir in Directory.GetDirectories(packRootDir))
                     {
                         var existingFull = Path.GetFullPath(existingDir);
                         var folderName = Path.GetFileName(existingFull);
                         if (string.Equals(existingFull, stagingFullNoSlash, StringComparison.OrdinalIgnoreCase)
-                            || folderName.StartsWith(".staging_", StringComparison.OrdinalIgnoreCase))
+                            || folderName.StartsWith(".staging_", StringComparison.OrdinalIgnoreCase)
+                            || folderName.StartsWith(".merged_", StringComparison.OrdinalIgnoreCase)
+                            || folderName.StartsWith(".rollback_", StringComparison.OrdinalIgnoreCase))
                             continue;
 
-                        var sameFolder = string.Equals(existingFull, targetFull, StringComparison.OrdinalIgnoreCase);
-                        var samePackId = !sameFolder && HasSamePackId(Path.Combine(existingFull, "manifest.json"), folderName, item.PackId);
-                        if (!sameFolder && !samePackId)
+                        var existingManifestPath = Path.Combine(existingFull, "manifest.json");
+                        if (!HasSamePackId(existingManifestPath, folderName, item.PackId))
                             continue;
 
-                        var backupBase = Path.Combine(pacerRootFull, "backup", $"pre-config-pack-{timestamp}", folderName);
-                        CopyDirectoryRecursive(existingFull, backupBase);
-                        backupDir ??= backupBase;
-                        Directory.Delete(existingFull, recursive: true);
+                        var hasEntry = File.Exists(Path.Combine(existingFull, expectedEntry.Replace('/', Path.DirectorySeparatorChar)));
+                        matchingDirs.Add((existingFull, folderName, hasEntry));
                     }
 
-                    Directory.Move(stagingDir, targetDir);
+                    (string FullPath, string FolderName, bool HasEntry)? primaryExisting = matchingDirs
+                        .OrderByDescending(m => m.HasEntry)
+                        .ThenByDescending(m => string.Equals(m.FolderName, item.PackId, StringComparison.OrdinalIgnoreCase))
+                        .Cast<(string FullPath, string FolderName, bool HasEntry)?>()
+                        .FirstOrDefault();
+
+                    var keepDefaultEntry = entryRel.Length == 0 && primaryExisting is { HasEntry: true }
+                        && !File.Exists(Path.Combine(stagingDir, expectedEntry));
+                    var isIncrementalOverlay = keepDefaultEntry || IsIncrementalOverlayPack(item.Manifest, stagingDir);
+                    if (isIncrementalOverlay && primaryExisting is null)
+                        throw new InvalidOperationException($"增量配置包「{item.PackId}」缺少匹配的基础配置包，无法单独导入。");
+
+                    var finalTargetDir = primaryExisting?.FullPath ?? targetFull;
+                    var mergedDir = Path.Combine(packRootDir, ".merged_" + Guid.NewGuid().ToString("N")[..12]);
+                    try
+                    {
+                        if (isIncrementalOverlay && primaryExisting is { } primary)
+                        {
+                            CopyDirectoryRecursive(primary.FullPath, mergedDir);
+                            CopyDirectoryRecursive(stagingDir, mergedDir);
+                        }
+                        else
+                        {
+                            Directory.Move(stagingDir, mergedDir);
+                        }
+
+                        ValidatePackDirectory(mergedDir, item.Manifest);
+                        if (keepDefaultEntry && !File.Exists(Path.Combine(mergedDir, expectedEntry)))
+                            throw new InvalidOperationException("合并后的配置包缺少已有的默认入口 pack.py。");
+
+                        foreach (var match in matchingDirs)
+                        {
+                            var backupBase = Path.Combine(pacerRootFull, "backup", $"pre-config-pack-{timestamp}", match.FolderName);
+                            CopyDirectoryRecursive(match.FullPath, backupBase);
+                            backupDir ??= backupBase;
+                        }
+
+                        var movedOut = new List<(string OriginalPath, string DisplacedPath)>();
+                        try
+                        {
+                            foreach (var match in matchingDirs)
+                            {
+                                var displacedPath = Path.Combine(
+                                    packRootDir,
+                                    ".rollback_" + Guid.NewGuid().ToString("N")[..12] + "_" + match.FolderName
+                                );
+                                Directory.Move(match.FullPath, displacedPath);
+                                movedOut.Add((match.FullPath, displacedPath));
+                            }
+                            Directory.Move(mergedDir, finalTargetDir);
+                        }
+                        catch
+                        {
+                            for (var idx = movedOut.Count - 1; idx >= 0; idx--)
+                            {
+                                var (origPath, displacedPath) = movedOut[idx];
+                                if (!Directory.Exists(origPath) && Directory.Exists(displacedPath))
+                                    Directory.Move(displacedPath, origPath);
+                            }
+                            throw;
+                        }
+
+                        foreach (var (_, displacedPath) in movedOut)
+                        {
+                            try
+                            {
+                                if (Directory.Exists(displacedPath))
+                                    Directory.Delete(displacedPath, recursive: true);
+                            }
+                            catch (Exception failure)
+                            {
+                                LoggerHelper.Warning($"Could not remove displaced configuration pack directory: {failure.Message}");
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            if (Directory.Exists(mergedDir))
+                                Directory.Delete(mergedDir, recursive: true);
+                        }
+                        catch (Exception failure)
+                        {
+                            LoggerHelper.Warning($"Could not remove the configuration import merge directory: {failure.Message}");
+                        }
+                    }
 
                     var displayName = ((string?)item.Manifest["display_name"] ?? item.PackId).Trim();
                     var version = ((string?)item.Manifest["version"] ?? "").Trim();
                     var presetCount = (item.Manifest["build_presets"] as JArray)?.Count ?? 0;
-                    installed.Add(new InstalledPackInfo(item.PackId, displayName, version, presetCount, targetDir, backupDir));
+                    installed.Add(new InstalledPackInfo(item.PackId, displayName, version, presetCount, finalTargetDir, backupDir));
                 }
                 finally
                 {
@@ -364,6 +453,76 @@ public static class PacerConfigTransfer
         throw new InvalidOperationException("压缩包内未找到有效的配置文件（.json）或配置包清单（manifest.json）。");
     }
 
+    private static string ResolveNonCollidingTargetDir(string packRootDir, string packId)
+    {
+        var candidate = Path.GetFullPath(Path.Combine(packRootDir, packId));
+        if (!Directory.Exists(candidate) && !File.Exists(candidate))
+            return candidate;
+        for (var idx = 2; idx < 1000; idx++)
+        {
+            var alt = Path.GetFullPath(Path.Combine(packRootDir, $"{packId}_{idx}"));
+            if (!Directory.Exists(alt) && !File.Exists(alt))
+                return alt;
+        }
+        throw new InvalidOperationException($"配置包目录「{packId}」已被其他目录或文件占用。");
+    }
+
+    private static void ValidatePackDirectory(string packDir, JObject manifest)
+    {
+        var rootFull = Path.GetFullPath(packDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        var entryRel = ((string?)manifest["entry"] ?? "").Trim();
+        if (!string.IsNullOrEmpty(entryRel))
+        {
+            var entryPath = Path.GetFullPath(Path.Combine(packDir, entryRel.Replace('/', Path.DirectorySeparatorChar)));
+            if (!entryPath.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase) || !File.Exists(entryPath))
+                throw new InvalidOperationException($"配置包缺少入口文件：{entryRel}");
+        }
+
+        foreach (var key in new[] { "weight_presets", "skill_ladder_presets", "screening_presets", "build_presets" })
+        {
+            if (manifest[key] is not JArray arr)
+                continue;
+            foreach (var item in arr.OfType<JObject>())
+            {
+                if (item["file"] is JValue { Type: JTokenType.String } ft)
+                {
+                    var rel = (ft.Value<string>() ?? "").Trim();
+                    if (string.IsNullOrEmpty(rel))
+                        continue;
+                    var full = Path.GetFullPath(Path.Combine(packDir, rel.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!full.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase) || !File.Exists(full))
+                        throw new InvalidOperationException($"配置包缺少引用文件：{rel}");
+                }
+            }
+        }
+    }
+
+    private static bool IsIncrementalOverlayPack(JObject manifest, string stagingDir)
+    {
+        var entryRel = ((string?)manifest["entry"] ?? "").Trim();
+        if (!string.IsNullOrEmpty(entryRel)
+            && !File.Exists(Path.Combine(stagingDir, entryRel.Replace('/', Path.DirectorySeparatorChar))))
+            return true;
+
+        foreach (var key in new[] { "weight_presets", "skill_ladder_presets", "screening_presets", "build_presets" })
+        {
+            if (manifest[key] is not JArray arr)
+                continue;
+            foreach (var item in arr.OfType<JObject>())
+            {
+                if (item["file"] is JValue { Type: JTokenType.String } ft)
+                {
+                    var rel = (ft.Value<string>() ?? "").Trim();
+                    if (!string.IsNullOrEmpty(rel)
+                        && !File.Exists(Path.Combine(stagingDir, rel.Replace('/', Path.DirectorySeparatorChar))))
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static bool HasSamePackId(string manifestPath, string fallbackName, string expectedPackId)
     {
         if (!File.Exists(manifestPath))
@@ -371,6 +530,8 @@ public static class PacerConfigTransfer
         try
         {
             var obj = JObject.Parse(File.ReadAllText(manifestPath, Encoding.UTF8).TrimStart('\uFEFF'));
+            if (!string.Equals((string?)obj["schema_version"], "maauma.strategy_pack.v1", StringComparison.Ordinal))
+                return false;
             var id = ((string?)obj["pack_id"] ?? "").Trim();
             if (id.Length == 0)
                 id = fallbackName;

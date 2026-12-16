@@ -310,11 +310,18 @@ class AutonomousDevice(SupportDevice):
             raise RuntimeError('screenshot_invalid')
         reader = read_start_notice_tokens if start_notice_only else read_skill_scroll_tokens if skill_scroll_only else read_tokens
         tokens = reader(image, self.ocr)
-        required_variant = getattr(self, 'context', {}).get('required_variant')
-        observed = observe(raw, tokens, required_variant, image=image) if required_variant else observe(raw, tokens, image=image)
+        ctx = getattr(self, 'context', {})
+        required_variant = ctx.get('required_variant')
+        evolution_policy = ctx.get('evolution_policy')
+        obs_kwargs = {'image': image}
+        if evolution_policy is not None:
+            obs_kwargs['evolution_policy'] = evolution_policy
+            if getattr(self, '_evolution_anchor', None):
+                obs_kwargs['evolution_anchor'] = self._evolution_anchor
+        observed = observe(raw, tokens, required_variant, **obs_kwargs) if required_variant else observe(raw, tokens, **obs_kwargs)
         if start_notice_only and (observed['page'] != 'autonomous_start_notice' or not {'confirm_autonomous_start', 'cancel_autonomous_start'}.intersection(observed['actions'])):
             tokens = read_tokens(image, self.ocr)
-            observed = observe(raw, tokens, required_variant, image=image) if required_variant else observe(raw, tokens, image=image)
+            observed = observe(raw, tokens, required_variant, **obs_kwargs) if required_variant else observe(raw, tokens, **obs_kwargs)
         if not (skill_scroll_only and observed.get('page') == 'skills'):
             from core.autonomous_training.plant_plan import enrich
             enrich(observed, image, tokens, getattr(self, 'context', {}))
@@ -331,7 +338,10 @@ class AutonomousDevice(SupportDevice):
             observed.update(page='settlement_navigation', actions={'advance_settlement': observed['actions']['continue_score_record']})
         if observed['page'] == 'unknown' and completed and (self.context.get('factor_choice_submitted') is True) and (not self.context.get('formation_requested')):
             from core.autonomous_training.harvest_observer import observe_harvest
-            navigation = observe_harvest(raw, tokens, allow_navigation=True)
+            nav_kwargs = {'allow_navigation': True}
+            if evolution_policy is not None:
+                nav_kwargs['evolution_policy'] = evolution_policy
+            navigation = observe_harvest(raw, tokens, **nav_kwargs)
             if navigation is not None:
                 observed.update(navigation)
         if skill_scroll_only:
@@ -511,6 +521,11 @@ class AutonomousDevice(SupportDevice):
             self.command('-s', self.endpoint, 'shell', 'input', 'swipe', str(x), str(y), str(end_x), str(end_y), duration)
         else:
             self.command('-s', self.endpoint, 'shell', 'input', 'tap', str(x), str(y))
+        # Only an acknowledged swipe can carry the next group across frames.
+        if action_id == 'scroll_skill_evolution':
+            self._evolution_anchor = candidate.get('focus')
+        elif action_id in ('confirm_skill_evolution_selection', 'confirm_skill_evolution'):
+            self._evolution_anchor = None
         if action_id in ('confirm_autonomous_start', 'cancel_autonomous_start'):
             capture = self.capture
         initial_wait = (

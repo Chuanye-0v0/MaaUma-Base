@@ -7,6 +7,7 @@ from dataclasses import replace
 import math
 
 import cv2
+import numpy as np
 
 from core.event_knowledge_lookup import (
     load_reviewed_events, normalize_text, personal_candidate_reference, _title_match,
@@ -333,6 +334,86 @@ def select_event_option(image, text, context, goal):
     return selection
 
 
+def _recover_event_title_lines(image, *, ocr_engine=None) -> list[str]:
+    """Re-OCR the colored event title banner at 2x + white-text contrast when full-frame OCR missed it."""
+    if image is None or getattr(image, "ndim", None) != 3 or image.shape[2] != 3:
+        return []
+    if image.shape[:2] == (1280, 720):
+        canonical = image
+    elif image.shape[:2] == (2560, 1440):
+        canonical = cv2.resize(image, (720, 1280), interpolation=cv2.INTER_AREA)
+    else:
+        return []
+
+    crop = canonical[232:292, 108:600]
+    up = cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    hsv = cv2.cvtColor(up, cv2.COLOR_BGR2HSV)
+    bw = np.where((hsv[:, :, 1] < 65) & (hsv[:, :, 2] > 200), 0, 255).astype(np.uint8)
+    bw3 = cv2.cvtColor(bw, cv2.COLOR_GRAY2BGR)
+
+    engine = ocr_engine
+    if engine is None:
+        try:
+            from core.local_ocr_runtime import default_rapidocr_engine
+            engine = default_rapidocr_engine()
+        except Exception:
+            return []
+
+    recovered: list[str] = []
+    for cand in (up, bw3):
+        try:
+            raw = engine(cand)
+            items = (raw[0] if isinstance(raw, tuple) else raw) or ()
+        except Exception:
+            continue
+        parsed: list[tuple[float, float, str]] = []
+        for item in items:
+            try:
+                box, txt, conf = item[0], str(item[1]).strip(), float(item[2])
+            except (IndexError, TypeError, ValueError):
+                continue
+            if not txt or not math.isfinite(conf) or conf < 0.65:
+                continue
+            try:
+                x0 = float(box[0][0])
+                y0 = float(box[0][1])
+            except (IndexError, TypeError, ValueError):
+                x0, y0 = 0.0, 0.0
+            parsed.append((y0, x0, txt))
+        if not parsed:
+            continue
+        parsed.sort(key=lambda r: (r[0], r[1]))
+        # Group fragments on the same banner line (within 24px at 2x scale)
+        rows: list[list[tuple[float, float, str]]] = []
+        for item in parsed:
+            if not rows or abs(item[0] - rows[-1][0][0]) > 24:
+                rows.append([item])
+            else:
+                rows[-1].append(item)
+        for row in rows:
+            row.sort(key=lambda r: r[1])
+            joined = "".join(r[2] for r in row).strip()
+            if joined:
+                recovered.append(joined)
+            if len(row) > 1:
+                for _, _, frag in row:
+                    if frag:
+                        recovered.append(frag)
+
+    if not recovered:
+        try:
+            raw_line = engine(bw3, use_det=False, use_cls=False)
+            res = (raw_line[0] if isinstance(raw_line, tuple) else raw_line) or ()
+            if len(res) == 1 and len(res[0]) >= 2:
+                txt, conf = str(res[0][0]).strip(), float(res[0][1])
+                if txt and math.isfinite(conf) and conf >= 0.65:
+                    recovered.append(txt)
+        except Exception:
+            pass
+
+    return list(dict.fromkeys(recovered))
+
+
 def _select_event_option(image, text, context, goal):
     result = {"status": "fallback", "reason": "event_not_matched", "choice_index": 1,
               "expected_event": None, "effect_basis": "U3_reference_not_observed", "candidates": []}
@@ -345,11 +426,39 @@ def _select_event_option(image, text, context, goal):
         resolved=catalog_title_match(text,count,context)
     except (OSError,ValueError,KeyError,TypeError) as error:
         resolved={'status':'unavailable','matches':[],'error':f'{type(error).__name__}:{error}'}
+    recovered_title_used = None
+    if count >= 2 and resolved.get('status') == 'unmatched':
+        existing_compact = {_compact(line) for line in str(text or '').splitlines() if _compact(line)}
+        recovered = [
+            line for line in _recover_event_title_lines(
+                image, ocr_engine=context.get('_event_title_ocr_engine'),
+            )
+            if _compact(line) not in existing_compact
+        ]
+        if recovered:
+            enriched_text = "\n".join([*recovered, str(text or '')])
+            try:
+                enriched_resolved = catalog_title_match(enriched_text, count, context)
+            except (OSError, ValueError, KeyError, TypeError):
+                enriched_resolved = None
+            if isinstance(enriched_resolved, dict) and enriched_resolved.get('status') == 'matched':
+                text = enriched_text
+                resolved = enriched_resolved
+                matches = enriched_resolved.get('matches') or []
+                observed_title = (
+                    matches[0].get('title_match', {}).get('observed_title')
+                    if matches and isinstance(matches[0], dict) else None
+                )
+                recovered_title_used = observed_title or recovered[0]
+                context = {**context, 'screen_text': text}
     context={**context,'_event_title_resolution':(text,count,resolved)}
     from core.auto_trainer.larc_event_catalog import manual_event_choice
     preferences=context.get('event_preferences') or goal.event_preferences
     manual=manual_event_choice(text,count,context,preferences)
-    if manual is not None:return manual
+    if manual is not None:
+        if recovered_title_used and manual.get('status') == 'selected':
+            manual['recovered_title'] = recovered_title_used
+        return manual
     from core.auto_trainer.cut_training_failure import training_failure_choice
     failure=training_failure_choice(text,count,context)
     if failure is not None:return failure

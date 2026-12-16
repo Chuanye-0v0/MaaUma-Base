@@ -6,6 +6,9 @@ import json
 
 class LimitedLegendRunner(DailyLegendRunner):
     settlement_pages = {'legend'}
+    # The previous balance can remain visible while the reward screen fades.
+    # Never start the next limited race from that stale balance.
+    verify_ticket_debit = True
 
     def __init__(self, device, emit, stop_event, *, prepare_entry=None, verify_resume_account=None, skip_when_unavailable=False):
         super().__init__(device, emit, stop_event, prepare_entry=prepare_entry)
@@ -137,14 +140,25 @@ class LimitedLegendRunner(DailyLegendRunner):
             self._wait({'details', 'selection'}, 'selection_start_unverified')
         LegendRaceRunner._choose(self)
 
-    def _missions_ready(self, tab):
-        for attempt in range(4):
+    def _missions_ready(self, tab, *, after_claim=False):
+        # Check the frame already in hand. After closing a reward, the list
+        # can display the previous button state while its rows repaint.
+        rereads = 4 if after_claim else 3
+        for attempt in range(rereads + 1):
             self._wait({'limited_missions'}, 'limited_missions_not_observed')
-            if self.current.get('mission_tab') == tab and self.current.get('mission_state_verified') is True and (self.current.get('claim_present') is True) and (type(self.current.get('claim_enabled')) is bool) and (self.current.get('claim_enabled') is True or self.current.get('claimable_rows') == 0):
+            frame = self.current
+            enabled = frame.get('claim_enabled')
+            ready = (frame.get('mission_tab') == tab
+                     and frame.get('mission_state_verified') is True
+                     and frame.get('claim_present') is True
+                     and (enabled is True or (enabled is False and frame.get('claimable_rows') == 0)))
+            if ready and (not after_claim or not enabled):
                 return
-            if attempt == 3:
+            if attempt == rereads:
+                if ready:
+                    raise RuntimeError('limited_claim_not_reconciled')
                 break
-            if self.stop.wait(0.4):
+            if self.stop.wait(.4):
                 raise RuntimeError('operator_stop')
             self._capture()
         if self.current.get('mission_tab') != tab:
@@ -176,16 +190,7 @@ class LimitedLegendRunner(DailyLegendRunner):
                     self._wait({'limited_mission_rewards'}, 'limited_claim_receipt_missing')
                     self.mission_results[tab] = dict(status='claimed_pending_reconciliation', receipt_page=self.current['page'], receipt_frame_sha256=self.current.get('frame_sha256'))
                     self._act('close_mission_rewards')
-                self._wait({'limited_missions'}, 'limited_missions_not_observed')
-                for _ in range(4):
-                    self._missions_ready(tab)
-                    if self.current['claim_enabled'] is False:
-                        break
-                    if self.stop.wait(0.4):
-                        raise RuntimeError('operator_stop')
-                    self._capture()
-                else:
-                    raise RuntimeError('limited_claim_not_reconciled')
+                self._missions_ready(tab, after_claim=True)
                 self.mission_results[tab]['status'] = 'claimed'
             elif self.current['claim_enabled'] is False:
                 self.mission_results[tab] = dict(status=self.current.get('reward_state') or 'no_claimable_rewards', row_states=self.current.get('mission_row_states', []))
@@ -195,13 +200,47 @@ class LimitedLegendRunner(DailyLegendRunner):
         self._wait({'legend'}, 'limited_missions_not_closed')
         self._read_tickets()
 
+    def _resume_submitted_playback(self):
+        # Observe the same race directory. A pending input is not permission
+        # to repeat it, even if the old preview/grid is still visible.
+        race = self.device.output_dir
+        results = {'rank_overlay', 'victory', 'defeat', 'trophy', 'rewards'}
+        pages = set(results)
+        transient = {'lineup', 'race_ready', 'race_grid', 'orientation', 'animation'}
+        playback_sent = any((race / (action + '-submitted.json')).is_file()
+                            for action in ('view_result', 'run_race', 'resume_view_result', 'resume_run_race'))
+        if not playback_sent and self.resume_outcome is None:
+            if (race / 'start_race-submitted.json').is_file() and not self.resumed_playback:
+                pages.update({'orientation', 'race_grid'})
+            else:
+                pages.add('race_ready')
+        self._wait(pages, 'limited_legend_resume_result_unverified', race=playback_sent,
+                   transient_pages=transient)
+        page = self.current['page']
+        if page in {'race_ready', 'race_grid'}:
+            if (self.current.get('race_horse') != self.device.horse['name']
+                    or self.current.get('event', {}).get('course') != self.event['course']):
+                raise RuntimeError('limited_legend_resume_race_not_bound')
+        if page == 'race_ready':
+            self._play_race()
+        elif page in {'orientation', 'race_grid'}:
+            self._continue_playback()
+        if (self.current.get('page') == 'trophy' and self.resume_outcome is None
+                and self.current.get('event', {}).get('opponent') != self.event['opponent']):
+            raise RuntimeError('limited_legend_trophy_not_bound')
+        self._settle(self.resume_outcome)
+
     def _run(self):
         if self.prepare_entry and (not getattr(self, 'resume_from', None)):
             self.prepare_entry()
         self._capture()
         if self.prepare_entry and getattr(self, 'resume_from', None):
             from core.task_entry import ORDINARY_ENTRY_PAGES
-            if self.current.get('page') in {'unknown', 'loading'} | ORDINARY_ENTRY_PAGES:
+            page = self.current.get('page')
+            # A loading frame can be the pending race itself. Never send it
+            # to the general navigation handler before observing the result.
+            if page in ORDINARY_ENTRY_PAGES or (getattr(self, 'mission_resume', False)
+                                                and page in {'unknown', 'loading'}):
                 self.prepare_entry()
                 self._capture()
         if getattr(self, 'mission_resume', False):
@@ -239,12 +278,7 @@ class LimitedLegendRunner(DailyLegendRunner):
                 self._wait(self.settlement_pages, 'settlement_not_observed', transient_pages={'victory', 'defeat', 'rewards'})
                 self._record_settlement(self.resume_outcome)
             else:
-                self._wait({'race_ready', 'rank_overlay', 'victory', 'defeat', 'trophy', 'rewards'}, 'limited_legend_resume_result_unverified', transient_pages={'lineup'})
-                if self.current['page'] == 'race_ready':
-                    if self.current.get('race_horse') != self.device.horse['name'] or self.current.get('event', {}).get('course') != self.event['course']:
-                        raise RuntimeError('limited_legend_resume_race_not_bound')
-                    self._play_race()
-                self._settle(self.resume_outcome)
+                self._resume_submitted_playback()
         else:
             self._wait({'home', 'races', 'events', 'legend', 'details', 'selection'}, 'page_unverified')
             self._navigate()

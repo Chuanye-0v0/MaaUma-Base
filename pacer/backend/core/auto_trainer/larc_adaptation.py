@@ -512,6 +512,9 @@ class LarcAdaptationSession:
     pending_preview_frames: int = 0
     control_waits: dict[str, int] = field(default_factory=dict)
     selection_ready: bool = False
+    # Lowest preview that accounts for all successful '+' inputs on this grid.
+    # Never use it to fill OCR gaps or as evidence that points were spent.
+    requested_levels: list[int] | None = None
 
     def to_dict(self):
         return {"schema_version": "uma.larc_adaptation.v1", "run_session_id": self.run_session_id,
@@ -524,6 +527,7 @@ class LarcAdaptationSession:
                 **({"pending_retry_used": True} if self.pending_retry_used else {}),
                 **({"pending_preview_frames": self.pending_preview_frames} if self.pending_preview_frames else {}),
                 **({"control_waits": dict(self.control_waits)} if self.control_waits else {}),
+                **({"requested_levels": list(self.requested_levels)} if self.requested_levels is not None else {}),
                 **({"selection_ready": True} if self.selection_ready else {})}
 
     def save(self):
@@ -570,12 +574,29 @@ class LarcAdaptationSession:
         if value["stage"] != "selecting" and (plan is None or re.fullmatch(
                 r"[0-9a-f]{64}", value.get("submitted_source_sha256") or "") is None):
             raise ValueError("adaptation_submission_invalid")
+        requested = value.get("requested_levels")
+        if requested is not None and (
+                plan is None or not isinstance(requested, list) or len(requested) != len(plan["targets"])
+                or any(type(n) is not int or not start <= n <= goal
+                       for n, start, goal in zip(requested, plan["baseline_levels"], plan["targets"]))):
+            raise ValueError("adaptation_session_invalid")
         return cls(run_session_id, path, plan, value.get("source_sha256"), value["stage"],
                    value.get("submitted_source_sha256"), value.get("receipt"),
                    value.get("inspect_only", False), value.get("inspected_slots", {}), value.get("returned", False), phase,
                    value.get("inspect_grid_only", False), value.get("stay_on_grid", False),
                    value.get("pending_retry_used", False), value.get("pending_preview_frames", 0),
-                   dict(value.get('control_waits', {})), value.get('selection_ready', False))
+                   dict(value.get('control_waits', {})), value.get('selection_ready', False), requested)
+
+    def note_level_up(self, detail):
+        # Called only after the executor reports a successful tap. Retain the
+        # other selected levels across focus changes and process restarts.
+        levels = list(self.plan["baseline_levels"])
+        for i, goal in enumerate(self.plan["targets"]):
+            if goal > levels[i]:
+                levels[i] = detail["levels"][i]
+        levels[detail["next_slot"]] += 1
+        self.requested_levels = levels
+        self.selection_ready = False
 
     def mark_submitted(self, source_sha256: str):
         self.stage = "awaiting_result"
@@ -937,6 +958,14 @@ def plan_larc_adaptation(image, evidence, *, session=None, reader=None):
             return decision("awaiting_result", wait=True)
         return decision("settlement_mismatch")
     changed = [i for i,(start,target) in enumerate(zip(plan["baseline_levels"],plan["targets"])) if target>start]
+    if session.requested_levels is not None:
+        # Level digits and the total repaint independently. An animation may
+        # change the image hash while neither field acknowledges the input.
+        expected = session.requested_levels
+        minimum_cost = selected_upgrade_cost(plan["baseline_levels"], expected)
+        if (pending < minimum_cost or any(type(levels[i]) is int and levels[i] < expected[i] for i in changed)):
+            detail["preview_wait"] = {"requested_levels": list(expected), "minimum_cost": minimum_cost}
+            return decision("selected_level_loading", wait=True)
     if ((pending == 0 and any(levels[i] != plan["baseline_levels"][i] for i in changed))
             or any(type(levels[i]) is not int or not plan["baseline_levels"][i] <= levels[i] <= plan["targets"][i]
                 for i in changed)):

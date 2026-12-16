@@ -39,7 +39,7 @@ _UNLISTED_POLICIES = frozenset({"skip", "safe_cm_fallback"})
 _CLASSIC_MODES = frozenset({"stat_rescue", "skip", "allowlist"})
 _SENIOR_MODES = frozenset({"speed_only", "t0_only", "skip", "full"})
 _TERMINAL_MODES = frozenset({"full_ladder"})
-_EVO_BRANCHES = frozenset({"original", "scenario", "skip"})
+_EVO_BRANCHES = frozenset({"original", "scenario", "skip", "branch_1", "branch_2"})
 
 _LADDER_KEYS = frozenset({
     "tiers", "avoid", "unlisted_policy", "within_tier_order", "allow_lower_fallback",
@@ -422,9 +422,12 @@ def normalize_evolution_policy(value=None) -> dict:
         raise ValueError("arc_policy_evolution_overrides_invalid")
     overrides = {}
     for key, val in raw_over.items():
-        if not isinstance(key, str) or not key.strip() or val not in _EVO_BRANCHES:
+        if not isinstance(key, str) or not key.strip() or not isinstance(val, str):
             raise ValueError("arc_policy_evolution_override_entry_invalid")
-        overrides[key.strip()] = val
+        cleaned = val.strip()
+        if cleaned not in _EVO_BRANCHES and not (1 <= len(cleaned) <= 40):
+            raise ValueError("arc_policy_evolution_override_entry_invalid")
+        overrides[key.strip()] = cleaned
     return {"enabled": enabled, "default_branch": branch, "overrides": overrides}
 
 

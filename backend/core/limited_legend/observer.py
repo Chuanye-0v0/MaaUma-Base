@@ -39,7 +39,7 @@ def observe(raw, image, tokens, event=None):
             result['actions'][name] = dict(point=[(x + r) // 2, (y + b) // 2])
     if find('获得奖杯！', (180, 250, 580, 380)):
         label = [t for t in tokens if t['confidence'] >= 0.9 and t['text'].replace(' ', '') == '传奇赛事' and (250 <= t['bbox'][0] < t['bbox'][2] <= 390) and (590 <= t['bbox'][1] < t['bbox'][3] <= 680)]
-        opponents = [t['text'][2:] for t in rows((370, 590, 540, 680)) if t['text'].startswith('VS') and len(t['text']) > 2]
+        opponents = [t['text'][2:] for t in rows((350, 590, 550, 680)) if t['text'].startswith('VS') and len(t['text']) > 2]
         close = find('关闭', (270, 870, 450, 970))
         if len(label) == 1 and close:
             result.update(page='trophy', victory=True, actions={})

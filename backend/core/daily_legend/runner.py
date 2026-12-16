@@ -4,7 +4,7 @@ import json
 from core.location_navigation import navigate_runner
 from pathlib import Path
 from core.legend_race.runner import LegendRaceRunner
-from core.action_recovery import ReobserveRequired, ReobserveBudget
+from core.action_recovery import ObservationTimeout, ReobserveRequired, ReobserveBudget
 
 class _RaceReconciled(Exception):
     """Unwind the old result-page flow after reconnecting at home."""
@@ -247,11 +247,12 @@ class DailyLegendRunner(LegendRaceRunner):
             if 'skip_race' in self.current.get('actions', {}):
                 try:
                     self._act('skip_race')
-                except ReobserveRequired as error:
+                except (ReobserveRequired, ObservationTimeout) as error:
                     outcome = getattr(error, 'action_outcome', {})
-                    fresh = error.observation
+                    fresh = getattr(error, 'observation', None) or {}
                     if (
-                        outcome.get('execution_status') != 'not_executed'
+                        outcome.get('action_id', 'skip_race') != 'skip_race'
+                        or outcome.get('execution_status') != 'not_executed'
                         or outcome.get('input_attempts') != 0
                         or outcome.get('acknowledged_inputs') != 0
                         or fresh.get('endpoint') != self.device.endpoint
@@ -260,14 +261,14 @@ class DailyLegendRunner(LegendRaceRunner):
                         raise
                     self.current = fresh
                     self._remember_event()
-                    if self.current['page'] in results:
-                        return
-            else:
-                if self.stop.wait(0.5):
-                    raise RuntimeError('operator_stop')
-                self._capture()
+                break
+            if self.stop.wait(.5):
+                raise RuntimeError('operator_stop')
+            self._capture()
             self._wait({'animation'} | results, 'race_result_unknown', race=True)
-        raise RuntimeError('race_result_unknown')
+        # Skip is optional. A disappearing button is not a new race or a
+        # reason to tap again. Use the existing bounded result wait.
+        self._wait(results, 'race_result_unknown', race=True, transient_pages={'animation'})
 
     def _settle(self, outcome=None):
         if self.current.get('page') == 'rank_overlay':

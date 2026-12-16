@@ -8,7 +8,7 @@ OPTION_KEYS = {'support_deck', 'borrow_card_id', 'borrow_min_level', 'borrow_min
 TYPE_LABELS = dict(speed='速度', stamina='耐力', power='力量', guts='毅力', intelligence='智力', friend='友人', group='小组')
 FILTER_LABELS = ['普通', '稀有', '超稀有', *TYPE_LABELS.values()]
 MAX_SCAN_SCROLLS = 12
-MAX_REFRESHES = 8
+MAX_REFRESHES = 12
 SEARCH_ACTION_LIMITS = dict(support_scroll=MAX_SCAN_SCROLLS * (MAX_REFRESHES + 1), support_refresh=MAX_REFRESHES)
 ACTION_PAGES = dict(support_prev='support_deck', support_next='support_deck', support_open_friend='support_deck', support_select_friend='support_friend', support_scroll='support_friend', support_refresh='support_friend', support_settings='support_friend', support_filter_tab='support_settings', support_filter_reset='support_filter', support_filter_apply='support_filter')
 ACTION_PAGES.update({f'support_filter_{i}': 'support_filter' for i in range(10)})
@@ -269,6 +269,8 @@ def enrich(observed, image, tokens, context, ocr=None):
             hsv = cv2.cvtColor(image[970:1046, 615:688], cv2.COLOR_BGR2HSV)
             if float(((hsv[:, :, 0] >= 5) & (hsv[:, :, 0] <= 30) & (hsv[:, :, 1] > 70)).mean()) > 0.06:
                 observed['actions']['support_refresh'] = dict(point=[652, 1007])
+            else:
+                observed['support_refresh_cooling'] = True
         settings = next((t for t in good if t['text'] in ('最后登录时间', '等级', '突破次数', '技能Pt加成', '友情加成') and 360 <= t['bbox'][0] < 570 and (1050 <= t['bbox'][1]) and (t['bbox'][3] <= 1120)), None)
         button('support_settings', settings)
         return
@@ -373,14 +375,19 @@ def choose(observed, context):
         if 'support_select_friend' in actions:
             return 'support_select_friend'
         if not observed.get('support_rows'):
-            if observed.get('support_list_empty') and context.get('support_refreshes', 0) < MAX_REFRESHES and 'support_refresh' in actions:
-                return 'support_refresh'
-            raise RuntimeError('support_friend_list_not_ready')
-        if not observed.get('support_list_bottom') and context.get('support_scrolls', 0) < MAX_SCAN_SCROLLS:
+            if not observed.get('support_list_empty'):
+                raise RuntimeError('support_friend_list_not_ready')
+        elif not observed.get('support_list_bottom') and context.get('support_scrolls', 0) < MAX_SCAN_SCROLLS:
             return 'support_scroll'
-        if context.get('support_refreshes', 0) < MAX_REFRESHES and 'support_refresh' in actions:
+        if context.get('support_refreshes', 0) >= MAX_REFRESHES:
+            raise RuntimeError('requested_borrow_card_not_found')
+        if 'support_refresh' in actions:
             return 'support_refresh'
-        raise RuntimeError('requested_borrow_card_not_found')
+        if observed.get('support_refresh_cooling'):
+            raise RuntimeError('support_refresh_not_ready')
+        if observed.get('support_rows'):
+            raise RuntimeError('requested_borrow_card_not_found')
+        raise RuntimeError('support_friend_list_not_ready')
     return None
 
 def authorize(action, observed, context):

@@ -6,7 +6,7 @@ from pathlib import Path
 from core.story_event.banner import WHITELIST, EXCLUDED_BANNERS
 
 def pending(context):
-    return bool(context.get('pending_spin') or context.get('pending_setting') or context.get('action_outcome', {}).get('execution_status') == 'uncertain' or (context.get('execution_status') == 'uncertain'))
+    return bool(context.get('pending_claim') is not None or context.get('pending_spin') or context.get('pending_setting') or context.get('action_outcome', {}).get('execution_status') == 'uncertain' or (context.get('execution_status') == 'uncertain'))
 
 def read_resume(source, endpoint):
     source = Path(source).resolve()

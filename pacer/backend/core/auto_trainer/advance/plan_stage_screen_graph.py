@@ -10,6 +10,7 @@ from typing import Any, TYPE_CHECKING
 
 import numpy as np
 from core.auto_trainer.safe_advance_transition import SafeAdvanceRoutePolicy
+from core.screen_text import resource_terms_from_state
 
 from .plan_stage_checks import _NO_DECISION
 from .plan_screen_race import _overlay_and_goal_controls, _race_entry_and_story
@@ -86,19 +87,31 @@ def _plan_stage_screen_graph_setup_and_race_stops(
     )
 
 
-def _match_screen_graph(hooks, self, path, img, perception, screen_text, evidence):
-    graph_state = dict(perception)
-    graph_state["training_menu_precheck"] = evidence["training_menu_precheck"]
-    graph_match = self.screen_graph.match(graph_state, img, image_path=str(path))
+def _should_bypass_graph_resource_prompt(hooks, graph_match, screen_text) -> bool:
     if (
-        graph_match is not None
-        and graph_match.get("node_id") == "resource_prompt"
-        and graph_match.get("evidence", {}).get("matched")
-        == [{"text_terms": ["恢复"]}]
-        and isinstance(screen_text, dict)
-        and screen_text.get("dangerous") is False
-        and not screen_text.get("resource_terms")
+        graph_match is None
+        or graph_match.get("node_id") != "resource_prompt"
+        or not isinstance(screen_text, dict)
+        or screen_text.get("dangerous") is not False
+        or screen_text.get("resource_terms")
     ):
+        return False
+    # The graph sees more than the OCR text. Only ignore the exact words
+    # cleared by the text analyzer, never an additional control or signal.
+    matched_entries = (graph_match.get("evidence") or {}).get("matched") or []
+    if (
+        matched_entries
+        and all(isinstance(entry, dict) and set(entry) == {"text_terms"} for entry in matched_entries)
+    ):
+        terms = [
+            str(term)
+            for entry in matched_entries
+            for term in (entry.get("text_terms") or ())
+        ]
+        cleared = set(screen_text.get("ignored_resource_terms") or ())
+        if terms and cleared.issuperset(terms):
+            return True
+    if matched_entries == [{"text_terms": ["恢复"]}]:
         hint_lines = tuple(
             "".join(line.split()).replace("！", "!")
             for line in str(screen_text.get("visible_text", "")).splitlines()
@@ -108,13 +121,23 @@ def _match_screen_graph(hooks, self, path, img, perception, screen_text, evidenc
             hooks.re.fullmatch(r"“[^”]+”的启发等级提升了[1-9][0-9]*", line)
             for line in hint_lines[1:]
         ):
-            graph_match = self.screen_graph.match(
-                graph_state, img, image_path=str(path),
-                candidate_node_ids=[
-                    node["id"] for node in self.screen_graph.nodes
-                    if node["id"] != "resource_prompt"
-                ],
-            )
+            return True
+    return False
+
+
+def _match_screen_graph(hooks, self, path, img, perception, screen_text, evidence):
+    graph_state = dict(perception)
+    graph_state["training_menu_precheck"] = evidence["training_menu_precheck"]
+    graph_match = self.screen_graph.match(graph_state, img, image_path=str(path))
+    if (_should_bypass_graph_resource_prompt(hooks, graph_match, screen_text)
+            and not resource_terms_from_state(graph_state)):
+        graph_match = self.screen_graph.match(
+            graph_state, img, image_path=str(path),
+            candidate_node_ids=[
+                node["id"] for node in self.screen_graph.nodes
+                if node["id"] != "resource_prompt"
+            ],
+        )
     graph_decision = graph_match.get("decision") if graph_match else None
     if (
         isinstance(graph_decision, dict)

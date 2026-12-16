@@ -5,7 +5,7 @@ import re
 
 import cv2
 
-from core.auto_trainer.global_home_layout import is_global_home
+from core.auto_trainer.global_home_layout import has_blocking_home_overlay, home_layout_anchors, is_global_home
 from core.auto_trainer.safe_advance import SafeAdvancePlanner
 from core.frame_io import read_image_with_retry
 from core.perception import Perception
@@ -17,6 +17,22 @@ SETUP_TITLES = ('育成剧本', '选择剧本', '剧本选择', '选择养成剧
     '选择育成优俊少女', '育成优俊少女选择', '选择养成优俊少女', '养成优俊少女选择',
     '协助卡编成', '辅助卡编成', '支援卡编成', '协助卡牌编成', '选择好友协助卡', '最终确认')
 CONSUMING_INPUTS = frozenset({'confirm_ordinary_start', 'request_tp_refill', 'confirm_tp_refill'})
+
+
+def _looks_like_global_home_screen(image, text: str) -> bool:
+    """Fallback home check when a transient toast or badge hides the portal button."""
+    if home_layout_anchors(image)[1:] != (True, True) or has_blocking_home_overlay(image):
+        return False
+    if '主页' not in text:
+        return False
+    if any(k in text for k in ('体力', '回合', '失败率', '干劲', '技能点数')):
+        return False
+    nav_hits = sum(
+        1 for k in ('强化编成', '剧情', '赛事', '招募', '特设商店', '社团', '演出剧场')
+        if k in text
+    )
+    home_cues = any(k in text for k in ('养成', '育成', '公告', '活动确认'))
+    return nav_hits >= 2 and home_cues
 
 
 def _opening_already_submitted(ctx, owner):
@@ -59,7 +75,7 @@ def prepare_ordinary_entry(ctx, scene, output, *, starter=None, reconnect=None):
     modal=SafeAdvancePlanner._continue_training_modal_button(Perception().analyze_image(image),image)
     from core.auto_trainer.frame_safety import FrameSafetyAnalyzer
     text=FrameSafetyAnalyzer().analyze(source).visible_text
-    home=is_global_home(image)
+    home = is_global_home(image) or _looks_like_global_home_screen(image, text)
     setup_page=any(title in text for title in SETUP_TITLES) or all(
         label in text for label in ('第1人','第2人','契合度','继承技能'))
     if not home and modal is None and not setup_page:

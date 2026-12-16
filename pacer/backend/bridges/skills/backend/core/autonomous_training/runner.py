@@ -235,7 +235,9 @@ class AutonomousRunner:
                         raise RuntimeError('operator_stop')
                     observed = self.device.capture()
             replans = ReobserveBudget()
-            for _ in range(480 if context.get('required_variant') or context.get('plant_options') else 50):
+            long_setup = (context.get('required_variant') or context.get('plant_options')
+                          or (context.get('support_options') or {}).get('borrow_card_id'))
+            for _ in range(480 if long_setup else 50):
                 report['last_observation'] = observed
                 if self.stop.is_set():
                     raise RuntimeError('operator_stop')
@@ -281,7 +283,24 @@ class AutonomousRunner:
                             raise RuntimeError('start_or_home_not_verified')
                         report.update(ok=True, reason='started_home_verified', last_observation=check)
                         return report
-                action = choose_action(mode, observed, context)
+                # Only wait when a refresh is due. Passive frames don't consume action slots.
+                action = None
+                for cooling_reads in range(21):
+                    try:
+                        action = choose_action(mode, observed, context)
+                        break
+                    except RuntimeError as exc:
+                        if str(exc) != 'support_refresh_not_ready' or cooling_reads == 20:
+                            raise
+                    if self.stop.wait(.4):
+                        raise RuntimeError('operator_stop')
+                    observed = self.device.capture()
+                    report['last_observation'] = observed
+                    if observed['page'] != 'support_friend':
+                        break
+                if action is None:
+                    # Re-enter normal transition handling before any input.
+                    continue
                 counts[action] = counts.get(action, 0) + 1
                 limit = 12 if action == 'history_scroll' else 6 if action in ('scenario_next', 'scroll_exams', 'scroll_trainees', 'scroll_trainees_up', 'continue_skill_tutorial') else 3
                 if context.get('required_variant') and (action.startswith('inspect_trainee_') or action in ('scroll_trainees', 'scroll_trainees_up')):

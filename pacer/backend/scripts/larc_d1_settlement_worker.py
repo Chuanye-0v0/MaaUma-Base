@@ -265,6 +265,15 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
         device.connect()
         device.context.update(mode="harvest", harvest_active=True,
             completion_submitted=True, harvest_update_team=False)
+        goal_path = root / "goal.json"
+        if goal_path.is_file():
+            try:
+                goal_data = _read(goal_path)
+            except (OSError, ValueError):
+                goal_data = {}
+            evo_policy = ((goal_data.get("skill_timing") or {}).get("arc_policy") or {}).get("evolution_policy")
+            if isinstance(evo_policy, dict):
+                device.context["evolution_policy"] = evo_policy
         prior_actions = {row["action_id"] for row in report["records"]
                          if row.get('status') != 'not_performed_reobserve'}
         if "confirm_factors" in prior_actions: device.context["factors_requested"] = True

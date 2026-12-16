@@ -95,6 +95,13 @@ def _selection_brackets(image, x, y):
             histograms.append(np.bincount(code[foreground], minlength=512))
     return np.minimum.reduce(histograms).sum() >= 40
 
+def _dimmed_slot(image, x, y, portrait_hsv):
+    """Disabled horses darken the white score plate as well as the portrait."""
+    plate = image[y - 11:y + 11, x - 52:x + 52]
+    return bool(plate.size and np.percentile(plate.max(axis=2), 90) < 200
+                and np.percentile(portrait_hsv[:, :, 2], 90) < 200)
+
+
 def _grid(image, tokens):
     scores = [t for t in tokens if re.fullmatch('(?:\\d{2,6}|[1-9]\\d{0,2},\\d{3})', t['text']) and 640 < t['bbox'][1] < 969 and (t['bbox'][3] < 974) and (25 < (t['bbox'][0] + t['bbox'][2]) / 2 < 680)]
     ys = sorted(((t['bbox'][1] + t['bbox'][3]) / 2 for t in scores))
@@ -136,7 +143,8 @@ def _grid(image, tokens):
                 complete = False
             gray = cv2.resize(cv2.cvtColor(interior, cv2.COLOR_BGR2GRAY), (9, 8))
             fingerprint = ''.join(('1' if b else '0' for b in (gray[:, 1:] > gray[:, :-1]).flat))
-            candidate = dict(score=int(matches[0]['text'].replace(',', '')) if matches else None, point=[x, y - 75], column=col, row_y=y, portrait=fingerprint)
+            candidate = dict(score=int(matches[0]['text'].replace(',', '')) if matches else None, point=[x, y - 75], column=col, row_y=y, portrait=fingerprint,
+                             dimmed=_dimmed_slot(image, x, y, hsv))
             index = len(candidates)
             candidates.append(candidate)
             if _selection_brackets(image, x, y):
@@ -220,7 +228,8 @@ def observe(raw, tokens, *, daily=False):
             action('descending', next((t for t in good if t['text'].startswith('升序') and inside(t, (590, 960, 700, 1020)))))
         if geometry and field == '评价' and (direction == '降序'):
             for index, candidate in enumerate(candidates):
-                result['actions']['horse_' + str(index)] = dict(point=candidate['point'])
+                if not candidate['dimmed']:
+                    result['actions']['horse_' + str(index)] = dict(point=candidate['point'])
             result['actions']['scroll_top'] = dict(swipe=[350, 760, 350, 880, 350])
             rows = sorted({candidate['row_y'] for candidate in candidates})
             row_height = min((b - a for a, b in zip(rows, rows[1:])), default=157)

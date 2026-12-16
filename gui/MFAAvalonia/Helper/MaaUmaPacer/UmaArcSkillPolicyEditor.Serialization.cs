@@ -21,7 +21,8 @@ public sealed partial class UmaArcSkillPolicyEditor
         if (preservedComboPromotions.Count > 0) parts.Add($"联动提档 combo_promotions：{preservedComboPromotions.Count} 条");
         if (preservedAccelGroupCaps.Count > 0) parts.Add($"加速组上限 accel_group_caps：{preservedAccelGroupCaps.Count} 条");
         if (preservedExtraTiers.Count > 0) parts.Add($"额外档位：{preservedExtraTiers.Count} 组");
-        if (preservedEvoOverrides.Count > 0) parts.Add($"进化单技覆写：{preservedEvoOverrides.Count} 项");
+        if (loaded.Obj("evolution_policy").Obj("overrides") is { Count: > 0 } overrides)
+            parts.Add($"进化单技覆写：{overrides.Count} 项");
         preservedRulesSummary.Text = parts.Count == 0
             ? "附加高级规则（combo_promotions 等）：无；如需配置联动规则可展开下方高级 JSON。"
             : "已无损保留高级规则：" + string.Join(" · ", parts);
@@ -68,6 +69,11 @@ public sealed partial class UmaArcSkillPolicyEditor
         }
     }
 
+    private static bool HasLadder(JObject? obj) =>
+        string.Equals((string?)obj?["mode"], "tiered_ladder", StringComparison.Ordinal)
+        || obj?["ladder"] is JObject
+        || !string.IsNullOrWhiteSpace((string?)obj?["ladder_preset_id"]);
+
     public void Load(JToken? value)
     {
         loading = true;
@@ -79,10 +85,7 @@ public sealed partial class UmaArcSkillPolicyEditor
             enabled.IsChecked = (bool?)obj?["enabled"] == true;
             autoCm.IsChecked = (bool?)obj?["auto_cm"] != false;
 
-            var isLadder = string.Equals((string?)obj?["mode"], "tiered_ladder", StringComparison.Ordinal)
-                || obj?["ladder"] is JObject
-                || !string.IsNullOrWhiteSpace((string?)obj?["ladder_preset_id"]);
-            modePicker.SelectedIndex = isLadder ? 1 : 0;
+            modePicker.SelectedIndex = HasLadder(obj) ? 1 : 0;
 
             loadedPresetId = (string?)obj?["preset_id"];
             var presetIdx = Array.FindIndex(TrackPresets, p => string.Equals(p.Id, loadedPresetId, StringComparison.Ordinal));
@@ -215,8 +218,8 @@ public sealed partial class UmaArcSkillPolicyEditor
 
         var evo = obj?["evolution_policy"] as JObject;
         evoEnabled.IsChecked = (bool?)evo?["enabled"] != false;
-        evoBranchPicker.SelectedIndex = FindChoiceIndex(EvolutionBranches, (string?)evo?["default_branch"], 0);
-        preservedEvoOverrides = evo?["overrides"] is JObject ov ? (JObject)ov.DeepClone() : new JObject();
+        var branch = evo?["default_branch"]?.ToString() ?? "original";
+        evoBranchPicker.SelectedIndex = FindChoiceIndex(EvolutionBranches, branch, -1);
     }
 
     public JObject ReadDraft() => ReadCore(validate: false);
@@ -279,7 +282,12 @@ public sealed partial class UmaArcSkillPolicyEditor
         result["min_mid_discount_percent"] = discountInt;
 
         if (!IsTieredLadderMode)
+        {
+            // Auto mode hides these controls. Keep only its own explicit policy.
+            if (!HasLadder(loaded) && loaded["evolution_policy"] is { } autoEvolution)
+                result["evolution_policy"] = autoEvolution.DeepClone();
             return result;
+        }
 
         result["mode"] = "tiered_ladder";
 
@@ -387,13 +395,14 @@ public sealed partial class UmaArcSkillPolicyEditor
             ["terminal"] = new JObject { ["mode"] = "full_ladder" },
         };
 
-        var evoBranchKey = EvolutionBranches[Math.Clamp(evoBranchPicker.SelectedIndex, 0, EvolutionBranches.Length - 1)].Key!;
-        result["evolution_policy"] = new JObject
-        {
-            ["enabled"] = evoEnabled.IsChecked == true,
-            ["default_branch"] = evoBranchKey,
-            ["overrides"] = (JObject)preservedEvoOverrides.DeepClone(),
-        };
+        // Preserve per-skill overrides and unrecognized settings until explicitly edited.
+        var evo = loaded.Obj("evolution_policy")?.DeepClone() as JObject ?? new JObject();
+        evo["enabled"] = evoEnabled.IsChecked == true;
+        var branchIndex = evoBranchPicker.SelectedIndex;
+        if (branchIndex >= 0 && branchIndex < EvolutionBranches.Length)
+            evo["default_branch"] = EvolutionBranches[branchIndex].Key;
+        evo["overrides"] ??= new JObject();
+        result["evolution_policy"] = evo;
 
         return result;
     }

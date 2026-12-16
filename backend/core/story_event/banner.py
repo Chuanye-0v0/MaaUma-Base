@@ -13,22 +13,26 @@ WHITELIST = {'farewell': ('banner-farewell', 'banner-farewell-live'),
              'tachyon': ('banner-tachyon-live', 'banner-tachyon-video'),
              'autumn_thoughts': ('banner-autumn-thoughts', 'banner-autumn-thoughts-native'),
              'mejiro_gala': ('banner-mejiro-gala-native',),
-             'crowd_star': ('banner-crowd-star-native',)}
-STORY_EVENT_IDS = frozenset({'farewell', 'autumn_thoughts', 'mejiro_gala', 'crowd_star'})
+             'crowd_star': ('banner-crowd-star-native',),
+             'xingweian': ('banner-xingweian-native',)}
+STORY_EVENT_IDS = frozenset({'farewell', 'autumn_thoughts', 'mejiro_gala', 'crowd_star', 'xingweian'})
 EXCLUDED_BANNERS = {
     'racing_carnival': ('banner-racing-carnival-20261115',),
     'champions_registration': ('banner-champions-registration-long-20261106',
-                               'banner-champions-long-live-20261109'),
+                               'banner-champions-long-live-20261109',
+                               'banner-champions-registration-short-20261214'),
     'master_challenge': ('banner-master-challenge-20261103',),
     'special_transfer': ('banner-transfer', 'banner-transfer-autumn-native'),
     'champions_team': ('banner-champions_team-20261018', 'banner-champions-team-20261027'),
     'limited_legend': ('banner-limited_legend-20261018', 'banner-limited_legend-20261021',
                        'banner-limited-legend-oguri-20261107',
-                       'banner-limited-legend-manhattan-20261110'),
+                       'banner-limited-legend-manhattan-20261110',
+                       'banner-limited-legend-pearl-20261214',
+                       'banner-limited-legend-king-halo-20261216'),
 }
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=64)
 def _template(name):
     return cv2.imread(str(Path(__file__).with_name('assets')/(name+'.png')))
 
@@ -55,6 +59,26 @@ def carousel_identity(image):
     return dict(slot_count=len(circles), selected_slot=next(i for i, c in enumerate(circles) if c[2]))
 
 
+def _matches_limited_legend_header(image) -> bool:
+    """Match the shared gold '传奇赛事' header ribbon across rotating opponents."""
+    tpl = _template('banner-limited-legend-header')
+    if tpl is None:
+        return False
+    roi = image[146:196, 392:524]
+    h, w = tpl.shape[:2]
+    if roi.shape[0] < h or roi.shape[1] < w:
+        return False
+    _, max_val, _, max_loc = cv2.minMaxLoc(cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED))
+    if float(max_val) < 0.72:
+        return False
+    x, y = max_loc
+    patch = roi[y:y + h, x:x + w]
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    gold_ratio = float(((hsv[:, :, 0] >= 12) & (hsv[:, :, 0] <= 38)
+                        & (hsv[:, :, 1] > 100) & (hsv[:, :, 2] > 150)).mean())
+    return gold_ratio >= 0.15
+
+
 def observe_banner(raw):
     result = dict(page='unknown', actions={}, frame_sha256=hashlib.sha256(raw).hexdigest())
     image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
@@ -76,7 +100,7 @@ def observe_banner(raw):
     if dots:
         result['carousel'] = dots
     region = (450, 155, 660, 285)
-    excluded_scores = {key: max(score(name, region) for name in names)
+    excluded_scores = {key: max((score(name, region) for name in names), default=0.0)
                        for key, names in EXCLUDED_BANNERS.items()}
     excluded = [key for key, value in excluded_scores.items() if value >= .90
                 and all(value-other >= .08 for name, other in excluded_scores.items() if name != key)]
@@ -93,4 +117,8 @@ def observe_banner(raw):
     if len(matches) == 1:
         result['banner_id'] = matches[0]
         result['actions']['event_banner'] = dict(point=[550, 245])
+        return result
+    if not matches and max(scores.values(), default=0.0) < 0.75 and _matches_limited_legend_header(image):
+        result['banner_excluded'] = 'limited_legend'
+        result['actions']['next_banner'] = dict(swipe=[635, 245, 455, 245, 350])
     return result

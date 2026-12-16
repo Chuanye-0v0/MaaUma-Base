@@ -75,6 +75,46 @@ def load_pending(source, endpoint, opponent_number):
     from core.daily_legend.catalog import opponent
     return load_submitted_race(source, endpoint, opponent(opponent_number))
 
+def _limited_entry_transition(race, entry, receipt, receipts, endpoint):
+    """A limited race entry can land on an animation before the preview is readable.
+
+    Accept only an acknowledged entry or its subsequent bound playback receipts.
+    This permits observation of the original race, never a second entry.
+    """
+    if receipt['observation'].get('page') not in {'unknown', 'loading', 'lineup'}:
+        return False
+    if sum(r.get('action_id') == 'enter_race' for r in receipts) != 1:
+        return False
+    try:
+        last = json.loads((race / 'recovery/last-action.json').read_text(encoding='utf8'))
+        status = last.get('execution_status')
+        if status == 'not_executed':
+            if last.get('input_attempts') != 0 or last.get('acknowledged_inputs') != 0:
+                return False
+        elif status != 'executed' or last.get('input_attempts') != 1 or last.get('acknowledged_inputs') != 1:
+            return False
+        if last.get('action_id') == 'enter_race':
+            return (status == 'executed' and last.get('source_page') == 'items'
+                    and last.get('source_frame_sha256') == entry['source_frame_sha256'])
+        playback = set()
+        for action in ('start_race', 'view_result', 'run_race'):
+            path = race / (action + '-submitted.json')
+            matches = [r for r in receipts if r.get('action_id') == action]
+            if not path.exists() and not matches:
+                continue
+            marker = json.loads(path.read_text(encoding='utf8'))
+            if (len(matches) != 1 or marker.get('action_id') != action
+                    or marker.get('horse') != entry['horse'] or marker.get('event') != entry['event']
+                    or not marker.get('source_frame_sha256')
+                    or matches[0].get('source_frame_sha256') != marker['source_frame_sha256']
+                    or matches[0].get('observation', {}).get('endpoint') != endpoint):
+                return False
+            playback.add(action)
+        return playback in ({'view_result'}, {'start_race'}, {'start_race', 'run_race'})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def load_submitted_race(source, endpoint, target=None):
     """Shared receipt proof; numbered daily target validation stays at entry."""
     source = Path(source).resolve()
@@ -88,7 +128,26 @@ def load_submitted_race(source, endpoint, target=None):
     race = source / f'race-{len(races) + 1:03d}'
     entry = json.loads((race / 'enter_race-submitted.json').read_text(encoding='utf8'))
     receipts = [json.loads(p.read_text(encoding='utf8')) for p in sorted(race.glob('*-receipt.json'))]
-    if entry.get('action_id') != 'enter_race' or entry.get('horse') != horse or entry.get('event') != event or (entry.get('tickets') != remaining) or (entry.get('tickets_after') != remaining - 1) or (not entry.get('source_frame_sha256')) or (not any((r.get('action_id') == 'enter_race' and r.get('source_frame_sha256') == entry['source_frame_sha256'] and (r.get('observation', {}).get('endpoint') == endpoint) and (r.get('observation', {}).get('page') == 'race_ready' and r['observation'].get('race_horse') == horse['name'] and (r['observation'].get('event', {}).get('course') == event['course']) or transition_entry_receipt(race, r, entry, endpoint)) for r in receipts))):
+    if (entry.get('action_id') != 'enter_race' or entry.get('horse') != horse or entry.get('event') != event
+            or entry.get('tickets') != remaining or entry.get('tickets_after') != remaining - 1
+            or not entry.get('source_frame_sha256')):
+        raise RuntimeError('daily_legend_resume_entry_unverified')
+
+    def bound_entry(receipt):
+        frame = receipt.get('observation') or {}
+        if (receipt.get('action_id') != 'enter_race'
+                or receipt.get('source_frame_sha256') != entry['source_frame_sha256']
+                or frame.get('endpoint') != endpoint):
+            return False
+        if frame.get('page') == 'race_ready':
+            return (frame.get('race_horse') == horse['name']
+                    and frame.get('event', {}).get('course') == event['course'])
+        # Numbered daily opponents keep their original loading-frame proof.
+        if target is None and _limited_entry_transition(race, entry, receipt, receipts, endpoint):
+            return True
+        return transition_entry_receipt(race, receipt, entry, endpoint)
+
+    if not any(bound_entry(receipt) for receipt in receipts):
         raise RuntimeError('daily_legend_resume_entry_unverified')
     outcome = None
     for action, value in [('continue_victory', 'victory'), ('continue_defeat', 'defeat'), ('close_trophy', 'victory')]:

@@ -12,6 +12,7 @@ from core.observation_timing import observation_is_stale
 from core.action_recovery import (action_boundary, await_candidate, failure_details,
                                   ReobserveRequired, ReobserveBudget, receipt_replan)
 from core.story_event.observer import observe
+from core.passive_tutorial import pager_identity
 from core.story_event.banner import observe_banner, WHITELIST, STORY_EVENT_IDS, EXCLUDED_BANNERS
 
 
@@ -97,8 +98,12 @@ def authorize(action, current, expected, context):
         if not all(state.get('spin_disabled') and 'spin' not in state.get('actions', {})
                    for state in (expected, current)):
             raise RuntimeError('event_roulette_exit_not_verified')
-    if action == 'claim' and current.get('tab') != expected.get('tab'):
-        raise RuntimeError('event_tab_changed')
+    if action == 'claim':
+        if context.get('pending_claim') is not None:
+            raise RuntimeError('event_claim_pending')
+        if (type(current.get('tab')) is not int or current['tab'] not in range(3)
+                or current['tab'] != expected.get('tab')):
+            raise RuntimeError('event_tab_changed')
     if action == 'close' and page == 'story_list' and 'play_story' in current['actions']:
         raise RuntimeError('event_unread_story_available')
     if action == 'confirm_story' and not (current.get('portrait') and current.get('silent')):
@@ -110,6 +115,19 @@ def authorize(action, current, expected, context):
     return candidate
 
 
+def _event_tokens(image, ocr, *, tutorial):
+    """Keep both OCR views in original-frame coordinates, including vetoes."""
+    tokens = []
+    for offset in ((0, 1160) if tutorial else (0,)):
+        rows, _ = ocr(image[offset:])
+        for box, text, score in rows or []:
+            xs, ys = zip(*box)
+            tokens.append(dict(text=text, confidence=float(score),
+                               bbox=[int(min(xs)), offset + int(min(ys)),
+                                     int(max(xs)), offset + int(max(ys))]))
+    return tokens
+
+
 class EventDevice(SupportDevice):
     def __init__(self, endpoint, adb_path, output_dir):
         if endpoint != _public_endpoint():
@@ -118,7 +136,10 @@ class EventDevice(SupportDevice):
         self.context = {}
 
     def save(self):
-        (self.output_dir/'context.json').write_text(json.dumps(self.context, ensure_ascii=False, indent=2), encoding='utf8')
+        path = self.output_dir/'context.json'
+        temporary = path.with_suffix('.json.tmp')
+        temporary.write_text(json.dumps(self.context, ensure_ascii=False, indent=2), encoding='utf8')
+        temporary.replace(path)
 
     def track_banner_arrival(self, state, started, captured):
         # Automatic carousel arrivals have the same short safe dwell as a swipe.
@@ -163,17 +184,15 @@ class EventDevice(SupportDevice):
         if image is None:
             raise RuntimeError('event_screenshot_invalid')
         # Do not spend a full OCR pass while a carousel click target is moving.
-        fast = observe_banner(raw)
+        tutorial = bool(pager_identity(image))
+        fast = {'page': 'unknown', 'actions': {}} if tutorial else observe_banner(raw)
         self.track_banner_arrival(fast, started, captured)
-        rows, _ = ([], None) if fast['page'] == 'home' else self.ocr(image)
-        tokens = [dict(text=text, confidence=float(score), bbox=[int(min(p[0] for p in box)),
-                  int(min(p[1] for p in box)), int(max(p[0] for p in box)), int(max(p[1] for p in box))])
-                  for box, text, score in rows or []]
+        tokens = [] if fast['page'] == 'home' else _event_tokens(image, self.ocr, tutorial=tutorial)
         result = fast if fast['page'] == 'home' else observe(raw, tokens)
         path = self.output_dir/(str(time.time_ns())+'.png')
         path.write_bytes(raw)
-        result.update(endpoint=self.endpoint, captured_monotonic=captured, screenshot_path=str(path))
-        path.with_suffix('.json').write_text(json.dumps(dict(result, tokens=tokens), ensure_ascii=False), encoding='utf8')
+        result.update(endpoint=self.endpoint, captured_monotonic=captured, screenshot_path=str(path), tokens=tokens)
+        path.with_suffix('.json').write_text(json.dumps(result, ensure_ascii=False), encoding='utf8')
         if 'event_banner' in fast['actions']:
             self._banner_frame = (started, raw, dict(result))
         return result
@@ -226,6 +245,12 @@ class EventDevice(SupportDevice):
             raise RuntimeError('event_stale_or_stopped')
         if action == 'spin':
             self.context.update(pending_spin=True, spin_result_seen=False)
+        if action == 'claim':
+            self.context['claim_tab'] = current['tab']
+            self.context['pending_claim'] = {
+                'owner': _claim_owner(self.context, self.endpoint),
+                'source': current['frame_sha256'],
+            }
         self.context['stage'] = action
         if action in SETTING_FIELDS:
             # A transport acknowledgement is not proof that a checkbox changed.
@@ -243,7 +268,7 @@ class EventDevice(SupportDevice):
         receipt['performed'] = True
         path.write_text(json.dumps(receipt), encoding='utf8')
         stop.wait(.25)
-        after = self.capture()
+        after = _capture_claim_result(self) if action == 'claim' else self.capture()
         if action in SETTING_FIELDS and after.get(SETTING_FIELDS[action]) is True:
             self.context.pop('pending_setting', None)
             self.save()
@@ -306,6 +331,53 @@ class EventDevice(SupportDevice):
         return dict(receipt, observation=self.capture())
 
 
+def _claim_owner(context, endpoint):
+    return {
+        'endpoint': endpoint,
+        'event': context.get('activity_id'),
+        'phase': context.get('event_phase'),
+        'tab': context.get('claim_tab'),
+    }
+
+
+def _capture_claim_result(device):
+    # A settlement read may not dismiss a popup and obscure the receipt.
+    from core.passive_popup_runtime import without_passive_popup
+    return without_passive_popup(device.capture)()
+
+
+class _ClaimWait:
+    """A submitted claim owns the next transition, even across loading frames."""
+    def __init__(self):
+        self.deadline = None
+
+    def observe(self, device, current):
+        ctx = device.context
+        marker = ctx.get('pending_claim')
+        if marker is None:
+            return False
+        owner = _claim_owner(ctx, device.endpoint)
+        if (not isinstance(marker, dict) or marker.get('owner') != owner
+                or not marker.get('source') or ctx.get('stage') != 'claim'
+                or current.get('endpoint') != device.endpoint
+                or (ctx.get('target_event_id') and owner['event'] != ctx['target_event_id'])):
+            raise RuntimeError('event_claim_owner_changed')
+        page = current['page']
+        if page == 'claim':
+            ctx.pop('pending_claim')
+            self.deadline = None
+            return False
+        if (page not in {'missions', 'loading', 'unknown'}
+                or (page == 'missions' and current.get('tab') not in (None, owner['tab']))):
+            raise RuntimeError('event_claim_unexpected_destination:' + str(page))
+        now = time.monotonic()
+        if self.deadline is None:
+            self.deadline = now + 45
+        if now >= self.deadline:
+            raise RuntimeError('event_claim_receipt_timeout')
+        return True
+
+
 class EventRunner:
     def __init__(self, device, emit, stop):
         self.device, self.emit, self.stop = device, emit, stop
@@ -326,13 +398,22 @@ class EventRunner:
         recovering = False
         entry_started = scan_started
         setting_reads = {}
+        claim_wait = _ClaimWait()
         try:
-            current = initial if initial is not None else self.device.capture()
+            current = initial
+            if current is None:
+                current = (_capture_claim_result(self.device) if context.get('pending_claim') is not None
+                           else self.device.capture())
             for _ in range(1200):
                 if self.stop.is_set():
                     raise RuntimeError('operator_stop')
                 page, actions = current['page'], current['actions']
                 report['last_observation'] = current
+                if claim_wait.observe(self.device, current):
+                    if self.stop.wait(.25):
+                        raise RuntimeError('operator_stop')
+                    current = _capture_claim_result(self.device)
+                    continue
                 needs_settings = (page in SETTING_PAGES
                     and not (page == 'roulette_settings' and context.get('settings_saved'))
                     and not (page == 'story_settings' and not context.get('event_verified')
@@ -463,6 +544,8 @@ class EventRunner:
                 elif page == 'claim':
                     if context.get('stage') == 'claim':
                         claimed.add(context['claim_tab'])
+                        context['claimed_tabs'] = sorted(claimed)
+                        self.device.save()
                     action = 'close'
                 elif page == 'story_list':
                     phase = 'stories'
@@ -589,7 +672,7 @@ class EventRunner:
 
 EVENT_FIELDS = {'stage', 'entry_pending', 'entry_banner_id', 'activity_kind', 'activity_id',
                 'event_verified', 'settings_saved', 'pending_spin', 'spin_result_seen',
-                'pending_setting', 'claim_tab', 'event_phase', 'visited_tabs',
+                'pending_setting', 'pending_claim', 'claim_tab', 'event_phase', 'visited_tabs',
                 'claimed_tabs', 'story_count', 'target_event_id', 'action_outcome', 'execution_status'}
 
 
@@ -611,6 +694,7 @@ class MultiEventRunner:
                         carousel_scan=scan.report(), pending=pending(context),
                         entry_pending=bool(context.get('entry_pending')),
                         active_event_id=cycle.get('active_event_id'),
+                        pending_claim=context.get('pending_claim') is not None,
                         pending_spin=bool(context.get('pending_spin')),
                         pending_setting=bool(context.get('pending_setting')))
 
@@ -629,6 +713,7 @@ class MultiEventRunner:
                 'farewell': '将离别缀合成诗',
                 'mejiro_gala': 'A Gleaming Mejiro Gala',
                 'crowd_star': '我也要成为万众之星',
+                'xingweian': '欢迎您嘞！温馨和睦幸味庵',
             }.get(event_id, event_id)
             self.emit(dict(type='progress', message='活动检查：'+title))
             child = EventRunner(self.device, self.emit, self.stop).run(initial=current)

@@ -217,8 +217,20 @@ class EventChoicePlanner:
         title, *options = (compact(text) for text in expected)
         lines = [compact(line) for line in visible_text.splitlines()]
         exact_title = title in lines and bool(title)
+        placeholder_options = options == [f"option:{i}" for i in range(1, len(options) + 1)]
+        ordered_options_only = (
+            not placeholder_options
+            and not acupuncture_title(expected[:1])
+            and len(options) >= 2
+            and len(points) == len(options)
+            and options.count(options[requested - 1]) == 1
+            and all(len(opt) >= 4 and lines.count(opt) == 1 for opt in options)
+            and lines[lines.index(options[0]):lines.index(options[0]) + len(options)] == options
+        )
         if not exact_title and not any(
                 len(line) >= 5 and len(title) - len(line) in (1, 2) and title.startswith(line) for line in lines):
+            if ordered_options_only:
+                return requested, "current_ordered_options_only"
             return None, "event_choice:identity_mismatch"
         if not points:
             return None, "event_choice:options_unreadable"
@@ -480,8 +492,17 @@ class EventChoiceExecutor:
                 index, expected = selection["choice_index"], selection["expected_event"]
                 choice = ("top" if index == 1 else "bottom" if index == len(expected) - 1
                           else {2: "second", 3: "third", 4: "fourth"}.get(index, f"option_{index}"))
+                recovered_title = selection.get("recovered_title")
+                updated_text = effective_policy.visible_text
+                if (
+                    isinstance(recovered_title, str)
+                    and recovered_title.strip()
+                    and recovered_title.strip() not in str(updated_text or "")
+                ):
+                    updated_text = recovered_title.strip() + "\n" + str(updated_text or "")
                 effective_policy = replace(effective_policy, choice=choice,
-                                           expected_event=expected, option_index=index)
+                                           expected_event=expected, option_index=index,
+                                           visible_text=updated_text)
         if control_driver is not None:
             control_driver.reach("before_decision")
         if selection is not None and selection.get('status')=='blocked':

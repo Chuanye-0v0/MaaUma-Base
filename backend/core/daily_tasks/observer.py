@@ -74,7 +74,14 @@ def _selected_tab(image, token):
     return False if dark >= 0.15 else None
 
 def read_tokens(image, ocr):
-    tokens = deduplicate_tokens(read_selection_tokens(image, ocr))
+    # The game renders the full portrait frame upright. Automatic orientation
+    # can invert a 9/9 label into 6/6; preserve dedicated crop readers.
+    def upright(frame, **options):
+        if frame is image and frame.shape[:2] == (1280, 720):
+            options['use_cls'] = False
+        return ocr(frame, **options)
+
+    tokens = deduplicate_tokens(read_selection_tokens(image, upright))
     if image.shape[:2] != (1280, 720):
         return tokens
 

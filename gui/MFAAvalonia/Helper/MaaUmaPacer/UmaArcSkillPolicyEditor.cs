@@ -106,6 +106,8 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
         new("original", "原版进化"),
         new("scenario", "剧本进化"),
         new("skip", "不进化"),
+        new("branch_1", "第一个进化分支"),
+        new("branch_2", "第二个进化分支"),
     };
 
     private static readonly (string Id, string Label)[] DefaultTierDefs =
@@ -350,6 +352,7 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
         Name = "ArcLadderEvoBranch",
         HorizontalAlignment = HorizontalAlignment.Stretch,
         ItemsSource = EvolutionBranches.Select(o => o.Label).ToArray(),
+        PlaceholderText = "未识别的分支（保留原设置）",
         SelectedIndex = 0,
         MinWidth = 220,
     };
@@ -386,7 +389,6 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
     private readonly JObject[] preservedTierMeta = new JObject[4];
     private JArray preservedComboPromotions = new();
     private JArray preservedAccelGroupCaps = new();
-    private JObject preservedEvoOverrides = new();
     private bool preservedClassicPreferWhite = true;
     private int preservedClassicMaxSkills = 2;
     private int preservedClassicSpeedThreshold = 900;
