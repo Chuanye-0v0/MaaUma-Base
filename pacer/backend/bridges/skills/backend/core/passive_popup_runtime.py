@@ -43,7 +43,7 @@ def without_passive_popup(function):
     return call
 OWNER_REWARD_CLOSE = {'champions_rewards': 'close_registration_rewards', 'limited_mission_rewards': 'close_mission_rewards', 'claim_success': 'close_claim', 'claim': 'close'}
 PASSIVE_NAVIGATION_PAGES = {'unknown', 'home', 'races', 'events', 'other_event'}
-OWNER_TUTORIAL_ADVANCE = {'st_notice': 'continue_notice', 'notice': 'close_notice', 'event_notice': 'dismiss_event_result', 'tutorial_help': 'dismiss_tutorial'}
+OWNER_TUTORIAL_ADVANCE = {'st_notice': 'continue_notice', 'carnival_notice': 'continue_notice', 'notice': 'close_notice', 'event_notice': 'dismiss_event_result', 'tutorial_help': 'dismiss_tutorial'}
 
 class PassivePopupSession:
 
@@ -109,6 +109,8 @@ def install_passive_popup_recovery(device):
             return research
         tutorial = detect_tutorial(image, observed.get('tokens', []))
         if tutorial:
+            if page == 'carnival_notice' and 'continue_notice' in observed.get('actions', {}):
+                return None
             owner = observed.get('actions', {}).get(OWNER_TUTORIAL_ADVANCE.get(page), {})
             point = owner.get('point')
             if isinstance(point, (list, tuple)) and len(point) == 2 and all((isinstance(v, (int, float)) for v in point)) and (max((abs(a - b) for a, b in zip(point, tutorial['point']))) <= 12):

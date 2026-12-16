@@ -171,3 +171,43 @@ def test_tutorial_veto_visible_to_both_owners(api, tmp_path, detected_by):
     else:
         assert observed['page'] == 'loading' and not observed['actions']
         assert any(t['bbox'][1] == 1175 and '购买' in t['text'] for t in observed['tokens'])
+
+
+def test_tutorial_caption_and_illustration_risk_words_do_not_block_close(api):
+    import cv2
+    import numpy as np
+    from core.passive_tutorial import button_template, detect as detect_tutorial, pager_identity
+    from core.story_event.observer import observe
+
+    img = np.full((1280, 720, 3), 226, dtype=np.uint8)
+    for idx in range(7):
+        x = 360 - 6 * 8 + idx * 16
+        cv2.circle(img, (x, 1156), 4, (24, 222, 156) if idx == 6 else (22, 64, 121), -1)
+    button = button_template('close')
+    h, w = button.shape[:2]
+    img[1170:1170 + h, 360 - w // 2:360 - w // 2 + w] = button
+    assert pager_identity(img) == {'page_index': 7, 'page_count': 7}
+    raw = cv2.imencode('.png', img)[1].tobytes()
+
+    tokens = [
+        {'text': '最终确认', 'confidence': 0.99, 'bbox': [182, 55, 239, 72]},
+        {'text': '消耗60训练值开始养成。是否确认执行？', 'confidence': 0.99, 'bbox': [116, 505, 302, 522]},
+        {'text': '利用活动加速功能，开始养成优俊少女时消耗双倍的训练值，', 'confidence': 0.99, 'bbox': [39, 992, 599, 1019]},
+        {'text': '完成养成时获得的活动积分和轮盘币将变为两倍。', 'confidence': 0.99, 'bbox': [40, 1021, 496, 1046]},
+        {'text': '关闭', 'confidence': 0.99, 'bbox': [322, 1191, 398, 1226]},
+        {'text': '上一页', 'confidence': 0.99, 'bbox': [51, 1192, 127, 1226]},
+        {'text': '帮助', 'confidence': 0.99, 'bbox': [589, 1192, 652, 1220]},
+    ]
+    found = detect_tutorial(img, tokens)
+    assert found is not None and found['button'] == '关闭'
+    assert found['page_index'] == 7 and found['page_count'] == 7
+    observed = observe(raw, tokens)
+    assert observed['page'] == 'tutorial_help'
+    assert 'dismiss_tutorial' in observed['actions']
+
+    footer_risk_tokens = tokens + [
+        {'text': '是否消耗萝卜购买', 'confidence': 0.99, 'bbox': [100, 1175, 420, 1200]},
+    ]
+    assert detect_tutorial(img, footer_risk_tokens) is None
+    blocked = observe(raw, footer_risk_tokens)
+    assert blocked['page'] == 'loading' and not blocked['actions']

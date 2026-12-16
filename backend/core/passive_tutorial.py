@@ -27,7 +27,7 @@ def pager_identity(image):
     index = next((i + 1 for i, dot in enumerate(dots) if dot[2]))
     return dict(page_index=index, page_count=len(dots))
 
-def detect(image, tokens=(), *, footer_top=970):
+def detect(image, tokens=(), *, footer_top=1166):
     pager = pager_identity(image)
     if pager is None:
         return None
