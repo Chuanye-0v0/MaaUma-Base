@@ -340,3 +340,27 @@ def test_community_catalog_transport_fallback(api, monkeypatch):
     monkeypatch.setattr(api.s,'_public_wire_origin',wire)
     api.s.public_wire(api.root,'/v1/public/catalog?channel=preview')
     assert [call.args[1] for call in wire.call_args_list]==[api.s.COMMUNITY_COS,api.s.COMMUNITY_ORIGIN]
+
+def test_upgrade_without_public_settings_uses_community_defaults(api,monkeypatch):
+    stale_component(api)
+    (api.root/api.s.PUBLIC_CONFIG).unlink()
+    write(api.root/'config/update-source.json',{'private_service':True,'channel':'preview'})
+    write(api.root/api.s.CONFIG,{'base_url':'https://old.invalid','channel':'stable'})
+    assert api.s.config(api.root)==dict(base_url=api.s.COMMUNITY_ORIGIN,channel='preview',
+                                       download_source='auto',api_transport='cn')
+    active=api.s.info(api.root)
+    assert not active['configured'] and active['base_url']==api.s.COMMUNITY_ORIGIN
+    opener=Mock()
+    opener.open.return_value=io.BytesIO(json.dumps(dict(ok=True,schema_version='maauma.public_catalog.v1',
+                                                     components=[],base=None)).encode())
+    monkeypatch.setattr(api.s,'build_opener',Mock(return_value=opener))
+    assert api.s.public_catalog(api.root)['base'] is None
+    request=opener.open.call_args.args[0]
+    assert request.full_url==api.s.COMMUNITY_COS+'/public/community/preview/catalog.json'
+    assert not request.has_header('Authorization')
+    assert not (api.root/api.s.PUBLIC_CONFIG).exists()
+    api.s.configure(api.root,api.s.COMMUNITY_ORIGIN,'preview','origin','overseas')
+    assert api.s.config(api.root)['download_source']=='origin'
+    assert read(api.root/api.s.CONFIG)['base_url']=='https://old.invalid'
+    assert read(api.root/api.s.AUTH)=={'unusable':True}
+    api.s._wire_origin.assert_not_called()

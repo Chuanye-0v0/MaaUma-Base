@@ -180,7 +180,10 @@ def config(root):
         # No origin migration, DPAPI, identity helper or legacy token reads.
         path=contained(root,PUBLIC_CONFIG)
         if not path.is_file():
-            raise ServiceError('service_not_configured')
+            # The 0.7 installer preserves the entire config directory. An
+            # upgraded client can use anonymous updates before its first save.
+            return dict(base_url=COMMUNITY_ORIGIN, channel='preview',
+                        download_source='auto', api_transport='cn')
         value=_config_value(path.read_bytes())
         value['base_url']=_community_origin(value['base_url'])
         return value
@@ -458,7 +461,8 @@ def info(root):
             cfg=config(root)
         except (ServiceError,UpdateError,OSError,ValueError):
             cfg={}
-        return dict(ok=True,status='service_info',edition='community',configured=bool(cfg),
+        return dict(ok=True,status='service_info',edition='community',
+                    configured=bool(cfg) and contained(root,PUBLIC_CONFIG).is_file(),
                     base_url=cfg.get('base_url'),channel=cfg.get('channel','preview'),
                     download_source=cfg.get('download_source','auto'),api_transport=cfg.get('api_transport','cn'),
                     modules={'components':{}},last_update_result=last_update_result(root),
