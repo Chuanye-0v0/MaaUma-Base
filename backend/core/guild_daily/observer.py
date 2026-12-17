@@ -91,6 +91,11 @@ def observe(raw, image, tokens):
             cy = (button['bbox'][1] + button['bbox'][3]) // 2
             row = [t for t in good if 20 <= t['bbox'][0] < 700 and cy - 115 <= (t['bbox'][1] + t['bbox'][3]) // 2 <= cy + 110]
             item = item_in(row)
+            # A pennant is not a shoe request. Exclude the sender/age line.
+            if item is None and any('锦旗' in t['text'] and t['bbox'][1] < cy + 25
+                                    and not t.get('member_name') for t in row):
+                result['skipped_pennants'] = result.get('skipped_pennants', 0) + 1
+                continue
             item_tokens = [t for t in row if item and any((n in t['text'] for n in ITEMS[item]))]
             item_y = min((t['bbox'][1] for t in item_tokens), default=cy)
             names = [t['text'] for t in row if t['bbox'][3] <= item_y and t['text'] not in {'请求', '道具', '道具捐赠请求', '请求道具', '当前捐赠数', '持有数'} and (not re.search('小时|分钟|秒|剩余|持有|数量|\\d+/\\d+', t['text']))]

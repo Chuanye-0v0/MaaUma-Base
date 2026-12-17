@@ -53,7 +53,7 @@ public sealed record PurityReport(
     public bool HasLayer(PurityLayer layer) => Items.Any(i => i.Layer == layer && i.Effective);
     public string Emoji => State switch
     {
-        PurityState.Stale => "🔴",
+        PurityState.Stale => "🟠",
         PurityState.Custom => "🟠",
         PurityState.Unknown => "⚪",
         _ => "🟢"
@@ -269,7 +269,7 @@ public static class PacerPurity
         string? staleReason = null;
         if (items.Any(i => i.Layer == PurityLayer.L0Revision))
         {
-            staleReason = $"策略版本「{rev ?? "未指定"}」未在当前策略目录中注册，建议切至 {UmaPacerView.DefaultStrategyRevision}。";
+            staleReason = $"当前方案使用了历史策略版本（{rev ?? "未指定"}），建议在「育成配置」中切换为内置 {UmaPacerView.DefaultStrategyRevision} 标准策略。";
         }
         else if (provenance != null && !string.IsNullOrWhiteSpace(rev) && !string.IsNullOrWhiteSpace(provenance.BaselineRevision) && !SameFamily(provenance.BaselineRevision, rev) && items.Any(i => i.Effective))
         {
@@ -331,9 +331,10 @@ public static class PacerPurity
 
         var revText = string.Join(" / ", reports.Select(r => string.IsNullOrWhiteSpace(r.Revision) ? "默认" : r.Revision).Distinct());
         var totalEff = reports.Sum(r => r.EffectiveCount);
+        var hasMissingRev = reports.Any(r => r.Items.Any(i => i.Layer == PurityLayer.L0Revision));
         var badge = aggregate switch
         {
-            PurityState.Stale => $"🔴 旧版/跨代覆盖 ({totalEff} 项)",
+            PurityState.Stale => hasMissingRev ? "🟠 历史策略 · 待切换" : $"🟠 旧版覆盖 ({totalEff} 项)",
             PurityState.Custom => $"🟠 已自定义 {totalEff} 项",
             PurityState.Unknown => "⚪ 历史/继承策略",
             PurityState.EquivalentPure => $"🟢 官方纯净 · {revText} ⓘ",

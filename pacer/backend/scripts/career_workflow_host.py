@@ -172,7 +172,7 @@ def dispatch(host, request, *, endpoint):
     if action in {'validate_workflow', 'save_workflow', 'validate_workflow_start', 'start_workflow'}:
         document = request.get('document')
         if isinstance(document, dict) and PREVIEW_ONLY in document:
-            message = '当前文档仅供预览，请先安装缺失的策略包或选择可用版本。'
+            message = '当前方案使用了历史策略版本，请在「育成配置」中切换为当前内置策略后再启动。'
             if action == 'validate_workflow_start':
                 return {'ok': False, 'errors': [message], 'warnings': []}
             raise ValueError(message)
@@ -192,7 +192,7 @@ def dispatch(host, request, *, endpoint):
             except ValueError as err:
                 if 'larc_policy_revision_unknown' not in str(err):
                     raise
-                return {'ok': False, 'errors': ['当前方案的策略版本尚未注册，请安装策略包或选择可用版本。'], 'warnings': []}
+                return {'ok': False, 'errors': ['当前方案使用了历史策略版本，请在「育成配置」中切换为当前内置策略后再启动。'], 'warnings': []}
         else:
             doc = LibraryStore(host.root).resolve(request.get('mode_id'), request.get('profile_id'))
         return validate_start_document(doc)

@@ -3573,6 +3573,6 @@
   "latest_ordinary_source_revision": "preview",
   "edition": "community",
   "local_preparation_only": false,
-  "source_tag": "v0.8.0",
+  "source_tag": "v0.8.1",
   "source_repository": "https://github.com/Chuanye-0v0/MaaUma-Base"
 }

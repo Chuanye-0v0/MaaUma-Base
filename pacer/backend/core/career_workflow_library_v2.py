@@ -224,8 +224,8 @@ class BuildLibraryStore:
             return self._load_initial(initial_policies)
         if missing:
             self._last_load_warnings.append(
-                f"策略版本（{'、'.join(missing)}）尚未注册。原版本已保留，默认策略仅用于预览。"
-                "启动受影响的方案前请安装对应策略包或选择可用版本。"
+                "部分旧版方案使用了历史策略版本，原配置已完整保留；"
+                "启动受影响的方案前，请在「育成配置」中切换为当前内置策略（如 2.3 标准策略）。"
             )
         return result
 

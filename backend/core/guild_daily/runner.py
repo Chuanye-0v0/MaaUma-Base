@@ -94,6 +94,9 @@ class GuildDailyRunner:
         replans = ReobserveBudget()
 
         def request_signature(frame):
+            # No donation keys on a pennant-only page. Compare the list itself.
+            if not frame.get('requests') and frame.get('skipped_pennants'):
+                return frame.get('list_signature')
             return [(r['key'], round((r.get('position') or [0, 0])[1] / 10), r.get('viewer_donated'), r.get('donated')) for r in frame.get('requests', [])]
 
         def eligible(action, candidate):

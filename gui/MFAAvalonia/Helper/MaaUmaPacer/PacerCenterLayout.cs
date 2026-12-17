@@ -345,9 +345,9 @@ internal sealed partial class PacerCenterLayout : Grid
             sidebarEquipment.Text = $"{ov.ModeProfile}\n{ov.EquipmentBatch}";
             if (ov.State == PurityState.Stale)
             {
-                advMiniBadgeBorder.Background = new SolidColorBrush(Color.Parse("#FEE2E2"));
-                advMiniBadgeText.Foreground = new SolidColorBrush(Color.Parse("#DC2626"));
-                advMiniBadgeText.Text = "残留";
+                advMiniBadgeBorder.Background = new SolidColorBrush(Color.Parse("#FEF3C7"));
+                advMiniBadgeText.Foreground = new SolidColorBrush(Color.Parse("#B45309"));
+                advMiniBadgeText.Text = "待切";
                 advMiniBadgeBorder.IsVisible = sidebarExpanded;
             }
             else if (ov.State == PurityState.Custom)

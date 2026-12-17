@@ -184,10 +184,13 @@ public sealed class PacerPurityDrawer : Grid
 
         if (agg == PurityState.Stale)
         {
-            SetSummaryTone(PacerPolishTheme.Bad, PacerPolishTheme.Panel2);
-            summaryTitle.Text = $"🔴 检测到跨代 / 历史残留覆盖（{totalEff} 项）";
+            var hasMissingRev = reports.Any(r => r.Items.Any(i => i.Layer == PurityLayer.L0Revision));
+            SetSummaryTone(PacerPolishTheme.Warn, PacerPolishTheme.WarnSoft);
+            summaryTitle.Text = hasMissingRev
+                ? "🟠 当前方案使用了历史策略版本"
+                : $"🟠 检测到旧版策略覆盖（{totalEff} 项）";
             var staleLine = reports.Select(r => r.StaleReason).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s));
-            summaryDesc.Text = (staleLine ?? "旧版调参或跨代残留会在 2.8.x 第二年远征起叠乘干扰判断。") + " 建议点击下方「✦ 恢复官方策略」消除干扰。";
+            summaryDesc.Text = (staleLine ?? "旧版方案参数与当前内置策略可能存在差异。") + " 建议点击下方「✦ 恢复官方策略」切换为当前标准策略（不会改动马娘、卡组与五维目标）。";
         }
         else if (agg == PurityState.Custom)
         {

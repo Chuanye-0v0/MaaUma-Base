@@ -127,9 +127,9 @@ public sealed class PacerPurityBadge : StackPanel
 
         if (state == PurityState.Stale)
         {
-            badge.Background = new SolidColorBrush(Color.Parse("#FEE2E2"));
-            badge.BorderBrush = new SolidColorBrush(Color.Parse("#FCA5A5"));
-            badge.Foreground = new SolidColorBrush(Color.Parse("#991B1B"));
+            badge.Background = new SolidColorBrush(Color.Parse("#FEF3C7"));
+            badge.BorderBrush = new SolidColorBrush(Color.Parse("#FCD34D"));
+            badge.Foreground = new SolidColorBrush(Color.Parse("#92400E"));
         }
         else if (state == PurityState.Custom)
         {
