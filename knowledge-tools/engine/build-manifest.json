@@ -16,7 +16,7 @@
     {
       "ruleset": "jp",
       "browser": false,
-      "outfile": "E:\\uma\\.worktrees\\account-cycle-card-desktop-e\\integrations\\uma-knowledge-hub-next\\engine\\dist\\simulation-jp.cjs",
+      "outfile": "simulation-jp.cjs",
       "sha256": "244f12e085a5b96af2b173d606499dcbb960344c7345da35fe6ced99e84cf79f",
       "bytes": 915987,
       "source_inputs": [
@@ -45,7 +45,7 @@
     {
       "ruleset": "jp",
       "browser": true,
-      "outfile": "E:\\uma\\.worktrees\\account-cycle-card-desktop-e\\integrations\\uma-knowledge-hub-next\\engine\\dist\\simulation-jp.worker.js",
+      "outfile": "simulation-jp.worker.js",
       "sha256": "2ead0e5e52946145ecbe6c0b339f16fba309fe1f07845600da7d76ab481ed205",
       "bytes": 921025,
       "source_inputs": [
@@ -75,7 +75,7 @@
     {
       "ruleset": "global",
       "browser": false,
-      "outfile": "E:\\uma\\.worktrees\\account-cycle-card-desktop-e\\integrations\\uma-knowledge-hub-next\\engine\\dist\\simulation-global.cjs",
+      "outfile": "simulation-global.cjs",
       "sha256": "204fe62420fdf78c44593525dccda024f52d3c70272718b056b70967d918bc94",
       "bytes": 445410,
       "source_inputs": [
@@ -104,7 +104,7 @@
     {
       "ruleset": "global",
       "browser": true,
-      "outfile": "E:\\uma\\.worktrees\\account-cycle-card-desktop-e\\integrations\\uma-knowledge-hub-next\\engine\\dist\\simulation-global.worker.js",
+      "outfile": "simulation-global.worker.js",
       "sha256": "fddad1ad8e73151a6c0673f5bfa8030da471b8dccf281d2c73a805df94fab027",
       "bytes": 462310,
       "source_inputs": [

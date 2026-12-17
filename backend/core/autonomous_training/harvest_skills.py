@@ -247,9 +247,11 @@ def _issue_final_confirmation(device: Any, selection_root: Path, selection: Mapp
     ledger_frame_path = selection.get('selection_ledger_frame_path')
     if not isinstance(ledger_path, str) or not isinstance(ledger_frame_path, str):
         return {'stop_reason': 'selection_ledger_artifacts_missing'}
-    for attempt in range(2):
+    for attempt in range(3):
         if _stop_requested(stop_event):
             return {'stop_reason': 'stop_requested'}
+        if attempt > 0:
+            time.sleep(0.6)
         observation = capture()
         frame_path = observation.get('screenshot_path') if isinstance(observation, Mapping) else None
         captured_at = observation.get('captured_at_unix_ms') if isinstance(observation, Mapping) else None
@@ -266,7 +268,7 @@ def _issue_final_confirmation(device: Any, selection_root: Path, selection: Mapp
                     reason = 'confirmation_modal_unrecognized'
         if reason:
             known_page = observation.get('page') if isinstance(observation, Mapping) else None
-            if attempt == 0 and known_page in (None, 'unknown', 'loading', 'skill_confirmation') and (not (isinstance(observation, Mapping) and observation.get('dangerous_resource_flags'))):
+            if attempt < 2 and known_page in (None, 'unknown', 'loading', 'skill_confirmation', 'skills') and (not (isinstance(observation, Mapping) and observation.get('dangerous_resource_flags'))):
                 continue
             return dict(stop_reason=reason, confirmation_capture_count=attempt + 1)
         if _stop_requested(stop_event):

@@ -6,21 +6,22 @@ using System.Threading.Tasks;
 
 namespace MFAAvalonia.Helper;
 
-/// <summary>One explicit click submits the latest locally recorded task failure.</summary>
+/// <summary>Open the most recent failure locally. Nothing is submitted.</summary>
 public sealed class MaaUmaTaskFailureReportButton : Button
 {
     private bool reporting;
 
     public MaaUmaTaskFailureReportButton()
     {
-        Content="提交失败报告";
-        ToolTip.SetTip(this,"仅向维护者提交最近失败的任务、版本和脱敏异常，不含配置或截图。");
+        IsVisible=!StrategyPackCatalog.IsSessionLaunch;
+        Content="查看失败报告";
+        ToolTip.SetTip(this,"读取最近失败任务的本地脱敏摘要，不上传。");
         Click+=SubmitFailure;
     }
 
     private async void SubmitFailure(object? sender,RoutedEventArgs args)
     {
-        if(reporting)return;
+        if(reporting || StrategyPackCatalog.IsSessionLaunch)return;
         reporting=true;IsEnabled=false;
         try {
             var panel=new MaaUmaErrorFeedbackPanel();
@@ -34,7 +35,7 @@ public sealed class MaaUmaTaskFailureReportButton : Button
             };
             if(TopLevel.GetTopLevel(this) is Window owner)dialog.Show(owner);
             else dialog.Show();
-            await panel.SubmitCurrentAsync();
+            await panel.PreviewCurrentAsync();
         }catch {
             // Reporting never changes the task queue or propagates into gameplay.
             ToolTip.SetTip(this,"报告未能打开，请重试或使用导出日志。");

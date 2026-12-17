@@ -51,6 +51,18 @@ class BackendTaskAction(CustomAction):
         self.backend, self.task, self.execute = backend, task, execute
         self.last_result = None
 
+    def _stop_queue(self, context, generation):
+        self.backend.queue_stopped = True
+        self.backend.stopped_generation = generation
+        notify = getattr(self.backend, 'notify_queue_stopped', None)
+        if notify is not None and generation:
+            try:
+                notify(generation)
+            except OSError:
+                # This marker is advisory. Never lose the actual stop request.
+                pass
+        context.tasker.post_stop()
+
     def run(self, context, argv):
         from desktop.receipts import receipt_text
         self.last_result = None
@@ -89,17 +101,13 @@ class BackendTaskAction(CustomAction):
             if (stop.is_set() or self.last_result.get('stop_queue')
                     or (not self.last_result.get('ok')
                         and not configuration_failure_can_continue(self.last_result) and not advance)):
-                self.backend.queue_stopped = True
-                self.backend.stopped_generation = generation
-                context.tasker.post_stop()
+                self._stop_queue(context, generation)
             return (self.last_result.get('ok') is True or advance) and (
                 not stop.is_set() or self.last_result.get('stop_queue') is True)
         except (ValueError, RuntimeError, OSError) as error:
             if str(error) != 'receipt_delivery_failed' and not stop.is_set():
                 emit(dict(type='error', message=str(error)))
-            self.backend.queue_stopped = True
-            self.backend.stopped_generation = generation
             self.last_result = dict(ok=False, game_task_complete=False,
                                     reason=str(error), device_action_count_complete=False)
-            context.tasker.post_stop()
+            self._stop_queue(context, generation)
             return False

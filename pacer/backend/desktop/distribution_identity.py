@@ -73,6 +73,10 @@ def clear_activation_receipt(root):
 
 
 def distribution_info(root, *, activation_receipt=None):
+    from desktop.cut_package_profile import is_community
+    if is_community(root):
+        return dict(trace_id=None, distribution_source='community', distribution_receipt=None,
+                    initial_package_receipt=None, distribution_verification='not_applicable')
     activation = (validate_receipt(activation_receipt, kind='activation') or
                   _read_receipt(root, ACTIVATION_FILE, 'activation'))
     package = _read_receipt(root, PACKAGE_FILE, 'package')

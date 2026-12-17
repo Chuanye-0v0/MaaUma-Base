@@ -42,7 +42,7 @@ def title_logo(image, tokens):
     dialog_visible = any((t['confidence'] >= 0.75 and t['bbox'][1] < 1100 and any((label in t['text'] for label in ('登录', '密码', '验证', '公告', '关闭', '取消', '确定', '同意', '重试', '连接'))) for t in tokens))
     if not version or not copyright_header or dialog_visible:
         return None
-    logo = cv2.imread(str(Path(__file__).parent / 'account_inventory/assets/title_logo.png'), cv2.IMREAD_UNCHANGED)
+    logo = cv2.imread(str(Path(__file__).parent / 'current_profile/assets/title_logo.png'), cv2.IMREAD_UNCHANGED)
     if logo is None:
         return None
     scores = cv2.matchTemplate(image[650:1020, 100:620], logo[:, :, :3], cv2.TM_SQDIFF_NORMED, mask=logo[:, :, 3])

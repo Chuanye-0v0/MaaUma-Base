@@ -21,11 +21,10 @@ public sealed class MaaUmaNotificationSettingsView : UserControl
     private readonly List<Button> buttons=new();
     private bool busy;
     public MaaUmaNotificationSettingsView() : this(MaaUmaNotifications.Request,
-        ()=>MaaUmaActivationView.PrivateEventsAvailable&&Directory.Exists(Path.Combine(AppContext.BaseDirectory,"pacer")),
-        MaaUmaActivationView.RefreshNotificationCapabilities) { }
+        ()=>Directory.Exists(Path.Combine(AppContext.BaseDirectory,"pacer"))) { }
     public MaaUmaNotificationSettingsView(Func<JObject,Task<JObject>> request,Func<bool>? privateEvents=null,Func<Task>? refreshCapabilities=null)
     {
-        Name="MaaUmaPushPlusSettings";this.request=request;this.privateEvents=privateEvents??(()=>false);this.refreshCapabilities=refreshCapabilities;
+        Name="MaaUmaPushPlusSettings";this.request=request;this.privateEvents=privateEvents??(()=>true);this.refreshCapabilities=refreshCapabilities;
         var body=new StackPanel {Spacing=10,Children={
             new TextBlock {Text="PushPlus",FontSize=18},token,
             new TextBlock {Text="全局统一保存；无需选择模拟器。测试只使用已保存的令牌。",TextWrapping=Avalonia.Media.TextWrapping.Wrap}}};
@@ -44,10 +43,8 @@ public sealed class MaaUmaNotificationSettingsView : UserControl
         saveEvents.Click+=async(_,_)=>await Execute("set_events");buttons.Add(saveEvents);body.Children.Add(saveEvents);
         Content=body;UpdateCapabilities();
         Loaded+=async(_,_)=>{
-            MaaUmaActivationView.CapabilitiesChanged+=UpdateCapabilities;UpdateCapabilities();
             var capabilityRead=RefreshCapabilities();await Execute("status");await capabilityRead;
         };
-        Unloaded+=(_,_)=>MaaUmaActivationView.CapabilitiesChanged-=UpdateCapabilities;
     }
     private void UpdateCapabilities()
     {
@@ -57,7 +54,7 @@ public sealed class MaaUmaNotificationSettingsView : UserControl
     private async Task RefreshCapabilities()
     {
         try {if(refreshCapabilities!=null)await refreshCapabilities();UpdateCapabilities();}
-        catch { /* Public notification settings remain usable without private capability status. */ }
+        catch { /* Keep local notification preferences usable when a refresh fails. */ }
     }
     public async Task Execute(string action)
     {

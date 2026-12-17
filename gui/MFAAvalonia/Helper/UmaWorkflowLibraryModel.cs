@@ -265,20 +265,8 @@ public static partial class UmaWorkflowLibraryModel
         ("ace_career_cycle", "筛选后养"),
     };
 
-    public static readonly (string Id, string Name)[] ConsolidatedModes =
-    {
-        ("direct_career", "自动育成"),
-        ("cut_preserve", "刷切"),
-        ("ace_career_cycle", "筛选后养"),
-    };
-
-    public static readonly (string Id, string Name)[] PublicVisibleModes =
-    {
-        ("direct_career", "自动育成"),
-    };
-
-    public static (string Id, string Name)[] VisibleModes() =>
-        ConsolidatedModes.Where(m => StrategyPackCatalog.IsWorkflowModeUnlocked(m.Id)).ToArray();
+    public static readonly (string Id, string Name)[] PublicVisibleModes = BuiltinModes.ToArray();
+    public static (string Id, string Name)[] VisibleModes() => PublicVisibleModes.ToArray();
 
     public static void MigrateLegacySsSieveIntoAce(JObject library)
     {
@@ -309,8 +297,6 @@ public static partial class UmaWorkflowLibraryModel
                 // prevents a later save from resetting its threshold and budget.
             }
         }
-        if (string.Equals((string?)library["selected_mode_id"], "ss_sieve_cycle", StringComparison.Ordinal))
-            library["selected_mode_id"] = "ace_career_cycle";
     }
 
     public static void SyncCutSettingsBetweenModes(JObject build, string fromMode, string toMode)

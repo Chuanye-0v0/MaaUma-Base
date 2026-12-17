@@ -9,22 +9,20 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Newtonsoft.Json.Linq;
 using UmaCutPanel;
 
 namespace MFAAvalonia.Helper;
 
-/// <summary>Shared suite activation/update entry. No Pacer control or business dependency.</summary>
+/// <summary>Shared suite updates and maintenance. No Pacer control or business dependency.</summary>
 public sealed partial class MaaUmaActivationView : UserControl
 {
-    public const string UpdateNotice="基础更新无需激活，请使用“系统设置 → 更新 / 反馈”。";
-    public const string DefaultServiceUrl="https://api.maauma.top";
+    public const string UpdateNotice="请在“系统设置 → 更新与反馈”中检查整包更新。";
+    public const string DefaultServiceUrl="https://maauma-community-updates.2234198378.workers.dev";
     public const string FeedbackUrl="https://api.maauma.top/feedback";
     public static Func<Task<bool>>? AdditionalIdleCheck { get; set; }
-    public static bool PrivateEventsAvailable { get; private set; }
-    public static event Action? CapabilitiesChanged;
-    private static readonly SemaphoreSlim ActivationFlight = new(1, 1);
     private readonly string root;
     private readonly Func<JObject, Task<JObject>> request;
     private readonly Func<JObject,Action<JObject>,Task<JObject>>? progressRequest;
@@ -35,23 +33,22 @@ public sealed partial class MaaUmaActivationView : UserControl
     private readonly Action exit;
     private readonly Action<ProcessStartInfo> openFeedback;
     private readonly TextBox address = new() { Name="MaaUmaServiceUrl", Text=DefaultServiceUrl, Watermark="维护者预置的 HTTPS 服务地址" };
-    private readonly TextBox code = new() { Name="MaaUmaPersonalCode", Watermark="输入测试版激活码", PasswordChar='●' };
     private readonly ComboBox channel = new() { Name="MaaUmaChannel", ItemsSource=new[]{"稳定版","预览版"}, SelectedIndex=1 };
     private readonly ComboBox downloadSource = new() { Name="MaaUmaDownloadSource", ItemsSource=new[]{"自动（国内优先）","国内下载（腾讯云）","原下载通道"}, SelectedIndex=0 };
+    private readonly Button chooseMigration = new() { Name="MaaUmaChooseMigration", Content="从旧版导入本地设置…" };
+    private readonly Button applyMigration = new() { Name="MaaUmaApplyMigration", Content="确认导入", IsVisible=false };
+    private readonly TextBlock migrationStatus = new() { Name="MaaUmaMigrationPreview", TextWrapping=TextWrapping.Wrap, IsVisible=false };
+    private string? migrationSource;
     private readonly Button networkCheck = new() { Name="MaaUmaCheckNetwork", Content="检查网络" };
     private readonly Button feedback = new() { Name="MaaUmaFeedback", Content="问题反馈" };
     private readonly Button configure = new() { Name="MaaUmaConfigureService", Content="保存设置" };
-    private readonly Button activate = new() { Name="MaaUmaActivate", Content="激活" };
-    private readonly Button refresh = new() { Name="MaaUmaRefreshLicense", Content="刷新状态" };
+    private readonly Button refresh = new() { Name="MaaUmaRefreshUpdateStatus", Content="刷新状态" };
     private readonly Button prepare = new() { Name="MaaUmaPrepareUpdate", Content="检查并准备更新" };
     private readonly Button install = new() { Name="MaaUmaInstallUpdate", Content="安装并重开", IsEnabled=false };
     private readonly Button retryApply = new() { Name="MaaUmaRetryApplyUpdate", Content="重试应用已下载补丁", IsVisible=false, IsEnabled=false };
     private readonly Button repairRollback = new() { Name="MaaUmaRepairUpdateState", Content="修复更新状态", IsVisible=false, IsEnabled=false };
-    private readonly TextBlock trace = new() { Name="MaaUmaTraceId", Text="", IsVisible=false, TextWrapping=TextWrapping.Wrap };
-    private readonly TextBlock rights = new() { Name="MaaUmaPermissions", Text="", IsVisible=false, TextWrapping=TextWrapping.Wrap };
     private readonly Expander settings = new() { Name="MaaUmaUpdateSettings", Header="更新设置", IsExpanded=false, HorizontalAlignment=HorizontalAlignment.Stretch };
-    private readonly Expander activation = new() { Name="MaaUmaTestActivation", Header="测试版激活", IsExpanded=false, HorizontalAlignment=HorizontalAlignment.Stretch };
-    private readonly TextBlock message = new() { Name="MaaUmaActivationStatus", TextWrapping=TextWrapping.Wrap };
+    private readonly TextBlock message = new() { Name="MaaUmaUpdateStatus", TextWrapping=TextWrapping.Wrap };
     private readonly TextBlock lastUpdateStatus = new() { Name="MaaUmaLastUpdateStatus", TextWrapping=TextWrapping.Wrap, FontSize=13, IsVisible=false };
     private readonly TextBlock cacheCleanupStatus = new() { Name="MaaUmaCacheCleanupStatus", TextWrapping=TextWrapping.Wrap, FontSize=13, IsVisible=false };
     private readonly TextBlock pacerCleanupStatus = new() { Name="MaaUmaPacerCleanupStatus", TextWrapping=TextWrapping.Wrap, FontSize=13, IsVisible=false };
@@ -68,13 +65,12 @@ public sealed partial class MaaUmaActivationView : UserControl
     private Func<TimeSpan,CancellationToken,Task>? startupMaintenanceWait;
     private readonly ProgressBar progress = new() { Name="MaaUmaDownloadProgress", IsIndeterminate=true, IsVisible=false, Height=8 };
     private readonly DispatcherTimer timer = new() { Interval=TimeSpan.FromSeconds(2) };
-    private bool busy, autoPrepared, pacerAuthorized, pacerInstalled, previewAllowed, currentIdle;
+    private bool busy, currentIdle;
     private string? ticket;
     private string? retryableTicket;
     private string? pendingRollbackTicket;
     private string? lastFailureNotifiedKey;
     private string savedChannel="preview",savedAddress=DefaultServiceUrl,savedDownloadSource="auto";
-    private static readonly SemaphoreSlim NotificationCapabilityFlight=new(1,1);
 
     public MaaUmaActivationView() : this(AppContext.BaseDirectory) { }
     public MaaUmaActivationView(string packageRoot, Func<JObject,Task<JObject>>? service=null,
@@ -89,41 +85,51 @@ public sealed partial class MaaUmaActivationView : UserControl
         exit=closeWindow ?? (()=>{if(TopLevel.GetTopLevel(this) is Window window)window.Close();});
         PacerPolishTheme.Install(this);
         PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
-        foreach(var input in new[]{address,code})
-        {
-            PacerPolishTheme.Bind(input,TextBox.BackgroundProperty,PacerPolishTheme.Panel2);
-            PacerPolishTheme.Bind(input,TextBox.BorderBrushProperty,PacerPolishTheme.Line);
-            PacerPolishTheme.Bind(input,TextBox.ForegroundProperty,PacerPolishTheme.Text);
-        }
+        PacerPolishTheme.Bind(address,TextBox.BackgroundProperty,PacerPolishTheme.Panel2);
+        PacerPolishTheme.Bind(address,TextBox.BorderBrushProperty,PacerPolishTheme.Line);
+        PacerPolishTheme.Bind(address,TextBox.ForegroundProperty,PacerPolishTheme.Text);
         foreach(var picker in new[]{channel,downloadSource,storageRetention})
         {
             PacerPolishTheme.Bind(picker,ComboBox.BackgroundProperty,PacerPolishTheme.Panel2);
             PacerPolishTheme.Bind(picker,ComboBox.BorderBrushProperty,PacerPolishTheme.Line);
             PacerPolishTheme.Bind(picker,ComboBox.ForegroundProperty,PacerPolishTheme.Text);
         }
-        foreach(var block in new[]{rights,trace,startupMaintenanceStatus,cacheCleanupStatus,pacerCleanupStatus,storagePolicyStatus})
+        foreach(var block in new[]{startupMaintenanceStatus,cacheCleanupStatus,pacerCleanupStatus,storagePolicyStatus})
             PacerPolishTheme.Bind(block,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
         PacerPolishTheme.Bind(message,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
         PacerPolishTheme.Bind(lastUpdateStatus,TextBlock.ForegroundProperty,PacerPolishTheme.Warn);
         PacerPolishTheme.Bind(progress,ProgressBar.ForegroundProperty,PacerPolishTheme.Accent);
         PacerPolishTheme.Bind(progress,ProgressBar.BackgroundProperty,PacerPolishTheme.Panel2);
-        foreach(var section in new[]{settings,activation})
-        {
-            PacerPolishTheme.Bind(section,Expander.BackgroundProperty,PacerPolishTheme.Panel);
-            PacerPolishTheme.Bind(section,Expander.BorderBrushProperty,PacerPolishTheme.Line);
-            PacerPolishTheme.Bind(section,Expander.ForegroundProperty,PacerPolishTheme.Text);
-        }
+        PacerPolishTheme.Bind(settings,Expander.BackgroundProperty,PacerPolishTheme.Panel);
+        PacerPolishTheme.Bind(settings,Expander.BorderBrushProperty,PacerPolishTheme.Line);
+        PacerPolishTheme.Bind(settings,Expander.ForegroundProperty,PacerPolishTheme.Text);
         var body=new StackPanel {Margin=new Thickness(24),Spacing=12,MaxWidth=920,HorizontalAlignment=HorizontalAlignment.Stretch};
-        var title=PacerPolishTheme.TextBlock("版本更新",PacerPolishTheme.TitleSize);title.Name="MaaUmaUpdateTitle";title.FontWeight=FontWeight.SemiBold;body.Children.Add(title);
-        body.Children.Add(PacerPolishTheme.TextBlock("基础更新无需激活。下载完成后，请停止任务再安装。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
+        var title=PacerPolishTheme.TextBlock("更新与反馈",PacerPolishTheme.TitleSize);title.Name="MaaUmaUpdateTitle";title.FontWeight=FontWeight.SemiBold;body.Children.Add(title);
+        body.Children.Add(PacerPolishTheme.TextBlock(StrategyPackCatalog.IsSessionLaunch
+            ? "请在主程序中更新版本。" : "下载完成后，请停止任务再安装。", PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
+        if (StrategyPackCatalog.IsSessionLaunch) prepare.IsVisible = install.IsVisible = settings.IsVisible = networkCheck.IsVisible = false;
         var actions=new WrapPanel {Orientation=Orientation.Horizontal};
         // MaaUma local update announcement v1
         var announcement = new Button { Name="MaaUmaShowUpdateAnnouncement", Content="更新公告" };
         announcement.Click += (_, _) => MaaUmaUpdateAnnouncement.ShowCurrent(TopLevel.GetTopLevel(this) as Window, root);
         foreach(var button in new[]{refresh,retryApply,repairRollback,feedback,announcement,networkCheck,configure,saveStorageRetention})PacerPolishTheme.Secondary(button);
-        foreach(var button in new[]{prepare,install,activate})PacerPolishTheme.Primary(button);
+        foreach(var button in new[]{prepare,install})PacerPolishTheme.Primary(button);
         foreach(var button in new[]{refresh,prepare,install,retryApply,repairRollback,feedback,announcement,networkCheck}){button.Margin=new Thickness(0,0,12,8);actions.Children.Add(button);}
         body.Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=8,Children={actions,progress,downloadProgress,message,lastUpdateStatus,startupMaintenanceStatus,cacheCleanupStatus,pacerCleanupStatus}}));
+        if (!StrategyPackCatalog.IsSessionLaunch)
+        {
+            PacerPolishTheme.Secondary(chooseMigration);
+            PacerPolishTheme.Primary(applyMigration);
+            PacerPolishTheme.Bind(migrationStatus,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
+            body.Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=8,Children={
+                PacerPolishTheme.TextBlock("本地设置迁移",PacerPolishTheme.SectionSize),
+                PacerPolishTheme.TextBlock("只导入基础配置，跳过已有文件，补给额度归零。原版保留，凭据、附加程序和运行记录不随之迁移。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub),
+                new WrapPanel { Children={chooseMigration,applyMigration} },migrationStatus
+            }}));
+            chooseMigration.Margin=new Thickness(0,0,8,0);
+            chooseMigration.Click+=async(_,_)=>await ChooseMigrationFolder();
+            applyMigration.Click+=async(_,_)=>await MigrateLocalSettings(preview:false);
+        }
         var retentionHeading=PacerPolishTheme.TextBlock("旧育成记录保留",PacerPolishTheme.SectionSize);retentionHeading.FontWeight=FontWeight.SemiBold;
         storageRetention.Margin=new Thickness(0,0,8,4);
         body.Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=8,Children={
@@ -132,14 +138,12 @@ public sealed partial class MaaUmaActivationView : UserControl
         var serviceFields=new StackPanel {Spacing=10,Children={
             PacerPolishTheme.TextBlock("服务地址"),address,PacerPolishTheme.TextBlock("更新频道"),channel,
             PacerPolishTheme.TextBlock("下载渠道"),downloadSource,
-            PacerPolishTheme.TextBlock("选择后请保存设置，再检查更新。下载渠道不影响激活状态。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub),configure}};
-        var activationFields=new StackPanel {Spacing=10,Children={code,activate,rights,trace}};
+            PacerPolishTheme.TextBlock("更改下载渠道后请先保存，再检查更新。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub),configure}};
         serviceFields.Bind(IsVisibleProperty,settings.GetObservable(Expander.IsExpandedProperty));
-        activationFields.Bind(IsVisibleProperty,activation.GetObservable(Expander.IsExpandedProperty));
-        settings.Content=serviceFields;activation.Content=activationFields;
-        body.Children.Add(settings);body.Children.Add(activation);
+        settings.Content=serviceFields;
+        body.Children.Add(settings);
         Content=new ScrollViewer {Content=body};
-        configure.Click+=async(_,_)=>await Configure();activate.Click+=async(_,_)=>await Activate();
+        configure.Click+=async(_,_)=>await Configure();
         refresh.Click+=async(_,_)=>await RefreshInfo();prepare.Click+=async(_,_)=>await PrepareUpdate();
         networkCheck.Click+=async(_,_)=>await CheckConnectivity();
         saveStorageRetention.Click+=async(_,_)=>await SaveStoragePolicy();
@@ -153,7 +157,7 @@ public sealed partial class MaaUmaActivationView : UserControl
             try {openFeedback(new ProcessStartInfo(FeedbackUrl){UseShellExecute=true});}
             catch {message.Text="无法打开浏览器，请稍后重试。";}
         };
-        address.TextChanged+=(_,_)=>{code.Text="";ticket=null;retryableTicket=null;pendingRollbackTicket=null;if(!busy)downloadProgress.Clear();Buttons();};
+        address.TextChanged+=(_,_)=>{ticket=null;retryableTicket=null;pendingRollbackTicket=null;if(!busy)downloadProgress.Clear();Buttons();};
         Loaded += async (_, _) =>
         {
             timer.Start();
@@ -186,20 +190,92 @@ public sealed partial class MaaUmaActivationView : UserControl
         };
     }
 
+    private async Task ChooseMigrationFolder()
+    {
+        if (busy || StrategyPackCatalog.IsSessionLaunch || TopLevel.GetTopLevel(this) is not { } owner) return;
+        try
+        {
+            var folders = await owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+                { Title = "选择旧版 MaaUma 安装根目录", AllowMultiple = false });
+            if (folders.FirstOrDefault()?.TryGetLocalPath() is string source)
+                await MigrateLocalSettings(preview:true, source);
+        }
+        catch
+        {
+            migrationStatus.Text = "未能打开旧版目录，请重新选择。";
+            migrationStatus.IsVisible = true;
+        }
+    }
+
+    internal async Task MigrateLocalSettings(bool preview, string? folder = null)
+    {
+        var source = preview ? folder : migrationSource;
+        if (busy || StrategyPackCatalog.IsSessionLaunch || string.IsNullOrWhiteSpace(source)) return;
+        migrationSource = null;
+        applyMigration.IsVisible = false;
+        migrationStatus.IsVisible = true;
+        migrationStatus.Text = preview ? "正在读取可迁移设置…" : "正在导入设置…";
+        Busy(true);
+        try
+        {
+            if (!preview && !await idle())
+            {
+                migrationStatus.Text = "任务仍在运行或状态未确认。请停止任务后重新预览。";
+                return;
+            }
+            var result = await request(new JObject {
+                ["action"]="migrate_local_settings", ["source"]=source, ["dry_run"]=preview
+            });
+            if ((bool?)result["ok"] != true)
+            {
+                migrationStatus.Text = (string?)result["code"] switch {
+                    "migration_source_overlaps" => "请另选旧版目录，不能与当前目录重叠。",
+                    "device_busy" => "请先停止任务再导入。",
+                    "invalid_migration_source" => "请选择包含旧版程序的安装根目录。",
+                    _ => "无法确认迁移结果，请检查目录后重新预览。"
+                };
+                return;
+            }
+            var files = (result["files"] as JArray)?.Values<string>().ToArray() ?? Array.Empty<string>();
+            var lines = new System.Collections.Generic.List<string> { $"来源目录  {source}" };
+            if (preview)
+            {
+                lines.Add(files.Length == 0 ? "未找到需要导入的设置。" : $"可导入 {files.Length} 项。确认前请先停止任务。");
+                if (files.Length > 0)
+                {
+                    migrationSource = source;
+                    applyMigration.IsVisible = true;
+                }
+            }
+            else
+            {
+                lines.Add($"已导入 {(int?)result["imported"] ?? files.Length} 项。" +
+                          ((bool?)result["restart_required"] == true ? "请重启面板以加载新设置。" : ""));
+            }
+            foreach (var file in files) lines.Add("• " + file);
+            if (result["skipped"] is JArray skipped)
+                foreach (var row in skipped.OfType<JObject>()) lines.Add($"跳过 {row["file"]}（{row["reason"]}）");
+            migrationStatus.Text = string.Join(Environment.NewLine, lines);
+        }
+        catch { migrationStatus.Text = "未能确认导入结果，请重新预览。"; }
+        finally { Busy(false); await UpdateIdle(); }
+    }
+
     private string SelectedChannel=>channel.SelectedIndex==1 ? "preview" : "stable";
     private string SelectedDownloadSource=>downloadSource.SelectedIndex switch {1=>"cos",2=>"origin",_=>"auto"};
     private bool SettingsSaved=>SelectedChannel==savedChannel && SelectedDownloadSource==savedDownloadSource && (address.Text??"").Trim()==savedAddress;
     private void Buttons()
     {
+        chooseMigration.IsEnabled = !busy;
+        applyMigration.IsEnabled = !busy && currentIdle && migrationSource != null;
         configure.IsEnabled=refresh.IsEnabled=!busy;networkCheck.IsEnabled=!busy&&SettingsSaved;
-        activate.IsEnabled=!busy && SettingsSaved;
-        prepare.IsEnabled=activate.IsEnabled && SelectedChannel==savedChannel;
-        code.IsEnabled=address.IsEnabled=channel.IsEnabled=downloadSource.IsEnabled=!busy;
+        prepare.IsEnabled=!StrategyPackCatalog.IsSessionLaunch && !busy && SettingsSaved;
+        address.IsEnabled=channel.IsEnabled=downloadSource.IsEnabled=!busy;
         saveStorageRetention.IsEnabled=storageRetention.IsEnabled=!busy&&storagePolicyAvailable;
-        install.IsEnabled=!busy && ticket!=null && currentIdle && SettingsSaved;
-        retryApply.IsVisible=!string.IsNullOrWhiteSpace(retryableTicket);
+        install.IsEnabled=!StrategyPackCatalog.IsSessionLaunch && !busy && ticket!=null && currentIdle && SettingsSaved;
+        retryApply.IsVisible=!StrategyPackCatalog.IsSessionLaunch && !string.IsNullOrWhiteSpace(retryableTicket);
         retryApply.IsEnabled=!busy && !string.IsNullOrWhiteSpace(retryableTicket) && currentIdle && SettingsSaved;
-        repairRollback.IsVisible=!string.IsNullOrWhiteSpace(pendingRollbackTicket);
+        repairRollback.IsVisible=!StrategyPackCatalog.IsSessionLaunch && !string.IsNullOrWhiteSpace(pendingRollbackTicket);
         repairRollback.IsEnabled=!busy && !string.IsNullOrWhiteSpace(pendingRollbackTicket) && currentIdle && SettingsSaved;
         progress.IsVisible=busy&&!downloadProgress.IsActive;
         prepare.Content=downloadProgress.HasFailed?"重新尝试下载":"检查并准备更新";
@@ -227,36 +303,13 @@ public sealed partial class MaaUmaActivationView : UserControl
     }
     private void Apply(JObject result,bool displayMessage=true)
     {
-        if(result.Property("trace_id")!=null) {
-            var id=(string?)result["trace_id"];
-            trace.Text=id!=null && System.Text.RegularExpressions.Regex.IsMatch(id,@"\AMU-(?:[0-9A-F]{4}-){3}[0-9A-F]{4}\z") ? "编号："+id : "";
-        }
-        if(result.Property("products")!=null) {
-            var products=result["products"] is JArray array ? array.Values<string>().Where(x=>x!=null).ToArray()
-                : result["products"] is JObject map ? map.Properties().Where(x=>x.Value.Type==JTokenType.Boolean && (bool)x.Value || x.Value.Type==JTokenType.Object).Select(x=>x.Name).ToArray() : Array.Empty<string>();
-            pacerAuthorized=products.Contains("uma-cut");
-        }
-        if(result.Property("allow_preview")!=null)previewAllowed=(bool?)result["allow_preview"]==true;
-        var modules=result["installed_modules"] ?? result.Obj("modules").Val("components");
-        if(modules!=null)pacerInstalled=modules is JArray installed && installed.Values<string>().Any(x=>x is "pacer" or "uma-cut")
-            || modules is JObject installedMap && installedMap["pacer"] is JToken entry && entry.Type is not (JTokenType.Null or JTokenType.Boolean)
-            || modules is JObject booleanMap && booleanMap["pacer"]?.Type==JTokenType.Boolean && (bool)booleanMap["pacer"]!;
-        var available=pacerAuthorized&&pacerInstalled;
-        if(PrivateEventsAvailable!=available){PrivateEventsAvailable=available;CapabilitiesChanged?.Invoke();}
-        rights.Text=pacerAuthorized ? "测试版状态：已激活" : pacerInstalled ? "测试版状态：待确认" : "";
-        rights.IsVisible=pacerAuthorized || pacerInstalled;
-        trace.IsVisible=rights.IsVisible && !string.IsNullOrEmpty(trace.Text);
-        var canPreview=previewAllowed || !pacerAuthorized && !pacerInstalled;
-        var selected=(string?)result["channel"] ?? savedChannel;
-        channel.ItemsSource=canPreview ? new[]{"稳定版","预览版"} : new[]{"稳定版"};
-        channel.SelectedIndex=canPreview && selected=="preview" ? 1 : 0;savedChannel=selected;
+        savedChannel=(string?)result["channel"] ?? savedChannel;
+        channel.SelectedIndex=savedChannel=="preview" ? 1 : 0;
         if((string?)result["base_url"] is string url){address.Text=url;savedAddress=url;}
         if((string?)result["download_source"] is string source && source is "auto" or "cos" or "origin") {
             savedDownloadSource=source;downloadSource.SelectedIndex=source switch {"cos"=>1,"origin"=>2,_=>0};
         }
-        var prepared=result["component"] as JObject;
         if(result.Property("ticket")!=null)ticket=result["ticket"]?.Type==JTokenType.String ? (string?)result["ticket"] : null;
-        else if((bool?)prepared?["ok"]==true && prepared?["ticket"]?.Type==JTokenType.String)ticket=(string?)prepared["ticket"];
         if(result.Property("retryable_ticket")!=null)
         {
             retryableTicket=result["retryable_ticket"]?.Type==JTokenType.String ? (string?)result["retryable_ticket"] : null;
@@ -297,8 +350,6 @@ public sealed partial class MaaUmaActivationView : UserControl
                 "service_info"=>"版本信息已刷新。",
                 _=>"状态已更新。"
             };
-        if(displayMessage && result["pacer_warning"] is JObject)
-            message.Text+=" 部分内容准备未完成，可稍后重试。";
         ApplyMaintenanceResult(result,(string?)result["status"]=="service_info");
         Buttons();
     }

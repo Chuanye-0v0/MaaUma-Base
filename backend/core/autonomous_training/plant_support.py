@@ -9,7 +9,10 @@ TYPE_LABELS = dict(speed='速度', stamina='耐力', power='力量', guts='毅�
 FILTER_LABELS = ['普通', '稀有', '超稀有', *TYPE_LABELS.values()]
 MAX_SCAN_SCROLLS = 12
 MAX_REFRESHES = 12
-SEARCH_ACTION_LIMITS = dict(support_scroll=MAX_SCAN_SCROLLS * (MAX_REFRESHES + 1), support_refresh=MAX_REFRESHES)
+SPARSE_MAX_REFRESHES = 16
+# Outer action caps cover the longest search. choose() applies the per-list budget.
+SEARCH_ACTION_LIMITS = dict(support_scroll=MAX_SCAN_SCROLLS * (SPARSE_MAX_REFRESHES + 1),
+                            support_refresh=SPARSE_MAX_REFRESHES)
 ACTION_PAGES = dict(support_prev='support_deck', support_next='support_deck', support_open_friend='support_deck', support_select_friend='support_friend', support_scroll='support_friend', support_refresh='support_friend', support_settings='support_friend', support_filter_tab='support_settings', support_filter_reset='support_filter', support_filter_apply='support_filter')
 ACTION_PAGES.update({f'support_filter_{i}': 'support_filter' for i in range(10)})
 NEXT_PAGES = {a: {p} for a, p in ACTION_PAGES.items()}
@@ -262,13 +265,20 @@ def enrich(observed, image, tokens, context, ocr=None):
             observed['support_rows'].append(card)
             if card['selectable'] and matches(card, options) and ('support_select_friend' not in observed['actions']):
                 observed['actions']['support_select_friend'] = dict(point=[(box[0] + box[2]) // 2, (box[1] + box[3]) // 2], card=card)
-        observed['support_list_empty'] = any('无符合筛选条件' in t['text'] for t in good)
+        # The empty-list notice can be split over two OCR rows. An unloaded
+        # blank list by itself is not evidence that a refresh is available.
+        notice = ''.join(t['text'] for t in good)
+        observed['support_list_empty'] = not panels and (
+            '无符合筛选条件' in notice or '请刷新或更改筛选条件' in notice)
         if panels:
             observed['actions']['support_scroll'] = dict(point=[620, 920], end=[620, 360], gesture='swipe')
         if panels or observed['support_list_empty']:
             hsv = cv2.cvtColor(image[970:1046, 615:688], cv2.COLOR_BGR2HSV)
-            if float(((hsv[:, :, 0] >= 5) & (hsv[:, :, 0] <= 30) & (hsv[:, :, 1] > 70)).mean()) > 0.06:
-                observed['actions']['support_refresh'] = dict(point=[652, 1007])
+            orange = (hsv[:, :, 0] >= 5) & (hsv[:, :, 0] <= 30) & (hsv[:, :, 1] > 70)
+            # The arrow on a blank background can be thinner than the full ring.
+            threshold = .035 if observed['support_list_empty'] else .06
+            if float(orange.mean()) > threshold:
+                observed['actions']['support_refresh'] = dict(point=[652, 1005])
             else:
                 observed['support_refresh_cooling'] = True
         settings = next((t for t in good if t['text'] in ('最后登录时间', '等级', '突破次数', '技能Pt加成', '友情加成') and 360 <= t['bbox'][0] < 570 and (1050 <= t['bbox'][1]) and (t['bbox'][3] <= 1120)), None)
@@ -332,6 +342,18 @@ def target_filters(options):
     card = catalog()[options['borrow_card_id']]
     return ({'SSR': '超稀有', 'SR': '稀有'}[card['rarity']], TYPE_LABELS[card['type']])
 
+def refresh_limit(observed, context):
+    # A long list showing only its last two rows is not a sparse filter result.
+    short = (observed.get('support_list_end_basis') == 'short_list_empty_tail'
+             and 1 <= len(observed.get('support_rows', ())) <= 2)
+    if observed.get('support_list_empty') or short:
+        return SPARSE_MAX_REFRESHES
+    # A later full page must not cut short a sparse search already in progress.
+    if context.get('support_refreshes') and context.get('support_refresh_limit') == SPARSE_MAX_REFRESHES:
+        return SPARSE_MAX_REFRESHES
+    return MAX_REFRESHES
+
+
 def choose(observed, context):
     options = context.get('support_options')
     if not options or context.get('start_submitted'):
@@ -379,7 +401,7 @@ def choose(observed, context):
                 raise RuntimeError('support_friend_list_not_ready')
         elif not observed.get('support_list_bottom') and context.get('support_scrolls', 0) < MAX_SCAN_SCROLLS:
             return 'support_scroll'
-        if context.get('support_refreshes', 0) >= MAX_REFRESHES:
+        if context.get('support_refreshes', 0) >= refresh_limit(observed, context):
             raise RuntimeError('requested_borrow_card_not_found')
         if 'support_refresh' in actions:
             return 'support_refresh'
@@ -452,6 +474,7 @@ def after_action(action, before, after, context):
     elif action == 'support_scroll':
         context['support_scrolls'] = context.get('support_scrolls', 0) + 1
     elif action == 'support_refresh':
+        context['support_refresh_limit'] = refresh_limit(before, context)
         context['support_refreshes'] = context.get('support_refreshes', 0) + 1
         context['support_scrolls'] = 0
     elif action == 'continue_support':

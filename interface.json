@@ -1,7 +1,7 @@
 {
   "interface_version": 2,
   "name": "MaaUma 普通版",
-  "version": "0.7.16",
+  "version": "0.8.0",
   "rid": "umaa-public",
   "icon": "resource/umaa-hishi-miracle.png",
   "controller": [
@@ -95,18 +95,18 @@
       "description": "领取收到的跑鞋，向团友捐赠现有跑鞋，并按设置发起请求。未入团、请求冷却、无可捐赠时正常返回主页；不买道具、不申请或退出社团。"
     },
     {
-      "name": "每日任务领奖／礼物箱",
-      "entry": "UmaDailyRewards",
-      "default_check": false,
-      "option": [],
-      "description": "账号日活最后领取已完成任务及礼物箱奖励，不参加赛事，不购买资源。"
-    },
-    {
       "name": "限时传奇赛",
       "entry": "UmaLimitedLegend",
       "default_check": false,
       "description": "当期活动自动识别对手；评价降序选择场地/距离至少 B 的马，跑完剩余免费次数并领取两类限定任务奖励。不用道具、不补票；异常保留原回执，不自动重放。",
       "option": []
+    },
+    {
+      "name": "每日任务领奖／礼物箱",
+      "entry": "UmaDailyRewards",
+      "default_check": false,
+      "option": [],
+      "description": "账号日活最后领取已完成任务及礼物箱奖励，不参加赛事，不购买资源。"
     },
     {
       "name": "大赛",

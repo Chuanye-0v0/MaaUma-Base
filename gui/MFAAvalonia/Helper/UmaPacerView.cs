@@ -147,7 +147,7 @@ public sealed partial class UmaPacerView : UserControl
     private readonly TextBlock lastSegmentText=new() {Name="PacerLastSegmentResult",TextWrapping=TextWrapping.Wrap,FontSize=12,IsVisible=false};
 
     // MaaUma Pacer entry help and stop report v1
-    private readonly Button submitStopReport = new() { Name="PacerSubmitStopReport", Content="查看并提交停止报告", IsEnabled=false };
+    private readonly Button submitStopReport = new() { Name="PacerSubmitStopReport", Content="查看停止报告", IsEnabled=false };
     private readonly MaaUmaNativeStopDiagnosticsButton exportStopDiagnostics = new();
     private readonly Button openGettingStarted = new() { Name="PacerOpenGettingStarted", Content="查看新手指南" };
 #pragma warning disable CS0067 // Preserved for existing subscribers.
@@ -224,7 +224,7 @@ public sealed partial class UmaPacerView : UserControl
         ["read_training"]="读取训练选项", ["execute_training"]="执行训练",
         ["execute_mei_outing"]="安排黄帽外出", ["execute_rest"]="安排休息",
         ["execute_low_vitality_rest_from_main_menu"]="安排休息", ["execute_clinic"]="前往医务室",
-        ["career_license_start"]="验证本机授权", ["career_batch_next"]="准备下一局",
+        ["career_license_start"]="准备运行", ["career_batch_next"]="准备下一局",
         ["career_batch_current"]="准备当前局", ["ss_sieve_attempt_start"]="开始群星赛筛选",
         ["ss_sieve_opening"]="准备开局", ["ss_sieve_abandon"]="结束未达标的育成局",
         ["before_input"]="准备操作游戏画面", ["waiting"]="等待画面或当前操作完成",
@@ -233,7 +233,7 @@ public sealed partial class UmaPacerView : UserControl
         ["view_race_result"]="查看比赛结果", ["race_result_continue"]="继续比赛结算",
         ["cut_attempt_start"]="开始本局刷切", ["cut_before_turn"]="检查下一回合的续养条件",
         ["cut_restart"]="结束上一局并准备重新开局", ["cut_safe_boundary"]="等待当前操作结束",
-        ["cut_license_start"]="验证本机授权", ["skills_start"]="准备读取技能列表",
+        ["cut_license_start"]="准备运行", ["skills_start"]="准备读取技能列表",
         ["skills_capture"]="识别技能列表", ["run_once"]="分析本回合并选择行动",
         ["race_freeze_observation"]="检查比赛画面是否卡住", ["race_freeze_restart"]="恢复卡住的比赛流程",
         ["larc_ss_information.open"]="打开群星赛信息", ["larc_ss_information.scroll_up"]="向上翻阅群星赛信息",
@@ -298,8 +298,7 @@ public sealed partial class UmaPacerView : UserControl
         ["paused"]="已暂停", ["stopped"]="已停止", ["resumed"]="已继续运行",
         ["ready"]="准备就绪", ["completed"]="本段处理已完成",
         ["resume_partial_action_requires_reconciliation"]="暂停前的操作结果尚未确认，需要重新读取现场",
-        ["activation_required"]="请先激活本机", ["access_revoked"]="本机授权已停用",
-        ["service_unavailable"]="暂时无法连接服务", ["device_changed"]="授权与当前电脑不匹配",
+        ["service_unavailable"]="暂时无法连接服务",
         ["ModuleNotFoundError"]="缺少运行所需模块", ["ImportError"]="无法加载运行所需模块",
         ["FileNotFoundError"]="缺少运行所需文件", ["TimeoutError"]="操作等待超时",
         ["TimeoutExpired"]="操作等待超时", ["PermissionError"]="没有权限访问所需文件或设备",

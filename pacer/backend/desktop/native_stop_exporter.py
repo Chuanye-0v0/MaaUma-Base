@@ -456,6 +456,8 @@ def collect(panel_root, *, run_directory=None, run_id=None, redactor=None, regis
 
 
 def export_report(panel_root, *, run_directory=None, run_id=None, output_dir=None, redactor=None, registered_run_directory=False, diagnostic_context=None):
+    if os.environ.get('MAAUMA_SESSION_CATALOG'):
+        raise ExportError('此会话仅保留本地诊断，不导出策略运行资料。')
     panel_root = _resolved(panel_root)
     if redactor is None:
         redactor = _load_redactor(panel_root)

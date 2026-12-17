@@ -114,3 +114,47 @@ def test_gray_requires_both_plate_and_portrait(plate, portrait, disabled):
     image[789:811, 40:144] = plate
     cells, _, _, _ = _grid(image, [{"text": "19801", "bbox": [54, 791, 124, 809]}])
     assert cells[0]["dimmed"] is disabled
+
+
+def test_scroll_skips_the_same_scored_row_after_portrait_resampling():
+    from core.legend_selection.observer import same_list
+    from core.legend_selection.runner import next_list_overlap
+
+    # Real 720p scroll: the row moved from y=956 to 832. Rounding the crop
+    # changed 3, 4, 4, 4 and 2 bits respectively.
+    scores = [32281, 31949, 31940, 31939, 31934]
+    original = [0x8eab4e5886f15b63, 0xba6b5979b57972b6, 0xae633df46468d35b,
+                0xae93c9c3e17058b0, 0x965bd091b3756b3e]
+    shifted = [0xafab4e5886f15b73, 0xbb6bd969b5797236, 0xaf633df46c61d35b,
+               0xaf93c9c3607058b1, 0x975bd091b3756b1e]
+    start = dict(viewport(scores, y=956), at_bottom=False)
+    clipped = dict(viewport(scores, y=832, top=False), at_bottom=False)
+    for old, new, left, right in zip(start['candidates'], clipped['candidates'], original, shifted):
+        old['portrait'] = f'{left:064b}'
+        new['portrait'] = f'{right:064b}'
+    assert next_list_overlap(start, clipped) == 5
+    aligned = deepcopy(start)
+    for cell in aligned['candidates']:
+        cell['row_y'] = 832
+    assert not same_list(aligned, clipped)
+    assert next_list_overlap(dict(start, candidates=start['candidates'][1:]),
+                             dict(clipped, candidates=clipped['candidates'][1:])) is None
+    changed = deepcopy(clipped)
+    changed['candidates'][2]['score'] -= 1
+    assert next_list_overlap(start, changed) is None
+
+    # A fully repeated viewport should trigger a second swipe, not five taps.
+    frames, actions = [start], []
+    for i in range(5):
+        actions.append((f'horse_{i}', len(frames)))
+        row = dict(start, selected=i, surface='A', distance='E', name='候选')
+        frames.extend([row, row])
+    fresh = viewport([30799], top=False)
+    for page in (clipped, fresh):
+        actions.append(('scroll_next', len(frames)))
+        frames.extend([page, page])
+    actions.append(('horse_0', len(frames)))
+    winner = dict(fresh, selected=0, surface='A', distance='S', name='艾尼风神')
+    result = replay(frames + [winner, winner], actions)
+    assert result['ok'] and result['checked'] == 6
+    assert result['selected']['score'] == 30799

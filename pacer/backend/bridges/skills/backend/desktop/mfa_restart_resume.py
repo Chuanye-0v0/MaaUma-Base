@@ -29,8 +29,8 @@ class RestartScope:
         adb = self.kwargs.get('adb_path')
         if not adb or not Path(adb).is_file():
             return
-        from core.account_inventory.live import InventoryDevice
-        from core.account_inventory.public_navigation import to_profile, to_home
+        from core.current_profile.live import InventoryDevice
+        from core.current_profile.public_navigation import to_profile, to_home
         device = InventoryDevice(self.kwargs['endpoint'], adb, self.kwargs['output'] / 'restart-identity')
         device.connect()
         try:

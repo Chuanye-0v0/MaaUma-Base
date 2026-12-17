@@ -1,0 +1,148 @@
+using System.IO.Compression;
+using System.Reflection;
+using System.Security.Cryptography;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.LogicalTree;
+using MFAAvalonia.Helper;
+using Newtonsoft.Json.Linq;
+
+static void Check(bool pass, string what)
+{
+    if (!pass) throw new InvalidOperationException("FAILED " + what);
+    Console.WriteLine("PASS " + what);
+}
+static T ControlByName<T>(Control root, string name) where T : Control =>
+    root.GetLogicalDescendants().OfType<T>().Single(e => e.Name == name);
+
+static void Reject(Action conversion, string what)
+{
+    try { conversion(); }
+    catch (InvalidOperationException) { Check(true, what); return; }
+    throw new InvalidOperationException("Unexpected success: " + what);
+}
+
+AppBuilder.Configure<Application>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+var root = Directory.CreateTempSubdirectory("community-gui-").FullName;
+var oldFlag = "MAAUMA_STRATEGY_PACK_DIR";
+var source = "MAAUMA_SESSION_CATALOG";
+var hash = "MAAUMA_SESSION_SHA256";
+var env = new[] {oldFlag, source, hash}.ToDictionary(k => k, k => Environment.GetEnvironmentVariable(k));
+try
+{
+    var selfCheck = typeof(UmaPublicRuntime).GetMethod("CheckPublicExtensions",BindingFlags.Static|BindingFlags.NonPublic)!
+        .CreateDelegate<Action<IEnumerable<Type>,JObject?,JObject>>();
+    var suite=JObject.Parse("""{"schema_version":"maauma.suite.v1","base_product_id":"umaa-public","edition":"community","strategy_api":1}""");
+    var tasks=JObject.Parse("""{"task":[{"entry":"UmaJjc"}]}""");
+    var inventory=typeof(UmaPublicRuntime).Assembly.GetTypes();
+    selfCheck(inventory,suite,tasks);
+    Console.WriteLine("PASS community self-test registration");
+    bool Fails(IEnumerable<Type> types, JObject meta, JObject payload, string reason)
+    {
+        try { selfCheck(types,meta,payload); }
+        catch(Exception e) when(e.Message.Contains(reason)) { return true; }
+        return false;
+    }
+    Check(Fails(inventory.Append(typeof(UmaUnexpected)),suite,tasks,"未登记"),"reject extra GUI type");
+    Check(Fails(inventory,suite,JObject.Parse("""{"task":[{"entry":"UmaBatch"}]}"""),"多账号"),"reject multi-account task");
+    var bad=(JObject)suite.DeepClone(); bad["strategy_api"]=7;
+    Check(Fails(inventory,bad,tasks,"未登记"),"reject unsupported strategy API");
+    var legacy=JObject.Parse("""{"schema_version":"maauma.suite.v1","base_product_id":"umaa-public","component_id":"pacer","component_product_id":"uma-cut"}""");
+    selfCheck(inventory,legacy,tasks);
+    Console.WriteLine("PASS legacy self-test registration");
+    File.WriteAllText(Path.Combine(root,"maauma-edition.json"),
+        """{"edition":"community","version":"0.8.0","base_version":"0.8.0","release_notes":{"version":"0.8.0","community":["社区版公告内容"]}}""");
+    Check(MaaUmaWindowTitle.Resolve(root)=="MaaUma v0.8.0","community title");
+    var announcement=MaaUmaUpdateAnnouncement.CreateWindow(root);
+    Check(ControlByName<TextBlock>(announcement,"MaaUmaAnnouncementStandardNotes").Text=="社区版公告内容","community notes");
+    var file = Path.Combine(root, "manifest.json");
+    File.WriteAllText(file, """
+        {"schema_version":"maauma.strategy_pack.v1","pack_id":"probe","default_revision":"2.3.5",
+         "ui_revisions":[{"revision":"2.3.5","label":"Session test"}],
+         "weight_presets":[{"id":"local","name":"probe","profile":{"schema_version":"test"}}]}
+        """);
+    Environment.SetEnvironmentVariable(oldFlag, root);
+    Environment.SetEnvironmentVariable(source, null);
+    Environment.SetEnvironmentVariable(hash, null);
+    StrategyPackCatalog.Reload();
+    Check(!StrategyPackCatalog.HasExternalPack && StrategyPackCatalog.DefaultRevision == "2.3", "legacy path ignored");
+    Check(StrategyPackCatalog.WeightPresets.Length == 0, "no additional presets loaded");
+    var modes = new[]{"direct_career","cut_preserve","cut_then_career","ss_sieve_cycle","ace_career_cycle"};
+    Check(UmaWorkflowLibraryModel.VisibleModes().Select(m=>m.Id).SequenceEqual(modes)
+          && StrategyPackCatalog.UnlockedWorkflowModeIds.SequenceEqual(modes)
+          && StrategyPackCatalog.AllowCustomWorkflowModes, "all five workflows and custom editing");
+    var build = UmaWorkflowLibraryModel.CreateBlankBuild("Basics",null);
+    foreach(var mode in modes) Check(UmaWorkflowLibraryModel.CompileV2(build,mode).Count>0, "compile " + mode);
+    var library = new JObject { ["selected_mode_id"]="ss_sieve_cycle", ["builds"]=new JArray(build) };
+    UmaWorkflowLibraryModel.MigrateLegacySsSieveIntoAce(library);
+    Check((string?)library["selected_mode_id"] == "ss_sieve_cycle", "saved mode id preserved");
+    var archive = Path.Combine(root, "data.zip");
+    var exported = PacerConfigTransfer.CreateExportEnvelope(build);
+    using(var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
+    using(var writer = new StreamWriter(zip.CreateEntry("profiles/test.json").Open()))
+        writer.Write(exported.ToString());
+    var destination=Path.Combine(root,"target");
+    var result = PacerConfigTransfer.ImportZip(archive,destination);
+    Check(result.ImportedBuilds.Count==1 && result.InstalledPacks.Count==0 && !Directory.Exists(destination), "JSON-only ZIP read without extracting");
+    using(var zip=ZipFile.Open(archive,ZipArchiveMode.Update))
+        zip.CreateEntry("files/pack.py");
+    Reject(()=>PacerConfigTransfer.ImportZip(archive,destination),"refuse non-data archive");
+    Check(!Directory.Exists(destination),"no installs from ZIP");
+
+    var requests=new List<string>();
+    Task<JObject> Request(JObject args)
+    {
+        var action=(string)args["action"]!;
+        requests.Add(action);
+        return Task.FromResult(action switch {
+            "info"=>JObject.Parse("""{"ok":true,"channel":"preview","products":["uma-cut"],"installed_modules":[],"allow_preview":false}"""),
+            "prepare_update"=>JObject.Parse("""{"ok":true,"status":"current"}"""),
+            "migrate_local_settings"=>new JObject {
+                ["ok"]=true,["files"]=new JArray("config.json"),["imported"]=(bool)args["dry_run"]! ? 0 : 1,
+                ["skipped"]=new JArray(),["restart_required"]=true
+            },
+            _=>throw new Exception("unknown request "+action)
+        });
+    }
+    var view = new MaaUmaActivationView(root,Request,()=>Task.FromResult(true));
+    await view.RefreshInfo();
+    Check(requests.SequenceEqual(new[]{"info"}),"info only; no auto-download");
+    var all=view.GetLogicalDescendants().OfType<Control>().ToArray();
+    Check(!all.Any(c=> c.Name is "MaaUmaPersonalCode" or "MaaUmaActivate" or "MaaUmaTestActivation"),"clean update view");
+    Check(ControlByName<ComboBox>(view,"MaaUmaChannel").SelectedIndex==1,"preview channel independent of old rights");
+    await view.PrepareUpdate();
+    Check(requests.SequenceEqual(new[]{"info","prepare_update"}),"base update only");
+    var migrate=typeof(MaaUmaActivationView).GetMethod("MigrateLocalSettings",BindingFlags.NonPublic|BindingFlags.Instance)!;
+    await (Task)migrate.Invoke(view,new object?[]{true,root})!;
+    var button=ControlByName<Button>(view,"MaaUmaApplyMigration");
+    Check(button.IsVisible&&button.IsEnabled,"preview and confirm migration");
+    await (Task)migrate.Invoke(view,new object?[]{false,null})!;
+    Check(!button.IsVisible && ControlByName<TextBlock>(view,"MaaUmaMigrationPreview").Text!.Contains("重启"),"migration result");
+    var notifications=new MaaUmaNotificationSettingsView(Request);
+    Check(ControlByName<CheckBox>(notifications,"MaaUmaNotifyEvent_career_completed").IsVisible,"notification editing");
+    Environment.SetEnvironmentVariable(source, root);
+    Environment.SetEnvironmentVariable(hash, new string('0',64));
+    StrategyPackCatalog.Reload();
+    Check(!StrategyPackCatalog.HasExternalPack, "reject mismatched session catalog");
+    Check(MaaUmaWindowTitle.Resolve(root)=="MaaUma v0.8.0","invalid catalog keeps normal title");
+    Environment.SetEnvironmentVariable(hash, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file))).ToLowerInvariant());
+    StrategyPackCatalog.Reload();
+    Check(StrategyPackCatalog.HasExternalPack&&StrategyPackCatalog.DefaultRevision=="2.3.5"
+        &&StrategyPackCatalog.WeightPresets.Length==1, "load declared session catalog");
+    Check(MaaUmaWindowTitle.Resolve(root)=="MaaUma 内测版 v0.8.0","internal title");
+    Reject(()=>PacerConfigTransfer.CreateExportEnvelope(build),"session export blocked");
+    var sessionView=new MaaUmaActivationView(root,Request,()=>Task.FromResult(true));
+    var count=requests.Count;
+    await sessionView.PrepareUpdate();
+    Check(requests.Count==count&&!ControlByName<Button>(sessionView,"MaaUmaPrepareUpdate").IsVisible, "session update blocked");
+    Check(!new MaaUmaNativeStopDiagnosticsButton().IsVisible,"session diagnostic export blocked");
+}
+finally
+{
+    foreach(var item in env) Environment.SetEnvironmentVariable(item.Key,item.Value);
+    StrategyPackCatalog.Reload();
+    Directory.Delete(root,recursive:true);
+}
+
+internal sealed class UmaUnexpected { }

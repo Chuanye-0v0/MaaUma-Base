@@ -38,8 +38,14 @@ public static class MaaUmaWindowTitle
             product = product[..suffix];
 
         var manifest = ReadObject(Path.Combine(packageRoot, "public-package-manifest.json"));
-        var modules = ReadObject(Path.Combine(packageRoot, "config", "maauma-modules.json"));
         var edition = ReadObject(Path.Combine(packageRoot, "maauma-edition.json"));
+        if (Text(edition, "edition") == "community")
+        {
+            var version = VersionText(manifest, "version") ?? VersionText(edition, "base_version");
+            var title = StrategyPackCatalog.IsSessionLaunch ? "MaaUma 内测版" : "MaaUma";
+            return title + (version == null ? "" : " v" + version);
+        }
+        var modules = ReadObject(Path.Combine(packageRoot, "config", "maauma-modules.json"));
         var components = modules?["components"] as JObject;
         var pacer = components?["pacer"] as JObject;
         var baseVersion = VersionText(manifest, "version") ?? VersionText(modules, "base_version")

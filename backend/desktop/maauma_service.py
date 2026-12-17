@@ -14,12 +14,16 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
-from desktop.product_updates import contained, read_json, write_json, installation, UpdateError
+from desktop.product_updates import (contained, read_json, write_json, installation, UpdateError,
+                                     community_installation)
 from desktop.update_connectivity import observed_request, observed_phase, transport_failure, diagnose
 from desktop import service_transport as transport
 
 _logger = logging.getLogger(__name__)
 
+PUBLIC_CONFIG='config/public-update.json'
+COMMUNITY_ORIGIN='https://maauma-community-updates.2234198378.workers.dev'
+COMMUNITY_COS='https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com'
 CONFIG='config/private-service.json'
 AUTH='config/private-service-auth.json'
 RECEIPT='config/distribution-receipt.json'
@@ -74,7 +78,13 @@ def _identity_error(code,diag=None):
     return error
 
 
+def _legacy_only(root):
+    if community_installation(root):
+        raise ServiceError('community_feature_unavailable')
+
+
 def identity_helper(root,action,**fields):
+    _legacy_only(root)
     executable=Path(root)/'MaaUmaIdentity.exe'
     if os.name!='nt' or not executable.is_file():
         raise _identity_error('device_identity_unavailable',{'stage':'helper_missing'})
@@ -157,7 +167,23 @@ def _config_value(raw):
     return value
 
 
+def _community_origin(value):
+    # Local previews still carry the old default. Never ask the legacy
+    # component feed to upgrade a single-package installation.
+    if value in (COMMUNITY_ORIGIN, transport.APPROVED_CN_ORIGIN, transport.LEGACY_ORIGIN):
+        return COMMUNITY_ORIGIN
+    return _transport_call(transport.approved_target, value)
+
+
 def config(root):
+    if community_installation(root):
+        # No origin migration, DPAPI, identity helper or legacy token reads.
+        path=contained(root,PUBLIC_CONFIG)
+        if not path.is_file():
+            raise ServiceError('service_not_configured')
+        value=_config_value(path.read_bytes())
+        value['base_url']=_community_origin(value['base_url'])
+        return value
     return _config_value(_transport_call(transport.snapshot,root)[CONFIG])
 
 
@@ -169,6 +195,16 @@ def _download_source(value):
 def configure(root,base_url,channel='preview',download_source=None,api_transport=None):
     base=service_base(base_url)
     if channel not in {'stable','preview'}:raise ServiceError('invalid_channel')
+    if community_installation(root):
+        base=_community_origin(base)
+        path=contained(root,PUBLIC_CONFIG)
+        previous=read_json(path) if path.is_file() else {}
+        source=_download_source(previous.get('download_source','auto') if download_source is None else download_source)
+        preference=previous.get('api_transport','cn') if api_transport is None else api_transport
+        if preference not in {'cn','overseas'}:raise ServiceError('invalid_transport_preference')
+        cfg=dict(base_url=base,channel=channel,download_source=source,api_transport=preference)
+        write_json(path,cfg)
+        return dict(ok=True,status='configured',**cfg)
     with transport.guard(root):
         _transport_call(transport.recover,root)
         path=contained(root,CONFIG);previous=read_json(path) if path.exists() else {}
@@ -183,6 +219,7 @@ def configure(root,base_url,channel='preview',download_source=None,api_transport
 
 
 def credentials(root,product='umaa-public'):
+    _legacy_only(root)
     if product not in PRODUCTS:raise ServiceError('wrong_product')
     state=_transport_call(transport.snapshot,root);cfg=_config_value(state[CONFIG])
     if not state[AUTH]:raise ServiceError('activation_required')
@@ -197,6 +234,7 @@ def credentials(root,product='umaa-public'):
 
 @observed_request
 def wire(root,path,body=None,*,authenticated=True,product='umaa-public',timeout=45,binary=False,download_source=None):
+    _legacy_only(root)
     if authenticated:_ensure_transport(root,timeout=timeout)
     cfg=config(root)
     origins=_transport_call(transport.api_origins,cfg,binary=binary,anonymous=not authenticated)
@@ -235,7 +273,13 @@ def _wire_origin(root,base,path,body=None,*,authenticated=True,product='umaa-pub
 @observed_request
 def public_wire(root,path,*,timeout=45,binary=False,download_source=None):
     cfg=config(root)
-    origins=_transport_call(transport.api_origins,cfg,binary=binary,anonymous=True)
+    if cfg['base_url']==COMMUNITY_ORIGIN:
+        origins=(COMMUNITY_ORIGIN,)
+        if not binary and path=='/v1/public/catalog?channel=preview':
+            origins=((COMMUNITY_ORIGIN, COMMUNITY_COS) if cfg.get('api_transport')=='overseas'
+                     else (COMMUNITY_COS, COMMUNITY_ORIGIN))
+    else:
+        origins=_transport_call(transport.api_origins,cfg,binary=binary,anonymous=True)
     return _transport_call(transport.attempt,origins,lambda base:_public_wire_origin(root,base,path,timeout=timeout,binary=binary,download_source=download_source))
 
 
@@ -246,7 +290,13 @@ def _public_wire_origin(root,base,path,*,timeout=45,binary=False,download_source
     cfg=config(root)
     headers={'Accept':'application/octet-stream' if binary else 'application/json','User-Agent':'MaaUma-Suite/1'}
     if binary:headers['X-MaaUma-Download-Source']=_download_source(cfg['download_source'] if download_source is None else download_source)
-    request=Request(base+path,headers=headers,method='GET')
+    if base==COMMUNITY_COS:
+        if binary or path!='/v1/public/catalog?channel=preview':
+            raise ServiceError('invalid_public_service_path')
+        url=COMMUNITY_COS+'/public/community/preview/catalog.json'
+    else:
+        url=base+path
+    request=Request(url,headers=headers,method='GET')
     try:
         handlers=(ProxyHandler({}),) if transport.direct_cn_api(dict(cfg,base_url=base),binary=binary) else ()
         response=build_opener(NoRedirect(),*handlers).open(request,timeout=timeout)
@@ -268,6 +318,7 @@ def api_path(root,value):
 
 
 def migrate_service_transport(root,target=None,*,timeout=45):
+    _legacy_only(root)
     return _transport_call(transport.migrate,root,target,config_loader=config,
         credentials_loader=lambda value:credentials(value,'umaa-public'),sealer=seal,
         request_info=lambda base:_wire_origin(root,base,'/v1/info',authenticated=False,_signed=False,timeout=timeout),
@@ -315,6 +366,7 @@ def validate_receipt(value,*,product=None,kind=None):
 
 
 def save_activation(root,response,current,product='umaa-public'):
+    _legacy_only(root)
     if (product not in response.get('products',[]) or not response.get('binding_id')
             or response.get('device_id')!=current['device_id']
             or not re.fullmatch(r'md_[A-Za-z0-9._~-]{32,252}',str(response.get('access_token','')))):
@@ -328,6 +380,7 @@ def save_activation(root,response,current,product='umaa-public'):
 
 
 def activate(root,invite_code,*,automatic=True,progress=None):
+    _legacy_only(root)
     if not isinstance(invite_code,str) or not 12<=len(invite_code.strip())<=160:raise ServiceError('invite_invalid')
     info=wire(root,'/v1/info',authenticated=False)
     if info.get('schema_version')!='uma.private_service.v1' or info.get('device_binding')!='one-computer-v1':
@@ -365,6 +418,7 @@ def license_check(root,product='umaa-public'):
 
 @observed_phase('authorized_catalog')
 def catalog(root,*,base_version=None):
+    if community_installation(root):return public_catalog(root)
     if base_version is None:base_version=installation(root)[2]['version']
     cfg=config(root)
     result=wire(root,'/v1/suite/catalog?'+urlencode({'base_version':base_version,'channel':cfg['channel']}))
@@ -399,6 +453,17 @@ def patch_catalog(root,*,kind,from_version,to_version,base_version):
 
 def info(root):
     from desktop.maauma_components import last_update_result, pending_rollback_ticket, retryable_ticket
+    if community_installation(root):
+        try:
+            cfg=config(root)
+        except (ServiceError,UpdateError,OSError,ValueError):
+            cfg={}
+        return dict(ok=True,status='service_info',edition='community',configured=bool(cfg),
+                    base_url=cfg.get('base_url'),channel=cfg.get('channel','preview'),
+                    download_source=cfg.get('download_source','auto'),api_transport=cfg.get('api_transport','cn'),
+                    modules={'components':{}},last_update_result=last_update_result(root),
+                    retryable_ticket=retryable_ticket(root),pending_rollback_ticket=pending_rollback_ticket(root),
+                    update_from_main_installation=bool(os.environ.get('MAAUMA_SESSION_CATALOG','').strip()))
     try:cfg=config(root)
     except ServiceError:return {'ok':True,'status':'service_info','configured':False,'activated':False,
                                'products':[],'allow_preview':False,
@@ -515,6 +580,13 @@ def dispatch(root,value,*,progress=None):
     root=Path(root).resolve(strict=True)
     if not isinstance(value,dict):raise ServiceError('invalid_request')
     action=value.get('action')
+    if community_installation(root):
+        if action not in {'pacer_storage_policy','info','check_update_connectivity','configure','catalog',
+                          'prepare_update','install','apply','rollback','migrate_local_settings'}:
+            raise ServiceError('community_feature_unavailable')
+        if action=='migrate_local_settings':
+            from desktop.community_migration import migrate
+            return migrate(root,value.get('source'),dry_run=value.get('dry_run',True))
     if action=='pacer_storage_policy':
         return pacer_storage_policy(root,value['retention_minutes']if'retention_minutes'in value else _POLICY_READ)
     if action=='info':

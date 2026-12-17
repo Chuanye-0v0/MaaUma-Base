@@ -94,7 +94,7 @@ public sealed class UmaDecisionPreferences : StackPanel
             files.Children.Add(button);
         }
         PacerPolishTheme.Primary(check);
-        advancedTools.Children.Add(PolishSection(new Expander {Name="PacerStrategyFileTools",Header="导入、导出与评分工具",Content=PacerPolishTheme.Card(files),IsExpanded=false,HorizontalContentAlignment=HorizontalAlignment.Stretch}));
+        advancedTools.Children.Add(PolishSection(new Expander {Name="PacerStrategyFileTools",Header="方案文件与评分工具",Content=PacerPolishTheme.Card(files),IsExpanded=false,HorizontalContentAlignment=HorizontalAlignment.Stretch}));
         var copyCode = new Button { Name = "PacerCopyGeneratedWeightCode", Content = "复制策略文件内容" };
         PacerPolishTheme.Secondary(copyCode);
         PacerPolishTheme.Bind(generatedCode, TextBox.BackgroundProperty, PacerPolishTheme.Panel2);
@@ -104,6 +104,8 @@ public sealed class UmaDecisionPreferences : StackPanel
         codePanel.Children.Add(Note("策略方案包含阶段安排、权重、画布位置和连线；导入后仍可继续编辑。"));
         generatedSection = PolishSection(new Expander { Name = "PacerGeneratedWeightSection", Header = "完整策略文件", Content = PacerPolishTheme.Card(codePanel), IsExpanded = false, HorizontalContentAlignment = HorizontalAlignment.Stretch });
         advancedTools.Children.Add(generatedSection);
+        if (StrategyPackCatalog.IsSessionLaunch)
+            generatedSection.IsVisible = generated.IsVisible = export.IsVisible = false;
         generated.Click += (_, _) => { try { generatedCode.Text = ExportJson(); generatedSection.IsExpanded = true; status.Text = "已生成完整策略方案，可复制或导出。"; } catch(Exception error) { status.Text = error.Message; } };
         copyCode.Click += async (_, _) => { try { var text = ExportJson(); generatedCode.Text = text; var top = TopLevel.GetTopLevel(this); if(top?.Clipboard != null) { await top.Clipboard.SetTextAsync(text); status.Text = "已复制完整权重代码。"; } } catch(Exception error) { status.Text = error.Message; } };
 
@@ -425,7 +427,9 @@ public sealed class UmaDecisionPreferences : StackPanel
         Load(result.Obj("preferences") ?? throw new InvalidOperationException("后台没有返回有效配置。"));
         status.Text = "已读取并校验策略方案。保存当前配置后用于新一轮。"; Changed?.Invoke();
     }
-    public string ExportJson() => ReadProfile().ToString(Formatting.Indented);
+    public string ExportJson() => StrategyPackCatalog.IsSessionLaunch
+        ? throw new InvalidOperationException("此会话只允许在本机使用配置。")
+        : ReadProfile().ToString(Formatting.Indented);
     private async Task Validate()
     {
         if (busy || validator == null || tuningSchema == null) return; Busy(true);
@@ -446,6 +450,7 @@ public sealed class UmaDecisionPreferences : StackPanel
     }
     private async Task ExportFile()
     {
+        if (StrategyPackCatalog.IsSessionLaunch) return;
         if (busy || validator == null || tuningSchema == null || TopLevel.GetTopLevel(this) is not TopLevel top) return; Busy(true);
         try
         {

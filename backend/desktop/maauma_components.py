@@ -83,13 +83,18 @@ from .maauma_components_parts.tickets import (
 )
 
 
-def prepare(root,*,mode='pacer',progress=None):
+def prepare(root,*,mode=None,progress=None):
+    updates.require_primary_update()
+    community=updates.community_installation(root)
+    if mode is None:mode='update' if community else 'pacer'
+    if community and mode!='update':_error('community_feature_unavailable')
     if progress is not None:progress.stage('checking')
     if mode not in {'pacer','update'}:_error('invalid_update_mode')
     root,name,installed=updates.installation(root)
     if installed['product_id']!='umaa-public':_error('wrong_product')
     cleanup_staged_updates(root)
-    current=state(root);has_pacer='pacer' in current['components']
+    current={'components':{}} if community else state(root)
+    has_pacer='pacer' in current['components']
     private_required=mode=='pacer' or has_pacer
     auth=None;warning=None
     if private_required:
@@ -105,7 +110,7 @@ def prepare(root,*,mode='pacer',progress=None):
     # failed. The ordinary update action is also the visible retry path, so use
     # the already opened grant instead of requiring a previously installed module.
     component_entry=_select_component(catalog,target_version) if private_required else None
-    if not private_required and updates.contained(root,service.AUTH).is_file():
+    if not community and not private_required and updates.contained(root,service.AUTH).is_file():
         try:
             auth=service.credentials(root)
             if 'uma-cut' in auth.get('products',[]):
@@ -136,8 +141,8 @@ def prepare(root,*,mode='pacer',progress=None):
         if base_entry:
             row,plan=patches.prepare_transfer(root,stage,kind='base',full=base_entry,
                 source_version=installed['version'],trace_id=None,public=not private_required,progress=progress)
-            if plan['manifest_name']!=name:_error('manifest_name_changed')
             ticket['entries'].append(row);plans.append(plan)
+            if plan['manifest_name']!=name:_error('manifest_name_changed')
             if progress is not None:progress.complete_item()
         if component_entry:
             try:
@@ -154,6 +159,8 @@ def prepare(root,*,mode='pacer',progress=None):
                 component_entry=None;ticket['trace_id']=None
         while True:
             try:
+                if community:
+                    updates.require_community_target(plans[0]['manifest'])
                 patches.validate_reuse(root,patches.effective(plans),progress=progress)
                 break
             except patches.LocalMismatch as error:
@@ -181,7 +188,10 @@ def prepare(root,*,mode='pacer',progress=None):
 
 
 def launch_install(root,ticket_path,*,parent_pid=None):
+    updates.require_primary_update()
     root,stage,ticket=_ticket(root,ticket_path)
+    if updates.community_installation(root):
+        updates.require_base_ticket(ticket)
     if type(parent_pid) is not int or parent_pid<=0:_error('application_pid_required')
     # Check before telling the UI to close. apply_prepared checks again after
     # the parent exits, covering a task that starts during that interval.

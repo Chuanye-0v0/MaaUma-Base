@@ -184,7 +184,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
             }
             var deckDeclared=SupportProfileEditor(options,prefix,out var deckDirtyCount);
             var actualDeck=CommonGroup(prefix+"ActualDeck","本局实际卡组",()=>"可选声明",deckDeclared,"核对本套配置声明的支援卡阵容",dirtyCount:deckDirtyCount,exactCount:false);
-            ToolTip.SetTip(actualDeck,"支持配卡自适应的外部策略可在开局识别速/智卡数量；默认开源基线不改动配卡结构。");
+            ToolTip.SetTip(actualDeck,"支持配卡自适应的策略可在开局识别速卡和智卡数量。标准策略沿用原有配卡。");
             cardContent.Children.Add(actualDeck);
             Children.Add(SettingsCard(prefix+"DeckCard",cardContent));
             return;

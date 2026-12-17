@@ -31,7 +31,6 @@ public sealed class MaaUmaPacerPage : UserControl
         Func<MaaUmaSharedConnection>? readConnection = null)
     {
         PacerRoot = Path.GetFullPath(pacerRoot);
-        StrategyPackCatalog.RegisterPackRoot(Path.Combine(PacerRoot, "strategy_pack"), reloadIfAdded: true);
         // The embedded component shares the ordinary shell's interface/portraits/catalogs.
         CatalogRoot = Path.GetDirectoryName(PacerRoot) ?? throw new InvalidOperationException("基础面板目录未找到。");
         var profile = CutPackageProfile.Read(PacerRoot);
@@ -61,14 +60,10 @@ public sealed class MaaUmaPacerPage : UserControl
         probe.Click += (_, _) => MaaUmaSettingsNavigation.Open(this);
         var preferences = new EventPreferenceEditor(PacerRoot, this.bridge, value => status.Text = value, collapseAfterSave: false);
         ICutServiceClient service = serviceRequest is null ? new CutServiceClient(PacerRoot) : new LocalService(serviceRequest);
-        var updates = new CutUpdateView(service, _ => Task.FromException(new InvalidOperationException(UpdateNotice)), profile.Channel);
-        this.bridge.SnapshotReceived += snapshot => Dispatcher.UIThread.Post(() => {
-            var state = snapshot.Obj("control").Str("state") ?? "unknown";
-            updates.SetRuntimeState(state);
-        });
+        var updates = new CutUpdateView();
         var reviews = new ReviewExportView(this.bridge, trainees, service, PacerRoot, profile.ContinuationAssessment,
             profile.DecisionPreferences ? () => RuntimeView.CurrentDecisionPreferences : null);
-        var exchange = new ScoringExchangeView(service, () => RuntimeView.CurrentScoringProfile,
+        var exchange = StrategyPackCatalog.IsSessionLaunch ? null : new ScoringExchangeView(() => RuntimeView.CurrentScoringProfile,
             (value, label) => TopLevel.GetTopLevel(this) is Window owner
                 ? RuntimeView.PreviewSharedWeights(owner, value, label) : Task.FromResult(false),
             () => RuntimeView.CanApplySharedWeights, () => RuntimeView.CurrentPresetLabel, this.bridge);
@@ -96,14 +91,6 @@ public sealed class MaaUmaPacerPage : UserControl
             }
         }
         return false;
-    }
-
-    public static void UpdateDistributionStatus(TextBlock display, JObject info)
-    {
-        var trace = (string?)info["trace_id"];
-        var source = (string?)info["distribution_source"];
-        display.Text = trace is not null && System.Text.RegularExpressions.Regex.IsMatch(trace, @"\AMU-(?:[0-9A-F]{4}-){3}[0-9A-F]{4}\z")
-            && source is "activation" or "package" ? (source == "activation" ? "已保存授权编号：" : "分发编号：") + trace : "来源编号：未记录";
     }
 
     private sealed class LocalService(Func<JObject, Task<JObject>> request) : ICutServiceClient

@@ -22,6 +22,11 @@ class ProcessBackend:
         except OSError:
             return None
 
+    def notify_queue_stopped(self, generation):
+        # Publish the panel's opaque ID before post_stop, never account data.
+        if generation:
+            (PACKAGE / 'runs/queue-stopped.txt').write_text(generation, encoding='utf8')
+
     def _remember_failure(self, task, result, directory):
         try:
             from desktop.maauma_error_feedback import record_task_failure

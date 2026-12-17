@@ -32,16 +32,23 @@ def observe_skip(raw, image):
     h, w = asset.shape
     return dict(page='animation', actions={'skip': dict(point=[610 + point[0] + w // 2, 1110 + point[1] + h // 2])}, navigation_actions={}, rp=None, tokens=[], skip_confidence=float(score), frame_sha256=hashlib.sha256(raw).hexdigest())
 
-def observe_results_fast(raw, image, ocr):
-    """Playback-only result navigation; uncertain/overlaid frames use full recognition."""
+def observe_results_fast(raw, image, ocr, *, leaving=False):
+    """Recognize the result entrance and exit without authorizing a second tap."""
     if image.shape[:2] != (1280, 720):
         return None
     button = image[1050:1180, 200:520]
     green = (button[:, :, 1] > 190) & (button[:, :, 0] < 120) & (button[:, :, 2] < 190)
-    if float(green.mean()) < 0.25:
-        return None
+    regions = [('赛事结束', (150, 0, 590, 130), 0.5)]
+    waiting = leaving or float(green.mean()) < 0.25
+    if waiting:
+        # The bright band between the heading and the first race is visible
+        # during the tally. Dim dialogs and other pages use normal recognition.
+        if float((image[110:142, 60:660].min(axis=2) > 210).mean()) < 0.8:
+            return None
+    else:
+        regions.append(('继续', (200, 1050, 520, 1180), 2))
     tokens = []
-    for text, box, scale in [('赛事结束', (150, 0, 590, 130), 0.5), ('继续', (200, 1050, 520, 1180), 2)]:
+    for text, box, scale in regions:
         x0, y0, x1, y1 = box
         rows, _ = ocr(cv2.resize(image[y0:y1, x0:x1], None, fx=scale, fy=scale))
         matches = [(points, word, confidence) for points, word, confidence in rows or [] if word.replace(' ', '') == text and confidence >= 0.9]
@@ -49,6 +56,9 @@ def observe_results_fast(raw, image, ocr):
             return None
         points, word, confidence = matches[0]
         tokens.append(dict(text=word, confidence=float(confidence), bbox=[int(min((p[0] for p in points)) / scale) + x0, int(min((p[1] for p in points)) / scale) + y0, int(max((p[0] for p in points)) / scale) + x0, int(max((p[1] for p in points)) / scale) + y0]))
+    if waiting:
+        return dict(page='results', actions={}, navigation_actions={}, rp=None,
+                    tokens=tokens, frame_sha256=hashlib.sha256(raw).hexdigest())
     result = observe(raw, tokens)
     return result if result['page'] == 'results' and 'continue_results' in result['actions'] else None
 

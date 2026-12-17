@@ -16,11 +16,19 @@ def next_list_overlap(before, after):
     matches = []
     # A short swipe can retain the entire old or new viewport.
     for count in range(1, min(len(a), len(b)) + 1):
-        if any(x.get('dimmed') and not y.get('dimmed') for x, y in zip(a[-count:], b[:count])):
+        pairs = list(zip(a[-count:], b[:count]))
+        if any(x.get('dimmed') and not y.get('dimmed') for x, y in pairs):
             continue
-        if all((same_candidate(x, y) for x, y in zip(a[-count:], b[:count]))) and any((type(x.get('score')) is int and x.get('score') == y.get('score') for x, y in zip(a[-count:], b[:count]))):
-            if count == len(b) or b[count]['score'] is None or a[-1]['score'] is None or b[count]['score'] <= a[-1]['score']:
-                matches.append(count)
+        known = sum(type(x.get('score')) is int and x['score'] == y.get('score') for x, y in pairs)
+        if not known:
+            continue
+        # A vertical scroll can move the portrait crop by one pixel. Only a
+        # fully scored overlap spanning all five columns gets one extra bit.
+        full_row = known == count and {x['column'] for x, _ in pairs} == {0, 1, 2, 3, 4}
+        if not all(same_candidate(x, y, max_portrait_diff=4 if full_row else 3) for x, y in pairs):
+            continue
+        if count == len(b) or b[count]['score'] is None or a[-1]['score'] is None or b[count]['score'] <= a[-1]['score']:
+            matches.append(count)
     return matches[0] if len(matches) == 1 else None
 
 class LegendSelectionRunner:

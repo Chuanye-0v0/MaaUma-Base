@@ -66,6 +66,9 @@ class LimitedLegendDevice(DailyLegendDevice):
         self.target = {}
         self.context = {}
 
+    def _observe_selection(self, raw, image, tokens, navigation):
+        return observe(raw, image, tokens, self.event)
+
     def read_observation(self, raw, image, navigation):
         if image.shape[:2] != (1280, 720):
             raise RuntimeError('portrait_720_required')

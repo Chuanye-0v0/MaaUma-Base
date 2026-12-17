@@ -1,8 +1,8 @@
 """Prefer task-owned continuation; navigate other ordinary pages through inventory."""
 import json
 import time
-from core.account_inventory.public_navigation import to_home
-from core.account_inventory.live import InventoryDevice
+from core.current_profile.public_navigation import to_home
+from core.current_profile.live import InventoryDevice
 ORDINARY_ENTRY_PAGES = {'profile', 'menu', 'uma_list', 'uma_detail', 'enhance_menu', 'uma_menu', 'profile_help', 'profile_support_help'}
 
 def prepare_task_entry(device, stop, emit, *, task=None):
@@ -14,11 +14,15 @@ def prepare_task_entry(device, stop, emit, *, task=None):
         if stop.is_set():
             raise RuntimeError('operator_stop')
         observed = device.capture()
+        if observed.get('page') == 'auth_blocked':
+            raise RuntimeError('login_required')
         if observed.get('page') not in waiting_pages:
             return observed
         if navigator is None:
             navigator = InventoryDevice(device.endpoint, device.adb, device.output_dir / 'task-entry')
         ordinary = navigator.capture()
+        if ordinary.get('page') == 'auth_blocked':
+            raise RuntimeError('login_required')
         if ordinary.get('page') not in {'unknown', 'loading'}:
             receipts = []
             directory = device.output_dir / 'task-entry'

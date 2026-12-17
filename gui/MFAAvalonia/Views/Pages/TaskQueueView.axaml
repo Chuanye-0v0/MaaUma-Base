@@ -1252,6 +1252,13 @@
                                                TextAlignment="Right"
                                                IsVisible="{Binding IsRunElapsedVisible}"
                                                VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="2"
+                                               Text="未执行"
+                                               Foreground="{DynamicResource SukiLowText}"
+                                               FontSize="11"
+                                               TextAlignment="Right"
+                                               IsVisible="{Binding IsRunSkipped}"
+                                               VerticalAlignment="Center" />
                                     <RadioButton Classes="Icon"
                                                  Background="Transparent"
                                                  IsHitTestVisible="False"

@@ -7,6 +7,7 @@ import numpy as np
 from core.daily_tasks.observer import observe, observe_claim_fast, read_tokens, supplement_missing_fields
 from core.legend_race.observer import selected_horse
 from core.legend_selection.live import authorize_action as authorize_selection
+from core.legend_selection.observer import remember_roster, reuse_roster
 from core.legend_selection.observer import same_list
 from core.support_library.live import SupportDevice
 from core.observation_timing import observation_freshness
@@ -131,11 +132,15 @@ class DailyDevice(SupportDevice):
             raise RuntimeError('screenshot_invalid')
         observed = observe_claim_fast(raw, image, self.ocr) if self.context.get('stage') in {'claim_missions', 'claim_gifts'} else None
         if observed is None:
+            observed = reuse_roster(self, image, lambda tokens: observe(raw, tokens))
+        if observed is None:
             tokens = read_tokens(image, self.ocr)
             observed = observe(raw, tokens)
             supplemented = supplement_missing_fields(image, tokens, observed, self.ocr)
             if supplemented != tokens:
                 observed = observe(raw, supplemented)
+        if observed.get('selection_read') != 'reused_grid':
+            remember_roster(self, image, observed)
         path = self.output_dir / (str(time.time_ns()) + '.png')
         path.write_bytes(raw)
         observed.update(endpoint=self.endpoint, captured_monotonic=captured, screenshot_path=str(path))

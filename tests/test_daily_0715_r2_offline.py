@@ -80,7 +80,7 @@ def friend_page(*, bottom=True, ready=False):
     if not bottom:
         actions["support_scroll"] = {}
     return dict(page="support_friend", actions=actions, support_refresh_cooling=not ready,
-                support_rows=[{}], support_list_bottom=bottom)
+                support_rows=[{}, {}, {}], support_list_bottom=bottom)
 
 
 @pytest.fixture(params=["backend", "pacer/backend/bridges/skills/backend"])
@@ -125,7 +125,9 @@ def test_filter_cache_does_not_reset_budget(pacer_imports):
     with patch.object(plant_support, "validate", return_value=opts):
         prep = SupportPreparation(SimpleNamespace(**opts), api=plant_support, ocr=object(), filter_cache=cache)
     frame = np.full((1280, 720, 3), 240, dtype=np.uint8)
-    cv2.rectangle(frame, (25, 217), (678, 375), (255, 255, 255), -1)
+    # Ordinary filtered list retains its twelve-refresh cap.
+    for y in (217, 392, 567):
+        cv2.rectangle(frame, (25, y), (678, y + 158), (255, 255, 255), -1)
     cv2.rectangle(frame, (632, 983), (671, 1030), (160, 160, 160), -1)
     tokens = [dict(text="选择好友协助卡", confidence=1.0, bbox=[200, 40, 500, 90])]
     prep.context.update(support_scrolls=plant_support.MAX_SCAN_SCROLLS, support_refreshes=11)

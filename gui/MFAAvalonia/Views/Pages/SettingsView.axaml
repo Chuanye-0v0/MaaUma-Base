@@ -56,7 +56,7 @@
                             <Expander Header="快捷键" HorizontalAlignment="Stretch"><ContentControl Content="{extensions:ServiceProvider ServiceType={x:Type settings:HotKeySettingsUserControl}}" /></Expander>
                         </StackPanel>
                     </suki:SettingsLayoutItem>
-                    <suki:SettingsLayoutItem Header="更新 / 反馈">
+                    <suki:SettingsLayoutItem Header="更新与反馈">
                         <StackPanel Spacing="16">
                             <ContentControl Content="{extensions:ServiceProvider ServiceType={x:Type settings:VersionUpdateSettingsUserControl}}" />
                             <Expander Header="关于" HorizontalAlignment="Stretch"><ContentControl Content="{extensions:ServiceProvider ServiceType={x:Type settings:AboutUserControl}}" /></Expander>

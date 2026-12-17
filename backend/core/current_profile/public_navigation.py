@@ -10,10 +10,10 @@ def to_profile(device, stop, receipt_sink=None, observed=None):
     """Locate and read the current profile, regardless of the ordinary entry page."""
     return _navigate(device, stop, receipt_sink, destination='profile', observed=observed)
 
-def _navigate(device, stop, receipt_sink, *, destination, observed=None, allow_records=False):
+def _navigate(device, stop, receipt_sink, *, destination, observed=None):
     from core.location_navigation import MODAL_ROUTES, SETTLEMENT_ROUTES, NavigationFailure, inventory_routes, navigate_location
-    prefix = {'home': 'return_home', 'recent': 'return_title', 'profile': 'read_profile'}[destination]
-    terminal = lambda state: state.get('page') == destination and (destination != 'profile' or bool(state.get('trainer_id'))) or (destination == 'recent' and (state.get('page') == 'startup_terms' or (allow_records and state.get('page') == 'records')))
+    prefix = {'home': 'return_home', 'profile': 'read_profile'}[destination]
+    terminal = lambda state: state.get('page') == destination and (destination != 'profile' or bool(state.get('trainer_id')))
     directory = getattr(device, 'output_dir', None)
 
     def trace_sink(trace):
@@ -24,6 +24,8 @@ def _navigate(device, stop, receipt_sink, *, destination, observed=None, allow_r
         return navigate_location(device, stop, inventory_routes(destination), terminal, observed=observed, receipt_sink=receipt_sink, trace_sink=trace_sink, readiness_pages={'autonomous_running', 'training_menu', 'profile', 'menu'} | set(SETTLEMENT_ROUTES), repeat_pages=set(MODAL_ROUTES) - set(SETTLEMENT_ROUTES) | {'date_change'})
     except NavigationFailure as error:
         reason = 'operator_stop' if error.kind == 'operator_stop' else prefix + '_' + error.kind
+        if error.observation.get('page') == 'auth_blocked':
+            reason = 'login_required'
         failure = RuntimeError(reason)
         failure.navigation_trace = error.trace
         failure.last_observation = error.observation

@@ -1,15 +1,13 @@
 """Local OCR/CV inventory perception; never emit authentication actions or raw OCR."""
 import hashlib
 import re
-from pathlib import Path
 import cv2
 import numpy as np
-from core.account_login.observer import observe as observe_login
-from core.account_login.observer import read_tokens as read_login_tokens
+from . import session_landing
 from core.page_identity import PageIdentity
 
 def read_tokens(image, ocr):
-    tokens = read_login_tokens(image, ocr)
+    tokens = session_landing.read_tokens(image, ocr)
     navigation = {t['text'] for t in tokens if t['confidence'] >= 0.9 and t['bbox'][1] > 1180}
     if '主页' not in navigation and {'强化编成', '剧情', '招募'} <= navigation:
         rows, _ = ocr(cv2.resize(image[1220:1280, 290:440], None, fx=3, fy=3))
@@ -50,14 +48,17 @@ def observe(raw, tokens):
     if image is None or image.shape[:2] != (1280, 720):
         return result
     good = [t for t in tokens if t['confidence'] >= 0.9]
-    login = observe_login(raw, tokens)
-    if login.get('tutorial'):
-        result.update(page='loading', tutorial=login['tutorial'])
-        if 'close_notice' in login['actions']:
-            result.update(page='event_notice', actions={'dismiss_event_result': login['actions']['close_notice']})
+    landing = session_landing.observe(image, tokens, raw=raw)
+    if landing['page'] == 'auth_blocked':
+        result.update(landing)
         return result
-    if login['page'] in {'connection_interrupted', 'connection_conflict'}:
-        result.update(page=login['page'])
+    if landing.get('tutorial'):
+        result.update(page='loading', tutorial=landing['tutorial'])
+        if 'close_notice' in landing['actions']:
+            result.update(page='event_notice', actions={'dismiss_event_result': landing['actions']['close_notice']})
+        return result
+    if landing['page'] in {'connection_interrupted', 'connection_conflict'}:
+        result.update(page=landing['page'])
         return result
 
     def find(text, box=(0, 0, 720, 1280)):
@@ -92,28 +93,14 @@ def observe(raw, tokens):
     if completed and completed['page'] == 'training_complete' and ('close_completed_training' in completed['actions']):
         result.update(page='training_complete', actions={'close_training_complete': completed['actions']['close_completed_training']})
         return result
-    result['game_header_detected'] = login.get('game_header_detected', False)
-    if login['page'] == 'records':
-        result['page'] = 'records'
-        return result
-    if login['page'] in {'auth_blocked', 'password', 'terms'}:
-        result['page'] = 'auth_blocked'
-        return result
-    if login['page'] == 'startup_terms':
-        result['page'] = 'startup_terms'
-        return result
-    if login['page'] == 'recent':
-        result['page'] = 'recent'
-        names = [t for t in good if _within(t, (180, 480, 540, 560))]
-        result['sdk_login_name'] = names[0]['text'] if len(names) == 1 else None
-        return result
+    result['game_header_detected'] = landing.get('game_header_detected', False)
     from core.location_navigation import SETTLEMENT_ROUTES, TASK_OWNERS
     from core.jjc.observer import observe_weekly_settlement
     weekly = observe_weekly_settlement(image, tokens)
-    if weekly is not None and login['page'] not in {'notice', 'story_unlock', 'connection_conflict', 'connection_interrupted'}:
+    if weekly is not None and landing['page'] not in {'notice', 'story_unlock', 'connection_conflict', 'connection_interrupted'}:
         result.update(weekly)
         return result
-    if login['page'] not in {'notice', 'story_unlock'}:
+    if landing['page'] not in {'notice', 'story_unlock'}:
         history = find('自主训练养成履历', (50, 0, 670, 120)) is not None or (completed is not None and completed['page'] in {'history_summary', 'history_races'})
         if history:
             result.update(page='autonomous_history', actions={})
@@ -125,7 +112,7 @@ def observe(raw, tokens):
         if completed is not None and completed['page'] in TASK_OWNERS:
             result.update(page=completed['page'], actions={}, task_owner=TASK_OWNERS[completed['page']])
             return result
-    if completed and completed['page'] in SETTLEMENT_ROUTES and (login['page'] not in {'notice', 'story_unlock'}):
+    if completed and completed['page'] in SETTLEMENT_ROUTES and (landing['page'] not in {'notice', 'story_unlock'}):
         page = completed['page']
         route = SETTLEMENT_ROUTES[page]
         result.update(page=page, actions={})
@@ -165,13 +152,10 @@ def observe(raw, tokens):
                 result['character'] = dict(name=None, stars=stars[0], title=None, full_name=None, version_verified=False, name_verified=False)
         return result
     if find('个人资料', (0, 0, 250, 65)) and find('训练员账号', (270, 300, 500, 390)) and home:
-        result.update(page='profile', trainer_id=None, trainer_name=None)
+        result.update(page='profile', trainer_id=None)
         ids = [t for t in good if t['confidence'] >= 0.98 and _within(t, (290, 375, 560, 425)) and re.fullmatch('\\d{12}', t['text'].replace(' ', ''))]
-        names = [t for t in good if _within(t, (100, 65, 580, 120))]
         if len(ids) == 1:
             result['trainer_id'] = ids[0]['text'].replace(' ', '')
-        if len(names) == 1:
-            result['trainer_name'] = names[0]['text']
         action('back_home', home)
         return result
     list_title = [t for t in good if _within(t, (0, 0, 290, 65)) and t['text'].replace('·', '').replace(' ', '') == '养成优俊少女一览解锁']
@@ -222,7 +206,6 @@ def observe(raw, tokens):
         profile = find('个人资料/', (430, 140, 690, 220))
         if find('训练员名片', (430, 180, 690, 260)):
             action('open_profile', profile)
-        action('return_title', find('标题页面', (440, 950, 690, 1150)))
         action('close_menu', close)
         return result
     if find('强化编成', (0, 140, 270, 240)) and find('协助卡', (400, 850, 650, 1000)) and home:
@@ -237,31 +220,13 @@ def observe(raw, tokens):
             action('open_uma_list', buttons[0])
             action('back_home', home)
             return result
-    titles = [t for t in good if _within(t, (80, 200, 650, 800)) and re.fullmatch('(是否要?|是否)?返回标题页[面]?？?', t['text'].replace(' ', ''))]
-    if titles and find('确定', (380, 650, 700, 1100)) and find('取消', (30, 650, 350, 1100)):
-        result['page'] = 'title_confirm'
-        action('confirm_title', find('确定', (380, 650, 700, 1100)))
-        return result
-    if login['page'] == 'title' and set(login['actions']) == {'enter_game'}:
-        result.update(page='title', actions={'enter_game': dict(login['actions']['enter_game'])})
-        if login.get('title_page_verified') is True:
-            result['title_page_verified'] = True
-        if 'title_logo_error' in login:
-            result['title_logo_error'] = login['title_logo_error']
-        return result
-    if login['page'] in {'title', 'unknown', 'loading'}:
-        from core.title_screen import title_logo
-        title = title_logo(image, tokens)
-        if title:
-            result.update(page='title', title_logo_error=title['error'], actions={'enter_game': {'point': title['point']}})
-            return result
     from core.story_event.observer import observe as observe_event
     event = observe_event(raw, tokens)
     event_page, event_action, navigation = {'bingo': ('event_bingo', 'close_bingo' if 'close_bingo' in event['actions'] else 'advance_bingo', 'dismiss_event_result'), 'roulette_limit': ('event_notice', 'close', 'dismiss_event_result'), 'roulette_replace': ('event_notice', 'close', 'dismiss_event_result'), 'roulette_empty': ('event_notice', 'close', 'dismiss_event_result'), 'tutorial_help': ('event_notice', 'dismiss_tutorial', 'dismiss_event_result'), 'story_list': ('event_notice', 'close', 'dismiss_event_result'), 'story_next': ('event_notice', 'cancel', 'dismiss_event_result'), 'story_settings': ('event_notice', 'cancel_story', 'dismiss_event_result'), 'story_playing': ('event_story_playing', 'menu', 'open_event_story_menu'), 'story_menu': ('event_story_menu', 'skip', 'skip_event_story'), 'story_skip_confirm': ('event_story_skip_confirm', 'skip_confirm', 'confirm_event_story_skip'), 'roulette': ('event_roulette', 'back', 'back_event'), 'missions': ('event_missions', 'back', 'back_event'), 'event': ('story_event', 'home', 'back_home')}.get(event['page'], (None, None, None))
     if event_page and event_action in event['actions']:
         result.update(page=event_page, actions={navigation: event['actions'][event_action]})
         return result
-    if login['page'] in {'unknown', 'notice'}:
+    if landing['page'] in {'unknown', 'notice'}:
         from core.autonomous_training.observer import observe as observe_training
         training = observe_training(raw, tokens)
         navigation = {'autonomous_running': ('open_training_menu', 'open_training_menu'), 'training_menu': ('return_home', 'back_home')}.get(training['page'])
@@ -273,18 +238,18 @@ def observe(raw, tokens):
         if training['page'] in TASK_OWNERS:
             result.update(page=training['page'], actions={}, task_owner=TASK_OWNERS[training['page']])
             return result
-    if login['page'] in {'notice', 'story_unlock', 'loading'}:
-        result.update(page=login['page'], actions=login['actions'])
+    if landing['page'] in {'notice', 'story_unlock', 'loading'}:
+        result.update(page=landing['page'], actions=landing['actions'])
         return result
     setup_back = find('返回', (0, 950, 350, 1250))
-    if login['page'] == 'unknown' and setup_back:
+    if landing['page'] == 'unknown' and setup_back:
         from core.autonomous_training.observer import observe as observe_training
         training = observe_training(raw, tokens)
         if training['page'] in {'trainee', 'scenario', 'exam_mode'}:
             result.update(page='training_' + training['page'], actions={})
             action('back_training_setup', setup_back)
             return result
-    if login['page'] == 'unknown':
+    if landing['page'] == 'unknown':
         from core.jjc.observer import observe as observe_jjc
         owned_race = observe_jjc(raw, tokens)
         owner_page = 'jjc_' + owned_race['page']
@@ -310,7 +275,7 @@ def observe(raw, tokens):
             result.update(page='arena_empty' if arena['rp'] == 0 else 'arena_idle', rp=arena['rp'])
             action('back_home', home)
             return result
-    if login['page'] == 'home':
+    if landing['page'] == 'home':
         hsv = cv2.cvtColor(image[1230:1270, 280:460], cv2.COLOR_BGR2HSV)
         selected = ((hsv[:, :, 0] >= 80) & (hsv[:, :, 0] <= 115) & (hsv[:, :, 1] > 80) & (hsv[:, :, 2] > 150)).mean() > 0.25
         if selected:

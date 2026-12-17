@@ -58,6 +58,8 @@ class JjcDevice(SupportDevice):
             observed = observe_skip(raw, image)
         if observed is None and getattr(self, '_playback', False):
             observed = observe_results_fast(raw, image, self.ocr)
+        elif observed is None and getattr(self, '_leaving_results', False):
+            observed = observe_results_fast(raw, image, self.ocr, leaving=True)
         if observed is None and getattr(self, '_settlement', False):
             observed = observe_summary_fast(raw, image, self.ocr)
         if observed is None:
@@ -133,6 +135,7 @@ class JjcDevice(SupportDevice):
             self.context = {}
         x, y = candidate['point']
         self._playback = action_id in {'view_results', 'skip', 'resume_race'}
+        self._leaving_results = action_id == 'continue_results'
         self._settlement = action_id in {'continue_results', 'next', 'continue_rewards', 'accelerate_summary', 'cancel_limited_sale', 'close_story'}
         self.command('-s', self.endpoint, 'shell', 'input', 'tap', str(x), str(y))
         if stop_event.is_set() or (action_id not in FAST_NAVIGATION and stop_event.wait(1)):

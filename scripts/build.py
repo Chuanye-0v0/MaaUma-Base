@@ -198,7 +198,7 @@ def assemble(work, base, output):
         raise ValueError('fresh_output_directory_required')
     output.mkdir(parents=True)
     for name in manifest['files']:
-        if name.startswith(('source/', 'backend/core/account_login/assets/')):
+        if name.startswith(('source/', 'backend/core/account_login/', 'backend/core/account_inventory/')):
             # Current source is supplied by this repository; personal login
             # templates are neither a build input nor part of rebuilt output.
             continue

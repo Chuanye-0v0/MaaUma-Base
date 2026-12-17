@@ -17,14 +17,11 @@ namespace MFAAvalonia.Helper;
 /// <summary>Local release notes. Reading or dismissing them never invokes a task or service.</summary>
 public static class MaaUmaUpdateAnnouncement
 {
-    public const string CurrentVersion = "0.5.9";
+    public const string CurrentVersion = "0.8.0";
     private const bool EnhancedBuild = true;
     private static readonly string[] CurrentNotes = {
-        "修复领奖页右侧“下一步”被识别区域截掉而反复等待的问题。",
-        "日活不再归档过程图或原生识别失败图；保留当前未完成事务必需的临时工作图，完成后清理。",
-        "新增可明确选择的1.8.2综合现金规划试用策略，继承1.8.1；输入覆盖不足时沿用同一候选集合的原估值。",
-        "保留1.8.1回退，默认仍为1.7.16.1；旧配置和当前育成不自动迁移。",
-        "策略估值不保证实战收益；未宣称所有口述卡死或完整实机现金模型均已验证。",
+        "育成中心内置标准策略 2.3，支持五种育成模式和自定义流程。",
+        "可以在系统设置的“更新与反馈”中预览旧版设置，按需导入到新目录。"
     };
     private const string SeenFile = "maauma-update-announcements.json";
     private static readonly Dictionary<string, Window> OpenWindows = new(StringComparer.OrdinalIgnoreCase);
@@ -98,7 +95,11 @@ public static class MaaUmaUpdateAnnouncement
     }
     // Announcement edition detection end.
 
-    private static string SeenKey(string root) => RuntimeVersion(root) + (HasEnhancedComponent(root) ? ":enhanced" : ":standard");
+    private static bool IsCommunity(string root) =>
+        Scalar(ReadObject(Path.Combine(root, "maauma-edition.json")), "edition") == "community";
+
+    private static string SeenKey(string root) =>
+        RuntimeVersion(root) + (IsCommunity(root) ? ":community" : HasEnhancedComponent(root) ? ":enhanced" : ":standard");
 
     private static void RememberSeen(string root, string seenKey)
     {
@@ -133,18 +134,19 @@ public static class MaaUmaUpdateAnnouncement
             FontSize = 24, FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap });
         body.Children.Add(new TextBlock { Name = "MaaUmaAnnouncementContext", Text = afterUpdate
             ? $"已更新至 {version}。这次更新带来了以下变化：" : "本版本更新内容", TextWrapping = TextWrapping.Wrap });
-        var standardNotes = ReadReleaseNotes(root, version, "standard");
+        var community = IsCommunity(root);
+        var standardNotes = ReadReleaseNotes(root, version, community ? "community" : "standard");
         body.Children.Add(new TextBlock { Name = "MaaUmaAnnouncementStandardNotes", Text = standardNotes.Length > 0
             ? string.Join("\n\n", standardNotes) : afterUpdate ? $"已更新至 {version}，具体变更见发布说明。" : $"本版本为 {version}，具体变更见发布说明。",
             TextWrapping = TextWrapping.Wrap });
         // Announcement enhanced presentation begin.
-        if (HasEnhancedComponent(root)) {
+        if (!community && HasEnhancedComponent(root)) {
             var enhancedNotes = ReadReleaseNotes(root, version, "enhanced");
             if (enhancedNotes.Length > 0) body.Children.Add(new TextBlock { Name = "MaaUmaAnnouncementEnhancedNotes",
                 Text = string.Join("\n\n", enhancedNotes), TextWrapping = TextWrapping.Wrap });
         }
         // Announcement enhanced presentation end.
-        body.Children.Add(new TextBlock { Text = "关闭后不再自动提示本版本；可在“系统设置 → 更新 / 反馈 → 更新公告”回看。",
+        body.Children.Add(new TextBlock { Text = "关闭后不再自动提示本版本；可在“系统设置 → 更新与反馈 → 更新公告”回看。",
             FontSize = 13, TextWrapping = TextWrapping.Wrap });
         var close = new Button { Name = "MaaUmaAnnouncementClose", Content = "知道了", HorizontalAlignment = HorizontalAlignment.Right };
         body.Children.Add(close);

@@ -6,6 +6,7 @@ import numpy as np
 from core.legend_race.observer import observe, read_tokens, selected_horse
 from core.legend_selection.live import ACTION_PAGES as SELECTION_ACTION_PAGES
 from core.legend_selection.live import authorize_action as authorize_selection_action
+from core.legend_selection.observer import remember_roster, reuse_roster
 from core.legend_selection.observer import same_list
 from core.support_library.live import SupportDevice
 from core.action_recovery import action_boundary, await_candidate, require_fresh_observation
@@ -64,7 +65,10 @@ class LegendRaceDevice(SupportDevice):
             fast = fast_items(raw, image, self.ocr)
             if fast:
                 return fast
-        return observe(raw, read_tokens(image, self.ocr), navigation=navigation, event=getattr(self, 'event', None))
+        return self._observe_selection(raw, image, read_tokens(image, self.ocr), navigation)
+
+    def _observe_selection(self, raw, image, tokens, navigation):
+        return observe(raw, tokens, navigation=navigation, event=getattr(self, 'event', None))
 
     def authorize(self, action, current, expected):
         return authorize_action(action, current, expected, self.horse, event=getattr(self, 'event', None))
@@ -78,7 +82,11 @@ class LegendRaceDevice(SupportDevice):
         image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise RuntimeError('screenshot_invalid')
-        observed = self.read_observation(raw, image, navigation)
+        observed = reuse_roster(
+            self, image, lambda tokens: self._observe_selection(raw, image, tokens, navigation))
+        if observed is None:
+            observed = self.read_observation(raw, image, navigation)
+            remember_roster(self, image, observed)
         path = self.output_dir / (str(time.time_ns()) + '.png')
         path.write_bytes(raw)
         observed.update(screenshot_path=str(path), captured_monotonic=captured, endpoint=self.endpoint)

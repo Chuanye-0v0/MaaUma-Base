@@ -205,7 +205,7 @@ public sealed class MaaUmaUpdateProgressView : Border
     private static Item CreateItem(string id)
     {
         var item=new Item {Id=id};
-        var label=id=="base"?"基础程序":"已授权扩展";
+        var label=id=="base"?"基础程序":"组件";
         item.Phase.Name="MaaUmaItemPhase_"+id;item.Bytes.Name="MaaUmaItemBytes_"+id;
         item.Rate.Name="MaaUmaItemRate_"+id;item.Download.Name="MaaUmaItemDownload_"+id;
         item.Verify.Name="MaaUmaItemVerification_"+id;

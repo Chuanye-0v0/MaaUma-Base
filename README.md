@@ -1,55 +1,31 @@
-# MaaUma Base
+# MaaUma
 
-MaaUma 普通版客户端的开源代码，面向 Windows，包含桌面界面、Python 后端与构建工具。
+[下载 Windows x64 完整包](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.0/maauma-community-0.8.0-windows-x64.zip) · [更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.0)
 
-现有功能包括：
+育成中心随主程序提供，无需额外下载或激活。日活只处理当前登录的游戏账号。
 
-- 日活任务管理。
-- 开种与收菜。
-- 种马库与种马规划。
-- 技能与因子方案。
-- 公共系统设置与消息推送。
-- 种马因子目标命中通知。
-- 更新下载进度、传输速度与等待提示。
-- 增量更新与完整包回退。
-- 国内下载通道。
-- 面板内选择下载通道。
-- 错误报告可私密提交并复制脱敏内容。
-- 日活任务失败可从日志栏一键提交脱敏报告。
+## 第一次使用
 
-各功能所需的识别图、数据库和模型等运行输入独立提供，详见[运行资源说明](docs/RESOURCES.md)。
+1. 将完整包解压到一个新的可写目录，保留旧版目录，以便随时返回。
+2. 双击「打开MaaUma.cmd」，选择模拟器连接。先核对设备，再按自己的需要勾选任务。
+3. 需要旧设置时，在「系统设置 → 更新与反馈」点击「从旧版导入本地设置…」，选择旧版安装目录，先预览再确认。导入后请重新检查补给和重抽额度。旧目录及授权保留，旧组件、特殊权重和授权信息不会导入。
 
-<!-- MAAUMA_OPEN_PACER_SECTION_START -->
-## 开源 L'Arc 育成后端（Open Pacer）
+## 功能范围
 
-本仓库除基础版日活 / 种马 / 公共界面外，现已公开 L'Arc 育成界面（`gui/MFAAvalonia`）与策略底座源码（`pacer/backend/`）：
+- 日活、日常传奇、限时传奇、技能学习、因子与种马规划。
+- Pacer 的凯旋门标准策略 2.3、普通自动育成、刷切、续养、筛选、成品连养与自定义配置。
+- 自定义权重和本地 JSON 方案。普通启动只读取本地配置，不从旧插件目录自动执行脚本。
+- 大师杯完整入口和 UAF 自动育成尚未在此预览中开放。
 
-- **公开策略基线（2.0 ~ 2.3）**：内置完整 L'Arc 日历、体力、采购、远征路径规划与 `2.0 ~ 2.3` 参数基线，默认支持「自动育成」，**开源运行无需激活或联网验证**，解压即用。
-- **本地自定义策略插件目录**：支持在 `pacer/strategy_pack/`、`pacer/strategy_packs/*/` 或 `MAAUMA_STRATEGY_PACK_DIR` 挂载本地自定义策略脚本（详见 [自定义策略接入说明](pacer/strategy_pack/README.md)）。
-- **运行资产边界**：游戏识别图、OCR 模型与预编译独立运行环境不包含在公开 Git 仓库中。
-<!-- MAAUMA_OPEN_PACER_SECTION_END -->
+软件免费不改变游戏内的消耗规则。开始前请检查自己的任务选项与预算。育成和日活仍需要游戏客户端正常联网。
 
-## 下载与使用
+## 反馈
 
-- [GitHub 最新完整包](https://github.com/Chuanye-0v0/MaaUma-Base/releases/latest)
-- [国内下载：MaaUma Base 0.6.7 开源完整包](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.6.7/maauma-base-0.6.7-windows-x64.zip)
+可以保留本地诊断或到 [项目问题区](https://github.com/Chuanye-0v0/MaaUma-Base/issues) 提交复现步骤。请先核对内容，不要公开账号、密钥及个人信息。
 
-首次使用可下载 Windows x64 完整包，解压后运行 `MFAAvalonia.exe`。已有安装可在“系统设置 → 更新 / 反馈”中检查更新，沿用当前配置。历史更新器修复工具保留在 Releases 中，首次安装请选择当前完整包。
+## 源码构建
 
-## 构建
-
-建议使用 Windows x64、Python 3.11 和 .NET 10 SDK。从仓库根目录运行：
-
-```text
-python scripts/build.py check
-python scripts/build.py build --dotnet <dotnet可执行文件> --work .build
-```
-
-`--work` 使用尚不存在的新目录。构建会还原声明的 NuGet 依赖，生成桌面客户端、本机凭据辅助工具和离线检查工具。完整的构建、离线缓存与运行目录组装步骤见[构建文档](docs/BUILD.md)。
-
-## 问题反馈
-
-请通过 [GitHub Issues](https://github.com/Chuanye-0v0/MaaUma-Base/issues/new/choose)反馈问题，填写版本、复现步骤和实际表现；无法稳定复现时可注明“偶发/步骤不明”。提交需要登录 GitHub，内容及附件公开可见，请勿包含账号、密码、密钥及个人信息。
+开发环境建议使用 Windows x64、Python 3.11 和 .NET 10 SDK。运行 scripts/check_source.py 可检查独立公开源码目录。预编译运行环境和游戏识别资源由完整包提供，源码包不包含这些运行时资源。
 
 ## 运行资源与许可证
 

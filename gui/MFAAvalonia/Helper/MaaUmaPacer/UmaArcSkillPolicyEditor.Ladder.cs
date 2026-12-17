@@ -53,7 +53,7 @@ public sealed partial class UmaArcSkillPolicyEditor
             presetObj["mode"] = "tiered_ladder";
             presetObj.Remove("ladder_preset_id");
             Load(presetObj);
-            jsonStatus.Text = $"已载入策略包预设「{packPresets[idx].Name}」，可在下方任意微调。";
+            jsonStatus.Text = $"已载入预设「{packPresets[idx].Name}」，可在下方任意微调。";
             Notify();
         }
         catch (Exception ex)

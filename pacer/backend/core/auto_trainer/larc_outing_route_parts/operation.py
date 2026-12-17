@@ -147,7 +147,10 @@ class OutingOperation:
                 friend_navigation=opened)
                 or self.hooks.MeiOutingSession.load(self.session_path,self.run_id).data != self.session.data):
             raise ValueError('mei_outing_replan_input_unverified')
-        self.observe('main_menu',source)
+        return self.handoff_menu(reason, menu, path, source, unavailable=unavailable)
+
+    def handoff_menu(self, reason, menu, path, source, *, unavailable=False):
+        self.observe('main_menu', source)
         self.report.update(reason=reason, execution_reason=reason, optional_outing_replan=True,
             candidate_unavailable=unavailable, returned_main_menu_confirmed=True,
             returned_main_menu_identity=menu, stage='main_menu_recollect',

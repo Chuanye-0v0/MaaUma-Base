@@ -52,10 +52,6 @@ public static class MaaUmaPacerStopReason
         // author or reuse a normally completed cut segment as its current error.
         var state=Text(control,"state",80);
         var runtime=control?["runtime"] as JObject;
-        var license=runtime?["runtime_license"] as JObject;
-        if(Text(license,"status",80)=="paused"&&state=="paused")
-            return new(Text(license,"code",240),"","",true,oldReason,"runtime_license",
-                Text(license,"message"),"",normal,true);
         var controlError=Text(control,"last_error");
         if(cutMode&&controlError.Length>0&&!NormalCheckpoint(controlError))
             return new(controlError,"","",true,oldReason==controlError?"":oldReason,"control",PreviousIsNormalCheckpoint:normal,ReportableFailure:true);

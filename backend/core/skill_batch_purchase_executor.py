@@ -217,6 +217,16 @@ class SkillBatchPurchaseExecutor:
                     return self._result(base_error)
                 selected_error = self._validate_selected_group(post_state, items, selected_after=selected_after, cumulative_cost=cumulative_after)
                 if selected_error:
+                    time.sleep(1.0)
+                    retry_state, retry_err = self._fresh_page(active_ids)
+                    if not retry_err and retry_state is not None:
+                        retry_base_err = self._validate_page_base(retry_state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_after)
+                        if not retry_base_err:
+                            retry_sel_err = self._validate_selected_group(retry_state, items, selected_after=selected_after, cumulative_cost=cumulative_after)
+                            if not retry_sel_err:
+                                post_state = retry_state
+                                selected_error = None
+                if selected_error:
                     self._persist_checkpoint(status='selection_unverified', page_index=page_index, pending_group_ids=active_ids)
                     return self._result(selected_error)
                 self._selected = selected_after
@@ -248,6 +258,19 @@ class SkillBatchPurchaseExecutor:
             if selected_error:
                 return self._result(selected_error)
         confirm_control = post_state.get('green_confirm_control')
+        if not self._valid_control(confirm_control) and last_items:
+            active_ids = tuple((str(item['action_id']) for item in last_items))
+            for _ in range(2):
+                time.sleep(0.8)
+                retry_state, retry_err = self._fresh_page(active_ids)
+                if retry_err or retry_state is None:
+                    continue
+                if self._validate_page_base(retry_state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_cost) is not None:
+                    continue
+                candidate_ctrl = retry_state.get('green_confirm_control')
+                if self._valid_control(candidate_ctrl):
+                    confirm_control = candidate_ctrl
+                    break
         if not self._valid_control(confirm_control):
             return self._result('green_confirm_control_invalid')
         try:
@@ -411,7 +434,7 @@ class SkillBatchPurchaseExecutor:
             row = matches[0]
             if row.get('observed_final_cost') != item.get('display_cost'):
                 return (None, f'planned_row_price_mismatch:{action_id}')
-            if row.get('observed_discount_percent') != item.get('observed_discount_percent'):
+            if row.get('observed_discount_percent') is not None and row.get('observed_discount_percent') != item.get('observed_discount_percent'):
                 return (None, f'planned_row_discount_mismatch:{action_id}')
             if row.get('selected') is not False or row.get('plus_available') is not True or (not self._valid_control(row.get('plus_control'))) or (type(row.get('row_index')) is not int):
                 return (None, f'planned_row_not_selectable:{action_id}')

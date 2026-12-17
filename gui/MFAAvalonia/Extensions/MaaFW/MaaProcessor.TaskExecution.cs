@@ -317,16 +317,25 @@ public partial class MaaProcessor
         }
 
         var runId = 0L;
+        string? queueGeneration = null;
         if (!onlyStart)
         {
             tasks ??= new List<DragItemViewModel>();
             _tempTasks = tasks;
             runId = ViewModel?.BeginTaskRun(tasks) ?? 0;
             LoggerHelper.Info($"准备执行任务队列：任务数量={tasks.Count}");
-            var taskAndParams = tasks.Select((task, index) => CreateNodeAndParam(task, index + 1, runId)).ToList();
-            await UmaPublicRuntime.Prepare(taskAndParams, Config.AdbDevice.AdbPath, Config.AdbDevice.AdbSerial, InstanceId);
-            InitializeConnectionTasksAsync(token);
-            AddCoreTasksAsync(taskAndParams, token);
+            try
+            {
+                var taskAndParams = tasks.Select((task, index) => CreateNodeAndParam(task, index + 1, runId)).ToList();
+                queueGeneration = await UmaPublicRuntime.PrepareQueue(taskAndParams, Config.AdbDevice.AdbPath, Config.AdbDevice.AdbSerial, InstanceId);
+                InitializeConnectionTasksAsync(token);
+                AddCoreTasksAsync(taskAndParams, token);
+            }
+            catch
+            {
+                ViewModel?.FinalizeTaskRun(runId);
+                throw;
+            }
         }
 
         AddPostTasksAsync(onlyStart, checkUpdate, token);
@@ -357,7 +366,7 @@ public partial class MaaProcessor
         {
             await TaskManager.RunTaskAsync(async () =>
             {
-                var queueResult = await ExecuteTasks(token);
+                var queueResult = await ExecuteTasks(token, queueGeneration);
                 Stop(Status, true, onlyStart, queueCompleted: queueResult.QueueCompleted);
             }, token: token, name: "启动任务");
         }
@@ -374,7 +383,7 @@ public partial class MaaProcessor
 
     private readonly record struct TaskQueueResult(bool QueueCompleted);
 
-    async private Task<TaskQueueResult> ExecuteTasks(CancellationToken token)
+    async private Task<TaskQueueResult> ExecuteTasks(CancellationToken token, string? queueGeneration)
     {
         var completedWithFailures = false;
         while (!token.IsCancellationRequested && TaskQueue.TryDequeue(out var task))
@@ -387,6 +396,18 @@ public partial class MaaProcessor
             if (token.IsCancellationRequested) break;
 
             var result = await task.Run(token);
+            // A stopped agent rejects all remaining nodes before dispatch.
+            // Leave them queued for FinalizeTaskRun to mark as skipped.
+            if (task.Type == MFATask.MFATaskType.MAAFW
+                && TaskQueue.Any(next => next.Type == MFATask.MFATaskType.MAAFW)
+                && UmaPublicRuntime.IsQueueStopped(queueGeneration))
+            {
+                Status = result.Status == MFATask.MFATaskStatus.FAILED || completedWithFailures
+                    ? MFATask.MFATaskStatus.FAILED
+                    : MFATask.MFATaskStatus.STOPPED;
+                return new TaskQueueResult(false);
+            }
+
             if (result.Status == MFATask.MFATaskStatus.FAILED)
             {
                 completedWithFailures = true;

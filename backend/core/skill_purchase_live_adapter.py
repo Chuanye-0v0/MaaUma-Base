@@ -290,7 +290,12 @@ else:
             return None
         if not allow_partial and 'row_partially_visible' in unknown:
             return None
-        exact_fields = [('cost', 'observed_final_cost'), ('rarity', 'rarity_or_icon_type'), ('discount_percent', 'discount_percent')]
+        exact_fields = [('cost', 'observed_final_cost'), ('rarity', 'rarity_or_icon_type')]
+        # The orange badge can disappear during a list animation. Net Pt and
+        # identity still have to agree, and a visible different discount is a mismatch.
+        missing_badge = skill.get('discount_percent') is None and review.get('discount_percent') is not None
+        if not missing_badge:
+            exact_fields.append(('discount_percent', 'discount_percent'))
         high_margin_resolver = _high_margin_resolver_review_enabled(review)
         catalog_alias_resolver = _catalog_alias_review_enabled(review)
         direct_parser_resolver = _direct_parser_review_enabled(review)
@@ -325,8 +330,19 @@ else:
         name_candidates = ocr_raw.get('name_candidates')
         if not isinstance(name_candidates, list):
             return None
+        if missing_badge:
+            name = review.get('observed_name')
+            if not isinstance(name, str) or not any(
+                isinstance(c, Mapping) and isinstance(c.get('text'), str)
+                and _valid_confidence(c.get('confidence')) and c['confidence'] >= 0.85
+                and _compact_text(c['text']) == _compact_text(name)
+                for c in name_candidates
+            ):
+                return None
         if resolver_bound:
             allowed_unknowns = {'name_low_confidence_requires_review'}
+            if missing_badge and description_matches and not shift_tolerant_current_run_resolver:
+                allowed_unknowns.add('description_low_confidence_requires_review')
             if allow_partial:
                 allowed_unknowns.add('row_partially_visible')
             if any((reason not in allowed_unknowns for reason in unknown)):

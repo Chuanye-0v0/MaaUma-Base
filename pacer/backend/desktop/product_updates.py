@@ -243,7 +243,21 @@ def service_base(value):
     return value
 
 
+def _require_standalone_updater(root):
+    """An embedded community runtime only updates through its main installation."""
+    if os.environ.get('MAAUMA_SESSION_CATALOG', '').strip():
+        raise UpdateError('update_from_main_installation')
+    location = Path(root).resolve()
+    if location.name.casefold() == 'pacer':
+        location = location.parent
+    for filename in ('maauma-edition.json', 'maauma-suite.json', 'public-package-manifest.json'):
+        marker = contained(location, filename)
+        if marker.is_file() and read_json(marker).get('edition') == 'community':
+            raise UpdateError('update_from_main_installation')
+
+
 def service_auth(root, url, product=None):
+    _require_standalone_updater(root)
     from desktop import cut_support_client as service
     config=service.config(root)
     base=config['base_url']
@@ -301,6 +315,7 @@ def remote_stream(url, *, authorization=None, allow_loopback=False,device_header
 
 
 def load_feed(root, manifest, feed_file=None):
+    _require_standalone_updater(root)
     if feed_file:
         source = Path(feed_file).resolve(strict=True)
         feed = read_json(source)
@@ -787,6 +802,7 @@ def restore_transaction(root, stage, journal):
 
 
 def apply_update(root, ticket_path, *, parent_pid=None, wait_timeout=90):
+    _require_standalone_updater(root)
     root, name, installed = installation(root)
     stage, ticket = ticket_data(root, ticket_path)
     if parent_pid is not None:
@@ -877,6 +893,7 @@ def apply_update(root, ticket_path, *, parent_pid=None, wait_timeout=90):
 
 
 def rollback_update(root, ticket_path, *, parent_pid=None):
+    _require_standalone_updater(root)
     root = Path(root).resolve(strict=True)
     if parent_pid is not None:
         wait_for_exit(parent_pid)

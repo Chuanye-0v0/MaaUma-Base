@@ -21,6 +21,7 @@ public sealed class MaaUmaNativeStopDiagnosticsButton : Button
 
     public MaaUmaNativeStopDiagnosticsButton()
     {
+        IsVisible=!StrategyPackCatalog.IsSessionLaunch;
         Name="PacerExportStopDiagnostics";Content="导出本次诊断";IsEnabled=false;
         ToolTip.SetTip(this,"只读导出当前局保留的旧失败记录和失败图，不暂停任务，也不会自动上传。");
         Click+=async(_,_)=>await ExportCurrentAsync();
@@ -63,7 +64,7 @@ public sealed class MaaUmaNativeStopDiagnosticsButton : Button
 
     public async Task<Window?> ExportCurrentAsync()
     {
-        if(busy||request==null||target==null)return null;
+        if(StrategyPackCatalog.IsSessionLaunch||busy||request==null||target==null)return null;
         JObject current;
         try { current=target(); } catch { return null; }
         if(RunId(current)==null)return null;

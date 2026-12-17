@@ -1,6 +1,7 @@
 """Self-contained public tests for Strategy Extension SPI and open RunControl."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ def _ensure_pacer_backend_path() -> None:
 class TestStrategyExtensionSPI(unittest.TestCase):
     def setUp(self) -> None:
         _ensure_pacer_backend_path()
+        self._session_env = {k: os.environ.pop(k, None) for k in ("MAAUMA_SESSION_CATALOG", "MAAUMA_SESSION_SHA256")}
         self._prev_pack_env = os.environ.get("MAAUMA_STRATEGY_PACK_DIR")
         os.environ["MAAUMA_STRATEGY_PACK_DIR"] = "__NONE__"
         from core.auto_trainer.larc_strategy_extension import reload_extensions
@@ -29,6 +31,11 @@ class TestStrategyExtensionSPI(unittest.TestCase):
         reload_extensions()
 
     def tearDown(self) -> None:
+        for k, value in self._session_env.items():
+            if value is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = value
         if self._prev_pack_env is None:
             os.environ.pop("MAAUMA_STRATEGY_PACK_DIR", None)
         else:
@@ -67,8 +74,8 @@ class TestStrategyExtensionSPI(unittest.TestCase):
         self.assertEqual(status["build_preset_count"], 0)
         self.assertEqual(status["build_presets"], [])
         self.assertEqual(status["current_revision"], "2.3")
-        self.assertEqual(status["unlocked_workflow_modes"], ["direct_career"])
-        self.assertFalse(status["allow_custom_workflows"])
+        self.assertEqual(status["unlocked_workflow_modes"], ["direct_career", "cut_preserve", "cut_then_career", "ss_sieve_cycle", "ace_career_cycle"])
+        self.assertTrue(status["allow_custom_workflows"])
         self.assertEqual(status["weight_preset_count"], 0)
         self.assertEqual(status["skill_ladder_preset_count"], 0)
         self.assertEqual(status["skill_ladder_presets"], [])
@@ -196,6 +203,17 @@ class TestStrategyExtensionSPI(unittest.TestCase):
             )
             os.environ["MAAUMA_STRATEGY_PACK_DIR"] = str(pack_dir)
             reload_extensions()
+            self.assertFalse(strategy_pack_status()["has_external_pack"])
+            manifest_path = pack_dir / "manifest.json"
+            session = json.loads(manifest_path.read_bytes())
+            session.update(strategy_api=1, session_files={
+                f.relative_to(pack_dir).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
+                for f in pack_dir.rglob("*") if f.is_file() and f != manifest_path
+            })
+            manifest_path.write_text(json.dumps(session), encoding="utf-8")
+            os.environ["MAAUMA_SESSION_CATALOG"] = str(pack_dir)
+            os.environ["MAAUMA_SESSION_SHA256"] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+            reload_extensions()
 
             self.assertEqual(sv.CURRENT_REVISION, "9.9")
             self.assertEqual(sv.validate_revision("9.9"), "9.9")
@@ -204,7 +222,7 @@ class TestStrategyExtensionSPI(unittest.TestCase):
             self.assertEqual(sr.first_arc_win_ap_expectation(None).get("win_ap"), 99)
             st = strategy_pack_status()
             self.assertTrue(st["has_external_pack"])
-            self.assertEqual(st["unlocked_workflow_modes"], ["direct_career", "cut_preserve", "cut_then_career"])
+            self.assertEqual(st["unlocked_workflow_modes"], ["direct_career", "cut_preserve", "cut_then_career", "ss_sieve_cycle", "ace_career_cycle"])
             self.assertTrue(st["allow_custom_workflows"])
             self.assertEqual(st["weight_preset_count"], 2)
             self.assertEqual(st["skill_ladder_preset_count"], 2)
@@ -218,13 +236,15 @@ class TestStrategyExtensionSPI(unittest.TestCase):
             self.assertEqual(pol["mode"], "tiered_ladder")
             self.assertEqual(pol["ladder"]["tiers"][0]["skills"], ["逆时针○"])
 
+            os.environ.pop("MAAUMA_SESSION_CATALOG", None)
+            os.environ.pop("MAAUMA_SESSION_SHA256", None)
             os.environ["MAAUMA_STRATEGY_PACK_DIR"] = "__NONE__"
             reload_extensions()
             self.assertEqual(sv.CURRENT_REVISION, "2.3")
             self.assertNotIn("9.9", sp.PRESET_REGISTRY)
             st_reset = strategy_pack_status()
-            self.assertEqual(st_reset["unlocked_workflow_modes"], ["direct_career"])
-            self.assertFalse(st_reset["allow_custom_workflows"])
+            self.assertEqual(st_reset["unlocked_workflow_modes"], ["direct_career", "cut_preserve", "cut_then_career", "ss_sieve_cycle", "ace_career_cycle"])
+            self.assertTrue(st_reset["allow_custom_workflows"])
             self.assertEqual(st_reset["weight_preset_count"], 0)
             self.assertEqual(st_reset["skill_ladder_preset_count"], 0)
             self.assertEqual(tiered_ladder_presets.list_tiered_ladder_presets(), [])

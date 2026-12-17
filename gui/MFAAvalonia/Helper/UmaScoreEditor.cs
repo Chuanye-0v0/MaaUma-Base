@@ -71,6 +71,7 @@ public sealed class UmaScoreEditor : Window
         header.Children.Add(Note("两种入口任选其一。倍率调整或公式都作用于基础设置之后的最终评分；不会修改游戏实际收益和原模型内部预测。"));
         header.Children.Add(mode);
         var actions=new WrapPanel {Orientation=Orientation.Horizontal};
+        export.IsVisible=!StrategyPackCatalog.IsSessionLaunch;
         foreach(var button in new[]{import,export}){PacerPolishTheme.Secondary(button);button.Margin=new Thickness(0,0,10,0);actions.Children.Add(button);}
         var reset=new Button {Name="ScoreEditorReset",Content="恢复高级设置默认值"};PacerPolishTheme.Secondary(reset);actions.Children.Add(reset);header.Children.Add(actions);
         root.Children.Add(PacerPolishTheme.Card(header));
@@ -131,7 +132,7 @@ public sealed class UmaScoreEditor : Window
         foreach(var text in new[]{"使用顺序：选择评分模式 → 调整倍率或公式 → 校验 → 应用 → 保存运行面板配置 → 开始新一轮。",
             "同一回合会比较可执行的训练、休息、外出和 SS。默认模式保留原来的 SS 节奏；自定义确实改变得分时，会按调整后的分数比较，五人和胜率等执行限制继续保留。",
             "公式只接受文档列出的变量与函数。输入错误会阻止保存；运行时发生除零等问题，本次比较会整体使用原评分并在复盘中记录原因。",
-            "导入导出只包含评分设置。原有角色、卡组、连接、授权和消耗额度不会放进权重文件。三个面板配置各自保存；暂停续跑沿用已经开始的那一轮。",
+            "导入导出只包含评分设置。原有角色、卡组、连接和消耗额度不会放进权重文件。三个面板配置各自保存；暂停续跑沿用已经开始的那一轮。",
             "在复盘导出页选中已有一局，点击“对比当前取舍参数”，可以查看哪些完整回合快照会改选。这是单回合对比，不模拟后续随机结果。"})guide.Children.Add(Note(text));
         tabs.ItemsSource=new[]{new TabItem {Header="内置权重细调",Content=Scroll(detail)},
             new TabItem {Header="自写评分公式",Content=Scroll(written)},
@@ -212,7 +213,9 @@ public sealed class UmaScoreEditor : Window
             throw new InvalidOperationException("后台未提供评分语义版本，请更新完整包后再导入导出。");
         return new JObject {["schema_version"]=version.DeepClone(),["scoring_semantics"]=semantics.DeepClone(),["preferences"]=preferences.DeepClone()};
     }
-    public string ExportJson()=>Profile(schema,ReadPreferences()).ToString(Formatting.Indented);
+    public string ExportJson() => StrategyPackCatalog.IsSessionLaunch
+        ? throw new InvalidOperationException("此会话只允许在本机使用配置。")
+        : Profile(schema,ReadPreferences()).ToString(Formatting.Indented);
     public async Task ImportJson(string text)
     {
         if(text.Length>131072)throw new InvalidOperationException("配置文件过大。");
@@ -245,6 +248,7 @@ public sealed class UmaScoreEditor : Window
     }
     private async Task ExportFile()
     {
+        if (StrategyPackCatalog.IsSessionLaunch) return;
         if(busy)return;Busy(true);
         try {var checkedValue=await validate(Profile(schema,ReadPreferences()));Load(checkedValue.RequireObj("preferences"));
             var file=await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions {Title="导出评分配置",SuggestedFileName="MaaUma-评分配置.json",DefaultExtension="json",

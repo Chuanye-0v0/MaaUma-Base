@@ -94,7 +94,11 @@ def _restore(root,stage,journal,*,attempted_count=None,error=None,log=None):
 
 
 def apply_prepared(root,ticket_path,*,parent_pid=None):
+    updates.require_primary_update()
     root,stage,ticket=_ticket(root,ticket_path)
+    community=updates.community_installation(root)
+    if community:
+        updates.require_base_ticket(ticket)
     log=_stage_logger(stage)
     log(f'apply_prepared start ticket={stage/"ticket.json"} parent_pid={parent_pid} base_version={ticket.get("base_version")}')
     if parent_pid is not None:
@@ -119,13 +123,25 @@ def apply_prepared(root,ticket_path,*,parent_pid=None):
             if journal_path.exists() and updates.read_json(journal_path).get('phase') in {'applying','rollback_failed'}:_error('rollback_required')
             entries=ticket.get('entries')
             if not isinstance(entries,list) or not entries:_error('invalid_update_ticket')
-            if 'pacer' in previous['components'] and not any(row.get('kind')=='pacer' for row in entries):_error('compatible_pacer_required')
+            if not community and 'pacer' in previous['components'] and not any(row.get('kind')=='pacer' for row in entries):_error('compatible_pacer_required')
         except updates.UpdateError as exc:
             log(f'preflight rejected: {exc}')
             exc.ticket=str(stage/'ticket.json');exc.log_path=str(stage/'update.log')
             raise
-        old_managed=set(installed['files'])|{manifest_name}|set(previous.get('managed_files',[]))
-        incoming={};mutable_payloads={};base_manifest=installed;component_record=previous['components'].get('pacer')
+        old_managed=set(installed['files'])|{manifest_name}
+        component_record=previous['components'].get('pacer')
+        if community:
+            # Journal and retire old managed extension files only, never an
+            # unlisted user directory, configuration or workflow library.
+            if isinstance(component_record,dict):
+                managed=set(previous.get('managed_files',[])) & set(component_record.get('managed_files',[]))
+                old_managed.update(name for name in managed if name.startswith('pacer/strategy_pack/'))
+                if 'pacer/distribution-receipt.json' in component_record.get('receipt_targets',[]):
+                    old_managed.add('pacer/distribution-receipt.json')
+            component_record=None
+        else:
+            old_managed.update(previous.get('managed_files',[]))
+        incoming={};mutable_payloads={};base_manifest=installed
         from desktop import maauma_file_patches as patches
         archives=[];plans=[]
         try:
@@ -152,6 +168,7 @@ def apply_prepared(root,ticket_path,*,parent_pid=None):
                 plans.append(plan);archives.extend(plan['archives'])
                 if row['kind']=='base':
                     base_manifest=plan['manifest']
+                    if community:updates.require_community_target(base_manifest)
                     if plan['manifest_name']!=manifest_name or base_manifest['version']!=ticket['base_version']:_error('component_base_mismatch')
                 elif row['kind']=='pacer':
                     manifest=plan['manifest'];receipt=plan['receipt']
@@ -301,6 +318,7 @@ def apply_prepared(root,ticket_path,*,parent_pid=None):
 
 
 def rollback(root,ticket_path,*,parent_pid=None):
+    updates.require_primary_update()
     root,stage,ticket=_ticket(root,ticket_path)
     if parent_pid is not None:updates.wait_for_exit(int(parent_pid))
     with updates.installation_lock(root):

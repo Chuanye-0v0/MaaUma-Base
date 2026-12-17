@@ -16,9 +16,7 @@ from core.auto_trainer.terminal_skill_handoff import (
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _SOURCE_TYPE = "account_cycle_autonomous_training.v1"
 _DEVICE_ENDPOINT = "127.0.0.1:16448"
-_ALLOWED_EXTERNAL_ROOT = Path(
-    r"E:\uma\.worktrees\account-cycle-card-desktop-e\runs\skill_takeover_20260914"
-)
+_ALLOWED_EXTERNAL_ROOT = Path(__file__).resolve().parents[2] / "runs" / "skill_takeover"
 _ARTIFACT_NAMES = {
     "finish_ready_observation",
     "reopen_receipt",

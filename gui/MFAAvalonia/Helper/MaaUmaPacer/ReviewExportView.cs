@@ -63,7 +63,7 @@ internal sealed class ReviewExportView:UserControl
 
         var body=new Grid {RowDefinitions=new("Auto,*,Auto"),RowSpacing=12,Margin=new Thickness(20)};
         var header=new StackPanel {Spacing=5};
-        var title=PacerPolishTheme.TextBlock("选择要导出的育成",PacerPolishTheme.TitleSize);
+        var title=PacerPolishTheme.TextBlock("选择育成记录",PacerPolishTheme.TitleSize);
         title.FontWeight=FontWeight.SemiBold;
         header.Children.Add(title);
         header.Children.Add(PacerPolishTheme.TextBlock("默认最近10局。搜索可查历史记录；原记录全部保留。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
@@ -110,12 +110,14 @@ internal sealed class ReviewExportView:UserControl
         exportBody.Children.Add(actions);
         exportBody.Children.Add(status);exportBody.Children.Add(output);
         exportBody.Children.Add(PacerPolishTheme.TextBlock("导出训练、事件、SS、评分与耗时；如有异常停机截图，会一起放入复盘包。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
-        footer.Children.Add(PacerPolishTheme.Card(exportBody));
-        CutFeedbackView? feedback=null;
-        if(service!=null) {
+        if (!StrategyPackCatalog.IsSessionLaunch)
+            footer.Children.Add(PacerPolishTheme.Card(exportBody));
+        else
+            footer.Children.Add(PacerPolishTheme.TextBlock("本次会话仅提供本机查看。", PacerPolishTheme.HintSize, PacerPolishTheme.Sub));
+        if(service!=null && !StrategyPackCatalog.IsSessionLaunch) {
             body.RowDefinitions=new("Auto,Auto,*");records.Height=180;
-            feedback=new CutFeedbackView(service,packageRoot ?? AppContext.BaseDirectory);
-            var feedbackSection=new Expander {Name="ReviewFeedback",Header="问题反馈 · 仅维护者可见",Content=feedback,
+            var feedback=new CutFeedbackView();
+            var feedbackSection=new Expander {Name="ReviewFeedback",Header="问题反馈",Content=feedback,
                 FontSize=PacerPolishTheme.BodySize,HorizontalContentAlignment=HorizontalAlignment.Stretch};
             PacerPolishTheme.Bind(feedbackSection,Expander.ForegroundProperty,PacerPolishTheme.Text);
             footer.Children.Add(feedbackSection);
@@ -131,7 +133,6 @@ internal sealed class ReviewExportView:UserControl
             compare.IsEnabled=!busy && records.SelectedItem is RunChoice && decisionPreferences!=null;
             openComparison.IsVisible=false;comparisonPath=null;
             export.IsEnabled=!busy && records.SelectedItem is RunChoice;
-            var choice=records.SelectedItem as RunChoice;feedback?.SetRun(choice?.Id,choice?.Title);
             if(!busy)status.Text=records.SelectedItem is RunChoice run ? "已选："+run.Title+" · "+run.Detail : "没有匹配的记录。";
         };
         query.TextChanged+=(_,_)=>ApplyFilters();
@@ -221,6 +222,7 @@ internal sealed class ReviewExportView:UserControl
 
     private async Task Export()
     {
+        if(StrategyPackCatalog.IsSessionLaunch)return;
         if(busy || records.SelectedItem is not RunChoice run)return;
         Busy(true);open.IsEnabled=false;assessment.IsEnabled=false;assessmentPath=null;
         status.Text=continuationEnabled ? "正在整理本局文字记录与续养评估……" : "正在整理本局文字记录……";

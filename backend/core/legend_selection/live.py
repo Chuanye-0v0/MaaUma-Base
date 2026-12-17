@@ -3,6 +3,7 @@ import json
 import time
 import cv2
 import numpy as np
+from core.legend_selection.observer import remember_roster, reuse_roster
 from core.legend_selection.observer import observe, read_tokens, same_list, grid_ready
 from core.support_library.live import SupportDevice
 from core.action_recovery import action_boundary, require_fresh_observation
@@ -37,7 +38,10 @@ class LegendSelectionDevice(SupportDevice):
         image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise RuntimeError('screenshot_invalid')
-        observed = observe(raw, read_tokens(image, self.ocr))
+        observed = reuse_roster(self, image, lambda tokens: observe(raw, tokens))
+        if observed is None:
+            observed = observe(raw, read_tokens(image, self.ocr))
+            remember_roster(self, image, observed)
         stem = str(time.time_ns())
         path = self.output_dir / (stem + '.png')
         path.write_bytes(raw)

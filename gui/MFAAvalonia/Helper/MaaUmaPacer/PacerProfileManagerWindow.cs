@@ -38,7 +38,7 @@ public sealed class PacerProfileManagerWindow : Window
     private IReadOnlyList<BuildPresetEntry> buildPresets;
 
     private readonly StackPanel listPanel = new() { Name = "ProfileManagerList", Spacing = 8 };
-    private readonly TextBox blankNameBox = new() { Name = "ProfileManagerBlankName", Watermark = "例如：2.9 三速纯冲" };
+    private readonly TextBox blankNameBox = new() { Name = "ProfileManagerBlankName", Watermark = "例如：中距离三速" };
     private readonly TextBox renameBox = new() { Name = "ProfileManagerRename", Watermark = "输入当前配置新名称" };
     private readonly TextBox copyNameBox = new() { Name = "ProfileManagerCopyName", Watermark = "留空自动生成副本名" };
     private readonly ContentControl presetCardHost = new()
@@ -140,7 +140,7 @@ public sealed class PacerProfileManagerWindow : Window
                 VerticalContentAlignment = VerticalAlignment.Center
             };
             PacerPolishTheme.Secondary(importConfigBtn);
-            ToolTip.SetTip(importConfigBtn, "导入单套配置 (.json) 或配置包 (.zip)");
+            ToolTip.SetTip(importConfigBtn, "导入培养方案 JSON，或只含此类 JSON 的 ZIP。");
             importConfigBtn.Click += async (_, _) => await RunAction(async () =>
             {
                 var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
@@ -167,7 +167,7 @@ public sealed class PacerProfileManagerWindow : Window
             });
             headerActions.Children.Add(importConfigBtn);
         }
-        if (this.onExportConfigPath != null)
+        if (this.onExportConfigPath != null && !StrategyPackCatalog.IsSessionLaunch)
         {
             exportConfigBtn = new Button
             {
@@ -207,7 +207,7 @@ public sealed class PacerProfileManagerWindow : Window
 
         var sub = new TextBlock
         {
-            Text = "切换、删除、重命名运行配置，导入或导出配置，或基于官方 2.9 模板新建纯净配置。",
+            Text = "切换、重命名或删除运行配置，也可新建配置或导入培养方案。",
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap
         };
@@ -261,7 +261,7 @@ public sealed class PacerProfileManagerWindow : Window
 
         var newDesc = new TextBlock
         {
-            Text = "从官方 2.9 模板建立全纯净新配置（L1–L4 全量零自定义），不克隆当前草稿中的任何覆盖。",
+            Text = "新建配置沿用当前默认策略，不复制草稿中的自定义设置。",
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap
         };

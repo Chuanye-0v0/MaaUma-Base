@@ -11,7 +11,7 @@ from core.support_library.live import SupportDevice
 from core.observation_timing import observation_is_stale
 from core.action_recovery import (action_boundary, await_candidate, failure_details,
                                   ReobserveRequired, ReobserveBudget, receipt_replan)
-from core.story_event.observer import observe
+from core.story_event.observer import fast_spin_result, observe
 from core.passive_tutorial import pager_identity
 from core.story_event.banner import observe_banner, WHITELIST, STORY_EVENT_IDS, EXCLUDED_BANNERS
 
@@ -187,8 +187,14 @@ class EventDevice(SupportDevice):
         tutorial = bool(pager_identity(image))
         fast = {'page': 'unknown', 'actions': {}} if tutorial else observe_banner(raw)
         self.track_banner_arrival(fast, started, captured)
-        tokens = [] if fast['page'] == 'home' else _event_tokens(image, self.ocr, tutorial=tutorial)
-        result = fast if fast['page'] == 'home' else observe(raw, tokens)
+        tokens = []
+        result = fast if fast['page'] == 'home' else None
+        if (result is None and not tutorial and self.context.get('event_verified')
+                and self.context.get('pending_spin')):
+            result = fast_spin_result(raw, image, self.ocr)
+        if result is None:
+            tokens = _event_tokens(image, self.ocr, tutorial=tutorial)
+            result = observe(raw, tokens)
         path = self.output_dir/(str(time.time_ns())+'.png')
         path.write_bytes(raw)
         result.update(endpoint=self.endpoint, captured_monotonic=captured, screenshot_path=str(path), tokens=tokens)

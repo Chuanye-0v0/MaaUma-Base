@@ -115,7 +115,7 @@ class SupportPreparation:
         self._open_friend_retries = 0
         self.context.pop('support_filter_open', None)
         if clear_selection_state:
-            for key in ('support_selected', 'support_origin_deck', 'support_scrolls', 'support_refreshes'):
+            for key in ('support_selected', 'support_origin_deck', 'support_scrolls', 'support_refreshes', 'support_refresh_limit'):
                 self.context.pop(key, None)
 
     def analyze(self, image, tokens, *, scale=1., source=None):
@@ -190,7 +190,7 @@ class SupportPreparation:
         except RuntimeError as error:
             reason = str(error)
             if (reason=='requested_borrow_card_not_found' and self.reused_filters
-                    and self.context.get('support_refreshes', 0) < self.api.MAX_REFRESHES):
+                    and self.context.get('support_refreshes', 0) < self.api.refresh_limit(observed, self.context)):
                 # Game settings usually persist. If the remembered filter no
                 # longer exposes a valid target, rebuild it once from this
                 # fresh page; never weaken card/level/break requirements.

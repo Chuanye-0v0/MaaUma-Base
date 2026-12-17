@@ -126,11 +126,14 @@ def install_passive_popup_recovery(device):
             return None
         if page != 'unknown' and (not owner_close) and (detect(image, observed.get('tokens', [])) is None):
             return None
-        from core.account_login.observer import read_tokens
+        from core.current_profile.session_landing import read_tokens, requires_user
         tokens = read_tokens(image, device.ocr)
         from core.session_recovery import conflict_button
         if conflict_button(image, tokens):
             session.failure = 'account_connection_conflict'
+            raise RuntimeError(session.failure)
+        if requires_user(tokens):
+            session.failure = 'login_required'
             raise RuntimeError(session.failure)
         found = detect(image, tokens)
         requested_owner = getattr(device, '_passive_reward_owner', None)

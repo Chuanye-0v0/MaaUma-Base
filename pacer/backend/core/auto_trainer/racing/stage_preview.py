@@ -98,6 +98,14 @@ def _preview_transition(planner, frame: RaceFrame, early_preview_actions):
         is_preview = (early_preview_actions is not None
                       and ("前往赛事" in preview_text or "查看结果" in preview_text)
                       and not tactic_modal_open)
+        # The tactics header and Cancel/OK can render before the style row.
+        # Only a confirmed entry with a known tactic transition owns this wait.
+        if policy.post_entry_only and session is not None and not tactic_modal_open:
+            opening = session.pending_tactic_target is not None
+            partial_modal = "战术" in preview_text and ("取消" in preview_text or "确定" in preview_text)
+            if (opening and (partial_modal or is_preview)) or (session.tactic_modal_closing and partial_modal):
+                reason = "race_tactic_modal_closing" if session.tactic_modal_closing else "race_tactic_selection_loading"
+                return {"action": "wait", "reason": reason, "route_state": "loading", "evidence": evidence}
         if is_preview:
             tactic_desired = policy.desired_run_style
             modal_solo_fallback = False

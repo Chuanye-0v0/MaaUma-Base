@@ -41,7 +41,7 @@ public sealed class MaaUmaPacerGettingStartedView : UserControl
             Children =
             {
                 Text("新手快速上手", PacerPolishTheme.TitleSize, true),
-                MutedText("30 秒看懂从连接到开局的核心顺序"),
+                MutedText("自动育成已支持凯旋门。大师杯已有基础策略，尚待接入；UAF 暂待适配。"),
             },
         });
 

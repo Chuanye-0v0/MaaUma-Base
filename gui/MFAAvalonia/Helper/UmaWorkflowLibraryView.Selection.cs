@@ -57,11 +57,9 @@ public sealed partial class UmaWorkflowLibraryView
         {
             buildId = (string?)library["selected_build_id"] ?? (string?)Builds.FirstOrDefault()?["id"];
             var savedModeId = (string?)library["selected_mode_id"];
-            var canUseSaved = !string.IsNullOrWhiteSpace(savedModeId) && (
-                StrategyPackCatalog.IsWorkflowModeUnlocked(savedModeId)
-                || (StrategyPackCatalog.AllowCustomWorkflowModes
-                    && !UmaWorkflowLibraryModel.IsBuiltinMode(savedModeId)
-                    && Modes.Any(m => string.Equals((string?)m["id"], savedModeId, StringComparison.Ordinal))));
+            var canUseSaved = !string.IsNullOrWhiteSpace(savedModeId) &&
+                (UmaWorkflowLibraryModel.IsBuiltinMode(savedModeId)
+                 || Modes.Any(m => string.Equals((string?)m["id"], savedModeId, StringComparison.Ordinal)));
             modeId = canUseSaved ? savedModeId! : "direct_career";
             library["selected_mode_id"] = modeId;
             if (!UmaWorkflowLibraryModel.IsBuiltinMode(modeId))
@@ -71,13 +69,7 @@ public sealed partial class UmaWorkflowLibraryView
         }
         else
         {
-            var visibleV1 = Modes.Where(m =>
-            {
-                var id = (string?)m["id"];
-                return StrategyPackCatalog.IsWorkflowModeUnlocked(id)
-                    || (StrategyPackCatalog.AllowCustomWorkflowModes && !UmaWorkflowLibraryModel.IsBuiltinMode(id));
-            }).ToList();
-            if (visibleV1.Count == 0) visibleV1 = Modes.ToList();
+            var visibleV1 = Modes.ToList();
             var savedModeId = (string?)library["selected_mode_id"];
             var selectedMode = visibleV1.FirstOrDefault(m => string.Equals((string?)m["id"], savedModeId, StringComparison.Ordinal))
                 ?? visibleV1.FirstOrDefault(m => string.Equals((string?)m["id"], "direct_career", StringComparison.Ordinal))
@@ -187,12 +179,10 @@ public sealed partial class UmaWorkflowLibraryView
         try {
             if(isV2) {
                 var visibleBuiltins = UmaWorkflowLibraryModel.VisibleModes().Select(m => new LibraryChoice(m.Id, m.Name));
-                var modeChoices = (StrategyPackCatalog.AllowCustomWorkflowModes
-                    ? visibleBuiltins.Concat(Modes.Select(m => new LibraryChoice((string)m["id"]!, (string?)m["name"] ?? "自定义流程")))
-                    : visibleBuiltins).ToArray();
+                var modeChoices = visibleBuiltins.Concat(Modes.Select(m =>
+                    new LibraryChoice((string)m["id"]!, (string?)m["name"] ?? "自定义流程"))).ToArray();
                 modes.ItemsSource=modeChoices;
-                var pickerModeId=modeId=="cut_then_career"?"cut_preserve":modeId;
-                modes.SelectedItem=modeChoices.FirstOrDefault(x=>x.Id==pickerModeId) ?? modeChoices.FirstOrDefault();
+                modes.SelectedItem=modeChoices.FirstOrDefault(x=>x.Id==modeId) ?? modeChoices.FirstOrDefault();
                 if(v2BuiltinMode) {
                     var bs=Builds.Select(b=>new LibraryChoice((string)b["id"]!,(string?)b["name"]??"方案")).ToArray();
                     profiles.ItemsSource=bs;
@@ -207,13 +197,7 @@ public sealed partial class UmaWorkflowLibraryView
                     modeName.Text=(string?)Mode()?["name"];
                 }
             } else {
-                var visibleV1 = Modes.Where(m =>
-                {
-                    var id = (string?)m["id"];
-                    return StrategyPackCatalog.IsWorkflowModeUnlocked(id)
-                        || (StrategyPackCatalog.AllowCustomWorkflowModes && !UmaWorkflowLibraryModel.IsBuiltinMode(id));
-                }).ToList();
-                if(visibleV1.Count==0)visibleV1=Modes.ToList();
+                var visibleV1 = Modes.ToList();
                 var ms=visibleV1.Select(m=>new LibraryChoice((string)m["id"]!,(string?)m["name"]??"模式")).ToArray();modes.ItemsSource=ms;modes.SelectedItem=ms.FirstOrDefault(x=>x.Id==modeId)??ms.FirstOrDefault();
                 var ps=(Mode()?["profiles"] as JArray??new()).OfType<JObject>().Select(p=>new LibraryChoice((string)p["id"]!,(string?)p["name"]??"配置")).ToArray();profiles.ItemsSource=ps;profiles.SelectedItem=ps.FirstOrDefault(x=>x.Id==profileId);
                 profileName.Text=profileNames.TryGetValue(Key,out var pendingName)?pendingName:(string?)Profile()?["name"];

@@ -1,13 +1,12 @@
-"""Clean Strategy Extension SPI for L'Arc public baseline and optional external packs.
+"""Built-in L'Arc strategy and explicit, process-scoped extension SPI.
 
-When no external strategy pack is installed, the default no-op provider runs
-purely on the public baseline parameters (up to revision 2.3). External packs
-sitting under ``pacer/strategy_pack/`` or ``MAAUMA_STRATEGY_PACK_DIR`` register
-presets, policy revisions, and advanced valuation hooks at bootstrap time.
+The community workflows are independent of any provider. No installation
+directories, saved pack registrations or legacy environment paths are scanned.
 """
 from __future__ import annotations
 
 from copy import deepcopy
+import hashlib
 import importlib.util
 import json
 import os
@@ -340,8 +339,8 @@ class StrategyExtensionRegistry:
         self.head_bonuses: dict[str, dict[str, float]] = {}
         self.exports: dict[str, Any] = {}
         self.default_current_revision: str | None = None
-        self.unlocked_workflow_modes: list[str] = ["direct_career"]
-        self.allow_custom_workflows: bool = False
+        self.unlocked_workflow_modes: list[str] = list(BUILTIN_WORKFLOW_MODE_IDS)
+        self.allow_custom_workflows: bool = True
         self.weight_presets: list[dict[str, Any]] = []
         self.skill_ladder_presets: list[dict[str, Any]] = []
         self.build_presets: list[dict[str, Any]] = []
@@ -455,47 +454,39 @@ def active_provider() -> StrategyExtensionProvider:
     return _REGISTRY.provider
 
 
+STRATEGY_API_VERSION = 1
+
+
 def discover_pack_dirs() -> list[Path]:
-    """Find candidate external strategy pack directories in priority order."""
-    env_raw = os.environ.get("MAAUMA_STRATEGY_PACK_DIR")
-    if env_raw == "__NONE__":
+    """Only an explicit launcher session may select a catalog."""
+    directory = os.environ.get("MAAUMA_SESSION_CATALOG")
+    if not directory or not os.environ.get("MAAUMA_SESSION_SHA256"):
         return []
-
-    candidates: list[Path] = []
-    if env_raw:
-        for part in env_raw.split(os.pathsep):
-            cleaned = part.strip()
-            if cleaned:
-                candidates.append(Path(cleaned))
-
-    here = Path(__file__).resolve()
-    backend_root = here.parents[2]
-    pacer_root = backend_root.parent
-    for base in (backend_root / "strategy_pack", pacer_root / "strategy_pack"):
-        if base.is_dir():
-            candidates.append(base)
-            for child in sorted(base.iterdir()):
-                if child.is_dir():
-                    candidates.append(child)
-    for packs_root in (backend_root / "strategy_packs", pacer_root / "strategy_packs"):
-        if packs_root.is_dir():
-            for child in sorted(packs_root.iterdir()):
-                if child.is_dir():
-                    candidates.append(child)
-
-    deduped: list[Path] = []
-    seen: set[Path] = set()
-    for path in candidates:
-        resolved = path.resolve()
-        if resolved not in seen and resolved.is_dir() and (resolved / "manifest.json").is_file():
-            seen.add(resolved)
-            deduped.append(resolved)
-    return deduped
+    path = Path(directory)
+    return [path.resolve()] if path.is_absolute() else []
 
 
 def _load_pack_dir(pack_dir: Path, registry: StrategyExtensionRegistry) -> None:
+    # The launching application authenticates the package. Pin this process
+    # to its exact manifest and files, rather than trusting a directory scan.
     manifest_path = pack_dir / "manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    raw = manifest_path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != os.environ.get("MAAUMA_SESSION_SHA256"):
+        raise ValueError("session_catalog_changed")
+    manifest = json.loads(raw.decode("utf-8-sig"))
+    if manifest.get("strategy_api") != STRATEGY_API_VERSION:
+        raise ValueError("strategy_api_mismatch")
+    files = manifest.get("session_files")
+    if not isinstance(files, dict) or not files or manifest.get("entry") not in files:
+        raise ValueError("session_inventory_missing")
+    for name, digest in files.items():
+        file = (pack_dir / name).resolve()
+        if not file.is_relative_to(pack_dir) or hashlib.sha256(file.read_bytes()).hexdigest() != digest:
+            raise ValueError("session_payload_changed")
+    # Also cover Python modules imported relative to the entry point.
+    if any(f.relative_to(pack_dir).as_posix() not in files for f in pack_dir.rglob("*")
+           if f.is_file() and f != manifest_path):
+        raise ValueError("session_payload_unlisted")
     if manifest.get("schema_version") != "maauma.strategy_pack.v1":
         raise ValueError(f"unsupported_strategy_pack_schema:{pack_dir}")
     pack_id = str(manifest.get("pack_id") or pack_dir.name).strip() or pack_dir.name
@@ -636,6 +627,8 @@ def ensure_bootstrapped() -> StrategyExtensionRegistry:
         try:
             _load_pack_dir(pack_dir, _REGISTRY)
         except Exception as exc:
+            # A partially registered provider must not override the baseline.
+            _REGISTRY.reset()
             _REGISTRY.load_errors.append({"pack_dir": str(pack_dir), "error": f"{type(exc).__name__}: {exc}"})
     _REGISTRY._notify_reload()
     return _REGISTRY
@@ -654,6 +647,7 @@ def strategy_pack_status() -> dict[str, Any]:
 
     reg = ensure_bootstrapped()
     return {
+        "strategy_api": STRATEGY_API_VERSION,
         "has_external_pack": bool(reg.loaded_packs),
         "loaded_packs": list(reg.loaded_packs),
         "load_errors": list(reg.load_errors),

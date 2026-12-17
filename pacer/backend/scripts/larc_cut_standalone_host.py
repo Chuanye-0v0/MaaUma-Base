@@ -48,31 +48,13 @@ def make_host(config):
     from core.cut_panel_presets import CutPanelPresets
     from scripts.larc_cut_standalone_host_parts.host import StandaloneHost
     from scripts.larc_umaa_cut import create_cut_control_service
-    from core.auto_trainer.cut_runtime_license import LicensedRunControl
     from core import cut_portable_lease
     from desktop.cut_package_profile import pacer_center_enabled
     center_enabled=pacer_center_enabled(ROOT)
     endpoint=f"127.0.0.1:{config['adb_port']}"
-    # Installed Python code lives under <application>/backend. Public builds run
-    # open-source without online runtime gating via LicensedRunControl.
-    application_root=ROOT.parent.resolve()
-    # One restart retry for ready reports from an already-ended career.
-    # Pending handoff pauses remain local; the client never uploads them.
-    try:
-        from core.auto_trainer.recognition_failure_archive import installed_application_root
-        from desktop.recognition_failure_feedback import flush_async
-        feedback_root=installed_application_root(application_root)
-        if feedback_root is not None:
-            flush_async(feedback_root)
-    except Exception:
-        logging.getLogger(__name__).warning("Could not flush queued feedback", exc_info=True)
-    def licensed_service(*args,**kwargs):
-        return create_cut_control_service(*args,**kwargs,
-            control_factory=lambda **control_kwargs:LicensedRunControl(application_root,**control_kwargs))
-    def licensed_career_service(*args,**kwargs):
+    def career_service(*args, **kwargs):
         from scripts.larc_panel_runner import create_larc_control_service
-        return create_larc_control_service(*args,**kwargs,lease=cut_portable_lease,
-            control_factory=lambda **control_kwargs:LicensedRunControl(application_root,**control_kwargs))
+        return create_larc_control_service(*args, **kwargs, lease=cut_portable_lease)
 
     class CutHost(StandaloneHost):
         def __init__(self, *args, **kwargs):
@@ -96,8 +78,8 @@ def make_host(config):
                 except ImportError:
                     logging.getLogger(__name__).debug("Realtime luck display adapter is unavailable", exc_info=True)
 
-    return CutHost(ROOT.parent.parent/"backend",root=ROOT,lease=cut_portable_lease,cut_service_factory=licensed_service,
-        service_factory=licensed_career_service,immutable_career_settings=center_enabled)
+    return CutHost(ROOT.parent.parent/"backend",root=ROOT,lease=cut_portable_lease,cut_service_factory=create_cut_control_service,
+        service_factory=career_service,immutable_career_settings=center_enabled)
 
 
 def self_test():

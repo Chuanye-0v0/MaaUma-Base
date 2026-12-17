@@ -312,7 +312,7 @@ public sealed partial class UmaPacerView
         OverviewTextStyle(title,18);OverviewTextStyle(action,15);OverviewTextStyle(lastSegmentText,13,PacerPolishTheme.Sub);
         PacerPolishTheme.Secondary(submitStopReport);openRecords.Classes.Remove("Accent");PacerPolishTheme.Secondary(openRecords);
         if(exportStopDiagnostics is Button diagnostic)PacerPolishTheme.Secondary(diagnostic);
-        submitStopReport.Content="提交停止报告";
+        submitStopReport.Content="查看停止报告";
         var header=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=10,RowSpacing=7};
         header.Children.Add(title);
         openRecords.Name="PacerOpenRecordsLocation";openRecords.Margin=new Thickness(0,0,0,5);

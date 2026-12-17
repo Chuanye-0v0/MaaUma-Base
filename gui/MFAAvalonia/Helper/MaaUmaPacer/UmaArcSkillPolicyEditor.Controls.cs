@@ -156,7 +156,7 @@ public sealed partial class UmaArcSkillPolicyEditor
             },
         };
         PacerPolishTheme.StyleContentExpander(jsonExpander, "导入 / 导出技能表（JSON）");
-        ladderPanel.Children.Add(jsonExpander);
+        if (!StrategyPackCatalog.IsSessionLaunch) ladderPanel.Children.Add(jsonExpander);
     }
 
     private void WireEvents()

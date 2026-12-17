@@ -6,22 +6,27 @@ import numpy as np
 from core.page_identity import PageIdentity
 from core.jjc.observer import read_tokens as read_page_tokens
 
+def _read_selection_grades(image, tokens, ocr):
+    for source, box in [('surface_grade', (548, 196, 580, 232)), ('distance_grade', (548, 242, 580, 277))]:
+        x0, y0, x1, y1 = box
+        rows, _ = ocr(cv2.resize(image[y0:y1, x0:x1], None, fx=4, fy=4), use_det=False)
+        for text, confidence in rows or []:
+            tokens.append(dict(text=text, confidence=float(confidence), bbox=list(box), source=source))
+        if not any((text in 'SABCDEFG' and len(text) == 1 and (confidence >= 0.9) for text, confidence in rows or [])):
+            label_box, pattern = ((475, 193, 584, 234), '(?:草地|泥地)([SABCDEFG])') if source == 'surface_grade' else ((463, 238, 584, 281), '(?:短距离|英里|中距离|长距离)([SABCDEFG])')
+            x, y, right, bottom = label_box
+            refined, _ = ocr(cv2.resize(image[y:bottom, x:right], None, fx=4, fy=4), use_det=False, use_cls=False)
+            for text, confidence in refined or []:
+                match = re.fullmatch(pattern, text.replace(' ', ''))
+                if match and confidence >= 0.95:
+                    tokens.append(dict(text=match[1], confidence=float(confidence), bbox=list(box), source=source))
+    return tokens
+
+
 def read_tokens(image, ocr):
     tokens = read_page_tokens(image, ocr)
     if image.shape[:2] == (1280, 720) and any(('选择参赛' in t['text'] and t['bbox'][1] < 55 for t in tokens)):
-        for source, box in [('surface_grade', (548, 196, 580, 232)), ('distance_grade', (548, 242, 580, 277))]:
-            x0, y0, x1, y1 = box
-            rows, _ = ocr(cv2.resize(image[y0:y1, x0:x1], None, fx=4, fy=4), use_det=False)
-            for text, confidence in rows or []:
-                tokens.append(dict(text=text, confidence=float(confidence), bbox=list(box), source=source))
-            if not any((text in 'SABCDEFG' and len(text) == 1 and (confidence >= 0.9) for text, confidence in rows or [])):
-                label_box, pattern = ((475, 193, 584, 234), '(?:草地|泥地)([SABCDEFG])') if source == 'surface_grade' else ((463, 238, 584, 281), '(?:短距离|英里|中距离|长距离)([SABCDEFG])')
-                x, y, right, bottom = label_box
-                refined, _ = ocr(cv2.resize(image[y:bottom, x:right], None, fx=4, fy=4), use_det=False, use_cls=False)
-                for text, confidence in refined or []:
-                    match = re.fullmatch(pattern, text.replace(' ', ''))
-                    if match and confidence >= 0.95:
-                        tokens.append(dict(text=match[1], confidence=float(confidence), bbox=list(box), source=source))
+        tokens = _read_selection_grades(image, tokens, ocr)
         tokens = refine_scores(image, tokens, ocr)
     return tokens
 
@@ -154,9 +159,12 @@ def _grid(image, tokens):
 def grid_ready(observed):
     return observed.get('grid_geometry_verified', observed.get('grid_complete')) is True
 
-def same_candidate(a, b):
-    left, right = (a.get('score'), b.get('score'))
-    return (left is None or right is None or left == right) and a['column'] == b['column'] and (len(a['portrait']) == len(b['portrait']) == 64) and (sum((p != q for p, q in zip(a['portrait'], b['portrait']))) <= 3)
+def same_candidate(a, b, *, max_portrait_diff=3):
+    left, right = a.get('score'), b.get('score')
+    return ((left is None or right is None or left == right)
+            and a['column'] == b['column']
+            and len(a['portrait']) == len(b['portrait']) == 64
+            and sum(p != q for p, q in zip(a['portrait'], b['portrait'])) <= max_portrait_diff)
 
 def same_list(before, after):
     a, b = (before.get('candidates', []), after.get('candidates', []))
@@ -263,4 +271,59 @@ def observe(raw, tokens, *, daily=False):
     elif ui.home(tokens):
         result['page'] = 'home'
         action('open_races', find('赛事', (460, 1180, 580, 1280)) or ui.find('赛事', (460, 1180, 580, 1280)))
+    return result
+
+
+def remember_roster(device, image, observed):
+    """Keep only the last fully read roster for this device, never a prior action."""
+    device._roster_reference = None
+    if (observed.get('page') != 'selection' or not observed.get('grid_complete')
+            or observed.get('selection_rejection') or not observed.get('filter_off')
+            or not observed.get('tokens') or image.shape[:2] != (1280, 720)):
+        return
+    # Header, race identity, aptitude labels, scores, sort controls and buttons.
+    # The name, grades and highlight are always read from the new frame.
+    fixed = []
+    for token in observed['tokens']:
+        x, y, right, bottom = token['bbox']
+        if (bottom <= 150 or (460 <= x and right <= 548 and 190 <= y and bottom <= 283)
+                or (y >= 700 and bottom <= 1140)):
+            fixed.append(token)
+    device._roster_reference = (image, fixed, observed['candidates'])
+
+
+def reuse_roster(device, image, decode):
+    """Avoid full OCR while inspecting different horses on an unchanged grid."""
+    ref = getattr(device, '_roster_reference', None)
+    if not isinstance(ref, tuple) or image.shape[:2] != (1280, 720):
+        return None
+    old, fixed, candidates = ref
+
+    def changed(x, y, right, bottom, limit=4):
+        delta = cv2.absdiff(old[y:bottom, x:right], image[y:bottom, x:right])
+        return delta.mean() > limit
+
+    if (changed(10, 8, 195, 49) or changed(110, 55, 658, 138)
+            or changed(465, 196, 541, 277) or changed(695, 645, 709, 988)
+            or changed(257, 975, 684, 1009) or changed(220, 1040, 502, 1118, 12)
+            or changed(120, 630, 596, 670, 22)):  # rejection toast
+        return None
+    for item in candidates:
+        x, y = item['point'][0], item['row_y']
+        if changed(x - 39, y - 9, x + 39, y + 9, 2):
+            return None
+
+    # Keep the full reader as fallback for incomplete crops or a page change.
+    name_box = [29, 498, 244, 532]
+    rows, _ = device.ocr(cv2.resize(image[498:532, 29:244], None, fx=2, fy=2),
+                         use_det=False, use_cls=False)
+    if not rows or len(rows) != 1 or float(rows[0][1]) < .95:
+        return None
+    tokens = [*fixed, dict(text=rows[0][0], confidence=float(rows[0][1]), bbox=name_box)]
+    result = decode(_read_selection_grades(image, tokens, device.ocr))
+    if (result.get('page') != 'selection' or not result.get('name')
+            or not result.get('surface') or not result.get('distance')
+            or not same_list({'grid_complete': True, 'candidates': candidates}, result)):
+        return None
+    result['selection_read'] = 'reused_grid'
     return result

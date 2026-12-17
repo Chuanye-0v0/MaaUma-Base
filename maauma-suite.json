@@ -1,8 +1,7 @@
 {
   "schema_version": "maauma.suite.v1",
   "base_product_id": "umaa-public",
-  "base_version": "0.7.16",
-  "authorization_root": ".",
-  "component_id": "pacer",
-  "component_product_id": "uma-cut"
+  "base_version": "0.8.0",
+  "edition": "community",
+  "strategy_api": 1
 }

@@ -8,7 +8,7 @@
     "MaaUma.exe",
     "agent/main.py",
     "agent/mfa_action.py",
-    "backend/core/account_inventory/assets/title_logo.png",
+    "backend/core/current_profile/assets/title_logo.png",
     "backend/core/autonomous_training/assets/100401_outfit_title.png",
     "backend/core/autonomous_training/assets/100801_outfit_title.png",
     "backend/core/autonomous_training/assets/101101_outfit_title.png",

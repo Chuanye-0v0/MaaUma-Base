@@ -147,7 +147,22 @@ public static class UmaPublicRuntime
             return "上次连续育成操作尚未核实，新任务未启动。请到开种设置点「继续上次连续育成」核实原批；若确定旧开种尚未提交且未消耗资源，可先在游戏中核对育成状态并回主页，再点「放弃未消耗的开种准备」。已有育成或未知消费不会被自动放弃。";
         return "启动前检查未通过，新任务未启动。请确认当前模拟器连接及旧育成状态；如需恢复，到开种设置点「继续上次连续育成」，不要手动修改任务记录。";
     }
-    public static async Task Prepare(List<MaaProcessor.NodeAndParam> nodes, string adbPath, string address, string instanceId = "default")
+    public static Task Prepare(List<MaaProcessor.NodeAndParam> nodes, string adbPath, string address, string instanceId = "default")
+        => PrepareQueue(nodes, adbPath, address, instanceId);
+
+    internal static bool IsQueueStopped(string? generation)
+    {
+        if (string.IsNullOrEmpty(generation)) return false;
+        try {
+            var marker = Path.Combine(AppContext.BaseDirectory, "runs", "queue-stopped.txt");
+            return File.Exists(marker) && File.ReadAllText(marker).Trim() == generation;
+        } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+            // Older agents and read failures retain the existing queue behavior.
+            return false;
+        }
+    }
+
+    internal static async Task<string> PrepareQueue(List<MaaProcessor.NodeAndParam> nodes, string adbPath, string address, string instanceId)
     {
         RequireLiveTaskSelection(nodes);
         var endpoint=NormalizeAddress(address);
@@ -183,7 +198,9 @@ public static class UmaPublicRuntime
         }
         UmaSeedCycle.Apply(nodes, instanceId);
         try {
-            File.WriteAllText(Path.Combine(runs, "queue-generation.txt"), Guid.NewGuid().ToString("N"));
+            var generation = Guid.NewGuid().ToString("N");
+            File.WriteAllText(Path.Combine(runs, "queue-generation.txt"), generation);
+            return generation;
         }catch(Exception error) when(error is IOException or UnauthorizedAccessException) {
             throw new DailyRuntimeDirectoryException("runs/queue-generation.txt",error);
         }
@@ -262,7 +279,7 @@ public static class UmaPublicRuntime
     }
 
     // Pacer ships in the public desktop assembly. Its presence does not grant
-    // access to a strategy extension; those are installed and verified separately.
+    // access to other applications or authorize multi-account tasks.
     private static void CheckPublicExtensions(IEnumerable<Type> types, JObject? suite, JObject payload)
     {
         var allowed = new HashSet<string>(StringComparer.Ordinal)
@@ -275,10 +292,13 @@ public static class UmaPublicRuntime
             "UmaSkillReferenceView", "UmaSupportChoice", "UmaSupportPicker",
             "UmaTraineeChoice", "UmaTraineePicker",
         };
+        var pacerSuite = (string?)suite?["component_id"] == "pacer"
+            && (string?)suite?["component_product_id"] == "uma-cut";
+        var communitySuite = (string?)suite?["edition"] == "community"
+            && suite?["strategy_api"]?.Type == JTokenType.Integer && (int?)suite["strategy_api"] == 1;
         if ((string?)suite?["schema_version"] == "maauma.suite.v1"
             && (string?)suite?["base_product_id"] == "umaa-public"
-            && (string?)suite?["component_id"] == "pacer"
-            && (string?)suite?["component_product_id"] == "uma-cut")
+            && (communitySuite || pacerSuite))
         {
             allowed.UnionWith(new[]
             {

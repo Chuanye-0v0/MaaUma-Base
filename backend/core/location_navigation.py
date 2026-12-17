@@ -17,9 +17,7 @@ MODAL_ROUTES = {**SETTLEMENT_ROUTES, 'notice': 'close_notice', 'story_unlock': '
 
 def inventory_routes(destination):
     routes = dict(HOME_ROUTES, **MODAL_ROUTES)
-    if destination == 'recent':
-        routes.update(home='open_menu', menu='return_title', title_confirm='confirm_title', title='enter_game', autonomous_running='open_training_menu', training_complete='close_training_complete', date_change='confirm_date_change')
-    elif destination == 'profile':
+    if destination == 'profile':
         routes.update(home='open_menu', menu='open_profile')
         routes.pop('profile', None)
     elif destination != 'home':
@@ -99,7 +97,7 @@ def navigate_location(device, stop, routes, terminal, *, observed=None, receipt_
     or authentication back to its owner, but cannot synthesize task success.
     """
     trace, steps, counts = ([], 0, {})
-    limits = {'enter_game': 3} if action_limits is None else action_limits
+    limits = {} if action_limits is None else action_limits
     started = time.monotonic()
     waiting_since = started
     last_source = None
@@ -140,8 +138,7 @@ def navigate_location(device, stop, routes, terminal, *, observed=None, receipt_
         action = routes.get(page)
         offered = action is not None and action in current.get('actions', {})
         same_source = page == last_source and last_action_at is not None
-        title_retry = action == 'enter_game' and same_source and (now - last_action_at >= 2)
-        waiting = page in {'unknown', 'loading'} or (same_source and page not in repeat_pages and (not title_retry)) or (page in readiness_pages and (not offered))
+        waiting = page in {'unknown', 'loading'} or (same_source and page not in repeat_pages) or (page in readiness_pages and (not offered))
         if waiting:
             note('wait')
             if now - waiting_since >= wait_seconds:
@@ -150,7 +147,7 @@ def navigate_location(device, stop, routes, terminal, *, observed=None, receipt_
                     fail('operator_stop')
                 final_page = final.get('page')
                 final_action = routes.get(final_page)
-                may_dispatch = final_action is not None and final_action in final.get('actions', {}) and (final_page != last_source or final_page in repeat_pages or (final_action == 'enter_game' and last_action_at is not None and (time.monotonic() - last_action_at >= 2)))
+                may_dispatch = final_action is not None and final_action in final.get('actions', {}) and (final_page != last_source or final_page in repeat_pages)
                 if final.get('endpoint') != current.get('endpoint'):
                     fail('scope_unverified')
                 current = final
@@ -220,8 +217,6 @@ def navigate_location(device, stop, routes, terminal, *, observed=None, receipt_
         steps += 1
         replans.executed()
         counts[action] = counts.get(action, 0) + 1
-        if action in {'return_title', 'confirm_title'}:
-            counts.pop('enter_game', None)
         source_page = receipt.get('source_page')
         last_source = source_page if isinstance(source_page, str) else page
         last_action_at = time.monotonic()

@@ -131,7 +131,7 @@ public sealed partial class UmaPacerView
         get
         {
             if(CurrentDecisionPreferences["workflow"] is JObject)
-                throw new InvalidOperationException("横向工作流暂未接入在线分享，请使用“保存工作流文件”后分享本地 JSON 文件。");
+                throw new InvalidOperationException("横向工作流请在“流程编排”中使用“保存工作流文件”。");
             return workflowLibrary?.LibraryReady==true?workflowLibrary.PrimaryScoringProfile:decisionPreferences.ReadProfile();
         }
     }

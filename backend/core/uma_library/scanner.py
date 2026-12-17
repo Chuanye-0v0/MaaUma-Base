@@ -10,7 +10,7 @@ import time
 import cv2
 import numpy as np
 
-from core.account_inventory.observer import (
+from core.current_profile.observer import (
     _portrait_key,
     _stars,
     observe as observe_inventory,
@@ -695,6 +695,8 @@ class UmaDevice:
             raise RuntimeError('screenshot_invalid')
         tokens = read_tokens(image, self.ocr)
         observed = observe_uma(raw, tokens, portrait_matcher=self.portrait_matcher)
+        if observed.get('page') == 'auth_blocked':
+            raise RuntimeError('login_required')
         if read_awakening and observed.get('page') == 'uma_list':
             for tile in observed.get('characters') or []:
                 if tile.get('awakening_level') is None and isinstance(tile.get('tile_box'), list) and len(tile['tile_box']) == 2:

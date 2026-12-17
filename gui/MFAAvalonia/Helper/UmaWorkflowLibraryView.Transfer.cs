@@ -41,29 +41,9 @@ public sealed partial class UmaWorkflowLibraryView
         if(isZip)
         {
             var outcome=PacerConfigTransfer.ImportZip(filePath,ResolvePacerRoot());
-            if(outcome.InstalledPacks.Count>0)
-            {
-                StrategyPackCatalog.RegisterPackRoot(Path.Combine(ResolvePacerRoot(),"strategy_pack"),reloadIfAdded:false);
-                StrategyPackCatalog.Reload();
-                try { await request(new JObject{["action"]="reload_strategy_packs"}); }
-                catch (Exception failure)
-                {
-                    LoggerHelper.Warning($"Could not reload strategy packs in the backend after importing a configuration: {failure.GetType().Name}");
-                }
-                RefreshPickers();
-                LoadSelection();
-                var packNames=string.Join("、",outcome.InstalledPacks.Select(p=>p.DisplayName));
-                var presetTotal=outcome.InstalledPacks.Sum(p=>p.BuildPresetCount);
-                var msg=presetTotal>0
-                    ?$"已导入配置包「{packNames}」（含 {presetTotal} 套预设模板），可在下方选择并一键新建方案。"
-                    :$"已导入配置包「{packNames}」，策略与配置目录已立即刷新。";
-                status.Text=msg;
-                ToastRequested?.Invoke(msg,false,"ok");
-                return msg;
-            }
             if(outcome.ImportedBuilds.Count>0)
                 return await AppendImportedBuildsAsync(outcome.ImportedBuilds);
-            throw new InvalidOperationException("压缩包内未找到有效的配置文件或配置包清单。");
+            throw new InvalidOperationException("压缩包内未找到培养方案 JSON。");
         }
 
         var jsonText=File.ReadAllText(filePath,Encoding.UTF8);

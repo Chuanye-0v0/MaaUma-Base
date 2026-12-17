@@ -172,6 +172,9 @@ class DailyLegendDevice(LegendRaceDevice):
                 return True
         return False
 
+    def _observe_selection(self, raw, image, tokens, navigation):
+        return daily_observation(raw, image, tokens, self.target['number'], self.event)
+
     def read_observation(self, raw, image, navigation):
         if image.shape[:2] != (1280, 720):
             raise RuntimeError('portrait_720_required')

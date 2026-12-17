@@ -62,9 +62,9 @@ def test_strategy_identity_uses_active_public_params(export, monkeypatch):
     from core.auto_trainer import larc_strategy_params as params, larc_strategy_versions as versions
 
     # The public suite runs without an installed strategy pack.
-    revision = "2.9.2"
-    preset = replace(params.DEFAULT_PARAMS, revision=revision, preset_id="unified_v2_9_2",
-                     policy_version="larc_unified_v2_9_2_preview", v292_preniel_fallback_only=True,
+    revision = "9.9.2"  # Synthetic extension, independent of installed presets.
+    preset = replace(params.DEFAULT_PARAMS, revision=revision, preset_id="synthetic_review_test",
+                     policy_version="synthetic_review_test_preview", v292_preniel_fallback_only=True,
                      v292_first_camp_entry_band_scale=.5)
     monkeypatch.setitem(params.PRESET_REGISTRY, revision, preset)
     monkeypatch.setitem(versions.REVISION_POLICY_VERSIONS, revision, preset.policy_version)

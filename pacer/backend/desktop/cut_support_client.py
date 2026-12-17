@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import os
 import socket
 import ssl
 import threading
@@ -103,6 +104,9 @@ def config(root):
 
 
 def credentials(root, cfg, *, migrate=True, timeout=45, product=PRODUCT):
+    from desktop.cut_package_profile import is_community
+    if is_community(root):
+        raise SupportError('local_only')
     root = _maauma_authorization_root(root)
     state = _transport_call(transport.snapshot, root)
     actual = _config_value(state[CONFIG])
@@ -629,6 +633,8 @@ def prepare_feedback(root, run_id, description, *, review=None, include_screensh
 
 
 def _prepare_feedback(root, run_id, description, *, review=None, include_screenshot=True):
+    if os.environ.get("MAAUMA_SESSION_CATALOG"):
+        raise SupportError("session_export_disabled")
     batch_context = None
     run = None
     if review is None:
@@ -767,6 +773,16 @@ def feedback_status(root, identifier):
 
 def dispatch(root, value):
     action = value.get('action')
+    from desktop.cut_package_profile import is_community, profile
+    if is_community(root):
+        if action == 'service_info':
+            return result('service_info', edition='community', configured=False,
+                          channel=profile(root)['channel'], local_only=True)
+        if action == 'scoring_list':
+            return result('scoring_list', profiles=[], next_offset=None, local_only=True)
+        if action != 'prepare_feedback':
+            return dict(ok=False, code='local_only', status='unavailable',
+                        message='本功能只提供本地导出，请从主界面检查更新。')
     if action in {'scoring_list', 'scoring_get', 'scoring_publish', 'scoring_withdraw'}:
         from desktop.scoring_exchange import dispatch as exchange
         return exchange(root, value)

@@ -390,24 +390,6 @@ public sealed partial class UmaPacerView
                 selectedBatch && !canResume ? (freshSelectedBatch ? (string?)cut?["resume_reason"] : selected?.ResumeReason) ?? "这份记录不能续跑；已保留游戏现场。" :
                 cutDiscardFound.IsChecked==true ? "耐久测试已开启：有切通知受理后弃养继续；手动停止仍保留当前局。" :
                 "平时不保留截图；异常停机保留现场供复盘。有切或手动停止均保留当前局。" : "已有育成就继续；无育成按配置开局。暂停与停止由后台确认。");
-        if(commandError==null && runtime?["runtime_license"] is JObject license &&
-            (string?)license["status"] is "pending" or "checking" or "paused") {
-            var licenseStatus=(string?)license["status"];
-            var licenseMessage=(string?)license["message"];
-            action.Text=string.IsNullOrWhiteSpace(licenseMessage) ? "暂时无法验证本机授权，当前育成已保留。" : licenseMessage;
-            if(active)stateText.Text=licenseStatus=="paused" ? "授权验证未通过 · 已暂停并保留本局" : "正在验证本机授权";
-            if(licenseStatus=="paused") {
-                hint.Text=(string?)license["code"] is "activation_required" or "device_binding_required" or "device_changed" or
-                    "device_already_bound" or "device_key_mismatch" or "access_revoked"
-                    ? "请到“更新与服务”检查或激活本机授权；换机、重装或授权停用请联系维护者。处理后点继续，本局不会弃养。"
-                    : "请检查服务连接，恢复后点继续重试授权；当前育成和进度已保留，也可停止并保留。";
-            }
-        }
-        if(commandError==null && MaaUmaPacerRuntimeLicense.TryDescribeOffline(runtime?["runtime_license"],out var offlineLicenseMessage)) {
-            action.Text=offlineLicenseMessage;
-            if(active)stateText.Text="离线运行 · 授权宽限中";
-            hint.Text="后台会自动重试授权；宽限到期或明确停用会暂停并保留本局。重开程序仍需联网验证。";
-        }
         var originalAction=action.Text;
         var contextStep=StopReportField(currentStopContext,"step",120);
         var originalStep=viewingOldBatch || newCutBatch ? null : contextStep.Length>0?contextStep:control.Str("step") ?? (string?)runtime?["step"];

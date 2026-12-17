@@ -156,6 +156,38 @@ def installation(root):
     manifest = validate_manifest(read_json(contained(root, names[0])))
     return (root, names[0], manifest)
 
+def community_installation(root):
+    """Read the installed edition, never a user's activation or transport state."""
+    root = Path(root).resolve()
+    for filename in ('maauma-edition.json', 'maauma-suite.json', 'public-package-manifest.json'):
+        marker = contained(root, filename)
+        if marker.is_file() and read_json(marker).get('edition') == 'community':
+            return True
+    return False
+
+
+def require_community_target(manifest):
+    if manifest.get('product_id') != 'umaa-public' or manifest.get('edition') != 'community':
+        raise UpdateError('community_package_required')
+    for path in manifest['files']:
+        name = path.casefold()
+        if (name.startswith(('pacer/strategy_pack/', 'pacer/strategy_packs/'))
+                and name != 'pacer/strategy_pack/readme.md'):
+            raise UpdateError('community_package_required')
+
+
+def require_base_ticket(ticket):
+    entries = ticket.get('entries')
+    if (not isinstance(entries, list) or len(entries) != 1
+            or not isinstance(entries[0], dict) or entries[0].get('kind') != 'base'):
+        raise UpdateError('community_package_required')
+
+
+def require_primary_update():
+    if os.environ.get('MAAUMA_SESSION_CATALOG', '').strip():
+        raise UpdateError('update_from_main_installation')
+
+
 def https_url(value):
     parsed = urlsplit(str(value))
     if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
@@ -175,6 +207,9 @@ def remote_stream(url):
     return response
 
 def load_feed(root, manifest, feed_file=None):
+    require_primary_update()
+    if community_installation(root):
+        raise UpdateError('use_suite_updater')
     if feed_file:
         source = Path(feed_file).resolve(strict=True)
         feed = read_json(source)
@@ -450,6 +485,9 @@ def restore_transaction(root, stage, journal):
     write_json(root / 'updates/state.json', dict(phase='rolled_back', ticket=str(stage / 'ticket.json')))
 
 def apply_update(root, ticket_path, *, parent_pid=None, wait_timeout=90):
+    require_primary_update()
+    if community_installation(root):
+        raise UpdateError('use_suite_updater')
     root, name, installed = installation(root)
     stage, ticket = ticket_data(root, ticket_path)
     if parent_pid is not None:
@@ -523,6 +561,9 @@ def apply_update(root, ticket_path, *, parent_pid=None, wait_timeout=90):
     return result('installed', version=new['version'], entrypoint=new['entrypoint'])
 
 def rollback_update(root, ticket_path, *, parent_pid=None):
+    require_primary_update()
+    if community_installation(root):
+        raise UpdateError('use_suite_updater')
     root = Path(root).resolve(strict=True)
     if parent_pid is not None:
         wait_for_exit(parent_pid)

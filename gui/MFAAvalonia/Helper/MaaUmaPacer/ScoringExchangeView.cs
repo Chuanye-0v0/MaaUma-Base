@@ -36,27 +36,22 @@ internal sealed class ScoringExchangeView:UserControl
         }
         public event PropertyChangedEventHandler? PropertyChanged;
     }
-    private enum Filter { All, Official, Mine }
-    private readonly ICutServiceClient client;
+    private enum Filter { All, Imported, Mine }
     private readonly Func<JObject> currentProfile;
     private readonly Func<JObject,string,Task<bool>> use;
     private readonly Func<bool> canUse;
     private readonly Func<string> presetLabel;
     private readonly IUmaPacerBridge? reviewBridge;
-    private readonly TextBox query=new() {Name="ExchangeQuery",Watermark="搜索方案名称、作者或说明",MinWidth=0};
+    private readonly TextBox query=new() {Name="ExchangeQuery",Watermark="搜索方案名称",MinWidth=0};
     private readonly Button filterAll=new() {Name="ExchangeFilterAll",Content="全部"};
-    private readonly Button filterOfficial=new() {Name="ExchangeFilterOfficial",Content="官方"};
+    private readonly Button filterImported=new() {Name="ExchangeFilterImported",Content="已读取"};
     private readonly Button filterMine=new() {Name="ExchangeFilterMine",Content="我的"};
     private readonly Dictionary<Button,IDisposable[]> filterBindings=new();
     private Filter filter=Filter.All;
     private Row[] visibleRows=Array.Empty<Row>();
     private readonly Button refresh=new() {Name="ExchangeRefresh",Content="刷新"};
-    private readonly Button previous=new() {Name="ExchangePrevious",Content="上一页",IsEnabled=false};
-    private readonly Button next=new() {Name="ExchangeNext",Content="下一页",IsEnabled=false};
-    private readonly Button publish=new() {Name="ExchangePublish",Content="＋ 发布我当前的权重"};
-    private readonly Button edit=new() {Name="ExchangeEdit",Content="编辑我的方案",IsEnabled=false};
-    private readonly Button withdraw=new() {Name="ExchangeWithdraw",Content="下架我的方案",IsEnabled=false};
-    private readonly Button download=new() {Name="ExchangeDownload",Content="下载 JSON",IsEnabled=false};
+    private readonly Button addFiles=new() {Name="ExchangeAddFiles",Content="读取本地权重 JSON…"};
+    private readonly Button download=new() {Name="ExchangeDownload",Content="另存 JSON…",IsEnabled=false};
     private readonly Button apply=new() {Name="ExchangeUse",Content="预览并填入配置",IsEnabled=false};
     private readonly Button compare=new() {Name="ExchangeCompare",Content="用我的复盘试算",IsEnabled=false};
     private readonly ListBox list=new() {Name="ExchangeList",MinHeight=80,BorderThickness=new Thickness(0),Background=Brushes.Transparent};
@@ -69,9 +64,7 @@ internal sealed class ScoringExchangeView:UserControl
     private readonly StackPanel multiplierRows=new() {Name="ExchangeMultiplierRows",Spacing=6};
     private readonly StackPanel multipliers=new() {Name="ExchangeMultipliers",Spacing=8,IsVisible=false};
     private readonly Expander developerDetails=new() {Name="ExchangeDeveloperDetails",Header="开发者详情",IsExpanded=false,IsVisible=false,HorizontalAlignment=HorizontalAlignment.Stretch};
-    private readonly StackPanel pages=new() {Name="ExchangePagination",Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center,Spacing=6,IsVisible=false};
-    private readonly TextBlock message=Text("进入后读取群友方案；发布前可以查看将要分享的内容。",13);
-    private readonly TextBlock pageLabel=Text("第1页",12);
+    private readonly TextBlock message=Text("可从本机读取评分方案，预览后再决定是否填入。",13);
     private readonly Border exchangeSourceBar;
     private readonly TextBlock exchangeSourceText;
     private readonly Button exchangeRestoreOfficial;
@@ -79,16 +72,14 @@ internal sealed class ScoringExchangeView:UserControl
     private Func<string?>? getCurrentRevision;
     private Action<JObject>? schemeAppliedCallback;
     private Action? restoreOfficialCallback;
-    private JObject? selected,publishDraft;
-    private string? draftId,pendingBody,pendingRequest;
-    private bool busy,loaded;
-    private int offset;
-    private int? nextOffset;
+    private JObject? selected;
+    private readonly Dictionary<string, JObject> imports = new();
+    private bool busy;
 
-    internal ScoringExchangeView(ICutServiceClient client,Func<JObject> currentProfile,
+    internal ScoringExchangeView(Func<JObject> currentProfile,
         Func<JObject,string,Task<bool>> use,Func<bool> canUse,Func<string> presetLabel,IUmaPacerBridge? reviewBridge=null)
     {
-        this.client=client;this.currentProfile=currentProfile;this.use=use;this.canUse=canUse;this.presetLabel=presetLabel;
+        this.currentProfile=currentProfile;this.use=use;this.canUse=canUse;this.presetLabel=presetLabel;
         this.reviewBridge=reviewBridge;compare.IsVisible=reviewBridge!=null;
         PacerPolishTheme.Install(this);
         PacerPolishTheme.StyleContentExpander(developerDetails, "开发者详情");
@@ -96,8 +87,8 @@ internal sealed class ScoringExchangeView:UserControl
         var header=new StackPanel {Spacing=6};
         var heading=PacerPolishTheme.TextBlock("权重交换站",PacerPolishTheme.TitleSize);heading.FontWeight=FontWeight.SemiBold;
         var headerLine=new WrapPanel {Orientation=Orientation.Horizontal};heading.Margin=new Thickness(0,0,12,0);headerLine.Children.Add(heading);
-        headerLine.Children.Add(PacerPolishTheme.TextBlock("已激活群友可分享评分方案",13,PacerPolishTheme.Sub));header.Children.Add(headerLine);
-        ToolTip.SetTip(headerLine,"复盘仍然只有维护者可见。下载不会更改当前配置；填入方案后须使用保存条，新一轮生效。");
+        headerLine.Children.Add(PacerPolishTheme.TextBlock("在线分享暂未开放，可用本地 JSON 文件交换权重。",13,PacerPolishTheme.Sub));header.Children.Add(headerLine);
+        ToolTip.SetTip(headerLine,"读取文件不会更改当前配置。填入方案后请用保存条提交。");
         exchangeSourceText=PacerPolishTheme.TextBlock("",13);exchangeSourceText.VerticalAlignment=VerticalAlignment.Center;
         exchangeRestoreOfficial=new Button {Name="ExchangeRestoreOfficial",Content="停用外部方案并恢复官方默认",Margin=new Thickness(8,0,0,0)};
         PacerPolishTheme.Secondary(exchangeRestoreOfficial);
@@ -117,10 +108,10 @@ internal sealed class ScoringExchangeView:UserControl
         var left=new Grid {RowDefinitions=new("Auto,Auto,*,Auto,Auto"),RowSpacing=8};
         var searchRow=new Grid {ColumnDefinitions=new("*,Auto"),ColumnSpacing=6};searchRow.Children.Add(query);Grid.SetColumn(refresh,1);searchRow.Children.Add(refresh);left.Children.Add(searchRow);
         var filters=new StackPanel {Orientation=Orientation.Horizontal,Spacing=6};
-        foreach(var tab in new[]{filterAll,filterOfficial,filterMine}){tab.BorderThickness=new Thickness(1);tab.MinHeight=34;tab.Padding=new Thickness(10,4);tab.FontSize=13;tab.VerticalContentAlignment=VerticalAlignment.Center;PacerPolishTheme.Bind(tab,Button.ForegroundProperty,PacerPolishTheme.Text);filters.Children.Add(tab);}
-        ToolTip.SetTip(filterOfficial,"仅显示服务明确标记的官方方案；作者昵称和方案名称不能用于身份认定。");
+        foreach(var tab in new[]{filterAll,filterImported,filterMine}){tab.BorderThickness=new Thickness(1);tab.MinHeight=34;tab.Padding=new Thickness(10,4);tab.FontSize=13;tab.VerticalContentAlignment=VerticalAlignment.Center;PacerPolishTheme.Bind(tab,Button.ForegroundProperty,PacerPolishTheme.Text);filters.Children.Add(tab);}
+        ToolTip.SetTip(filterImported,"显示本次打开的本地权重文件。");
         Grid.SetRow(filters,1);left.Children.Add(filters);RefreshFilterStyles();
-        filterAll.Click+=async(_,_)=>await ChangeFilter(Filter.All);filterOfficial.Click+=async(_,_)=>await ChangeFilter(Filter.Official);filterMine.Click+=async(_,_)=>await ChangeFilter(Filter.Mine);
+        filterAll.Click+=async(_,_)=>await ChangeFilter(Filter.All);filterImported.Click+=async(_,_)=>await ChangeFilter(Filter.Imported);filterMine.Click+=async(_,_)=>await ChangeFilter(Filter.Mine);
         ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Disabled);
         list.ItemTemplate=new FuncDataTemplate<Row>((row,_)=>{
             var item=new StackPanel {Spacing=4,Margin=new Thickness(4,6)};
@@ -136,15 +127,13 @@ internal sealed class ScoringExchangeView:UserControl
             activeBadge.Name="ExchangeInUseBadge";
             if(row!=null)activeBadge.Bind(IsVisibleProperty,new Binding(nameof(Row.InUse)){Source=row});else activeBadge.IsVisible=false;
             first.Children.Add(activeBadge);
-            if(IsOfficial(row?.Data))first.Children.Add(Badge("官方",PacerPolishTheme.Sub,PacerPolishTheme.Panel2));
             item.Children.Add(first);
-            item.Children.Add(PacerPolishTheme.TextBlock($"{row?.Data["author_name"]} · 第{row?.Data["revision"]}版 · {Status((string?)row?.Data["status"])}",12,PacerPolishTheme.Sub));
+            item.Children.Add(PacerPolishTheme.TextBlock(row?.Data["origin"]?.ToString() ?? "",12,PacerPolishTheme.Sub));
             var baselineBadge=PacerPolishTheme.TextBlock(badgeText,12,PacerPolishTheme.Sub);baselineBadge.Name="ExchangeBaselineLabel";item.Children.Add(baselineBadge);
             return item;
         });
         Grid.SetRow(list,2);left.Children.Add(list);
-        pages.Children.Add(previous);pages.Children.Add(pageLabel);pages.Children.Add(next);Grid.SetRow(pages,3);left.Children.Add(pages);
-        publish.HorizontalAlignment=HorizontalAlignment.Stretch;publish.HorizontalContentAlignment=HorizontalAlignment.Center;Grid.SetRow(publish,4);left.Children.Add(publish);
+        addFiles.HorizontalAlignment=HorizontalAlignment.Stretch;addFiles.HorizontalContentAlignment=HorizontalAlignment.Center;Grid.SetRow(addFiles,4);left.Children.Add(addFiles);
         var leftCard=PacerPolishTheme.Card(left,12);leftCard.Name="ExchangeListCard";body.Children.Add(leftCard);
 
         var right=new StackPanel {Spacing=10};
@@ -153,9 +142,9 @@ internal sealed class ScoringExchangeView:UserControl
         var multiplierHeading=PacerPolishTheme.TextBlock("主要倍率",PacerPolishTheme.SectionSize);multiplierHeading.FontWeight=FontWeight.SemiBold;
         multipliers.Children.Add(multiplierHeading);multipliers.Children.Add(multiplierRows);right.Children.Add(multipliers);
         var buttons=new WrapPanel {Name="ExchangeActions",Orientation=Orientation.Horizontal};
-        foreach(var button in new[]{apply,compare,download,edit,withdraw}){button.Margin=new Thickness(0,0,6,6);buttons.Children.Add(button);}
+        foreach(var button in new[]{apply,compare,download}){button.Margin=new Thickness(0,0,6,6);buttons.Children.Add(button);}
         var note=PacerPolishTheme.TextBlock("只包含评分取舍，不会带入他人的账号、连接、卡组或消耗额度。",12,PacerPolishTheme.Sub);right.Children.Add(note);
-        ToolTip.SetTip(note,"运行中可以浏览和下载，结束本轮后再填入配置；保存后新一轮生效。");
+        ToolTip.SetTip(note,"运行中可以浏览和另存，结束本轮后再填入配置；保存后新一轮生效。");
         developerDetails.Content=new StackPanel {Spacing=6,Children={semantics,summary}};right.Children.Add(developerDetails);
         var scroll=new ScrollViewer {Content=right,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalContentAlignment=HorizontalAlignment.Stretch};
         var rightLayout=new Grid {RowDefinitions=new("*,Auto"),RowSpacing=8};
@@ -170,33 +159,25 @@ internal sealed class ScoringExchangeView:UserControl
             body.ColumnDefinitions=new(narrow?"*":"300,*");body.RowDefinitions=new(narrow?"230,*":"*");
             Grid.SetColumn(rightCard,narrow?0:1);Grid.SetRow(rightCard,narrow?1:0);
         };
-        foreach(var button in new[]{refresh,previous,next,publish,edit,withdraw,download,compare})PacerPolishTheme.Secondary(button);
+        foreach(var button in new[]{refresh,addFiles,download,compare})PacerPolishTheme.Secondary(button);
         PacerPolishTheme.Primary(apply);
-        // The original owner check remains the source of truth; hide its two actions until an owned scheme is actually selected.
-        edit.IsVisible=withdraw.IsVisible=false;
         PacerPolishTheme.Bind(title,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
-        foreach(var text in new[]{details,description,summary,semantics,message,pageLabel})PacerPolishTheme.Bind(text,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+        foreach(var text in new[]{details,description,summary,semantics,message})PacerPolishTheme.Bind(text,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
         message.Name="ExchangeMessage";Grid.SetRow(message,2);root.Children.Add(message);Content=root;
-        Loaded+=async(_,_)=>{if(!loaded){loaded=true;await Reload(0);}};
-        refresh.Click+=async(_,_)=>await Reload(0);
-        query.KeyDown+=async(_,e)=>{if(e.Key==Key.Enter){e.Handled=true;await Reload(0);}};
-        previous.Click+=async(_,_)=>await Reload(Math.Max(0,offset-40));
-        next.Click+=async(_,_)=>{if(nextOffset is int value)await Reload(value);};
-        list.SelectionChanged+=async(_,_)=>{if(!busy)await Work(LoadSelected);};
-        publish.Click+=async(_,_)=>await Publish(false);
-        edit.Click+=async(_,_)=>await Publish(true);
-        withdraw.Click+=async(_,_)=>await Withdraw();
+        Loaded+=(_,_)=>Reload();
+        refresh.Click+=(_,_)=>Reload();
+        query.TextChanged+=(_,_)=>Reload();
+        list.SelectionChanged+=(_,_)=>{if(!busy)LoadSelected();};
+        addFiles.Click+=async(_,_)=>await ReadFiles();
         download.Click+=async(_,_)=>await Download();
         apply.Click+=async(_,_)=>await Use();
         compare.Click+=async(_,_)=>{
             if(busy||reviewBridge==null||selected?["profile"] is not JObject profile||TopLevel.GetTopLevel(this) is not Window owner)return;
-            var dialog=new ScoringComparisonWindow(reviewBridge,(JObject)profile.DeepClone(),(string?)selected["title"]??"群友方案");
+            var dialog=new ScoringComparisonWindow(reviewBridge,(JObject)profile.DeepClone(),(string?)selected["title"]??"本地方案");
             await dialog.ShowDialog(owner);
         };
     }
     private static TextBlock Text(string text,double size)=>new(){Text=text,FontSize=size,TextWrapping=TextWrapping.Wrap};
-    private static bool IsOfficial(JObject? row)
-        =>row?["is_official"]?.Type==JTokenType.Boolean&&(bool?)row["is_official"]==true;
     private static Border Badge(string text,string foreground,string background)
     {
         var badge=new Border {CornerRadius=new CornerRadius(10),Padding=new Thickness(6,2),Margin=new Thickness(0,0,4,2),VerticalAlignment=VerticalAlignment.Center,Child=PacerPolishTheme.TextBlock(text,12,foreground)};
@@ -204,7 +185,7 @@ internal sealed class ScoringExchangeView:UserControl
     }
     private void RefreshFilterStyles()
     {
-        foreach(var (button,kind) in new[]{(filterAll,Filter.All),(filterOfficial,Filter.Official),(filterMine,Filter.Mine)})
+        foreach(var (button,kind) in new[]{(filterAll,Filter.All),(filterImported,Filter.Imported),(filterMine,Filter.Mine)})
         {
             if(filterBindings.TryGetValue(button,out var bindings))foreach(var binding in bindings)binding.Dispose();
             button.ClearValue(Button.BackgroundProperty);button.ClearValue(Button.BorderBrushProperty);
@@ -216,7 +197,7 @@ internal sealed class ScoringExchangeView:UserControl
     private Task ChangeFilter(Filter value)
     {
         if(busy||filter==value)return Task.CompletedTask;
-        filter=value;RefreshFilterStyles();return Reload(0);
+        filter=value;RefreshFilterStyles();Reload();return Task.CompletedTask;
     }
     private void RefreshInUse(ProvenanceEntry? entry)
     {
@@ -276,7 +257,6 @@ internal sealed class ScoringExchangeView:UserControl
         semantics.Text=$"评分语义：{profile.Obj("scoring_semantics").Val("model")} / {profile.Obj("scoring_semantics").Val("version")}";
         summary.Text=Summary(profile);developerDetails.IsVisible=true;
     }
-    private static string Status(string? value)=>value switch {"published"=>"已发布","withdrawn"=>"已下架","blocked"=>"维护者已下架",_=>"状态待确认"};
     internal static string Summary(JObject profile)
     {
         var p=profile["preferences"] as JObject??new();
@@ -289,18 +269,10 @@ internal sealed class ScoringExchangeView:UserControl
     }
     private void Buttons()
     {
-        query.IsEnabled=refresh.IsEnabled=filterAll.IsEnabled=filterOfficial.IsEnabled=filterMine.IsEnabled=publish.IsEnabled=list.IsEnabled=!busy;
-        previous.IsEnabled=!busy&&offset>0;next.IsEnabled=!busy&&nextOffset!=null;
-        var own=(bool?)selected?["mine"]==true&& (string?)selected?["status"]!="blocked";
-        edit.IsVisible=withdraw.IsVisible=own;edit.IsEnabled=withdraw.IsEnabled=!busy&&own;
-        download.IsEnabled=apply.IsEnabled=!busy&&selected?["profile"] is JObject;
+        query.IsEnabled=refresh.IsEnabled=filterAll.IsEnabled=filterImported.IsEnabled=filterMine.IsEnabled=addFiles.IsEnabled=list.IsEnabled=!busy;
+        download.IsEnabled=!StrategyPackCatalog.IsSessionLaunch&&!busy&&selected?["profile"] is JObject;
+        apply.IsEnabled=!busy&&selected?["profile"] is JObject&&(bool?)selected["current"]!=true;
         compare.IsEnabled=!busy&&reviewBridge!=null&&selected?["profile"] is JObject;
-    }
-    private async Task<JObject> Request(JObject request)
-    {
-        var result=await client.Request(request);
-        if((bool?)result["ok"]!=true)throw new InvalidOperationException((string?)result["message"]??"交换站操作未完成。");
-        return result;
     }
     private async Task Work(Func<Task> work)
     {
@@ -308,41 +280,83 @@ internal sealed class ScoringExchangeView:UserControl
         try{await work();}catch(Exception error){message.Text=error.Message;}
         finally{busy=false;Buttons();}
     }
-    private Task Reload(int page)=>Work(async()=>{
-        message.Text="正在读取群友方案……";
-        // Old rows belong to the previous filter/page until the service replies.
-        selected=null;visibleRows=Array.Empty<Row>();list.ItemsSource=visibleRows;list.SelectedIndex=-1;
-        title.Text="正在读取方案";details.Text=description.Text="";ShowProfile(null);Buttons();
-        var result=await Request(new JObject {["action"]="scoring_list",["query"]=query.Text??"",["mine"]=filter==Filter.Mine,["offset"]=page});
-        var serverRows=(result["profiles"] as JArray??new()).OfType<JObject>();
-        // Keep the service's visibility/pagination contract; the official tab can
-        // only filter records that explicitly identify themselves as official.
-        visibleRows=serverRows.Where(item=>filter!=Filter.Official||IsOfficial(item)).Select(item=>new Row(item)).ToArray();
-        offset=page;nextOffset=(int?)result["next_offset"];pageLabel.Text=$"第{offset/40+1}页";
-        pages.IsVisible=offset>0||nextOffset!=null;
-        var entry=readSourceInfo!=null?readSourceInfo().Entry:null;RefreshInUse(entry);
-        list.ItemsSource=visibleRows;list.SelectedIndex=visibleRows.Length>0?0:-1;selected=null;
-        if(visibleRows.Length>0){await LoadSelected();message.Text=$"本页 {visibleRows.Length} 份方案，选择后可预览和下载。";}
-        else{
-            title.Text=filter==Filter.Official?"本页暂无明确标记的官方方案":"暂无匹配方案";details.Text=description.Text="";ShowProfile(null);
-            message.Text=filter==Filter.Official?"仅显示明确标记的官方方案；当前服务未标记的记录不会被当作官方。":"可以发布第一份方案，或换个关键词查找。";
-        }
-    });
-    private async Task LoadSelected()
+    private async Task ReadFiles()
     {
-        selected=null;details.Text=description.Text="";ShowProfile(null);
-        if(list.SelectedItem is not Row row){title.Text="选择一份方案查看详情";return;}
-        title.Text=(string?)row.Data["title"];
-        var result=await Request(new JObject {["action"]="scoring_get",["id"]=row.Data["id"]});
-        selected=result.RequireObj("scheme");
-        title.Text=(string?)selected["title"];
-        details.Text=$"作者：{selected["author_name"]} · 第{selected["revision"]}版 · {Status((string?)selected["status"])} · 作者使用 {selected["app_version"]}";
-        var (baseLabel,baseFamily,_)=PacerUiProvenanceStore.InferBaseline(selected);
-        details.Text+=$"\n策略基线：{baseLabel}";
-        var curRev=getCurrentRevision?.Invoke();
-        if(!string.IsNullOrWhiteSpace(curRev)&&baseFamily!=null&&baseFamily!=PacerPurity.FamilyOf(curRev))
-            details.Text+=$"\n⚠ 跨代提示：此方案基于 {baseLabel}，而当前配置采用 {curRev} 策略（不同族调参体系，直接覆盖可能导致平衡异常）。";
-        description.Text=(string?)selected["description"];ShowProfile(selected);
+        if (busy || TopLevel.GetTopLevel(this) is not Window owner) return;
+        await Work(async () =>
+        {
+            var files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions {
+                Title="读取本地权重方案", AllowMultiple=true,
+                FileTypeFilter=new[]{new FilePickerFileType("JSON 评分方案"){Patterns=new[]{"*.json"}}}
+            });
+            if (files.Count == 0) return;
+            var added = 0;
+            foreach (var file in files)
+            {
+                await using var input = await file.OpenReadAsync();
+                if (input.Length > 10 * 1024 * 1024) continue;
+                using var reader = new StreamReader(input, Encoding.UTF8);
+                var data = await reader.ReadToEndAsync();
+                JObject profile;
+                try { profile = JObject.Parse(data); }
+                catch (JsonException) { continue; }
+                if (profile["preferences"] is not JObject || profile["schema_version"]?.Type != JTokenType.String) continue;
+                var key = "file-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(data)))[..16];
+                imports[key] = new JObject {
+                    ["id"]=key, ["title"]=Path.GetFileNameWithoutExtension(file.Name),
+                    ["origin"]="本地文件", ["profile"]=profile
+                };
+                added++;
+            }
+            query.Text="";
+            filter=Filter.Imported;
+            RefreshFilterStyles();
+            Reload();
+            message.Text = $"已读取 {added} 份评分文件，跳过 {files.Count-added} 份。填入前会检查兼容性。";
+        });
+    }
+
+    private void Reload()
+    {
+        var rows = new List<JObject>();
+        if (filter != Filter.Imported)
+        {
+            try
+            {
+                rows.Add(new JObject {
+                    ["current"]=true, ["title"]=presetLabel(), ["origin"]="当前配置",
+                    ["profile"]=currentProfile().DeepClone()
+                });
+            }
+            catch (InvalidOperationException failure)
+            {
+                message.Text=failure.Message;
+            }
+        }
+        if (filter != Filter.Mine) rows.AddRange(imports.Values);
+        var keyword = query.Text?.Trim() ?? "";
+        visibleRows=rows.Where(o => ((string?)o["title"] ?? "").Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            .Select(o => new Row(o)).ToArray();
+        RefreshInUse(readSourceInfo?.Invoke().Entry);
+        list.ItemsSource=visibleRows;
+        list.SelectedIndex=visibleRows.Length>0 ? 0 : -1;
+        LoadSelected();
+    }
+
+    private void LoadSelected()
+    {
+        selected=(list.SelectedItem as Row)?.Data;
+        title.Text=(string?)selected?["title"] ?? "暂无方案，请读取本地权重文件。";
+        details.Text=(string?)selected?["origin"] ?? "";
+        description.Text="";
+        try { ShowProfile(selected); }
+        catch (Exception failure) when (failure is InvalidCastException or FormatException or OverflowException or ArgumentException)
+        {
+            selected=null;
+            ShowProfile(null);
+            message.Text="无法解析该文件的评分格式，请选择兼容的 JSON 方案。";
+        }
+        Buttons();
     }
     internal void BindWorkflowProvenance(
         Func<(ProvenanceEntry? Entry, string? CurrentRevision)> readSource,
@@ -372,55 +386,11 @@ internal sealed class ScoringExchangeView:UserControl
         exchangeSourceBar.Background=new SolidColorBrush(mismatch?Color.FromArgb(24,239,68,68):Color.FromArgb(20,245,158,11));
         exchangeSourceBar.IsVisible=true;
     }
-    private async Task Publish(bool updating)
-    {
-        if(busy||TopLevel.GetTopLevel(this) is not Window owner)return;
-        if(updating&&(bool?)selected?["mine"]!=true){message.Text="请选择自己发布的方案。";return;}
-        var existing=updating?(JObject)selected!.DeepClone():null;
-        var id=(string?)existing?["id"];
-        var draft=draftId==id?publishDraft:null;
-        var dialog=new ScoringPublishWindow(currentProfile(),existing,draft,presetLabel());
-        var body=await dialog.ShowDialog<JObject?>(owner);if(body==null)return;
-        publishDraft=(JObject)body.DeepClone();draftId=id;
-        body["action"]="scoring_publish";
-        if(getCurrentRevision?.Invoke() is {Length:>0} curRev)body["baseline_revision"]=curRev;
-        if(existing!=null){body["id"]=existing["id"];body["expected_revision"]=existing["revision"];}
-        Identify(body);
-        var succeeded=false;
-        await Work(async()=>{
-            message.Text="正在发布方案……";var result=await Request(body);succeeded=true;
-            pendingBody=pendingRequest=null;publishDraft=null;draftId=null;
-            message.Text=(string?)result["message"]??"方案已发布。";
-        });
-        if(succeeded){query.Text="";filter=Filter.Mine;RefreshFilterStyles();await Reload(0);}
-    }
-    private void Identify(JObject body)
-    {
-        var identity=body.ToString(Formatting.None);
-        if(pendingBody!=identity){pendingBody=identity;pendingRequest=Guid.NewGuid().ToString("N");}
-        body["request_id"]=pendingRequest;
-    }
-    private async Task Withdraw()
-    {
-        if(busy||selected==null||(bool?)selected["mine"]!=true||TopLevel.GetTopLevel(this) is not Window owner)return;
-        var row=(JObject)selected.DeepClone();
-        var confirm=new Window {Title="下架我的方案",Width=460,SizeToContent=SizeToContent.Height,CanResize=false,WindowStartupLocation=WindowStartupLocation.CenterOwner};
-        var body=new StackPanel {Margin=new Thickness(22),Spacing=14};
-        body.Children.Add(Text($"下架“{row["title"]}”后，群友列表将不再显示。已经下载的文件仍在对方本机保留。",14));
-        var buttons=new StackPanel {Orientation=Orientation.Horizontal,Spacing=10};
-        var cancel=new Button {Name="ExchangeWithdrawCancel",Content="取消"};var yes=new Button {Name="ExchangeWithdrawConfirm",Content="确认下架"};
-        cancel.Click+=(_,_)=>confirm.Close(false);yes.Click+=(_,_)=>confirm.Close(true);buttons.Children.Add(cancel);buttons.Children.Add(yes);body.Children.Add(buttons);confirm.Content=body;
-        if(!await confirm.ShowDialog<bool>(owner))return;
-        var succeeded=false;
-        var request=new JObject {["action"]="scoring_withdraw",["id"]=row["id"],["expected_revision"]=row["revision"]};Identify(request);
-        await Work(async()=>{await Request(request);succeeded=true;pendingBody=pendingRequest=null;});
-        if(succeeded)await Reload(0);
-    }
     private async Task Use()
     {
         if(busy||selected?["profile"] is not JObject profile)return;
-        if(!canUse()){message.Text="请先结束本轮，再把方案填入配置；运行中仍可浏览和下载。";return;}
-        var copy=(JObject)profile.DeepClone();var label=(string?)selected["title"]??"群友方案";
+        if(!canUse()){message.Text="请先结束本轮，再把方案填入配置；运行中仍可浏览和另存。";return;}
+        var copy=(JObject)profile.DeepClone();var label=(string?)selected["title"]??"本地方案";
         var (baseLabel,baseFamily,_)=PacerUiProvenanceStore.InferBaseline(selected);
         var curRev=getCurrentRevision?.Invoke();
         if(!string.IsNullOrWhiteSpace(curRev)&&baseFamily!=null&&baseFamily!=PacerPurity.FamilyOf(curRev))
@@ -430,47 +400,15 @@ internal sealed class ScoringExchangeView:UserControl
     }
     private async Task Download()
     {
-        if(busy||selected?["profile"] is not JObject profile||TopLevel.GetTopLevel(this) is not Window owner)return;
-        var value=(JObject)profile.DeepClone();var label=(string?)selected["title"]??"群友方案";
+        if(StrategyPackCatalog.IsSessionLaunch||busy||selected?["profile"] is not JObject profile||TopLevel.GetTopLevel(this) is not Window owner)return;
+        var value=(JObject)profile.DeepClone();var label=(string?)selected["title"]??"本地方案";
         var safe=new string(label.Select(c=>Path.GetInvalidFileNameChars().Contains(c)?'_':c).ToArray());
         await Work(async()=>{
-            var file=await owner.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions {Title="下载权重方案",SuggestedFileName="MaaUma-权重-"+safe+".json",DefaultExtension="json",FileTypeChoices=new[]{new FilePickerFileType("JSON评分配置"){Patterns=new[]{"*.json"}}}});
+            var file=await owner.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions {Title="另存权重方案",SuggestedFileName="MaaUma-权重-"+safe+".json",DefaultExtension="json",FileTypeChoices=new[]{new FilePickerFileType("JSON评分配置"){Patterns=new[]{"*.json"}}}});
             if(file==null)return;
             await using var stream=await file.OpenWriteAsync();stream.SetLength(0);
             await using var writer=new StreamWriter(stream,new UTF8Encoding(false));await writer.WriteAsync(value.ToString(Formatting.Indented));
-            message.Text="已下载纯评分配置，可在“自写公式／导入配置”中使用。";
+            message.Text="已保存评分配置，可在“自写公式／导入配置”中使用。";
         });
-    }
-}
-
-internal sealed class ScoringPublishWindow:Window
-{
-    internal ScoringPublishWindow(JObject current,JObject? existing,JObject? draft,string preset)
-    {
-        Title=existing==null?"发布当前权重":"编辑我的方案";Width=650;Height=650;MinWidth=500;MinHeight=480;WindowStartupLocation=WindowStartupLocation.CenterOwner;
-        var title=new TextBox {Name="ExchangeFormTitle",Text=(string?)(draft?["title"]??existing?["title"]),MaxLength=60,Watermark="例如：黄金船与黄帽开局取舍"};
-        var author=new TextBox {Name="ExchangeFormAuthor",Text=(string?)(draft?["author_name"]??existing?["author_name"]),MaxLength=40,Watermark="群友能看到的昵称"};
-        var description=new TextBox {Name="ExchangeFormDescription",Text=(string?)(draft?["description"]??existing?["description"]),MaxLength=2000,AcceptsReturn=true,MinHeight=95,TextWrapping=TextWrapping.Wrap,Watermark="建议说明适用角色、卡组、阶段和调整思路"};
-        current=(JObject)current.DeepClone();
-        var saved=draft.Obj("profile")??existing.Obj("profile");
-        var initial=(JObject)(saved??current).DeepClone();
-        var replace=new CheckBox {Name="ExchangeFormUseCurrent",Content=$"改用面板当前{preset}的权重",IsVisible=saved!=null,IsChecked=false};
-        var summary=new SelectableTextBlock {Name="ExchangeFormSummary",Text=ScoringExchangeView.Summary(initial),TextWrapping=TextWrapping.Wrap};
-        var message=new TextBlock {Name="ExchangeFormMessage",TextWrapping=TextWrapping.Wrap};
-        JObject Selected()=>replace.IsChecked==true?current:initial;
-        replace.IsCheckedChanged+=(_,_)=>summary.Text=ScoringExchangeView.Summary(Selected());
-        var content=new StackPanel {Margin=new Thickness(24),Spacing=10};
-        content.Children.Add(new TextBlock {Text="发布后，已激活群友能看到名称、昵称、说明及评分配置。请检查下方内容，再确认分享。",TextWrapping=TextWrapping.Wrap});
-        foreach(var (caption,control) in new (string,Control)[]{("方案名称",title),("公开昵称",author),("适用范围与说明",description)}){content.Children.Add(new TextBlock {Text=caption});content.Children.Add(control);}
-        content.Children.Add(replace);content.Children.Add(summary);content.Children.Add(message);
-        var buttons=new StackPanel {Orientation=Orientation.Horizontal,Spacing=10};
-        var cancel=new Button {Content="取消",Name="ExchangeFormCancel"};var submit=new Button {Content=existing==null?"确认发布":"保存并发布修改",Name="ExchangeFormSubmit"};
-        cancel.Click+=(_,_)=>Close(null);
-        submit.Click+=(_,_)=>{
-            if(string.IsNullOrWhiteSpace(title.Text)||string.IsNullOrWhiteSpace(author.Text)){message.Text="请填写方案名称和公开昵称。";return;}
-            Close(new JObject {["title"]=title.Text.Trim(),["author_name"]=author.Text.Trim(),["description"]=description.Text??"",["profile"]=Selected().DeepClone()});
-        };
-        buttons.Children.Add(cancel);buttons.Children.Add(submit);content.Children.Add(buttons);
-        Content=new ScrollViewer {Content=content,HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled};
     }
 }

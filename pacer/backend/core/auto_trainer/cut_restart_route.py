@@ -510,7 +510,9 @@ class CutRestartRoute:
             # recognition finishes after the deadline.
             navigation_frame_in_budget=not navigation_budget.expired if navigation_pending else False
             sha=hashlib.sha256(source.read_bytes()).hexdigest()
-            if sha==last_action_sha and not navigation_pending and not abandon_pending and last_action_state not in {'inspect_trainee','minimize_tp_refill','select_one_tp_refill'} and not (phase=='opening' and ordinary_verified) and not (support_preparation and support_preparation.pending):
+            # After cooldown the exact same empty friend list can reappear.
+            # Re-observe it under the support search budget, never replay blindly.
+            if sha==last_action_sha and not navigation_pending and not abandon_pending and last_action_state not in {'inspect_trainee','minimize_tp_refill','select_one_tp_refill','support_refresh'} and not (phase=='opening' and ordinary_verified) and not (support_preparation and support_preparation.pending):
                 if waiting_until and self.clock()<waiting_until:self.sleep(.25);continue
                 # Pending abandon is re-observed below. Here only the global
                 # home entry can retry; unchanged purchase/Start inputs stop.

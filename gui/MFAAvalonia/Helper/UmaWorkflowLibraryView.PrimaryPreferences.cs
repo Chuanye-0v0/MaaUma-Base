@@ -80,7 +80,6 @@ public sealed partial class UmaWorkflowLibraryView
     {
         if(string.IsNullOrWhiteSpace(root))return;
         pacerRoot=Path.GetFullPath(root);
-        StrategyPackCatalog.RegisterPackRoot(Path.Combine(pacerRoot,"strategy_pack"),reloadIfAdded:true);
     }
     private string ResolvePacerRoot()=>
         !string.IsNullOrWhiteSpace(pacerRoot)?pacerRoot!:Path.Combine(AppContext.BaseDirectory,"pacer");

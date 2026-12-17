@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 
@@ -63,8 +65,7 @@ public sealed record StrategyRevisionEntry(
 );
 
 /// <summary>
-/// Dynamic strategy preset catalog reading the public baseline (&lt;= 2.3) plus any
-/// installed external strategy pack manifests (schema_version == maauma.strategy_pack.v1).
+/// Built-in strategies and the optional, process-scoped declarative catalog.
 /// </summary>
 public static class StrategyPackCatalog
 {
@@ -72,11 +73,11 @@ public static class StrategyPackCatalog
 
     internal const string B198Label = "1.9.8 · 首年体力与羁绊窗口";
     internal const string B198Notice = "首年在统一估值 B 上先比较各行动的体力结果，再按跨80羁绊的训练机会调整选择。黄帽内置前半+5、后半+3，手动额外分默认0，明确保存的值继续叠加。第二、三年沿用1.9.3策略。主动选择后用于新建育成。";
-    internal const string B199Label = "1.9.9 · 远征训练与采购（试用）";
+    internal const string B199Label = "1.9.9 · 远征训练与采购（历史版本）";
     internal const string B199Notice = "首年沿用1.9.8。末段远征按当手首选训练安排采购，部分回合同时比较下一手投资。最后两手降低明显超出目标的属性收益，沿用现有技能Pt估值和手动折扣。主动选择后用于新建育成，可回退1.9.8。";
-    internal const string B1910Label = "1.9.10 · 中期训练与SS时机（试用）";
+    internal const string B1910Label = "1.9.10 · 中期训练与SS时机（历史版本）";
     internal const string B1910Notice = "首次凯旋门后，结合接下来两手的国内训练比较先训练或先开SS。已确认的SS回复计入体力估值，保留的SS属性与技能Pt按一次行动计算。继承1.9.9的首年和远征采购，主动选择后用于新建育成，可回退1.9.9。";
-    internal const string B1911Label = "1.9.11 · 备用满组衔接（试用）";
+    internal const string B1911Label = "1.9.11 · 备用满组衔接（历史版本）";
     internal const string B1911Notice = "首凯后的国内训练回合，若已确认当前SS组之外还有足够成员满充，会在比较训练和开SS时考虑这个备用满组。其余情况沿用1.9.10。主动选择后用于新建育成，可回退1.9.10。";
     internal const string B1912Label = "1.9.12 · 首次远征衔接";
     internal const string B1912Notice = "二年首次远征前，比较可支付的适应性升级组合与入营首课，并考虑体力衔接。使用本局设置的训练失败率上限。策略用于新建育成，可回退1.9.11。";
@@ -86,7 +87,7 @@ public static class StrategyPackCatalog
     internal const string B21Notice = "首次远征买满 Pt 和至少一项训练设施后，若直接训练得分更高、风险不增加且条件 AP 收入不减少，会把保留现金的方案纳入报价。额外设施有当手收益时仍参与比较。可切回 2.0。";
     internal const string B22Label = "2.2 · 配卡采购与体力精算";
     internal const string B22Notice = "首远按入营预算硬锁零卡属性Lv3（高预算局锁第1槽配卡主属性后开放第2槽灵活收益），远征前3回合按黄帽与胆魄Lv3动态控入营体力带，仅限5人满团必胜SS对平庸耗体课启用省体开启，三年级补短板计入二远与终盘结算并平滑1180耐力过渡。可切回 2.1。";
-    internal const string B23Label = "2.3 · 开源基线强化版";
+    internal const string B23Label = "2.3 · 标准策略";
     internal const string B23Notice = "融合纯策略底座与 15 维评分权重（内置 28% 默认失败率上限、黄金船 1.09 / 佐岳梅 1.18 偏好及首远非彩圈必买 Pt50 修复），无需手动导入权重 JSON，直接选择即可对下次新开局生效。可随时切回 2.2。";
 
     private static readonly StrategyRevisionEntry[] BaselineEntries =
@@ -98,7 +99,6 @@ public static class StrategyPackCatalog
     };
 
     private static readonly object SyncRoot = new();
-    private static readonly HashSet<string> ExtraPackRoots = new(StringComparer.OrdinalIgnoreCase);
     private static Snapshot _current = BuildSnapshot();
 
     private sealed record Snapshot(
@@ -152,21 +152,6 @@ public static class StrategyPackCatalog
         }
     }
 
-    public static void RegisterPackRoot(string? directory, bool reloadIfAdded = false)
-    {
-        if (string.IsNullOrWhiteSpace(directory)) return;
-        string full;
-        try { full = Path.GetFullPath(directory.Trim()); }
-        catch { return; }
-        bool added;
-        lock (SyncRoot)
-        {
-            added = ExtraPackRoots.Add(full);
-        }
-        if (added && reloadIfAdded)
-            Reload();
-    }
-
     public static void Reload()
     {
         var next = BuildSnapshot();
@@ -198,7 +183,7 @@ public static class StrategyPackCatalog
     public static string GetNotice(string? revision) =>
         TryGetKnownNotice(revision, out var notice)
             ? notice
-            : " 当前配置使用的是扩展或外部策略版本；如未安装对应策略包，后端将提示版本未注册。";
+            : "此配置的策略目前不可用。原配置已保留，可另存一份后切换为标准策略。";
 
     public static bool TryGetKnownNotice(string? revision, out string notice)
     {
@@ -220,22 +205,22 @@ public static class StrategyPackCatalog
             "1.9.10" => B1910Notice,
             "1.9.9" => B199Notice,
             "1.9.8" => B198Notice,
-            "1.9.7" => "1.9.7 首年采用统一估值 B，训练、恢复和满员SS按同一套边际价值比较。数值、羁绊和充电倍率以及在场额外分各作用一次；黄帽内置首年前半+5、后半+3，手动额外分默认0，明确保存的值继续叠加。首年的高级细调、公式及分段策略评分暂存；第二、三年沿用1.9.3能力和已保存设置。试用只对主动选择后新建的Goal生效。",
+            "1.9.7" => "1.9.7 首年采用统一估值 B，训练、恢复和满员SS按同一套边际价值比较。数值、羁绊和充电倍率以及在场额外分各作用一次；黄帽内置首年前半+5、后半+3，手动额外分默认0，明确保存的值继续叠加。首年的高级细调、公式及分段策略评分暂存；第二、三年沿用1.9.3能力和已保存设置。只对主动选择后新建的Goal生效。",
             "1.9.6" => "沿用1.9.5的权重、末训目标缺口和首年SS循环。0.5.23的三项修复适用于已有策略。餐食角色身份缺失时可按精确标题和一致效果匹配，当前体力缺口超过10才选下。训练头像漏读时保留已确认的参与者和黄帽收益，未确认项保持未知。远征报价在同场景、同等级且资金增加时保留已知可行路线。主动选择1.9.6仅用于新局。",
-            "1.9.5" => "1.9.5（万籁三速·高目标试用）沿用1.9.4。首年调整黄帽额外充电估计，让符合条件的训练在满五时进入原两步比较。主动选择后仅用于新建。",
-            "1.9.4" => "1.9.4（末训目标缺口，试用）：沿用1.9.3；仅在第二次远征最后自由训练且原采购比较选择不购买（空篮）时，按当前目标缺口调整训练选择。只在主动选择后用于新建。",
-            "1.9.3" => "1.9.3（试用）：在受支持的正常适应点输入下，把全程采购与后续行动联合比较；采购仍由原流程执行和结算，沿用失败率上限与资源限制。",
-            "1.9.2.1" => "1.9.2.1低智分支（试用）：保留原1.9.2父策略，首次远征按短路线联合比较训练、恢复与采购。",
-            "1.9.2" => "1.9.2（试用）：继承1.8.5上限分支，首次远征按原有估值比较Pt与训练升级，首次回国前结合后续训练机会判断是否休息。",
-            "1.9" => "1.9（试用）：继承1.8.5上限分支，调整体力相关行动的比较顺序；新局默认速1、耐1、力1.25、毅力0.85、智1，达标后收益默认保留50%。",
-            "1.8.5.1" => "1.8.5上限分支（试用）：采用上限取向的分支规则；新局默认速1、耐1、力1.25、毅力0.85、智1，达标后收益默认保留50%。",
-            "1.8.5" => "1.8.5（试用）：沿用1.8.3 P25评分，并包含V3黄帽输入修复。",
-            "1.8.4" => "1.8.4（试用）：以1.8.2为基础，五维默认均为1，达标后收益默认保留20%。",
-            "1.8.3" => "1.8.3（试用）：继承1.8.2；新局默认速1、耐1、力1.25、毅力0.85、智1，侧重力量。",
-            "1.8.2" => "1.8.2（试用）：继承1.8.1，在末次远征中一起考虑当前投资与凯旋门前升级预算。",
-            "1.8.1" => "1.8.1（试用）：继承1.8，优化第二年国内训练取舍、SS衔接与未来智力训练估值。",
-            "1.8" => "1.8（试用）：继承末海外训练与采购联合规划；保持当前失败率与资源设置。",
-            "1.7.26.3" => "1.7.26.3（试用）：新局记录首次远征训练预览，支持25%训练失败率上限。",
+            "1.9.5" => "1.9.5（万籁三速·高目标历史版本）沿用1.9.4。首年调整黄帽额外充电估计，让符合条件的训练在满五时进入原两步比较。主动选择后仅用于新建。",
+            "1.9.4" => "1.9.4（末训目标缺口）：沿用1.9.3；仅在第二次远征最后自由训练且原采购比较选择不购买（空篮）时，按当前目标缺口调整训练选择。只在主动选择后用于新建。",
+            "1.9.3" => "1.9.3（历史版本）：在受支持的正常适应点输入下，把全程采购与后续行动联合比较；采购仍由原流程执行和结算，沿用失败率上限与资源限制。",
+            "1.9.2.1" => "1.9.2.1低智分支（历史版本）：保留原1.9.2父策略，首次远征按短路线联合比较训练、恢复与采购。",
+            "1.9.2" => "1.9.2（历史版本）：继承1.8.5上限分支，首次远征按原有估值比较Pt与训练升级，首次回国前结合后续训练机会判断是否休息。",
+            "1.9" => "1.9（历史版本）：继承1.8.5上限分支，调整体力相关行动的比较顺序；新局默认速1、耐1、力1.25、毅力0.85、智1，达标后收益默认保留50%。",
+            "1.8.5.1" => "1.8.5上限分支（历史版本）：采用上限取向的分支规则；新局默认速1、耐1、力1.25、毅力0.85、智1，达标后收益默认保留50%。",
+            "1.8.5" => "1.8.5（历史版本）：沿用1.8.3 P25评分，并包含V3黄帽输入修复。",
+            "1.8.4" => "1.8.4（历史版本）：以1.8.2为基础，五维默认均为1，达标后收益默认保留20%。",
+            "1.8.3" => "1.8.3（历史版本）：继承1.8.2；新局默认速1、耐1、力1.25、毅力0.85、智1，侧重力量。",
+            "1.8.2" => "1.8.2（历史版本）：继承1.8.1，在末次远征中一起考虑当前投资与凯旋门前升级预算。",
+            "1.8.1" => "1.8.1（历史版本）：继承1.8，优化第二年国内训练取舍、SS衔接与未来智力训练估值。",
+            "1.8" => "1.8（历史版本）：继承末海外训练与采购联合规划；保持当前失败率与资源设置。",
+            "1.7.26.3" => "1.7.26.3（历史版本）：新局记录首次远征训练预览，支持25%训练失败率上限。",
             "1.7.16.1" => "1.7.16.1：训练评分沿用1.7.15；单项训练设施只在购买后为当日首选训练时支付。",
             "1.7.15" => " 首年前半黄帽在场+5／后半+3；SS、恢复与采购按阶段和当前资源规划。",
             "1.7" => " 黄帽当前可用且仍有次数时优先；结合剩余机会安排恢复与智力训练。",
@@ -327,74 +312,31 @@ public static class StrategyPackCatalog
         return TryParseRevisionTuple(revision, out var ver) && CompareVer(ver, (1, 9, 7)) >= 0;
     }
 
-    private static List<string> DiscoverManifestPaths()
+    // Do not discover adjacent files, old installation directories or user ZIPs.
+    // A session catalog is declarative data. No code is loaded from its folder.
+    private static (string Path, JObject Manifest)? ReadSessionCatalog()
     {
-        var result = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        void TryAddManifest(string path)
+        var root = Environment.GetEnvironmentVariable("MAAUMA_SESSION_CATALOG");
+        var digest = Environment.GetEnvironmentVariable("MAAUMA_SESSION_SHA256");
+        if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root)
+            || digest is not { Length: 64 }) return null;
+        try
         {
-            try
-            {
-                var full = Path.GetFullPath(path);
-                if (File.Exists(full) && seen.Add(full))
-                    result.Add(full);
-            }
-            catch (Exception failure)
-            {
-                LoggerHelper.Warning($"Could not resolve the strategy manifest path {path}: {failure.Message}");
-            }
+            var path = Path.Combine(Path.GetFullPath(root), "manifest.json");
+            var bytes = File.ReadAllBytes(path);
+            if (!string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), digest, StringComparison.OrdinalIgnoreCase))
+                return null;
+            var manifest = JObject.Parse(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'));
+            return (string?)manifest["schema_version"] == "maauma.strategy_pack.v1" ? (path, manifest) : null;
         }
-
-        void TryAddPackRoot(string dir)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                      or NotSupportedException or Newtonsoft.Json.JsonException)
         {
-            try
-            {
-                if (!Directory.Exists(dir)) return;
-                TryAddManifest(Path.Combine(dir, "manifest.json"));
-                foreach (var child in Directory.GetDirectories(dir).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
-                    TryAddManifest(Path.Combine(child, "manifest.json"));
-            }
-            catch (Exception failure)
-            {
-                LoggerHelper.Warning($"Could not enumerate strategy manifests in {dir}: {failure.Message}");
-            }
+            return null;
         }
-
-        var envRaw = Environment.GetEnvironmentVariable("MAAUMA_STRATEGY_PACK_DIR");
-        if (string.Equals(envRaw, "__NONE__", StringComparison.Ordinal))
-            return result;
-
-        if (!string.IsNullOrWhiteSpace(envRaw))
-        {
-            foreach (var part in envRaw.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                TryAddPackRoot(part);
-        }
-
-        string[] registeredRoots;
-        lock (SyncRoot)
-        {
-            registeredRoots = ExtraPackRoots.ToArray();
-        }
-        foreach (var root in registeredRoots)
-            TryAddPackRoot(root);
-
-        var baseDir = AppContext.BaseDirectory;
-        foreach (var rel in new[]
-        {
-            Path.Combine("pacer", "strategy_pack"),
-            Path.Combine("pacer", "strategy_packs"),
-            Path.Combine("pacer", "backend", "strategy_pack"),
-            Path.Combine("pacer", "backend", "strategy_packs"),
-            "strategy_pack",
-            "strategy_packs",
-        })
-        {
-            TryAddPackRoot(Path.Combine(baseDir, rel));
-        }
-
-        return result;
     }
+
+    internal static bool IsSessionLaunch => HasExternalPack;
 
     private static Snapshot BuildSnapshot()
     {
@@ -403,9 +345,7 @@ public static class StrategyPackCatalog
             byRevision[b.Revision] = b;
 
         var packNames = new List<string>();
-        var seenPackIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var unlockedModes = new HashSet<string>(StringComparer.Ordinal) { "direct_career" };
-        var allowCustomModes = false;
+        var unlockedModes = UmaWorkflowLibraryModel.BuiltinModes.Select(mode => mode.Id).ToHashSet(StringComparer.Ordinal);
         var weightPresets = new List<WeightPresetEntry>();
         var seenPresetIds = new HashSet<string>(StringComparer.Ordinal);
         var skillLadderPresets = new List<SkillLadderPresetEntry>();
@@ -416,18 +356,14 @@ public static class StrategyPackCatalog
         var seenBuildPresetIds = new HashSet<string>(StringComparer.Ordinal);
         string? packDefaultRevision = null;
 
-        foreach (var manifestPath in DiscoverManifestPaths())
+        if (ReadSessionCatalog() is { } session)
         {
+            var (manifestPath, obj) = session;
             try
             {
-                var obj = JObject.Parse(File.ReadAllText(manifestPath));
-                if (!string.Equals((string?)obj["schema_version"], "maauma.strategy_pack.v1", StringComparison.Ordinal))
-                    continue;
-                var packDir = Path.GetDirectoryName(manifestPath) ?? AppContext.BaseDirectory;
+                var packDir = Path.GetDirectoryName(manifestPath)!;
                 var packId = ((string?)obj["pack_id"])?.Trim();
-                var packKey = !string.IsNullOrEmpty(packId) ? packId : Path.GetFullPath(manifestPath);
-                if (!seenPackIds.Add(packKey))
-                    continue;
+                var packKey = string.IsNullOrEmpty(packId) ? "session" : packId;
 
                 var packName = (string?)obj["display_name"] ?? packId ?? Path.GetFileName(packDir);
                 packNames.Add(packName);
@@ -435,24 +371,6 @@ public static class StrategyPackCatalog
                 var defRev = (string?)obj["default_revision"];
                 if (!string.IsNullOrWhiteSpace(defRev))
                     packDefaultRevision = defRev.Trim();
-
-                if (obj["unlock_all_workflow_modes"]?.Value<bool?>() == true)
-                {
-                    foreach (var mode in UmaWorkflowLibraryModel.BuiltinModes)
-                        unlockedModes.Add(mode.Id);
-                    allowCustomModes = true;
-                }
-                if (obj["allow_custom_workflows"]?.Value<bool?>() == true)
-                    allowCustomModes = true;
-                if (obj["workflow_modes"] is JArray modeList)
-                {
-                    foreach (var token in modeList)
-                    {
-                        var modeId = (token.Value<string>() ?? "").Trim();
-                        if (!string.IsNullOrEmpty(modeId) && UmaWorkflowLibraryModel.IsBuiltinMode(modeId))
-                            unlockedModes.Add(modeId);
-                    }
-                }
 
                 if (obj["weight_presets"] is JArray presetList)
                 {
@@ -663,7 +581,7 @@ public static class StrategyPackCatalog
             }
             catch (Exception failure)
             {
-                LoggerHelper.Warning($"Could not load strategy catalog manifest {manifestPath}: {failure.Message}");
+                LoggerHelper.Warning($"Could not load the session catalog: {failure.GetType().Name}");
             }
         }
 
@@ -687,7 +605,6 @@ public static class StrategyPackCatalog
 
         var orderedUnlockedModeIds = UmaWorkflowLibraryModel.BuiltinModes
             .Select(m => m.Id)
-            .Where(id => unlockedModes.Contains(id))
             .ToArray();
         var summary = packNames.Count > 0 ? string.Join(" + ", packNames) : "";
         return new Snapshot(
@@ -699,7 +616,7 @@ public static class StrategyPackCatalog
             lookup,
             orderedUnlockedModeIds,
             unlockedModes,
-            allowCustomModes,
+            true,
             weightPresets.ToArray(),
             skillLadderPresets.ToArray(),
             screeningPresets.ToArray(),

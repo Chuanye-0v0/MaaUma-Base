@@ -17,9 +17,7 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACER_BACKEND = Path(os.environ.get("MAAUMA_PACER_BACKEND_DIR") or (REPO_ROOT / "pacer" / "backend"))
 CORE_BACKEND = REPO_ROOT / "backend"
-SCRATCH_REVIEWS_DIR = Path(
-    r"C:\Users\Administrator\.gemini\antigravity\brain\02a0b5f7-982a-4c0b-9302-7ceea6145cac\scratch\luck_audit_reviews"
-)
+SCRATCH_REVIEWS_DIR = REPO_ROOT / "tests" / "fixtures" / "luck_audit_reviews"
 
 
 def _ensure_paths() -> None:
@@ -35,8 +33,10 @@ _ensure_paths()
 
 from core.pacer_realtime_luck import (  # noqa: E402
     LUCK_BASIS,
+    SS_EXECUTED_BOARD_WEIGHT,
     _excess_stack_moments_poisson_binomial,
     build_pacer_realtime_luck,
+    summarize_realtime_luck,
 )
 from core.auto_trainer.larc_participant_evidence import (  # noqa: E402
     domestic_charge_unlocked,
@@ -328,17 +328,62 @@ class TestPacerLuckV32AndDarkTroughCharge(unittest.TestCase):
         r_ss = build_pacer_realtime_luck(ss_payload)
 
         self.assertEqual(r_train["basis"], LUCK_BASIS)
-        self.assertEqual(LUCK_BASIS, "deck_rng_expectation_v3_2")
-        self.assertEqual(r_ss["score"], r_train["score"])
-        self.assertEqual(r_ss["recent_delta"], r_train["recent_delta"])
-        self.assertEqual(r_ss["components"]["board_z"], r_train["components"]["board_z"])
+        self.assertEqual(LUCK_BASIS, "deck_rng_expectation_v3_3")
+        self.assertIn("cumulative_score", r_train)
+        self.assertIn("cumulative_score", r_ss)
         self.assertEqual(r_ss["components"]["charge_z"], 0.0)
-        self.assertEqual(r_ss["components"]["sss_z"], 0.0)
         self.assertEqual(r_ss["components"]["ss_charge_z"], 0.0)
         self.assertEqual(r_ss["components"]["ss_pace_z"], 0.0)
         # Held turn 12 + executed turn 13 count as ONE SSS opportunity; turn 15 counts as second SS (non-SSS)
         self.assertEqual(r_ss["components"]["ss_count"], 2)
         self.assertEqual(r_ss["components"]["sss_count"], 1)
+        self.assertEqual(r_ss["components"]["sss_random_trials"], 2)
+        self.assertEqual(r_ss["components"]["sss_random_hits"], 1)
+        self.assertGreater(r_ss["components"]["sss_z"], 0.0)
+        self.assertGreater(r_ss["score"], r_train["score"])
+        self.assertGreater(r_ss["cumulative_score"], r_train["cumulative_score"])
+
+        # Verify pity-3 SSS (SS -> SS -> SSS) does not count the guaranteed 3rd slot as a random RNG hit
+        pity_payload = deepcopy(base_payload)
+        ss_plain = {"status": "accepted", "kind": "SS", "ready_count": 5}
+        ss_pity_sss = {"status": "accepted", "kind": "SSS", "ready_count": 5}
+        pity_payload["observations"][11]["kind"] = "ss"
+        pity_payload["observations"][11]["ss_comparison"] = {"preview": deepcopy(ss_plain)}
+        pity_payload["observations"][13]["kind"] = "ss"
+        pity_payload["observations"][13]["ss_comparison"] = {"preview": deepcopy(ss_plain)}
+        pity_payload["observations"][15]["kind"] = "ss"
+        pity_payload["observations"][15]["ss_comparison"] = {"preview": deepcopy(ss_pity_sss)}
+        r_pity = build_pacer_realtime_luck(pity_payload)
+        self.assertEqual(r_pity["components"]["ss_count"], 3)
+        self.assertEqual(r_pity["components"]["sss_count"], 1)
+        self.assertEqual(r_pity["components"]["sss_random_trials"], 2)
+        self.assertEqual(r_pity["components"]["sss_random_hits"], 0)
+        self.assertLess(r_pity["components"]["sss_z"], 0.0)
+        self.assertLess(SS_EXECUTED_BOARD_WEIGHT, 1.0)
+
+        # Verify summarize_realtime_luck exposes cumulative_score without rec_z tail drag
+        tail_weak_obs = []
+        for t in range(1, 21):
+            row = _make_turn_obs(t, kind="train", preview_cells=1)
+            if t <= 15:
+                # Stack both speed supports + wisdom support onto speed tab so early turns are strongly positive
+                row["trainings"][0]["friendship"] = True
+                row["trainings"][0]["participants"] = [
+                    _make_luck_participant(0, kind="support", icon_type="speed", bond_ready=True),
+                    _make_luck_participant(1, kind="support", icon_type="speed", bond_ready=True),
+                    _make_luck_participant(2, kind="support", icon_type="wisdom", bond_ready=True),
+                ]
+            else:
+                for tr in row["trainings"]:
+                    tr["participants"] = []
+                    tr["friendship"] = False
+                    tr["hint_count"] = 0
+            tail_weak_obs.append(row)
+        tail_rev = {"supports": _default_deck_supports(), "observations": tail_weak_obs}
+        sum_tail = summarize_realtime_luck(tail_rev)
+        self.assertEqual(sum_tail["status"], "recorded")
+        self.assertGreater(sum_tail["cumulative_score"], sum_tail["score"])
+        self.assertLess(sum_tail["recent_delta"], 0.0)
 
     def test_counterfactual_2_bright_vs_dark_trough_luck_invariance(self) -> None:
         bright_payload = {
@@ -585,11 +630,12 @@ class TestPacerLuckV32AndDarkTroughCharge(unittest.TestCase):
             self.skipTest("Cached cloud reviews directory not present")
         mf_data = json.loads(mf_path.read_text(encoding="utf-8"))
         res = build_pacer_realtime_luck(mf_data["review"])
-        self.assertEqual(res["basis"], "deck_rng_expectation_v3_2")
+        self.assertEqual(res["basis"], "deck_rng_expectation_v3_3")
         self.assertGreaterEqual(res["score"], -14.0)
         self.assertLessEqual(res["score"], -10.0)
-        for zero_key in ("charge_z", "sss_z", "ss_charge_z", "ss_pace_z"):
+        for zero_key in ("charge_z", "ss_charge_z", "ss_pace_z"):
             self.assertEqual(res["components"][zero_key], 0.0)
+        self.assertLessEqual(res["components"]["sss_z"], 0.0)
 
         ss_deltas = []
         for path in sorted(SCRATCH_REVIEWS_DIR.glob("MF-*.json")):
@@ -714,7 +760,7 @@ class TestPacerLuckV32AndDarkTroughCharge(unittest.TestCase):
             "observations": obs,
         })
         self.assertTrue(res["available"])
-        self.assertEqual(res["basis"], "deck_rng_expectation_v3_2")
+        self.assertEqual(res["basis"], "deck_rng_expectation_v3_3")
         self.assertEqual(res["components"]["card_params_resolved"], 5)
 
         # 4. Graceful empty fallback when support_library.json is absent in source-only checkout

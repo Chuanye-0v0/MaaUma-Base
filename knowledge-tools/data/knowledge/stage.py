@@ -11,7 +11,7 @@ TASK=HERE.parents[1]
 ROOT=TASK.parents[1]
 RESEARCH=ROOT/'integrations/uma-knowledge-hub-research-20261025'
 FROZEN=ROOT/'dist/maauma-base-release-0.4.38-20261024/backend'
-RICH=Path('C:/Users/Administrator/.codex/worktrees/077a/uma')
+RICH=ROOT/'reference-data'
 KACHI=RESEARCH/'repos/kachi-uma-tools'
 
 def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
@@ -36,7 +36,7 @@ def main():
     sources=[]
     def copy(source,name,scope,url=None):
         source=Path(source);target=HERE/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,target)
-        sources.append(dict(file=name,source_path=str(source),sha256=sha(target),scope=scope,source_url=url))
+        sources.append(dict(file=name,source_path=Path(source).name,sha256=sha(target),scope=scope,source_url=url))
         return load(target)if target.suffix=='.json'else target.read_text('utf-8-sig')
     reference=copy(FROZEN/'data/skills/cn-20260916/cn_skill_master.json','skills-reference.json','CN reference catalog snapshot')
     rich=copy(RICH/'data/skills/cn_larc_end/cn_skill_master.json','skills-rich.json','CN LArc historical knowledge; master boundary 2024-02-13')
@@ -73,7 +73,7 @@ def main():
             descriptions={r['index']:r['text']for r in tables.get('text_data_48',[])},
             text_source={k:text_source.get(k)for k in('title','revid','timestamp','sha256')},
             costs={r['id']:int(r['need_skill_point'])for r in text_tables[server].get('single_mode_skill_need_point',[])})
-        sources.append(dict(file='wiki-skills.json',source_path=str(source),sha256=sha(source),scope=server+' data-only Wiki module',source_url=source_meta['url']))
+        sources.append(dict(file='wiki-skills.json',source_path=Path(source).name,sha256=sha(source),scope=server+' data-only Wiki module',source_url=source_meta['url']))
     write(HERE/'wiki-skills.json',wiki)
     # No generated translations: only ID-joined source text and existing curated names.
     by_char={};outfits={}

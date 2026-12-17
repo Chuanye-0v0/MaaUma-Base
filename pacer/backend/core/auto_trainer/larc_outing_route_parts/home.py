@@ -80,16 +80,43 @@ def open_from_home(op, expected_menu):
                 **op.hooks.menu_information_diff(expected, menu)})
         record_menu()
         safe_recollect = op.hooks.menu_recollection_allowed(report, op.session, pending_at_start=pending_at_start)
-        # A possibly consuming/uncertain input never becomes another read
-        # or a retry. Back-to-menu has already happened on candidate
-        # execution; do not replay it or add another capture there.
-        if safe_recollect and not any(step.get('input_attempted') for step in report['steps']):
+        # The first home frame after a confirmed outing can still show the
+        # old countdown. Read again without reopening the chooser or tapping.
+        pending = op.session.data.get('pending') or {}
+        prior_tap = (pending.get('tap_performed') is True and pending.get('turn_index') == turn - 1)
+        if candidate is None and not report['steps'] and (safe_recollect or prior_tap):
             comparison['reobserved'] = True
-            op.router.sleep(.35)
-            path, image, source = op.capture()
-            menu = op.read_menu(path)
-            nav = op.read_nav(image)
-            record_menu()
+            for retry in range(2):
+                op.router.sleep(1.0)
+                path, image, source = op.capture()
+                if op.handoff_event('before_open', image, source):
+                    return report
+                try:
+                    menu = op.read_menu(path)
+                    nav = op.read_nav(image)
+                except ValueError as exc:
+                    if retry or str(exc) not in {'mei_outing_main_menu_unverified',
+                                                'mei_outing_main_menu_unverified_or_overseas'}:
+                        raise
+                    continue
+                record_menu()
+                if op.hooks.menu_identity_conflicts(expected, menu):
+                    raise ValueError('mei_outing_identity_changed')
+                if op.hooks.menu_information_matches(expected, menu):
+                    break
+                if prior_tap:
+                    if op.hooks.MeiOutingSession.load(session_path, run_id).data != op.session.data:
+                        raise ValueError('mei_outing_replan_input_unverified')
+                    try:
+                        advanced = op.session.confirm_return(menu, source)
+                    except ValueError as exc:
+                        if str(exc) != 'mei_outing_return_did_not_advance':
+                            raise
+                        continue
+                    if advanced:
+                        op.session.save(session_path)
+                        comparison['prior_return_confirmed'] = True
+                        return op.handoff_menu('mei_outing_menu_recollect', menu, path, source)
         unchanged_session = op.hooks.MeiOutingSession.load(session_path, run_id).data == op.session.data
         if not op.hooks.menu_information_matches(expected,menu) or not unchanged_session:
             same_position = op.hooks.same_career_position(expected, menu)

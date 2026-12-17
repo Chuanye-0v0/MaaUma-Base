@@ -6,12 +6,14 @@ import cv2
 import numpy as np
 from core.guild_daily import ITEMS
 
+_RELATIVE_AGE = re.compile(r'\d+(?:分钟|分|小时|秒|天)(?:前|以内)$')
+
 def refine_sender_names(image, tokens, ocr):
     """Read the nickname before the visual space in a merged name/age line."""
     from core.ocr_regions import read_regions
     targets = []
     for t in tokens:
-        if not re.search('\\d+(?:分钟|分|小时|秒|天)(?:前|以内)$', t['text']):
+        if not _RELATIVE_AGE.search(t['text']):
             continue
         x0, y0, x1, y1 = t['bbox']
         if not 100 <= y0 < y1 <= 1040:
@@ -95,6 +97,16 @@ def observe(raw, image, tokens):
             below = [t for t in row if cy + 25 <= t['bbox'][1] <= cy + 100 and t.get('member_name')]
             if len(below) == 1:
                 names = [below[0]['member_name']]
+            elif not below:
+                # A tightly joined nickname and age may have no blank OCR crop gap.
+                senders = []
+                for token in row:
+                    if cy + 25 <= token['bbox'][1] <= cy + 100:
+                        age = _RELATIVE_AGE.search(token['text'])
+                        if age and age.start():
+                            senders.append(token['text'][:age.start()])
+                if len(senders) == 1:
+                    names = senders
             if item is None or len(names) != 1:
                 if button['text'] != '已捐赠' and ordinary_enabled(button):
                     result['unresolved_requests'] = result.get('unresolved_requests', 0) + 1

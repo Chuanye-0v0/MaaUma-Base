@@ -121,7 +121,7 @@ public sealed partial class UmaPacerView
         var body=new DockPanel {Margin=new Thickness(20)};
         DockPanel.SetDock(close,Dock.Bottom);body.Children.Add(close);
         body.Children.Add(new ScrollViewer {Content=new StackPanel {Spacing=14,Children={
-            new TextBlock {Text="预览本次停止时已留档的游戏图；可取消附图后只提交脱敏文字。仅维护者可见，不含配置或凭据。",
+            new TextBlock {Text="仅在本机查看已留档的游戏画面和脱敏摘要。如需反馈，可在“更新与反馈”中打开问题反馈页。",
                 TextWrapping=TextWrapping.Wrap},panel}}});
         window.Content=body;
         return window;
@@ -137,7 +137,7 @@ public sealed partial class UmaPacerView
             var window=CreateStopReportWindow(panel);
             if(TopLevel.GetTopLevel(this) is Window owner && owner.IsVisible)window.Show(owner);
             else window.Show();
-            // Local evidence/draft only. The window's explicit Submit button is the network action.
+            // Only prepare the local preview; there is no implicit upload.
             await panel.LoadEvidenceAsync();
             return window;
         }

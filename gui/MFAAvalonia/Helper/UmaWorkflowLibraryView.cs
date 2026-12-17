@@ -320,7 +320,7 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
         Children.Add(page);status.Name="WorkflowLibraryStatus";Children.Add(status);Children.Add(polishSaveBar);
         modes.SelectionChanged+=async(_,_)=> {
             if(loading||busy||polishSwitching||modes.SelectedItem is not LibraryChoice c)return;
-            if(c.Id==modeId||(c.Id=="cut_preserve"&&modeId=="cut_then_career"))return;
+            if(c.Id==modeId)return;
             if(!await ConfirmSelectionChangeAsync())return;
             modeId=c.Id;
             library["selected_mode_id"]=modeId;

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import ast
 import json
 import os
@@ -20,7 +21,7 @@ FORBIDDEN_NAMES = {
 FORBIDDEN_PATHS = (
     'pacer/runtime/', 'pacer/ocr/', 'pacer/backend/data/', 'pacer/backend/assets/',
     'pacer/backend/bridges/', 'pacer/backend/runs/', 'pacer/backend/logs/',
-    'pacer/backend/.cache/', 'pacer/strategy_pack/v29_pack/',
+    'pacer/backend/.cache/', 'pacer/strategy_packs/',
     'backend/core/auto_trainer/', 'backend/desktop/mfa_batch.py',
     'backend/desktop/mfa_accounts.py', 'pacer/backend/desktop/mfa_batch.py',
     'pacer/backend/desktop/mfa_accounts.py', 'runtime/', 'dotnet/', 'ocr/',
@@ -106,6 +107,11 @@ SKILL_CATALOG_PREFIXES = (
 
 def check(root=ROOT, *, strict_legacy=False):
     root = Path(root).resolve()
+    # Files already present in both public source and the distributed baseline.
+    # Admit only byte-identical assets and bridge files. Text, credential and
+    # syntax checks below still run on every source file.
+    inventory = root / "scripts/community-source-fixtures.json"
+    fixtures = json.loads(inventory.read_text(encoding="utf8")) if inventory.is_file() else {}
     issues = []
     legacy_warnings = []
     count = 0
@@ -133,13 +139,23 @@ def check(root=ROOT, *, strict_legacy=False):
         count += 1
         is_legacy = name in LEGACY_PREEXISTING_059_PATHS
 
-        if path.name.casefold() in FORBIDDEN_NAMES or name.startswith(FORBIDDEN_PATHS):
+        pinned_public = False
+        if name in fixtures:
+            data = path.read_bytes()
+            if path.suffix.lower() in (".py", ".json"):
+                data = data.replace(b"\r\n", b"\n")
+            pinned_public = hashlib.sha256(data).hexdigest() == fixtures[name]
+            if not pinned_public:
+                issues.append({'path': name, 'kind': 'public_fixture_hash_changed'})
+        if (path.name.casefold() in FORBIDDEN_NAMES or (name.startswith(FORBIDDEN_PATHS) and not pinned_public)
+                or any(part in {'account_cycle', 'account_inventory', 'account_login'} for part in relative.parts)
+                or (name.startswith('pacer/strategy_pack/') and name != 'pacer/strategy_pack/README.md')):
             entry = {'path': name, 'kind': 'private_or_runtime_path'}
             if not strict_legacy and is_legacy:
                 legacy_warnings.append(entry)
             else:
                 issues.append(entry)
-        if path.suffix.lower() in FORBIDDEN_BINARY:
+        if path.suffix.lower() in FORBIDDEN_BINARY and not pinned_public:
             entry = {'path': name, 'kind': 'runtime_or_model_binary'}
             if not strict_legacy and is_legacy:
                 legacy_warnings.append(entry)

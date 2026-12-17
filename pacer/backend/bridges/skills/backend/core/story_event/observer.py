@@ -16,6 +16,9 @@ from core.passive_popup import RISK, CONTROL
 
 @lru_cache(maxsize=12)
 def template(name):
+    if name == 'bingo-close':
+        # Same 关闭 label as the shared claim popup, at a different height.
+        return cv2.imread(str(Path(__file__).resolve().parents[1] / 'page_assets' / 'event-040.png'))
     if name == 'roulette-gear-blurred':
         source = template('roulette-gear')
         return cv2.GaussianBlur(source, (0, 0), 4) if source is not None else None
@@ -24,6 +27,58 @@ def template(name):
         source = template('bingo-rewards')
         return source[:34] if source is not None else None
     return cv2.imread(str(Path(__file__).with_name('assets') / (name + '.png')))
+
+
+def _locate(image, name, box, *, bright=False):
+    source = template(name)
+    if source is None:
+        return None
+    a, b, c, d = box
+    region = image[b:d, a:c]
+    h, w = source.shape[:2]
+    if region.shape[0] < h or region.shape[1] < w:
+        return None
+    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(region, source, cv2.TM_CCOEFF_NORMED))
+    if not score >= .93:
+        return None
+    if bright and cv2.absdiff(region[y:y + h, x:x + w], source).mean() > 22:
+        return None
+    return [a+x, b+y]
+
+
+def fast_spin_result(raw, image, ocr):
+    """Read a pending draw's non-spending transitions from this frame only."""
+    if image.shape[:2] != (1280, 720):
+        return None
+
+    def found(page, action, point):
+        return dict(page=page, actions={action: dict(point=point)},
+                    frame_sha256=hashlib.sha256(raw).hexdigest())
+
+    if _locate(image, 'bingo-title', (90, 285, 640, 465), bright=True):
+        close = template('bingo-close')
+        if close is None:
+            return None
+        pos = _locate(image, 'bingo-close', (265, 1020, 455, 1150), bright=True)
+        if pos:
+            return found('bingo', 'close_bingo',
+                         [pos[0] + close.shape[1] // 2, pos[1] + close.shape[0] // 2])
+        return found('bingo', 'advance_bingo', [360, 1030])
+    if (_locate(image, 'bingo-lines', (120, 470, 610, 810), bright=True)
+            or (_locate(image, 'reward-obtained', (300, 675, 425, 730), bright=True)
+                and _locate(image, 'roulette-gear-blurred', (610, 85, 715, 190)))):
+        return found('bingo', 'advance_bingo', [360, 1030])
+
+    # The wheel and its Skip animation share a center. A ready/empty wheel
+    # must still go through the normal OCR, settings and currency checks.
+    if not PageIdentity(image).find('轮盘德比', (0, 0, 260, 90), group='event'):
+        return None
+    if not _locate(image, 'roulette-obtained', (90, 270, 630, 720), bright=True):
+        rows, _ = ocr(image[436:496, 308:414], use_det=False, use_cls=False)
+        if not (rows and len(rows) == 1 and len(rows[0]) == 2
+                and rows[0][0].strip() == '跳过' and rows[0][1] >= .90):
+            return None
+    return found('roulette_animation', 'skip_spin', [360, 460])
 
 
 def observe(raw, tokens):
@@ -107,19 +162,8 @@ def observe(raw, tokens):
             a, b, c, d = token['bbox']
             result['actions'][name] = dict(point=[(a+c)//2, (b+d)//2])
 
-    def locate(name, box):
-        source = template(name)
-        if source is None:
-            return None
-        a, b, c, d = box
-        region = image[b:d, a:c]
-        if region.shape[0] < source.shape[0] or region.shape[1] < source.shape[1]:
-            return None
-        _, score, _, point = cv2.minMaxLoc(cv2.matchTemplate(region, source, cv2.TM_CCOEFF_NORMED))
-        return [a+point[0], b+point[1]] if score >= .93 else None
-
     def match(name, box):
-        return locate(name, box) is not None
+        return _locate(image, name, box) is not None
 
     # Tutorials share a pager and a bottom Continue/Close button. This identifies
     # only a dismissible overlay, never the event or feature underneath it.

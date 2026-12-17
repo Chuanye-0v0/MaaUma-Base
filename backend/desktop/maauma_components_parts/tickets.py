@@ -71,8 +71,9 @@ def retryable_ticket(root):
         if installed.get('version')!=ticket.get('from_version'):return None
         entries=ticket.get('entries')
         if not isinstance(entries,list) or not entries:return None
-        previous=state(resolved)
-        if 'pacer' in previous.get('components',{}) and not any(row.get('kind')=='pacer' for row in entries):
+        if updates.community_installation(resolved):
+            updates.require_base_ticket(ticket)
+        elif 'pacer' in state(resolved).get('components',{}) and not any(row.get('kind')=='pacer' for row in entries):
             return None
         for row in entries:
             kind=row.get('kind')

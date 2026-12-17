@@ -118,7 +118,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             Field("初级年末至少完成的五人SS次数（1—24）",minimum,TextDirty(baseline?["year1_min"],minimum,integer:true)),
             WithDirtyDot(readyFive,BoolDirty((bool?)baseline?["allow_ready_five"]==true,readyFive)),status,
             Note("判定不明时继续原局。确认未达标会在局数和TP资源限额内弃养重开。首个正常结算、达到限额或实际失败后结束。请在马娘与卡组中选择具体角色和衣装。"),
-            Note("提示：当前循环模式暂不启用「黄帽低体选2重开」与「训练失败重开」（将在下期统一重开授权后开放）。"),budgets}};
+            Note("提示：当前循环模式暂不启用「黄帽低体选2重开」与「训练失败重开」。"),budgets}};
         return CommonGroup(prefix+"Group","SS筛局",()=>
             ((bool?)sieve["pre_debut"]==true?"出道前检查 · ":"")+"年末至少 "+sieve["year1_min"]+" 次"+
             ((bool?)sieve["allow_ready_five"]==true?" · 差一次且满员也通过":""),body,dirtyCount:DirtyCountSince(start));
