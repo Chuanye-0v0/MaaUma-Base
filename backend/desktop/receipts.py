@@ -34,7 +34,15 @@ def receipt_text(event, account=''):
         elif message.get('needs_configuration'):
             text = 'LOH未编队，待配置；继续其他日活'
         elif message.get('ok') is False:
-            if message.get('retry_allowed'):
+            if message.get('kind') == 'champions_race' and message.get('missing_proof_frame'):
+                text = '大赛缺少比赛校验截图，已暂停。请在游戏中确认本轮进度，勿重复报名。'
+            elif message.get('reason') == 'filter_not_off':
+                observed = message.get('failure_observation') or message.get('last_observation') or {}
+                if observed.get('filter_state') == 'on':
+                    text = '选马页显示「筛选：开」。请在游戏选马页点击左下角「筛选」，清除筛选条件并确定，确认显示「筛选：关」后重试。'
+                else:
+                    text = '未能识别选马页的筛选状态。请在游戏选马页确认左下角显示「筛选：关」后重试。'
+            elif message.get('retry_allowed'):
                 text = '本次未完成，尚未提交参赛；可以直接点击开始重试'
             elif message.get('reason') == 'mfa_active_attempt_requires_review':
                 text = '另一个任务尚未结束或未留下结束记录；已结束的失败任务不会占用入口'

@@ -3,6 +3,14 @@ from core.legend_selection.observer import same_list, same_candidate, grid_ready
 from core.action_recovery import ReobserveRequired, ReobserveBudget
 NAVIGATION = dict(home=('open_races', 'races'), races=('open_events', 'events'), events=('open_legend', 'legend'), legend=('open_details', 'details'), details=('open_selection', 'selection'))
 
+class SelectionFilterError(RuntimeError):
+    """Retain the actual selection frame, including the final pre-input read."""
+
+    def __init__(self, observation):
+        super().__init__('filter_not_off')
+        self.observation = dict(observation, filter_state=observation.get('filter_state') or 'unknown')
+
+
 def qualifies(observation):
     grades = [observation.get('surface'), observation.get('distance')]
     if any((grade not in tuple('SABCDEFG') for grade in grades)):
@@ -97,13 +105,23 @@ class LegendSelectionRunner:
         self._selection()
         return before
 
+    def _require_filter_off(self):
+        # Wait only for a missing OCR label. Never change the player's filter.
+        for attempt in range(3):
+            if self.current.get('page') != 'selection':
+                raise RuntimeError('selection_page_changed')
+            if self.current.get('filter_off') is True:
+                return
+            if self.current.get('filter_state') == 'on' or attempt == 2:
+                raise SelectionFilterError(self.current)
+            if self.stop.wait(0.4):
+                raise RuntimeError('operator_stop')
+            self.current = self.device.capture()
+
     def _selection(self):
-        if self.current.get('page') != 'selection':
-            raise RuntimeError('selection_page_changed')
+        self._require_filter_off()
         if self.current.get('sort_field') != '评价' or self.current.get('direction') != '降序':
             raise RuntimeError('selection_not_sorted')
-        if self.current.get('filter_off') is not True:
-            raise RuntimeError('filter_not_off')
         if not grid_ready(self.current):
             raise RuntimeError('candidate_list_uncertain')
         scores = [candidate['score'] for candidate in self.current['candidates'] if candidate.get('score') is not None]
@@ -125,8 +143,8 @@ class LegendSelectionRunner:
                 if (obs.get('sort_field') not in (None, '评价')
                         or obs.get('direction') not in (None, '降序')):
                     raise RuntimeError('selection_not_sorted')
-                if obs.get('filter_off') is False and obs.get('filter_state', 'on') == 'on':
-                    raise RuntimeError('filter_not_off')
+                if obs.get('filter_state') == 'on':
+                    raise SelectionFilterError(obs)
 
             suitable = qualifies(obs)
             need_name = suitable is not False
@@ -156,6 +174,8 @@ class LegendSelectionRunner:
             if self.stop.wait(0.4):
                 raise RuntimeError('operator_stop')
             self.current = self.device.capture()
+        if self.current.get('page') == 'selection' and self.current.get('filter_off') is not True:
+            raise SelectionFilterError(self.current)
         if same_list(expected, self.current) and self.current.get('selected') == index and (qualifies(self.current) is None):
             raise RuntimeError('aptitude_uncertain')
         raise RuntimeError('selected_horse_not_stable' if same_list(expected, self.current) else 'candidate_list_changed')
@@ -175,6 +195,8 @@ class LegendSelectionRunner:
                 raise RuntimeError('event_unavailable_or_uncertain')
             self._act(action)
             self._wait(lambda o: o['page'] == target, 'navigation_not_observed')
+        if self.current['page'] == 'selection':
+            self._require_filter_off()
         if self.current['page'] == 'selection' and self.current.get('sort_field') != '评价':
             self._act('open_sort')
             self._wait(lambda o: o['page'] == 'sort', 'sort_dialog_not_observed')
@@ -225,4 +247,9 @@ class LegendSelectionRunner:
             reason = 'selected_without_racing'
         except RuntimeError as exc:
             reason = str(exc)
-        return dict(kind='legend_selection', ok=selected is not None, reason=reason, no_race_started=True, checked=self.checked, selected=selected, rejected=self.rejected, device_actions=self.actions, last_page=self.current.get('page'), screenshot_path=self.current.get('screenshot_path'))
+            if isinstance(exc, SelectionFilterError):
+                self.current = exc.observation
+        result = dict(kind='legend_selection', ok=selected is not None, reason=reason, no_race_started=True, checked=self.checked, selected=selected, rejected=self.rejected, device_actions=self.actions, last_page=self.current.get('page'), screenshot_path=self.current.get('screenshot_path'))
+        if reason == 'filter_not_off':
+            result['failure_observation'] = self.current
+        return result

@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 from core.legend_selection.observer import remember_roster, reuse_roster
 from core.legend_selection.observer import observe, read_tokens, same_list, grid_ready
+from core.legend_selection.runner import SelectionFilterError
 from core.support_library.live import SupportDevice
 from core.action_recovery import action_boundary, require_fresh_observation
 ACTION_PAGES = dict(open_races='home', open_events='races', open_legend='events', open_details='legend', open_selection='details', open_sort='selection', sort_evaluation='sort', apply_sort='sort', descending='selection', scroll_top='selection', scroll_next='selection')
@@ -21,7 +22,7 @@ def authorize_action(action, current, expected):
         if current.get('sort_field') != '评价' or current.get('direction') != '降序':
             raise RuntimeError('selection_not_sorted')
         if current.get('filter_off') is not True:
-            raise RuntimeError('filter_not_off')
+            raise SelectionFilterError(current)
         if not grid_ready(current):
             raise RuntimeError('candidate_list_uncertain')
         if not same_list(expected, current):

@@ -684,6 +684,8 @@ class DailyTasksRunner:
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
             reason = str(exc)
             failure = failure_details(exc)
+            if reason == 'filter_not_off':
+                failure_observation = self.current
             if owns and reason in {'daily_multi_state_unknown', 'daily_multi_enable_exhausted'} and (not self.stop.is_set()) and (self.current.get('page') == 'daily_details') and ('close_details' in self.current.get('actions', {})) and (failure.get('action_outcome', {}).get('execution_status') != 'uncertain') and (not self.device.context.get('pending')) and (not (self.device.context.get('shop_submitted') and (not self.device.context.get('shop_verified')))):
                 failure_observation = self.current
                 try:

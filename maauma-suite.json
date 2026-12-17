@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.suite.v1",
   "base_product_id": "umaa-public",
-  "base_version": "0.8.0",
+  "base_version": "0.8.2",
   "edition": "community",
   "strategy_api": 1
 }

@@ -67,6 +67,48 @@ def replay(frames, actions):
     return result
 
 
+def test_open_filter_stops_before_changing_sort_or_choosing_a_horse():
+    top = dict(viewport([91]), sort_field="登记日", filter_off=False, filter_state="on")
+    result = replay([top], [])
+    assert not result["ok"] and result["reason"] == "filter_not_off"
+    assert result["failure_observation"]["filter_state"] == "on"
+    assert result["device_actions"] == 0
+
+
+def test_unreadable_filter_is_reobserved_then_distinguished_from_on():
+    top = viewport([91])
+    unreadable = dict(top, filter_off=False, filter_state=None)
+    selected = dict(top, selected=0, surface="A", distance="B", name="可选")
+    assert replay([unreadable, top, selected, selected], [("horse_0", 2)])["ok"]
+    result = replay([unreadable] * 3, [])
+    assert result["reason"] == "filter_not_off" and not result["ok"]
+    assert result["failure_observation"]["filter_state"] == "unknown"
+
+
+def test_moon_race_keeps_filter_diagnostic_after_returning_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("UMA_PUBLIC_ENDPOINT", "127.0.0.1:16384")
+    from core.daily_tasks.runner import DailyTasksRunner
+
+    home = dict(page="home", actions={})
+    top = dict(viewport([91]), filter_off=False, filter_state="on", actions={"return_home": {}})
+    stop = Mock()
+    stop.is_set.return_value = stop.wait.return_value = False
+    device = Mock(endpoint="offline", output_dir=tmp_path, context={})
+    device.capture.side_effect = [home, top]
+    pages = {"open_daily_details": dict(page="daily_details", difficulty="困难", multi_enabled=True),
+             "open_selection": top, "return_home": home}
+    device.step.side_effect = lambda action, *_: {"observation": pages[action]}
+    runner = DailyTasksRunner(device, Mock(), stop)
+    runner._race_list = lambda: setattr(runner, "current", dict(
+        page="daily_races", tickets=5, actions={"open_daily_details": {}}))
+    result = runner.run(races=True, rewards=False)
+    assert result["reason"] == "filter_not_off" and result["recovered_home"]
+    assert result["failure_observation"]["filter_state"] == "on"
+    assert result["last_observation"]["page"] == "home"
+    assert result["initial_tickets"] == 5 and result["completed_races"] == 0
+    assert [c.args[0] for c in device.step.call_args_list] == list(pages)
+
+
 def test_top_waits_for_stable_positions_and_skips_disabled_slot():
     start = viewport([70], top=False)
     mid = viewport([90, 80], y=875, top=False)

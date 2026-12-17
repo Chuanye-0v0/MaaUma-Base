@@ -1,6 +1,7 @@
 """Receipt and pixel-bound recovery; a pending admission is never submitted twice."""
 import hashlib
 import json
+import logging
 import re
 from pathlib import Path
 import cv2
@@ -112,7 +113,41 @@ def verify_preview_retry_source(directory, endpoint, event, index, phase, attemp
     except RuntimeError as error:
         raise RuntimeError('champions_preview_retry_source_unverified') from error
 
-def verify_preview_source(directory, endpoint, event, index, phase=None, *, viewed=False, dismissed=False, standing_action=None):
+_logger = logging.getLogger(__name__)
+
+
+def _saved_match_frame(path, packet, *, directory, endpoint, event, index, book):
+    """Older no-archive runs may have lost PNGs between two presentation steps.
+
+    Only read a matching native sidecar for an already entered match. This is
+    not an input authorization: the caller still checks markers, receipts,
+    action roles and a fresh live page. Never used for admission or retries.
+    """
+    if not book or not book.get('started') or book.get('endpoint') != endpoint:
+        return False
+    active = book.get('active_round') or {}
+    number = active.get('number')
+    if (not isinstance(number, int) or active.get('match_index') != index
+            or active.get('event') != event or (event or {}).get('competition') != 'champions_race'
+            or directory != Path(book['run']).resolve() / f'round-{number:03d}'):
+        return False
+    if (path.parent != directory or path.suffix != '.png' or not path.stem.isdigit()
+            or packet.get('endpoint') != endpoint or packet.get('match_index') not in (None, index)
+            or not re.fullmatch('[0-9a-f]{64}', str(packet.get('frame_sha256', '')))):
+        return False
+    try:
+        saved = json.loads(path.with_suffix('.json').read_text(encoding='utf8'))
+    except (OSError, ValueError):
+        return False
+    fields = ('screenshot_path', 'endpoint', 'frame_sha256', 'page', 'actions',
+              'match_index', 'next_match', 'table_verified', 'event_phase', 'preview')
+    if not isinstance(saved, dict) or not packet.get('page') or any(saved.get(k) != packet.get(k) for k in fields):
+        return False
+    _logger.warning('Champions missing PNG %s: using recorded match observation', path.name)
+    return True
+
+
+def verify_preview_source(directory, endpoint, event, index, phase=None, *, viewed=False, dismissed=False, standing_action=None, book=None):
     """Only this match's native launch/roster receipts authorize its preview."""
     try:
         directory = Path(directory).resolve()
@@ -122,10 +157,19 @@ def verify_preview_source(directory, endpoint, event, index, phase=None, *, view
 
         def parsed(observed, *, outcome_expected=False):
             path = Path(observed['screenshot_path']).resolve()
-            raw = path.read_bytes()
-            if path.parent != directory or observed.get('endpoint') != endpoint or hashlib.sha256(raw).hexdigest() != observed.get('frame_sha256'):
+            if path.parent != directory or observed.get('endpoint') != endpoint:
                 raise ValueError('frame_binding')
-            result = observe(raw, cv2.imdecode(np.frombuffer(raw, np.uint8), 1), observed.get('tokens', []), outcome_expected=outcome_expected)
+            try:
+                raw = path.read_bytes()
+            except FileNotFoundError:
+                if not _saved_match_frame(path, observed, directory=directory, endpoint=endpoint,
+                                          event=event, index=index, book=book):
+                    raise
+                result = observed
+            else:
+                if hashlib.sha256(raw).hexdigest() != observed.get('frame_sha256'):
+                    raise ValueError('frame_binding')
+                result = observe(raw, cv2.imdecode(np.frombuffer(raw, np.uint8), 1), observed.get('tokens', []), outcome_expected=outcome_expected)
             if phase is not None and result.get('event_phase') not in (None, phase):
                 raise ValueError('phase_changed')
             return result
@@ -151,8 +195,12 @@ def verify_preview_source(directory, endpoint, event, index, phase=None, *, view
             receipt = next((r for r in receipts if r.get('action_id') == action and r.get('source_frame_sha256') == marker['source_frame_sha256']), None)
             if receipt is None:
                 raise ValueError('receipt_missing')
-            if receipt.get('execution_status') in {'uncertain', 'unknown', 'not_executed', 'partial'}:
-                raise ValueError('input_unverified')
+            for record in (receipt, receipt.get('action_outcome') or {}):
+                if record.get('execution_status') not in (None, 'executed'):
+                    raise ValueError('input_unverified')
+                if ('input_attempts' in record or 'acknowledged_inputs' in record) and (
+                        record.get('input_attempts') != 1 or record.get('acknowledged_inputs') != 1):
+                    raise ValueError('input_unverified')
             parsed(receipt['observation'], outcome_expected=page == 'champions_preview')
             return receipt
         if type(index) is not int or not 1 <= index <= 5:
@@ -252,6 +300,22 @@ def load_pending(source, endpoint, division=None):
                 frame(entry['observation'])
             records = [read(p) for p in directory.glob('*-receipt.json')]
             for receipt in records:
+                # Re-use the exact same round/marker/receipt checks on resume.
+                # Never bypass entry cost, settlement, retry or unknown input checks.
+                action = receipt.get('action_id', '')
+                match = re.fullmatch(r'(launch_match|(?:resume_)?continue_standings|view_match_result|dismiss_match_outcome)_([1-5])', action)
+                if match and not Path(receipt['observation']['screenshot_path']).exists():
+                    role, index = match[1], int(match[2])
+                    if receipt.get('execution_status') not in (None, 'executed'):
+                        raise ValueError('uncertain_receipt')
+                    try:
+                        verify_preview_source(
+                            directory, endpoint, active.get('event'), index, round_phase(book),
+                            viewed=role == 'view_match_result', dismissed=role == 'dismiss_match_outcome',
+                            standing_action=action if role.endswith('continue_standings') else None, book=book)
+                    except RuntimeError as error:
+                        raise ValueError('preview_source_unverified') from error
+                    continue
                 legacy_auto = False
                 legacy_preview = False
                 legacy_outcome = False
@@ -277,7 +341,7 @@ def load_pending(source, endpoint, division=None):
                     raw = path.read_bytes()
                     if observe(raw, cv2.imdecode(np.frombuffer(raw, np.uint8), 1), after.get('tokens', []))['page'] == 'champions_preview':
                         try:
-                            proved = verify_preview_source(directory, endpoint, active.get('event'), int(presentation.group(1)), round_phase(book), standing_action=receipt['action_id'])
+                            proved = verify_preview_source(directory, endpoint, active.get('event'), int(presentation.group(1)), round_phase(book), standing_action=receipt['action_id'], book=book)
                         except RuntimeError as error:
                             raise ValueError('preview_source_unverified') from error
                         legacy_preview = proved == receipt
@@ -300,7 +364,7 @@ def load_pending(source, endpoint, division=None):
                     raw = path.read_bytes()
                     if observe(raw, cv2.imdecode(np.frombuffer(raw, np.uint8), 1), after.get('tokens', []), outcome_expected=True)['page'] == 'champions_outcome':
                         try:
-                            proved = verify_preview_source(directory, endpoint, active.get('event'), int(viewed.group(1)), round_phase(book), viewed=True)
+                            proved = verify_preview_source(directory, endpoint, active.get('event'), int(viewed.group(1)), round_phase(book), viewed=True, book=book)
                         except RuntimeError as error:
                             raise ValueError('outcome_source_unverified') from error
                         legacy_outcome = proved == receipt
@@ -312,7 +376,7 @@ def load_pending(source, endpoint, division=None):
                     raw = path.read_bytes()
                     if observe(raw, cv2.imdecode(np.frombuffer(raw, np.uint8), 1), after.get('tokens', []))['page'] in {'champions_match_result', 'champions_promotion'}:
                         try:
-                            proved = verify_preview_source(directory, endpoint, active.get('event'), int(dismissed.group(1)), round_phase(book), dismissed=True)
+                            proved = verify_preview_source(directory, endpoint, active.get('event'), int(dismissed.group(1)), round_phase(book), dismissed=True, book=book)
                         except RuntimeError as error:
                             raise ValueError('result_source_unverified') from error
                         legacy_result = proved == receipt

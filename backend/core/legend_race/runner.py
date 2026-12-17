@@ -304,6 +304,8 @@ class LegendRaceRunner:
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
             reason = str(exc)
             failure = failure_details(exc)
+            if reason == 'filter_not_off':
+                failure['failure_observation'] = self.current
         result = dict(kind='legend_race', ok=complete, complete=complete, reason=reason, **failure, completed_races=len(self.races), races=self.races, tickets_before=self.initial_tickets, tickets_after=self.remaining, pending=self.pending, device_actions=self.actions, items_used=0, refills=0, last_page=self.current.get('page'), screenshot_path=self.current.get('screenshot_path'))
         if self.owns_journal:
             (self.output / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')

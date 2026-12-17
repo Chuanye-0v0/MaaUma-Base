@@ -258,6 +258,8 @@ class ChampionsRaceRunner:
             raise RuntimeError('champions_existing_table_unverified')
         active = dict(number=len(self.book['rounds']) + 1, resource=dict(kind='preexisting', cost=0), adopted=True, completed_before_adoption=self.current.get('completed_matches', 0) if page == 'champions_board' else 0, event_phase=self.current.get('event_phase') if self.current.get('event_phase') is not None else round_phase(self.book), event=dict(self.device.event))
         self.book.update(started=True, pending_matches=5 - active['completed_before_adoption'], active_round=active)
+        from core.screenshot_retention import retain_transaction_proof
+        retain_transaction_proof(f"champions:adopted:{active['number']}", self.current)
         self._scope()
         (self.device.output_dir / 'adopted.json').write_text(json.dumps(dict(read_only=True, endpoint=self.device.endpoint, source=self.current, resource=active['resource']), ensure_ascii=False, indent=2), encoding='utf8')
         self._persist()
@@ -478,6 +480,15 @@ class ChampionsRaceRunner:
         except (RuntimeError, OSError, ValueError) as error:
             reason = str(error)
             failure = failure_details(error)
+            cause = error
+            while cause is not None:
+                if isinstance(cause, FileNotFoundError) and cause.filename:
+                    missing = Path(cause.filename)
+                    if missing.suffix.lower() == '.png':
+                        failure['missing_proof_frame'] = missing.name
+                        self.emit(dict(type='error', reason=reason, message=f'大赛校验截图缺失（{missing.name}），请确认本轮进度，勿重复报名。'))
+                        break
+                cause = cause.__cause__
             if self.unavailable_skipped and reason == 'champions_event_unavailable_skipped':
                 ok = True
                 failure = {}

@@ -47,6 +47,29 @@ def queue(tmp_path, monkeypatch):
                            run=lambda: action.run(ctx, SimpleNamespace(custom_action_param='{}')))
 
 
+@pytest.mark.parametrize('failure, expected', [
+    (dict(kind='daily_activities', reason='filter_not_off', failure_observation={'filter_state': 'on'}),
+     '筛选：开'),
+    (dict(kind='limited_legend', reason='filter_not_off', failure_observation={'filter_state': 'unknown'}),
+     '未能识别'),
+    (dict(kind='champions_race', reason='proof_missing', missing_proof_frame='private/example.png'),
+     '大赛缺少比赛校验截图'),
+])
+def test_actionable_receipt_precedes_generic_retry(queue, monkeypatch, failure, expected):
+    import runpy
+    receipt_text = runpy.run_path(str(ROOT / 'backend/desktop/receipts.py'))['receipt_text']
+    monkeypatch.setattr(sys.modules['desktop.receipts'], 'receipt_text', receipt_text)
+    queue.ctx.run_task = Mock()
+    queue.backend.run.return_value = dict(ok=False, retry_allowed=True, **failure)
+    assert not queue.run()
+    focus = queue.ctx.run_task.call_args.args[1]['UmaReceipt']['focus']['Node.Action.Succeeded']
+    assert expected in focus and '直接点击开始重试' not in focus
+    if failure['kind'] == 'champions_race':
+        assert '勿重复报名' in focus and 'example.png' not in focus
+    else:
+        assert '选马页' in focus and '筛选：关' in focus and '重试' in focus
+
+
 def test_stop_notifies_panel_before_return_and_next_generation_can_run(queue):
     calls = []
     queue.ctx.tasker.post_stop.side_effect = lambda: calls.append(queue.marker.read_text('utf8'))

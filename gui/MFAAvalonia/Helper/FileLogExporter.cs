@@ -71,11 +71,15 @@ public static class FileLogExporter
 
             try
             {
-                // 获取用户选择的保存路径
+                var desktop = !OperatingSystem.IsAndroid() && !OperatingSystem.IsIOS();
+                var exportDirectory = desktop ? FindWritableExportDirectory() : null;
+                using var suggestedFolder = exportDirectory == null ? null
+                    : await storageProvider.TryGetFolderFromPathAsync(exportDirectory);
                 var saveFile = await storageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
                 {
                     Title = LangKeys.ExportLog.ToLocalization(),
                     DefaultExtension = "zip",
+                    SuggestedStartLocation = suggestedFolder,
                     SuggestedFileName = $"log_{DateTime.Now:yyyyMMdd_HHmmss}"
                 });
 
@@ -145,17 +149,27 @@ public static class FileLogExporter
                     // selected document, but cannot create sibling files for split volumes.
                     var allowSplitArchives = saveFile.Path.IsFile;
                     var archiveFiles = await Task.Run(() => CreateArchiveVolumes(tempDir, allowSplitArchives));
-                    await PublishArchiveVolumesAsync(saveFile, archiveFiles);
+                    var (savedPath, redirected) = await PublishArchiveVolumesAsync(saveFile, archiveFiles, desktop);
 
                     if (skippedCount > 0)
                     {
                         LoggerHelper.Warning($"日志导出完成，但有 {skippedCount} 个文件未导出（可能正在占用）。");
                     }
-                    LoggerHelper.Info(archiveFiles.Count == 1
-                        ? $"日志和图片已成功压缩到：\n{saveFile.Name}"
-                        : $"日志和图片已成功压缩为 {archiveFiles.Count} 个分卷：\n{GetVolumeFileName(saveFile.Name, 1, archiveFiles.Count)}");
-                    ToastHelper.Success(LangKeys.ExportLog.ToLocalization(), LangKeys.ExportLogSuccess.ToLocalization());
+                    var summary = archiveFiles.Count == 1
+                        ? LangKeys.ExportLogSuccess.ToLocalization()
+                        : $"已保存 {archiveFiles.Count} 个分卷，首卷位置";
+                    var message = (redirected ? "所选位置不可用，已改存至日志导出目录。\n" : "")
+                                  + $"{summary}\n{savedPath}";
+                    LoggerHelper.Info(message);
+                    ToastHelper.Success(LangKeys.ExportLog.ToLocalization(), desktop ? message : summary, desktop ? 10 : 3);
                     return ExportLogResult.Success;
+                }
+                catch (Exception ex) when (desktop && ex is UnauthorizedAccessException or IOException)
+                {
+                    LoggerHelper.Error($"日志导出未完成：\n{ex}");
+                    ToastHelper.Error(LangKeys.ExportLog.ToLocalization(),
+                        "无法写入日志压缩包，请检查剩余空间，再选择有写入权限的文件夹重试。", 10);
+                    return ExportLogResult.Failed;
                 }
                 catch (Exception ex)
                 {
@@ -547,51 +561,51 @@ public static class FileLogExporter
         }
     }
 
-    private static async Task PublishArchiveVolumesAsync(IStorageFile saveFile, IReadOnlyList<string> archiveFiles)
+    private static string? FindWritableExportDirectory()
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new[] {
+            Path.Combine(AppPaths.LogsDirectory, "exports"),
+            string.IsNullOrEmpty(local) ? null : Path.Combine(local, "MaaUma", "logs", "exports")
+        };
+        foreach (var directory in candidates)
+        {
+            if (directory == null) continue;
+            try
+            {
+                Directory.CreateDirectory(directory);
+                using var probe = new FileStream(Path.Combine(directory, Path.GetRandomFileName()),
+                    FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+                probe.WriteByte(0);
+                return directory;
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                LoggerHelper.Warning($"日志导出目录不可写：{directory}，{ex.Message}");
+            }
+        }
+        return null;
+    }
+
+    private static async Task<(string Path, bool Redirected)> PublishArchiveVolumesAsync(
+        IStorageFile saveFile, IReadOnlyList<string> archiveFiles, bool desktop)
     {
         var archiveDirectory = Path.GetDirectoryName(archiveFiles[0]);
         try
         {
-            if (archiveFiles.Count == 1)
+            if (archiveFiles.Count == 1 && (!desktop || !saveFile.Path.IsFile))
             {
                 await using var source = new FileStream(archiveFiles[0], FileMode.Open, FileAccess.Read, FileShare.Read);
                 await using var destination = await saveFile.OpenWriteAsync();
                 await source.CopyToAsync(destination);
                 await destination.FlushAsync();
-                return;
+                return (saveFile.Name, false);
             }
 
             if (!saveFile.Path.IsFile)
                 throw new IOException("The selected storage provider does not support writing split archives.");
 
-            var selectedPath = saveFile.Path.LocalPath;
-            var outputDirectory = Path.GetDirectoryName(selectedPath)
-                ?? throw new IOException("Unable to determine the export directory.");
-            var createdFiles = new List<string>();
-
-            try
-            {
-                for (var index = 0; index < archiveFiles.Count; index++)
-                {
-                    var outputPath = Path.Combine(
-                        outputDirectory,
-                        GetVolumeFileName(saveFile.Name, index + 1, archiveFiles.Count));
-                    File.Copy(archiveFiles[index], outputPath, overwrite: true);
-                    createdFiles.Add(outputPath);
-                }
-
-                if (File.Exists(selectedPath))
-                    File.Delete(selectedPath);
-            }
-            catch
-            {
-                foreach (var createdFile in createdFiles)
-                {
-                    try { File.Delete(createdFile); }
-                    catch { /* ignore cleanup errors */ }
-                }
-                throw;
-            }
+            return await Task.Run(() => PublishLocalArchives(saveFile.Path.LocalPath, archiveFiles, desktop));
         }
         finally
         {
@@ -600,6 +614,61 @@ public static class FileLogExporter
                 try { Directory.Delete(archiveDirectory, true); }
                 catch { /* ignore cleanup errors */ }
             }
+        }
+    }
+
+    private static (string Path, bool Redirected) PublishLocalArchives(
+        string selectedPath, IReadOnlyList<string> archiveFiles, bool desktop)
+    {
+        var updates = Path.Combine(AppPaths.InstallRoot, "updates") + Path.DirectorySeparatorChar;
+        if (!desktop || !Path.GetFullPath(selectedPath).StartsWith(updates, StringComparison.OrdinalIgnoreCase))
+        {
+            try { return (WriteNewArchives(selectedPath, archiveFiles), false); }
+            catch (Exception ex) when (desktop && ex is UnauthorizedAccessException or IOException)
+            {
+                LoggerHelper.Warning($"所选位置无法保存日志，尝试更换目录：{ex.Message}");
+            }
+        }
+
+        var fallback = FindWritableExportDirectory()
+            ?? throw new IOException("找不到可写的日志导出目录。");
+        return (WriteNewArchives(Path.Combine(fallback, Path.GetFileName(selectedPath)), archiveFiles), true);
+    }
+
+    private static string WriteNewArchives(string selectedPath, IReadOnlyList<string> archiveFiles)
+    {
+        var directory = Path.GetDirectoryName(selectedPath) ?? throw new IOException("无法确定导出目录。");
+        var selectedName = Path.GetFileName(selectedPath);
+        string[] Destinations(string name) => archiveFiles.Count == 1
+            ? [Path.Combine(directory, name)]
+            : Enumerable.Range(1, archiveFiles.Count)
+                .Select(n => Path.Combine(directory, GetVolumeFileName(name, n, archiveFiles.Count))).ToArray();
+
+        var outputs = Destinations(selectedName);
+        if (outputs.Any(File.Exists))
+            outputs = Destinations($"{Path.GetFileNameWithoutExtension(selectedName)}-{Guid.NewGuid().ToString("N")[..8]}.zip");
+
+        // A split export never owns the selected base ZIP. Only clean up files we created.
+        var created = new List<string>();
+        try
+        {
+            for (var i = 0; i < outputs.Length; i++)
+            {
+                using var input = File.OpenRead(archiveFiles[i]);
+                using var output = new FileStream(outputs[i], FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                created.Add(outputs[i]);
+                input.CopyTo(output);
+            }
+            return outputs[0];
+        }
+        catch
+        {
+            foreach (var path in created)
+            {
+                try { File.Delete(path); }
+                catch (Exception ex) { LoggerHelper.Warning($"无法清理未完成的日志分卷：{ex.Message}"); }
+            }
+            throw;
         }
     }
 

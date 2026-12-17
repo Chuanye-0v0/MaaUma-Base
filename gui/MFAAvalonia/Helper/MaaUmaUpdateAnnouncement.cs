@@ -17,11 +17,12 @@ namespace MFAAvalonia.Helper;
 /// <summary>Local release notes. Reading or dismissing them never invokes a task or service.</summary>
 public static class MaaUmaUpdateAnnouncement
 {
-    public const string CurrentVersion = "0.8.1";
+    public const string CurrentVersion = "0.8.2";
     private const bool EnhancedBuild = true;
     private static readonly string[] CurrentNotes = {
-        "优化旧版升级后的历史策略提示与状态标签，体验更清晰温和。",
-        "修复社团捐赠中锦旗请求混排与翻页中断问题，并完善公开文档与更新说明。"
+        "大赛会保留未结算场次的校验截图，减少胜利页中断。已报名的场次缺少证据时会提示核对进度。",
+        "选马页筛选开启时会提示手动关闭。短暂看不清时先重新识别。",
+        "导出日志时优先选择可写目录。所选位置无法写入时尝试转存，并提示实际保存路径。"
     };
     private const string SeenFile = "maauma-update-announcements.json";
     private static readonly Dictionary<string, Window> OpenWindows = new(StringComparer.OrdinalIgnoreCase);

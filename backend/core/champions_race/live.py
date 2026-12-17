@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 import cv2
 from core.legend_race.live import LegendRaceDevice
+from core.screenshot_retention import retain_transaction_proof
 from core.legend_selection.observer import read_tokens
 from core.ocr_regions import read_regions
 from core.champions_race.observer import observe
@@ -150,6 +151,15 @@ class ChampionsRaceDevice(LegendRaceDevice):
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             raise RuntimeError('champions_round_reward_claim_unverified') from error
 
+    def step(self, action_id, stop_event, expected):
+        receipt = super().step(action_id, stop_event, expected)
+        # Resume checks every receipt of earlier rounds, including navigation.
+        # These are transaction proofs, not members of the rolling frame window.
+        if self.book.get('active_round'):
+            after = receipt['observation']
+            retain_transaction_proof('champions:after:' + str(after.get('screenshot_path')), after)
+        return receipt
+
     def preflight(self, action, expected):
         super().preflight(action, expected)
         if action == 'resume_matching':
@@ -167,13 +177,15 @@ class ChampionsRaceDevice(LegendRaceDevice):
             verify_auto_lineup_source(self.output_dir, self.endpoint, self.event)
         if role == 'continue_round_reward':
             self._verify_round_reward_claim()
-        if role == 'dismiss_group_promotion':
-            from core.champions_race.resume import verify_preview_source
-            verify_preview_source(self.output_dir, self.endpoint, self.event, index, round_phase(self.book), dismissed=True)
-        if role in {'view_match_result', 'continue_viewed_standings', 'dismiss_match_outcome', 'continue_match_result'}:
+        if role in {'view_match_result', 'continue_viewed_standings', 'dismiss_match_outcome',
+                    'continue_match_result', 'dismiss_group_promotion'}:
             if role != 'continue_match_result' or (self.output_dir / f'dismiss_match_outcome_{index}-submitted.json').exists():
                 from core.champions_race.resume import verify_preview_source
-                verify_preview_source(self.output_dir, self.endpoint, self.event, index, round_phase(self.book), viewed=role in {'continue_viewed_standings', 'dismiss_match_outcome'}, dismissed=role == 'continue_match_result')
+                verify_preview_source(
+                    self.output_dir, self.endpoint, self.event, index, round_phase(self.book),
+                    viewed=role in {'continue_viewed_standings', 'dismiss_match_outcome'},
+                    dismissed=role in {'continue_match_result', 'dismiss_group_promotion'},
+                    book=self.book)
         if role == 'retry_continue_match_result':
             from core.champions_race.resume import verify_continue_retry_source
             verify_continue_retry_source(self.output_dir, self.endpoint, self.event, index)
@@ -247,4 +259,6 @@ class ChampionsRaceDevice(LegendRaceDevice):
                     raise RuntimeError('champions_continue_retry_scope_changed')
         if role == 'claim_round' and any((o.get('completed_matches') != 5 or o.get('table_verified') is not True for o in (current, expected))):
             raise RuntimeError('champions_round_not_complete')
+        if active and action not in self.navigation_actions:
+            retain_transaction_proof('champions:before:' + action, current)
         return current['actions'][action]
