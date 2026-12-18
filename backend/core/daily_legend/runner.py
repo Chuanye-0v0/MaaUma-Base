@@ -277,6 +277,8 @@ class DailyLegendRunner(LegendRaceRunner):
         super()._settle(outcome)
 
     def _remember_event(self):
+        if not self.device.target_verified and not self.pending and self.current.get('page') == 'details':
+            return
         if self.event and self.current.get('page') in {'selection', 'sort', 'lineup', 'items'}:
             return
         if self._bound_result() or (self.pending and self.event and self.device.horse and (self.current.get('page') in {'race_ready', 'race_grid'})):
@@ -316,7 +318,7 @@ class DailyLegendRunner(LegendRaceRunner):
         raise RuntimeError('daily_legend_list_not_ready')
 
     def _navigate_list(self, reason, *, pending=False):
-        routes = dict(home='open_races', races='open_events', events='open_legend', legend='back_to_opponents')
+        routes = dict(home='open_races', races='open_events', events='open_legend', details='cancel_details', legend='back_to_opponents')
         targets = {'daily_legend_list', 'daily_legend_complete'}
         if pending:
             targets.add('race_resume')
@@ -398,7 +400,7 @@ class DailyLegendRunner(LegendRaceRunner):
                 self._wait({'rank_overlay', 'victory', 'defeat', 'trophy', 'rewards'}, 'race_result_unknown', race=True)
             self._settle(self.resume_outcome)
         else:
-            self._wait({'home', 'races', 'events', 'legend', 'daily_legend_list', 'daily_legend_complete'}, 'page_unverified')
+            self._wait({'home', 'races', 'events', 'legend', 'daily_legend_list', 'daily_legend_complete', 'details'}, 'page_unverified')
             self._navigate()
 
     def _return_home(self):

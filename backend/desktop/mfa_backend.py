@@ -48,9 +48,9 @@ def retryable_failure(task, result, output, endpoint):
     if task != 'daily_legend' or result.get('ok') is not False or result.get('pending') is not False or (result.get('completed_races') != 0) or (result.get('races') != []) or (result.get('device_action_count_complete') is False):
         return False
     observed = result.get('last_observation') or {}
-    if observed.get('endpoint') != endpoint or observed.get('page') not in ('home', 'races', 'events', 'legend', 'daily_legend_list'):
+    if observed.get('endpoint') != endpoint or observed.get('page') not in ('home', 'races', 'events', 'legend', 'daily_legend_list', 'details'):
         return False
-    allowed = {'open_races', 'open_events', 'open_legend', 'back_to_opponents', 'scroll_opponents', 'choose_opponent', 'open_details'}
+    allowed = {'open_races', 'open_events', 'open_legend', 'back_to_opponents', 'scroll_opponents', 'choose_opponent', 'open_details', 'cancel_details'}
     try:
         if any(output.rglob('*-submitted.json')):
             return False

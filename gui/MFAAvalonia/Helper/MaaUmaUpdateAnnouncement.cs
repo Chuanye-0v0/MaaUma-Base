@@ -17,12 +17,11 @@ namespace MFAAvalonia.Helper;
 /// <summary>Local release notes. Reading or dismissing them never invokes a task or service.</summary>
 public static class MaaUmaUpdateAnnouncement
 {
-    public const string CurrentVersion = "0.8.5";
+    public const string CurrentVersion = "0.8.6";
     private const bool EnhancedBuild = true;
     private static readonly string[] CurrentNotes = {
-        "修复启动时偶发的模拟器未选中问题。连接检测将等待设备选择写入，育成中心会显示无法开始的原因。",
-        "凯旋门新增 19 个可选策略版本和 11 套模板，保留 2.3 默认策略和原有方案设置。",
-        "升级后自动识别可用的旧策略。遇到未安装的历史版本，可点击「复制并改用 2.3」，原方案保留。"
+        "修复日常传奇赛事详情页把称号当作对手姓名的问题。遇到菱曙等带称号的对手时，仍会核对所选对手。",
+        "日常传奇赛事停在详情页时，回执会提示下一步操作。已提交参赛或消耗情况不明时，请先核对游戏进度。"
     };
     private const string SeenFile = "maauma-update-announcements.json";
     private static readonly Dictionary<string, Window> OpenWindows = new(StringComparer.OrdinalIgnoreCase);

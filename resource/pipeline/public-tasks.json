@@ -77,7 +77,7 @@
     "next": [],
     "focus": {
       "Node.Action.Starting": "日常传奇赛事：具体结果见执行回执",
-      "Node.Action.Failed": "日常传奇赛事未完成，请查看回执；不要直接重跑"
+      "Node.Action.Failed": "日常传奇赛事未完成，请按上方执行回执提示处理"
     }
   },
   "UmaPlant": {

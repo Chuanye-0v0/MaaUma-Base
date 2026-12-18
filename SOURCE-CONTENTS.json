@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.5",
+  "based_on_version": "0.8.6",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2705,6 +2705,7 @@
     "tests/test_cut_restart_home_popup.py",
     "tests/test_daily_0715_r2_offline.py",
     "tests/test_daily_course_binding.py",
+    "tests/test_daily_legend_epithet_086.py",
     "tests/test_daily_queue_stop_signal.py",
     "tests/test_daily_runtime_permission_feedback.py",
     "tests/test_daily_selection_refactor.py",
@@ -2843,7 +2844,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.8.5",
+  "latest_ordinary_source_update": "0.8.6",
   "ordinary_updates": [
     {
       "version": "0.4.10",
@@ -6336,7 +6337,7 @@
   "latest_ordinary_source_revision": "preview",
   "edition": "community",
   "local_preparation_only": false,
-  "source_tag": "v0.8.5",
+  "source_tag": "v0.8.6",
   "source_repository": "https://github.com/Chuanye-0v0/MaaUma-Base",
-  "parent_source_commit": "4376a74b52173134c74af0fea01961fcb456afbf"
+  "parent_source_commit": "71b3ff69d7b8786a79871fb6cb93d4b948e3aa5e"
 }

@@ -151,7 +151,7 @@ class DailyLegendDevice(LegendRaceDevice):
         additional_predecessors[_action] = ('resume_race',)
     for _action in ('continue_victory', 'continue_defeat', 'close_trophy', 'continue_rewards', 'dismiss_rank'):
         additional_predecessors[_action] = additional_predecessors.get(_action, ()) + ('resume_race',)
-    navigation_actions = LegendRaceDevice.navigation_actions | {'choose_opponent', 'scroll_opponents', 'back_to_opponents', 'close_legend_help', 'cancel_limited_sale', 'skip_race', 'select_portrait', 'confirm_portrait'}
+    navigation_actions = LegendRaceDevice.navigation_actions | {'choose_opponent', 'scroll_opponents', 'back_to_opponents', 'cancel_details', 'close_legend_help', 'cancel_limited_sale', 'skip_race', 'select_portrait', 'confirm_portrait'}
 
     def __init__(self, endpoint, adb_path, output_dir, number):
         super().__init__(endpoint, adb_path, output_dir)
@@ -242,6 +242,10 @@ class DailyLegendDevice(LegendRaceDevice):
             return current['actions'][action]
         if action in ('choose_opponent', 'scroll_opponents'):
             return authorize_list(action, current, expected, self.target['number'])
+        if action == 'cancel_details':
+            if current.get('page') != 'details' or expected.get('page') != 'details' or action not in current.get('actions', {}):
+                raise RuntimeError('daily_legend_details_cancel_not_bound')
+            return current['actions'][action]
         if action == 'back_to_opponents':
             if current.get('page') != 'legend' or expected.get('page') != 'legend':
                 raise RuntimeError('daily_legend_back_not_bound')

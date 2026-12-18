@@ -96,9 +96,21 @@ def observe(raw, tokens, *, navigation=False, event=None, daily=False):
         else:
             courses = [t['text'] for t in titles]
         info = find('传奇优俊少女信息', (0, 470, 260, 550))
-        opponents = [t['text'] for t in good if info and info['bbox'][3] + 25 <= t['bbox'][1] < 640 and (t['bbox'][0] < 360)]
+        # The epithet sits on the upper row (~y=546) right below the heading;
+        # bind opponent identity to the lower name row (~y=581).
+        opponents = [t['text'] for t in good if info and info['bbox'][3] + 48 <= t['bbox'][1] < 640 and (t['bbox'][0] < 360)]
+        if daily and info and len(opponents) != 1:
+            from core.daily_legend.catalog import NAMES as DAILY_OPPONENTS
+            known = [t['text'] for t in good if info['bbox'][3] + 25 <= t['bbox'][1] < 640 and (t['bbox'][0] < 360) and (t['text'] in DAILY_OPPONENTS)]
+            if len(set(known)) == 1:
+                opponents = [known[0]]
         if info and len(courses) == len(opponents) == 1 and courses[0]:
             bind_event(course=courses[0], opponent=opponents[0])
+        if navigation:
+            cancel = find('取消', (80, 1130, 340, 1230))
+            if cancel:
+                x0, y0, x1, y1 = cancel['bbox']
+                result['actions']['cancel_details'] = dict(point=[(x0 + x1) // 2, (y0 + y1) // 2])
     if result['page'] == 'legend':
         counts = [t for t in good if re.fullmatch('[0-3]/[1-3]' if daily else '[0-3]/3', t['text']) and 610 <= t['bbox'][0] < 690 and (t['bbox'][1] < 60)]
         if daily:
