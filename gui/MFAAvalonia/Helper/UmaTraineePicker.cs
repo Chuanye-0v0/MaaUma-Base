@@ -26,6 +26,7 @@ public interface IUmaPortraitChoice
 public sealed record UmaTraineeChoice(string CardId, string CharacterName, string Label,
     string IconPath, string Description, string Aliases="") : IUmaPortraitChoice
 {
+    public string? OutfitName { get; init; }
     public bool Manual => CardId=="validation";
     public bool CutPreset => CardId is "101001" or "103102" or "106501";
     public string SearchText => Label+" "+CharacterName+" "+Aliases+" "+Description;
@@ -64,7 +65,8 @@ public static class UmaTraineePicker
                 }
                 var description=(string?)item["description"] ?? "";
                 result.Add(new(id,name,label,Path.Combine(appDirectory,"resource","portraits",id+".png"),
-                    description,string.Join(" ",identity?["aliases"]?.Values<string>() ?? Array.Empty<string>())));
+                    description,string.Join(" ",identity?["aliases"]?.Values<string>() ?? Array.Empty<string>()))
+                    { OutfitName=(string?)identity?["outfit"] });
             }
         }
         result.Add(new("validation","","其他角色（手动填写）","✎","仅当共享名单中没有当前角色时手动填写。"));

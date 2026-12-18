@@ -37,11 +37,21 @@ def start_preselected_ordinary_career(ctx, output_dir, *, trainee_name, trainee_
         "validation_character_name": trainee_name, "device_port": ctx.port,
         "strategy": "beta", "max_attempts": 1, "max_tp_items": max_tp_items,
         "max_carrots": 0, "setup_reference_dir": str(reference_dir) if reference_dir else None,
+        'parent_selection': (setup or {}).get('parent_selection'),
         **{key:(setup or {}).get(key,default) for key,default in (
             ('support_deck',0),('borrow_card_id',0),('borrow_min_level',1),('borrow_min_break',0))}})
     session = CutSession(output / "preparation", config) if batch_session is None else batch_session
-    if batch_session is not None:
-        fields = ('character_id', 'validation_character_name', 'device_port', 'support_deck',
+    if batch_session is None:
+        from core.auto_trainer.cut_support_selection import bind_owned_plan
+        from core.auto_trainer.run_support_profile import load_profile
+        profile = getattr(ctx, 'support_profile', None)
+        if not profile and getattr(ctx, 'root', None):
+            root = Path(ctx.root)
+            profile = load_profile(root, root.name)
+        if isinstance(profile, dict):
+            bind_owned_plan(session, profile.get('declared_profile') or profile)
+    else:
+        fields = ('character_id', 'validation_character_name', 'device_port', 'support_deck', 'parent_selection',
                   'borrow_card_id', 'borrow_min_level', 'borrow_min_break')
         if any(getattr(session.config, field) != getattr(config, field) for field in fields):
             raise ValueError('ordinary_setup_batch_configuration_changed')

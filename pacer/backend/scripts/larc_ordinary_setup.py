@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from scripts.ug_parent_one_turn_pipeline import _atomic_write_json
 
-SETUP_FIELDS = frozenset({'character_id', 'character_name', 'support_deck',
+SETUP_FIELDS = frozenset({'character_id', 'character_name', 'support_deck', 'parent_selection',
     'borrow_card_id', 'borrow_min_level', 'borrow_min_break'})
 
 
@@ -49,6 +49,11 @@ def parse_ordinary_setup(value):
                 'borrow_card_id':'请选择有效的借卡。', 'borrow_min_level':'借卡最低等级请填 1～50。',
                 'borrow_min_break':'借卡最低突破请选择 0～4。'}[field])
         result[field] = item
+    if value.get('parent_selection'):
+        from core.auto_trainer.parent_identity import normalize_parent_selection
+        selection = normalize_parent_selection(value['parent_selection'])
+        if selection:
+            result['parent_selection'] = selection
     return result
 
 

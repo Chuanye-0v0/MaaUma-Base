@@ -242,7 +242,13 @@ def observe(raw, image, tokens):
                     start = i
                 elif not value and start is not None:
                     if i - start >= 15:
-                        spans.append((start + 105, i + 104))
+                        # A floating shortcut can hide ~76 px of the thumb.
+                        # Join visible sections before choosing the longest span;
+                        # keep the observed outer edges, even during overscroll.
+                        lo, hi = start + 105, i + 104
+                        if spans and lo - spans[-1][1] - 1 <= 80:
+                            lo = spans.pop()[0]
+                        spans.append((lo, hi))
                     start = None
             if spans:
                 lo, hi = max(spans, key=lambda s: s[1] - s[0])

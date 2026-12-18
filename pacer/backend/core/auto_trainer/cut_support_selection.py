@@ -89,13 +89,66 @@ def read_deck_cards(image,tokens,ocr,*,api=None,borrowed=None):
     return cards
 
 
+def owned_plan(profile, setup, *, api=None):
+    """Only an explicitly enabled, user-declared profile may edit a numbered deck."""
+    if not isinstance(profile, dict) or profile.get("apply_owned_cards") is not True:
+        return None
+    if (profile.get("source") or {}).get("kind") != "user_declared":
+        return None  # imported historical observations cannot opt in
+    deck = setup.get("support_deck", 0)
+    if isinstance(deck, str) and deck.strip().isdecimal():
+        deck = int(deck)
+    if type(deck) is not int or not 1 <= deck <= 10:
+        raise ValueError("按面板配卡需先指定游戏内卡组 1～10。")
+    ids = {row["slot"]: int(row["card_id"]) for row in profile.get("cards", [])
+           if str(row.get("card_id", "")).isascii() and str(row.get("card_id", "")).isdigit()}
+    own = [ids.get(slot) for slot in range(5)]
+    if not all(own) or len(set(own)) != 5:
+        raise ValueError("按面板配卡需指定五张不同的自有支援卡。")
+    borrow = setup.get("borrow_card_id", 0)
+    if isinstance(borrow,str) and borrow.strip().isdecimal():
+        borrow = int(borrow)
+    borrow = borrow or ids.get(5, 0)
+    if ids.get(5) and borrow != ids[5]:
+        raise ValueError("借卡位与指定借卡不一致，请统一两处卡名或清空借卡位。")
+    catalog = (api or support_api()).catalog()
+    selected = own + ([borrow] if borrow else [])
+    chars = set()
+    for key in selected:
+        row = catalog.get(key)
+        if not row:
+            raise ValueError(f"支援卡图鉴未收录 #{key}，请重新选卡。")
+        character = str(row.get("character_id") or "")
+        if character and row.get("type") != "group":
+            if character in chars or character == str(setup.get("character_id", ""))[:4]:
+                raise ValueError(f"支援卡 {row.get('name_cn') or key} 与育成马娘或其他卡角色重复。")
+            chars.add(character)
+    return {"deck": deck, "card_ids": own, "borrow_card_id": borrow}
+
+
+def bind_owned_plan(session, profile):
+    config = session.config
+    plan = owned_plan(profile, vars(config))
+    if plan:
+        session.data["owned_support_plan"] = plan
+
+
 class SupportPreparation:
-    def __init__(self, config, *, api=None, ocr=None, filter_cache=None):
+    def __init__(self, config, *, api=None, ocr=None, filter_cache=None, plan=None):
         self.api = api or support_api()
         self.options = support_options(config) if api is None else api.validate({
             'support_deck': config.support_deck, **({'borrow_card_id': config.borrow_card_id,
                 'borrow_min_level': config.borrow_min_level, 'borrow_min_break': config.borrow_min_break}
                 if config.borrow_card_id else {})})
+        self.owned = None
+        if plan:
+            from core.auto_trainer.owned_support import OwnedSupportPlanner
+            if plan['deck'] != config.support_deck or not config.support_deck:
+                raise ValueError("已保存的配卡计划与当前游戏卡组编号不符。")
+            self.owned = OwnedSupportPlanner(deck=config.support_deck, card_ids=plan['card_ids'], api=self.api)
+            if not config.borrow_card_id and plan.get('borrow_card_id'):
+                self.options = self.api.validate(dict(self.options, borrow_card_id=plan['borrow_card_id'],
+                    borrow_min_level=config.borrow_min_level, borrow_min_break=config.borrow_min_break))
         self.context = {'mode': 'start', 'support_options': self.options}
         self.filter_cache=filter_cache if filter_cache is not None else {}
         self.filter_signature=json.dumps(self.options,sort_keys=True)
@@ -108,6 +161,12 @@ class SupportPreparation:
         self._open_friend_retries = 0
         self.ocr = ocr
 
+    @property
+    def pending_action(self):
+        if self.owned and self.owned.pending:
+            return self.owned.pending_action
+        return self.pending[0] if self.pending else None
+
     def reset_pending(self, *, clear_selection_state: bool = False) -> None:
         self.pending = None
         self.last_observed = None
@@ -115,6 +174,8 @@ class SupportPreparation:
         self._open_friend_retries = 0
         self.context.pop('support_filter_open', None)
         if clear_selection_state:
+            if self.owned:
+                self.owned.reset()
             for key in ('support_selected', 'support_origin_deck', 'support_scrolls', 'support_refreshes', 'support_refresh_limit'):
                 self.context.pop(key, None)
 
@@ -122,6 +183,10 @@ class SupportPreparation:
         text = ''.join(t['text'] for t in tokens)
         if '最终确认' in text or '回复训练值' in text:
             return None  # The original ordinary-start/refill owner handles these.
+        if self.owned and self.owned.pending:
+            result = self.owned.analyze(image, tokens, scale=scale)
+            if result is not None and result.get('reason') != 'support_owned_borrow_first':
+                return result
         if '选择好友协助卡' in text:
             if not self.options.get('borrow_card_id'):
                 return None  # Keep the original first-career borrow fallback.
@@ -141,7 +206,7 @@ class SupportPreparation:
             ocr = self.ocr
         self.api.enrich(observed, image, tokens, self.context, ocr)
         if observed['page'] == 'support_deck':
-            if any(word in text for word in ('请选择协助卡','请选择辅助卡','请选择支援卡','自有卡未编成','未编成协助卡')):
+            if not self.owned and any(word in text for word in ('请选择协助卡','请选择辅助卡','请选择支援卡','自有卡未编成','未编成协助卡')):
                 return {'state':'unknown','reason':'support_self_cards_missing'}
             from core.auto_trainer.cut_setup_observation import support_slot_observation
             slots=support_slot_observation(image,tokens)
@@ -178,6 +243,17 @@ class SupportPreparation:
                 if action=='support_filter_apply' and self.context.get('support_filters_applied'):
                     self.filter_cache.update(verified=True,signature=self.filter_signature)
                 self.pending = None
+        if (self.owned and observed['page'] == 'support_deck'
+                and observed.get('support_deck_index') == self.options['support_deck']):
+            result = self.owned.analyze_deck(image, tokens, scale=scale)
+            if result is not None:
+                if result.get('reason') != 'support_owned_borrow_first':
+                    return result
+                # Do not approve a sixth-slot tap here. The normal friend
+                # controller below must see and authorize its own control.
+                if (not self.options.get('borrow_card_id') or self.context.get('support_selected')
+                        or not observed.get('owned_support_full') or observed.get('support_full')):
+                    return result
         if (observed['page'] == 'support_deck' and not self.options.get('borrow_card_id')
                 and observed.get('support_deck_index') == self.options.get('support_deck', observed.get('support_deck_index'))
                 and observed.get('owned_support_full') is True and not observed['support_full']):
@@ -244,6 +320,9 @@ class SupportPreparation:
         return result
 
     def submitted(self, action):
+        if self.owned and action.startswith('support_owned_'):
+            self.owned.submitted(action)
+            return
         if action not in self.api.ACTION_PAGES or self.last_observed is None:
             raise ValueError('support_action_not_authorized')
         self._open_friend_wait_reads = 0

@@ -59,10 +59,10 @@ public sealed class MaaUmaPacerGettingStartedView : UserControl
         var navigation = CardGrid(2, 290,
             NavCard("▶ 运行总览", "接管当前局或从主页自动开局；支持本局临时暂停点、进度监控与停机诊断。",
                 "PacerGuideNavOverview", "前往运行总览 →", openOverview),
-            NavCard("☷ 育成配置", "4 个页签：马娘与卡组 / 策略与五维 / 模式与条件 / 赛程技能事件。修改项带黄点提示，支持「管理配置 → 导入/导出」。",
+            NavCard("☷ 育成配置", "马娘与卡组、目标与策略、育成条件、事件偏好、技能学习和赛程与跑法可直接切换。修改后在底部统一保存。",
                 "PacerGuideNavConfig", "前往育成配置 →", openConfig),
-            NavCard("◇ 策略与权重", "进阶微调评分权重、分年阶段策略与 AI 决策；日常用推荐默认策略即可，随时可一键「恢复官方纯净」。",
-                "PacerGuideNavStrategy", "前往策略与权重 →", openStrategy),
+            NavCard("◇ 高级工具", "进阶微调评分权重、分年阶段策略与 AI 决策；日常用推荐默认策略即可，随时可一键「恢复官方纯净」。",
+                "PacerGuideNavStrategy", "前往高级工具 →", openStrategy),
             NavCard("▦ 资料与规划", "左侧主栏合并入口：种马库扫描筛选、团队配种规划、配种相性、本机技能 / SP / 赛道收益计算。",
                 "PacerGuideNavPlanning", "前往资料与规划 →", openPlanning));
 

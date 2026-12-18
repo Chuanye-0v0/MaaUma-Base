@@ -214,7 +214,7 @@ def test_uma_box_operations(tmp_path):
     assert u1['ok'] is True
     assert u1['result']['count'] == 1
     assert u1['result']['uma']['name'] == '特别周'
-    assert u1['result']['uma']['title'] == '特别梦想家'
+    assert u1['result']['uma']['title'] == '特别追梦者'
     assert u1['result']['uma']['stars'] == 5
 
     # Upsert by full_name

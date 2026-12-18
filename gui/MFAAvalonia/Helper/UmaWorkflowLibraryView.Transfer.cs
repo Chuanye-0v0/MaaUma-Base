@@ -23,7 +23,7 @@ public sealed partial class UmaWorkflowLibraryView
         if(!string.IsNullOrWhiteSpace(dir))Directory.CreateDirectory(dir);
         File.WriteAllText(filePath,envelope.ToString(Newtonsoft.Json.Formatting.Indented),Encoding.UTF8);
         var displayName=(string?)envelope["name"]??SelectedConfigurationLabel;
-        var msg=$"已导出配置「{displayName}」（已自动清零体力药与萝卜消耗上限）。";
+        var msg=$"已导出配置「{displayName}」（不含本地种马指定，已清零体力药与萝卜消耗上限）。";
         status.Text=msg;
         ToastRequested?.Invoke(msg,false,"ok");
         return msg;

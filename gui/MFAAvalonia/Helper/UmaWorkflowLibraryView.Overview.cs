@@ -121,7 +121,15 @@ public sealed partial class UmaWorkflowLibraryView
         var id=(string?)settings?["character_id"];
         var name=(string?)settings?["character_name"];
         if(string.IsNullOrWhiteSpace(name))name=(string?)settings?["validation_character_name"];
-        if(string.IsNullOrWhiteSpace(name))name=choices?.FirstOrDefault(choice=>choice.CardId==id)?.Label;
+        var outfit=UmaWorkflowRunConfigurationEditor.DisplayOutfit(id);
+        if(string.IsNullOrWhiteSpace(name))
+        {
+            var choice=choices?.FirstOrDefault(row=>row.CardId==id);
+            name=!string.IsNullOrWhiteSpace(outfit)&&!string.IsNullOrWhiteSpace(choice?.CharacterName)
+                ? choice.CharacterName : choice?.Label;
+        }
+        if(!string.IsNullOrWhiteSpace(name)&&!string.IsNullOrWhiteSpace(outfit)&&!name.Contains(outfit,StringComparison.Ordinal))
+            name+=$"（{outfit}）";
         if(string.IsNullOrWhiteSpace(name))name=id is null or "" or "current"?"沿用当前角色":$"角色编号 {id}";
         var deck=(string?)settings?["support_deck"];
         return name+" · "+(string.IsNullOrWhiteSpace(deck)||deck=="0"?"沿用当前卡组":$"卡组 {deck}");
@@ -165,6 +173,9 @@ public sealed partial class UmaWorkflowLibraryView
                 ? "当前育成配置存在未通过校验的输入，请切到「育成配置」检查并保存后再启动。"
                 : status.Text);
         var document = ReadSelectedDocument();
+        var primary = PrimaryOptions((JObject)document.DeepClone());
+        var parents = ((primary["setup"] as JObject ?? primary)["parent_selection"] as JObject);
+        var account = await UmaProfileContext.VerifyParentsForStartAsync(parents, UmaParentLibraryPage.ReadParentData);
         var validation = await request(new JObject { ["action"] = "validate_workflow_start", ["document"] = document });
         if (validation["ok"]?.Type == JTokenType.Boolean && !(bool)validation["ok"]!)
         {
@@ -174,6 +185,8 @@ public sealed partial class UmaWorkflowLibraryView
             throw new InvalidOperationException(reason);
         }
         SavedEventPreferences?.Invoke(ReadPrimaryEventPreferences());
+        if(account!=null && account!=UmaProfileContext.ActiveId)
+            throw new InvalidOperationException("资料账号已切换，请重新确认指定的种马。");
         var response = await request(new JObject { ["action"] = "start_workflow", ["document"] = document });
         started(response);
     }

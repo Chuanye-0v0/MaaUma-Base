@@ -52,7 +52,7 @@ public sealed class PacerPurityBadge : StackPanel
     private readonly Button openWeightsButton = new()
     {
         Name = "PacerPurityOpenWeights",
-        Content = "前往高级设置 ›",
+        Content = "前往高级工具 ›",
         Height = 32,
         Padding = new Thickness(10, 4)
     };

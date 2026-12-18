@@ -39,8 +39,8 @@ internal sealed partial class PacerCenterLayout
         Grid.SetRow(toastBanner, 2);
         workspace.Children.Add(toastBanner);
 
-        // Only successful persistence notices expire. Keep real warnings and
-        // the existing reversible purity operation visible until dismissed.
+        // Save and discard confirmations expire on the next edit or after four seconds.
+        // Warnings and reversible operations retain their own dismissal controls.
         var toastGeneration=0;
         var isSaveToast=false;
         void HideToast()
@@ -58,7 +58,9 @@ internal sealed partial class PacerCenterLayout
         void ShowToast(string message, bool canUndo, string kind)
         {
             var generation=++toastGeneration;
-            isSaveToast=kind=="ok"&&!canUndo&&(message.StartsWith("已保存",StringComparison.Ordinal)||message.StartsWith("已另存为",StringComparison.Ordinal));
+            isSaveToast=!canUndo && (
+                kind=="ok" && (message.StartsWith("已保存",StringComparison.Ordinal)||message.StartsWith("已另存为",StringComparison.Ordinal))
+                || kind=="info" && message.StartsWith("已放弃未保存修改",StringComparison.Ordinal));
             toastText.Text = message;
             toastUndoBtn.IsVisible = canUndo;
             if (kind == "ok")
@@ -110,9 +112,10 @@ internal sealed partial class PacerCenterLayout
         var updatingScroll = false;
         void UpdateWorkspaceScrolling()
         {
-            if (updatingScroll || Bounds.Height <= 0) return;
+            if (updatingScroll || workspaceHost.Bounds.Height <= 0) return;
             var topH = (connectionCard.IsVisible ? connectionCard.DesiredSize.Height : 0) + (selectorBar.IsVisible ? selectorBar.DesiredSize.Height : 0);
-            var avail = Bounds.Height - topH - (libView?.PolishSaveBar.IsVisible==true?libView.PolishSaveBar.DesiredSize.Height+12:0);
+            // The grid's second row already accounts for the entire fixed save bar.
+            var avail = workspaceHost.Bounds.Height - topH;
             var needsScroll = PacerLayoutGuard.NeedsCompactHeight(avail, compact, 410, 470);
             if (needsScroll == compact) return;
             updatingScroll = true;
@@ -137,9 +140,9 @@ internal sealed partial class PacerCenterLayout
         workspaceFrame.Children.Add(workspaceHost);
         if(libView!=null)
         {
-            libView.PolishSaveBar.Margin = new Thickness(16,8,16,14);
+            libView.PolishSaveBar.Margin = new Thickness(16,4,16,8);
             Grid.SetRow(libView.PolishSaveBar,1);workspaceFrame.Children.Add(libView.PolishSaveBar);
-            libView.PolishSaveBar.SizeChanged+=(_,_)=>Dispatcher.UIThread.Post(UpdateWorkspaceScrolling,DispatcherPriority.Loaded);
+            workspaceHost.SizeChanged+=(_,_)=>Dispatcher.UIThread.Post(UpdateWorkspaceScrolling,DispatcherPriority.Loaded);
             AddHandler(KeyDownEvent,async (_,e)=>{
                 if(e.Key!=Key.S||!e.KeyModifiers.HasFlag(KeyModifiers.Control)||!libView.HasPolishUnsavedChanges)return;
                 e.Handled=true;

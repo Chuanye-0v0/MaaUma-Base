@@ -63,6 +63,8 @@ def sanitize_settings(value,root=None,*,new_configuration=False,allow_continuati
     if 'support_profile' in value:
         from core.auto_trainer.run_support_profile import normalize_declaration
         result['support_profile']=normalize_declaration(value['support_profile'])
+        from core.auto_trainer.cut_support_selection import owned_plan
+        owned_plan(result['support_profile'], result['setup'])
     if 'arc_policy' in value:result['arc_policy']=parse_arc_skill_policy(value['arc_policy'])
     if 'larc_policy' in value:
         from core.auto_trainer.larc_policy import normalize_larc_policy
@@ -320,7 +322,7 @@ class CareerPanelPresets:
         old=self.cut_presets.payload();slots={}
         for row in old['slots']:
             saved=row['settings'];cut=saved.get('cut') or {}
-            setup={key:cut.get(key) for key in ('support_deck','borrow_card_id','borrow_min_level','borrow_min_break') if key in cut}
+            setup={key:cut.get(key) for key in ('support_deck','borrow_card_id','borrow_min_level','borrow_min_break','parent_selection') if key in cut}
             try:
                 config=CutFarmingConfig(cut.get('character_id','101001'),validation_mode=cut.get('validation_mode',False),
                     validation_character_name=cut.get('validation_character_name'))

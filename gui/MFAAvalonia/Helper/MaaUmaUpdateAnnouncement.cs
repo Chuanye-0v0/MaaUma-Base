@@ -17,12 +17,13 @@ namespace MFAAvalonia.Helper;
 /// <summary>Local release notes. Reading or dismissing them never invokes a task or service.</summary>
 public static class MaaUmaUpdateAnnouncement
 {
-    public const string CurrentVersion = "0.8.2";
+    public const string CurrentVersion = "0.8.3";
     private const bool EnhancedBuild = true;
     private static readonly string[] CurrentNotes = {
-        "大赛会保留未结算场次的校验截图，减少胜利页中断。已报名的场次缺少证据时会提示核对进度。",
-        "选马页筛选开启时会提示手动关闭。短暂看不清时先重新识别。",
-        "导出日志时优先选择可写目录。所选位置无法写入时尝试转存，并提示实际保存路径。"
+        "育成配置保留原有排版，事件偏好、技能学习和赛程与跑法改为一排直达。目标与策略可直接进入进阶权重。",
+        "选马和选卡支持看图搜索、适性筛选与本地资料切换。选好种马后，按两位直亲和四位祖辈的已知红因子预估开局适性。",
+        "新增可选的指定成品种马和按面板配卡。未指定时沿用原有选择，开局前请确认游戏账号和目标卡组。",
+        "更新国服衣装和事件名称，修复切页误报修改、社团捐赠列表遮挡与选鞋后短暂过场引起的中断。"
     };
     private const string SeenFile = "maauma-update-announcements.json";
     private static readonly Dictionary<string, Window> OpenWindows = new(StringComparer.OrdinalIgnoreCase);

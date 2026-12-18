@@ -127,6 +127,8 @@ def _uma_catalog() -> dict:
             elif 'aptitudes' in cos_meta:
                 entry['aptitudes'] = cos_meta['aptitudes']
 
+            entry['name_aliases'] = rec.get('aliases') or []
+            entry['title_aliases'] = rec.get('outfit_aliases') or []
             by_id[uid] = entry
 
             # Index lookup keys
@@ -136,10 +138,11 @@ def _uma_catalog() -> dict:
                     keys.add(f'[{jp_title}] {jp_n}')
                     keys.add(f'{jp_title} {jp_n}')
                 keys.add(jp_n)
-            for alias in rec.get('aliases') or []:
-                if title:
-                    keys.add(f'[{title}] {alias}')
-                    keys.add(f'{title} {alias}')
+            # Match older exports with either an old character or an old outfit title.
+            for display in [name, *(rec.get('aliases') or [])]:
+                for label in [title, *(rec.get('outfit_aliases') or [])]:
+                    if label:
+                        keys.update((f'[{label}] {display}', f'{label} {display}', f'{display} {label}'))
             for k in keys:
                 nk = _normalize(k)
                 if nk and nk not in by_full_name:
@@ -420,6 +423,17 @@ def _enrich_item(entry: dict) -> dict:
     item = deepcopy(entry)
     cat = _uma_catalog()['by_id'].get(entry.get('uma_id', ''))
     if cat:
+        # Resolve known historical labels only in the display copy, never rewrite saved boxes.
+        if item.get('name') in cat.get('name_aliases', ()):
+            item['name'] = cat['name']
+        if item.get('title') in cat.get('title_aliases', ()):
+            item['title'] = cat['title']
+        full = str(item.get('full_name') or '').replace('【', '[').replace('】', ']')
+        if full and (cat.get('name_aliases') or cat.get('title_aliases')):
+            labels = [cat['title'], *cat.get('title_aliases', ())]
+            names = [cat['name'], *cat.get('name_aliases', ())]
+            if any(_normalize(full) == _normalize(f'[{label}] {name}') for label in labels for name in names):
+                item['full_name'] = cat['full_name']
         item['character_id'] = cat.get('character_id')
         item['costume_id'] = cat.get('costume_id')
         item['icon'] = cat.get('icon')

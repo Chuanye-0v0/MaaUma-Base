@@ -449,6 +449,27 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         }
         midSkills.Changed+=OnMidSkillsChanged;
 
+        UmaArcSkillPolicyEditor CreateArcPolicy()
+        {
+            var editor=new UmaArcSkillPolicyEditor{Name=prefix+"ArcSkillPolicy"};
+            var original=options["arc_policy"]?.DeepClone();
+            editor.Load(original);
+            // An absent or partial policy renders with defaults. Browsing the page
+            // must not turn those defaults into an explicit policy.
+            var initial=editor.ReadDraft();
+            void Apply(JObject value)
+            {
+                var next=JToken.DeepEquals(initial,value)?original:value;
+                if(JToken.DeepEquals(options["arc_policy"],next))return;
+                if(next==null)options.Remove("arc_policy");
+                else options["arc_policy"]=next.DeepClone();
+                Emit();
+            }
+            editor.Changed+=()=>Apply(editor.ReadDraft());
+            handoffCommits.Add(()=>{Apply(editor.Read());return true;});
+            return editor;
+        }
+
         if(section=="mid_skills") {
             var timingStack=new StackPanel {Spacing=12};
             timingStack.Children.Add(Heading("学习时机"));
@@ -478,20 +499,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
                 PacerPolishTheme.Bind(div1,Border.BackgroundProperty,PacerPolishTheme.Line);
                 timingStack.Children.Add(div1);
 
-                var arcPolicy=new UmaArcSkillPolicyEditor{Name=prefix+"ArcSkillPolicy"};
-                arcPolicy.Load(options["arc_policy"]);
-                arcPolicy.Changed+=()=> {
-                    options["arc_policy"]=arcPolicy.ReadDraft();
-                    Emit();
-                };
-                handoffCommits.Add(()=> {
-                    var nextArc=arcPolicy.Read();
-                    if(!JToken.DeepEquals(options["arc_policy"],nextArc)) {
-                        options["arc_policy"]=nextArc;
-                        Emit();
-                    }
-                    return true;
-                });
+                var arcPolicy=CreateArcPolicy();
                 timingStack.Children.Add(arcPolicy);
 
                 var div2=new Border {Height=1};
@@ -505,20 +513,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         } else {
             if(!cut) {
                 body.Children.Add(Check(options,"terminal_skills","结束前学习技能",prefix));
-                var arcPolicy=new UmaArcSkillPolicyEditor{Name=prefix+"ArcSkillPolicy"};
-                arcPolicy.Load(options["arc_policy"]);
-                arcPolicy.Changed+=()=> {
-                    options["arc_policy"]=arcPolicy.ReadDraft();
-                    Emit();
-                };
-                handoffCommits.Add(()=> {
-                    var nextArc=arcPolicy.Read();
-                    if(!JToken.DeepEquals(options["arc_policy"],nextArc)) {
-                        options["arc_policy"]=nextArc;
-                        Emit();
-                    }
-                    return true;
-                });
+                var arcPolicy=CreateArcPolicy();
                 body.Children.Add(Section(prefix+"ArcCmSkillPolicy","凯旋门与终盘 · CM 大赛目标自动选技",arcPolicy));
             }
             body.Children.Add(Section(prefix+"MidSkills","育成中学习 · 名单、时间与预算",midSkills));

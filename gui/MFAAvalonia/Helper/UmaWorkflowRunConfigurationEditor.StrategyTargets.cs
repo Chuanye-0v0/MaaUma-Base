@@ -31,7 +31,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         void Refresh(){summary.Text=UmaCustomRaceCalendarEditor.FormatSummary(options,kind);}
         refreshSummaries.Add(Refresh);Refresh();
         var labels=new StackPanel{Spacing=3,Children={new TextBlock{Text="比赛跑法与赛程",FontSize=14,FontWeight=FontWeight.SemiBold},summary}};
-        var open=new Button{Name=prefix+"OpenRaceSchedule",Content="前往「比赛跑法与赛程」设置",Height=34,Padding=new Thickness(12,5),VerticalAlignment=VerticalAlignment.Center};
+        var open=new Button{Name=prefix+"OpenRaceSchedule",Content="前往「赛程与跑法」设置",Height=34,Padding=new Thickness(12,5),VerticalAlignment=VerticalAlignment.Center};
         open.Click+=(_,_)=>RaceScheduleRequested?.Invoke();
         var row=new Grid{Name=prefix+"RaceScheduleEntry",ColumnDefinitions=new("*,Auto"),ColumnSpacing=16,Margin=new Thickness(16,6)};
         row.Children.Add(labels);Grid.SetColumn(open,1);row.Children.Add(open);return row;
@@ -117,7 +117,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         var controls=Descendants(editor).Where(c=>c.Name!=null)
             .GroupBy(c=>c.Name!).ToDictionary(g=>g.Key,g=>g.First());
         var types=new[]{"","speed","stamina","power","guts","wisdom","friend","group"};
-        var checks=new List<Func<bool>>();
+        var applyBefore=saved?["apply_owned_cards"]?.Type==JTokenType.Boolean && (bool)saved["apply_owned_cards"]!;
+        var checks=new List<Func<bool>> { ()=>editor.ApplyOwned!=applyBefore };
         for(var i=0;i<6;i++){
             var card=slots.GetValueOrDefault(i);
             var key=prefix+"SupportProfileSlot"+i;
@@ -331,30 +332,37 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             body = $"当前保存策略 {revision}，原设置保留；主动选择下列版本后才替换。";
         return body + " 只作用于本执行步骤和当前配置；正在运行的局及自定义权重、画布开关不变。";
     }
-    private Control Character(JObject settings,string kind,string prefix,bool allowCurrent=true)
+    private Control Character(JObject settings,string kind,string prefix,bool allowCurrent=true,DeckInventory? inventory=null,OpeningAptitudes? opening=null)
     {
         if(characters.Length==0)return Text(settings,"character_id","角色编号（沿用已保存选择）",prefix,settingRow:true);
-        var picker=new ComboBox{Name=prefix+"character_id",MinWidth=220,Height=36,MinHeight=36,VerticalContentAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Stretch};
         var choices=allowCurrent ? new[]{new UmaTraineeChoice("current","","沿用游戏当前角色","↻","接管当前育成时保留角色；新开局时请选择具体角色和衣装。")}.Concat(characters).ToArray() : characters;
-        UmaTraineePicker.Configure(picker,choices);
-        var id=(string?)settings["character_id"];picker.SelectedItem=choices.FirstOrDefault(c=>c.CardId==id);
+        if(inventory!=null)
+            choices=choices.Select(c=>TraineeDisplay.Value[c.CardId] is JObject data ? c with {
+                OutfitName=(string?)data["outfit"]??c.OutfitName,
+                Label=c.CharacterName+" · "+((string?)data["outfit"]??c.OutfitName),
+                Aliases=c.Aliases+" "+string.Join(" ",data["aliases"]?.Values<string>()??Array.Empty<string>())
+            } : c).ToArray();
+        var id=(string?)settings["character_id"];
+        var current=choices.FirstOrDefault(c=>c.CardId==id);
         var nameKey=kind=="cut"?"validation_character_name":"character_name";
         var name=new TextBox{Name=prefix+nameKey,Text=(string?)settings[nameKey],Watermark="请输入当前角色的确切中文名"};
         var saved=BaselineFor(settings) as JObject;
         var nameField=SettingRow("手动角色名称","输入当前角色确切中文名称",name,
-            TextDirty(saved?[nameKey],name,active:()=>(picker.SelectedItem as UmaTraineeChoice)?.Manual==true));nameField.IsVisible=(picker.SelectedItem as UmaTraineeChoice)?.Manual==true;
+            TextDirty(saved?[nameKey],name,active:()=>current?.Manual==true));nameField.IsVisible=current?.Manual==true;
         var isCycleWithoutCut=kind=="career"&&!allowCurrent;
         bool NeedsConcrete(string? cid)=>!allowCurrent&&(string.IsNullOrWhiteSpace(cid)||cid=="current"||(isCycleWithoutCut&&cid=="validation"));
         var concreteHint=new TextBlock{
             Name=prefix+"ConcreteCharacterHint",
-            Text="当前循环/筛局/成品模式不能沿用当前角色，请从上方下拉框选择具体马娘与衣装。",
+            Text="当前循环/筛局/成品模式不能沿用当前角色，请选择具体马娘与衣装。",
             FontSize=PacerPolishTheme.HintSize,
             TextWrapping=TextWrapping.Wrap,
             IsVisible=NeedsConcrete(id)
         };
         PacerPolishTheme.Bind(concreteHint,TextBlock.ForegroundProperty,PacerPolishTheme.Warn);
-        picker.SelectionChanged+=(_,_)=> {
-            if(picker.SelectedItem is not UmaTraineeChoice c)return;
+        void SelectCharacter(UmaTraineeChoice c)
+        {
+            if(c==current)return;
+            current=c;
             settings["character_id"]=c.CardId;
             if(kind=="cut")settings["validation_mode"]=!c.CutPreset;
             settings[nameKey]=c.Manual ? name.Text??"" : c.CharacterName;
@@ -362,19 +370,44 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             nameField.IsVisible=c.Manual;
             concreteHint.IsVisible=NeedsConcrete(c.CardId);
             Emit();
-        };
-        name.TextChanged+=(_,_)=> {if((picker.SelectedItem as UmaTraineeChoice)?.Manual!=true||JToken.DeepEquals(settings[nameKey],new JValue(name.Text??"")))return;settings[nameKey]=name.Text??"";Emit();};
-        return new StackPanel{Spacing=3,Children={SettingRow("育成角色","选择具体马娘与衣装，或沿用当前角色",picker,
-            ScalarDirty(NormalizeScalarDisplay(saved?["character_id"]),()=>NormalizeScalarDisplay(settings["character_id"]))),nameField,concreteHint}};
+        }
+        name.TextChanged+=(_,_)=> {if(current?.Manual!=true||JToken.DeepEquals(settings[nameKey],new JValue(name.Text??"")))return;settings[nameKey]=name.Text??"";Emit();};
+        var comparison=ScalarDirty(NormalizeScalarDisplay(saved?["character_id"]),()=>NormalizeScalarDisplay(settings["character_id"]));
+        if(inventory!=null && opening!=null)
+            return VisualTrainee(current,choices,inventory,opening,nameField,concreteHint,prefix,comparison,SelectCharacter,
+                allowManual:!isCycleWithoutCut);
+        var picker=new ComboBox{Name=prefix+"character_id",MinWidth=220,Height=36,MinHeight=36,VerticalContentAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Stretch};
+        UmaTraineePicker.Configure(picker,choices);
+        picker.SelectedItem=current;
+        picker.SelectionChanged+=(_,_)=>{if(picker.SelectedItem is UmaTraineeChoice c)SelectCharacter(c);};
+        return new StackPanel{Spacing=3,Children={SettingRow("育成角色","选择具体马娘与衣装，或沿用当前角色",picker,comparison),nameField,concreteHint}};
     }
 
-    private Control Borrow(JObject settings,string prefix)
+    private Control Borrow(JObject settings,string prefix,bool compact=false,UmaSupportDeckInputEditor? deck=null)
     {
         if(supports.Length==0)return Text(settings,"borrow_card_id","借卡编号（0沿用当前）",prefix,settingRow:true);
         var picker=new ComboBox{Name=prefix+"borrow_card_id",MinWidth=220,Height=36,MinHeight=36,VerticalContentAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Stretch};UmaTraineePicker.Configure(picker,supports);
         var id=(int?)settings["borrow_card_id"]??0;picker.SelectedItem=supports.FirstOrDefault(c=>c.CardId==id);
-        picker.SelectionChanged+=(_,_)=> {if(picker.SelectedItem is UmaSupportChoice c){settings["borrow_card_id"]=c.CardId;Emit();}};
+        bool fromCard=false;
+        picker.SelectionChanged+=(_,_)=>{
+            if(picker.SelectedItem is not UmaSupportChoice c || (int?)settings["borrow_card_id"]==c.CardId)return;
+            settings["borrow_card_id"]=c.CardId;
+            if(!fromCard)deck?.SyncBorrowedSelection(c.CardId);
+            Emit();
+        };
+        if(deck!=null) deck.BorrowCardChosen+=cardId=>{
+            var choice=supports.FirstOrDefault(c=>c.CardId==cardId);
+            if(choice==null)return;
+            fromCard=true;
+            try {picker.SelectedItem=choice;}
+            finally {fromCard=false;}
+        };
         var saved=BaselineFor(settings) as JObject;
+        if(compact){
+            picker.MinWidth=178;picker.MaxWidth=320;picker.Width=258;
+            return InlineChoice("指定借卡",picker,
+                ScalarDirty(NumberDisplay((int?)saved?["borrow_card_id"]??0),()=>NumberDisplay((int?)settings["borrow_card_id"]??0)));
+        }
         return SettingRow("指定借卡","选择第六支援卡的好友借卡",picker,
             ScalarDirty(NumberDisplay((int?)saved?["borrow_card_id"]??0),()=>NumberDisplay((int?)settings["borrow_card_id"]??0)));
     }

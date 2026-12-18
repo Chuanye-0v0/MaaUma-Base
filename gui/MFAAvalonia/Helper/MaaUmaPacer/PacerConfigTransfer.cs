@@ -50,6 +50,11 @@ public static class PacerConfigTransfer
         var cleanBuild = (JObject)sourceBuild.DeepClone();
         cleanBuild.Remove("id");
         cleanBuild.Remove("legacy_slots");
+        // Finished horses are records in one local library. Do not share
+        // either their snapshots or local keys through templates/overrides.
+        foreach (var field in cleanBuild.Descendants().OfType<JProperty>()
+                     .Where(p => p.Name == "parent_selection").ToList())
+            field.Remove();
 
         if (cleanBuild["mode_settings"] is JObject modeSettings)
         {

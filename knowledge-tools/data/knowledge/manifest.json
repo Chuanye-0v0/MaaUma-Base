@@ -25,9 +25,9 @@
     },
     {
       "file": "roster.json",
-      "source_path": "plant_roster.json",
-      "sha256": "c8f0de6b49265f67f0af88240f50b7bb569e3ca8e702d42e9247a2d2ca48f353",
-      "scope": "Existing curated CN names/outfits with original name_source",
+      "source_path": "backend/core/autonomous_training/plant_roster.json",
+      "sha256": "258aaddaa26b1dc8f59bd9ed81f917f2531bd417ae7203b42435ef6d03ec3f61",
+      "scope": "Curated CN roster; prior display names retained as search aliases",
       "source_url": null
     },
     {
@@ -102,7 +102,7 @@
     "events": 1537,
     "chains": 259,
     "characters": 165,
-    "costumes": 284
+    "costumes": 226
   },
   "wiki_counts": {
     "cn": {
@@ -129,8 +129,8 @@
   "files": [
     {
       "path": "entities.json",
-      "sha256": "0ec424012f4133beeeb69537ba4727d2adb81dfe1871ca8b270fe511d3cdaefb",
-      "bytes": 283301
+      "sha256": "86d586083ec7f3ea5c269cc07eddd859aae73530ff5aee96dd7bd5cfde46c070",
+      "bytes": 270257
     },
     {
       "path": "fetch_wiki_names.py",
@@ -159,13 +159,13 @@
     },
     {
       "path": "README.md",
-      "sha256": "bced21510ea5f7561e5083eec6345420f5cb2fa97f03546cfc99aa5b1c93ce6d",
-      "bytes": 4047
+      "sha256": "848265416d268d3d6aa0c642b9c524d00eb0b47b4ae0c462c194aed599707501",
+      "bytes": 4199
     },
     {
       "path": "roster.json",
-      "sha256": "c8f0de6b49265f67f0af88240f50b7bb569e3ca8e702d42e9247a2d2ca48f353",
-      "bytes": 48838
+      "sha256": "ada2b16347d40db58f347e4c3b40d642add4bb73e7418dd2b3eeef82ad475875",
+      "bytes": 56902
     },
     {
       "path": "skills-reference.json",
@@ -179,8 +179,8 @@
     },
     {
       "path": "stage.py",
-      "sha256": "6090cfcc17877640aabc995e92869e0329b1f33373b6bc56492bb1159354f815",
-      "bytes": 10629
+      "sha256": "8546e8bcd795a1f5164363d71dec9fd32e59759da50b2779f7605fa6ada362ff",
+      "bytes": 12113
     },
     {
       "path": "support-library.json",

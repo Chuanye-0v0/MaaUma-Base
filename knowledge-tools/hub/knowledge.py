@@ -307,7 +307,18 @@ class Catalog:
         key=normalize(query)
         found=[cid for cid,e in self.characters.items()if key and key in{normalize(v)for v in[e['character_id'],*e['names'].values(),*e['aliases']]}]
         if found:return found
-        return[oid for oid,o in self.costumes.items()if key and(key==oid or any(key==normalize(title)or key==normalize(title+name)for title in o['names'].values()for name in self.characters[o['character_id']]['names'].values()))]
+        return [oid for oid,o in self.costumes.items() if key and
+                (key in (oid,o.get('legacy_costume_id')) or self._outfit_matches(key,o,exact=True))]
+
+    def _outfit_matches(self,key,outfit,exact=False):
+        owner=self.characters[outfit['character_id']]
+        names={normalize(name) for name in (*owner['names'].values(),*owner['aliases'])}
+        key=key.translate(str.maketrans('', '', '[]【】'))
+        for title in [*outfit['names'].values(),*outfit.get('aliases',[])]:
+            bare=normalize(title).strip('[]【】')
+            if key and (key==bare or (not exact and key in bare)):return True
+            if any(key in (bare+name,name+bare) for name in names):return True
+        return False
 
     def skill_search(self,request):
         server=server_id(request.get('server'));query=str(request.get('query',request.get('q',''))or'').strip()
@@ -383,8 +394,8 @@ class Catalog:
             if kind!='costume'and(not query or query in haystack):rows.append(base)
             if kind!='character':
                 for outfit in e['costumes']:
-                    text=normalize(' '.join([outfit['costume_id'],*outfit['names'].values()]))
-                    if not query or query in haystack or query in text:
+                    if (not query or query in haystack or query in outfit['costume_id']
+                            or query==outfit.get('legacy_costume_id') or self._outfit_matches(query,outfit)):
                         title=outfit['names'].get(locale)or outfit['names'].get('ja')or outfit['names'].get('zh_cn')or''
                         rows.append(dict(id=outfit['costume_id'],character_id=e['character_id'],costume_id=outfit['costume_id'],kind='costume',name=(title+' '+name).strip(),names=deepcopy(e['names']),costume_names=deepcopy(outfit['names']),name_sources=deepcopy(e['name_sources']),costume_name_sources=deepcopy(outfit['name_sources']),server=server,live_availability_verified=False))
         return dict(ok=True,items=rows[:_limit(request.get('limit'))],total=len(rows),dataset=self.metadata())

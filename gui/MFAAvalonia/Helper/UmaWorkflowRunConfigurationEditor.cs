@@ -48,6 +48,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
     public event Action? PendingChanged;
     public event Action? SkillLearningRequested;
     public event Action? RaceScheduleRequested;
+    public event Action? DeckEventsRequested;
+    internal event Action? AdvancedWeightsRequested;
     public event Action<string,string?,string>? RevisionSwitchedWithOverrides;
     public event Action<string>? RevisionSwitchPurified;
     public event Action<bool>? CutPostActionChanged;
@@ -139,54 +141,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
         if(section is "deck")
         {
             var (toolboxButtons,toolboxMessage)=ToolboxActions(options,kind,id,(string?)node["id"]??"",prefix);
-            var headLeft=new StackPanel{Spacing=3,VerticalAlignment=VerticalAlignment.Center,Children={Heading("角色与卡组"),Note("战马、支援卡组及借卡条件。")}};
-            var headGrid=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=12,RowSpacing=8};
-            headGrid.Children.Add(headLeft);
-            Grid.SetColumn(toolboxButtons,1);headGrid.Children.Add(toolboxButtons);
-            bool? deckHeadNarrow=null;
-            headGrid.SizeChanged+=(_,_)=>{
-                var w=headGrid.Bounds.Width;if(w<=0)return;
-                var narrow=PacerLayoutGuard.NextNarrow(w,680,deckHeadNarrow,24);
-                if(deckHeadNarrow==narrow)return;deckHeadNarrow=narrow;
-                headGrid.ColumnDefinitions=new(narrow?"*":"*,Auto");
-                headGrid.RowDefinitions=new(narrow?"Auto,Auto":"Auto");
-                Grid.SetColumn(toolboxButtons,narrow?0:1);Grid.SetRow(toolboxButtons,narrow?1:0);
-            };
-            var cardContent=new StackPanel{
-                Spacing=12,
-                Children={headGrid,toolboxMessage}
-            };
-            if(kind=="career"&&hasCutStep)
-            {
-                var reusedBanner=new Border{
-                    Name=prefix+"CutReusedSetupBanner",
-                    CornerRadius=new CornerRadius(8),
-                    BorderThickness=new Thickness(1),
-                    Padding=new Thickness(12,9),
-                    Child=Note("出切后沿用前期培养的角色与支援卡组。")
-                };
-                PacerPolishTheme.Bind(reusedBanner,Border.BackgroundProperty,PacerPolishTheme.Panel2);
-                PacerPolishTheme.Bind(reusedBanner,Border.BorderBrushProperty,PacerPolishTheme.Line);
-                ToolTip.SetTip(reusedBanner,"出切确认后将沿用「前期培养」同一匹马与支援卡组继续养成；请切到「前期培养」步骤调整。");
-                cardContent.Children.Add(reusedBanner);
-            }
-            else
-            {
-                var deckCards=new StackPanel{Spacing=0};
-                deckCards.Children.Add(Character(settings,kind,prefix,allowCurrent:!requiresConcreteCharacter));
-                deckCards.Children.Add(Pick(settings,"support_deck","使用卡组",Enumerable.Range(0,11).Select(i=>i==0?"沿用当前卡组":"卡组 "+i).ToArray(),prefix));
-                deckCards.Children.Add(Borrow(settings,prefix));
-                var deckRequirements=new StackPanel{Spacing=0};
-                deckRequirements.Children.Add(Text(settings,"borrow_min_level","借卡最低等级",prefix,settingRow:true));
-                deckRequirements.Children.Add(Pick(settings,"borrow_min_break","借卡最低突破",new[]{"0破","1破","2破","3破","满破"},prefix));
-                cardContent.Children.Add(deckCards);
-                cardContent.Children.Add(deckRequirements);
-            }
-            var deckDeclared=SupportProfileEditor(options,prefix,out var deckDirtyCount);
-            var actualDeck=CommonGroup(prefix+"ActualDeck","本局实际卡组",()=>"可选声明",deckDeclared,"核对本套配置声明的支援卡阵容",dirtyCount:deckDirtyCount,exactCount:false);
-            ToolTip.SetTip(actualDeck,"支持配卡自适应的策略可在开局识别速卡和智卡数量。标准策略沿用原有配卡。");
-            cardContent.Children.Add(actualDeck);
-            Children.Add(SettingsCard(prefix+"DeckCard",cardContent));
+            BuildVisualDeck(options,settings,kind,prefix,requiresConcreteCharacter,
+                kind=="career"&&hasCutStep,toolboxButtons,toolboxMessage);
             return;
         }
         if(section is "strategy_targets")
@@ -234,17 +190,23 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
 
             var topHead=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=12};
             topHead.Children.Add(new StackPanel{Spacing=2,Children={
-                Heading("策略与权重"),Note("查看策略与自定义配置。")
+                Heading("基础策略"),Note("选择策略版本，查看当前步骤的自定义项。")
             }});
             var topActions=new WrapPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
             statusBtn.Margin=new Thickness(0,0,8,4);purifyBtn.Margin=new Thickness(0,0,0,4);
-            topActions.Children.Add(statusBtn);topActions.Children.Add(purifyBtn);
+            var weights=new Button{Name="PacerOpenAdvancedWeights",Content="进阶权重  ›"};
+            PacerPolishTheme.Secondary(weights);
+            weights.Height=36;weights.Padding=new Thickness(10,5);weights.FontSize=PacerPolishTheme.HintSize;
+            weights.Margin=new Thickness(8,0,0,4);
+            ToolTip.SetTip(weights,"在高级工具中调整当前步骤的评分倍率和分年策略，保留本页草稿。");
+            weights.Click+=(_,_)=>AdvancedWeightsRequested?.Invoke();
+            topActions.Children.Add(statusBtn);topActions.Children.Add(purifyBtn);topActions.Children.Add(weights);
             Grid.SetColumn(topActions,1);topHead.Children.Add(topActions);
             bool? lastHeadNarrow=null;
             topHead.SizeChanged+=(_,_)=>{
                 var w=topHead.Bounds.Width;
                 if(w<=0)return;
-                var narrow=PacerLayoutGuard.NextNarrow(w,680,lastHeadNarrow,24);
+                var narrow=PacerLayoutGuard.NextNarrow(w,805,lastHeadNarrow,24);
                 if(lastHeadNarrow==narrow)return;
                 lastHeadNarrow=narrow;
                 topHead.ColumnDefinitions=new(narrow?"*":"*,Auto");
@@ -380,13 +342,14 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
             var requirements=new StackPanel{Spacing=0};
             requirements.Children.Add(Text(settings,"borrow_min_level","借卡最低等级",prefix,settingRow:true));
             requirements.Children.Add(Pick(settings,"borrow_min_break","借卡最低突破",new[]{"0破","1破","2破","3破","满破"},prefix));equipment.Children.Add(requirements);
+            equipment.Children.Add(ParentSelection(settings,prefix));
         }
         else
         {
             equipment.Children.Add(Note("出切确认后将沿用「前期培养」同一匹马与支援卡组继续养成，请在前期培养步骤调整马娘与卡组。"));
         }
         var declaredDeck=SupportProfileEditor(options,prefix,out var equipmentDeckDirtyCount);
-        equipment.Children.Add(CommonGroup(prefix+"ActualDeck","本局实际卡组",()=>"可选声明",declaredDeck,"核对本套配置声明的支援卡阵容",dirtyCount:equipmentDeckDirtyCount,exactCount:false));
+        equipment.Children.Add(CommonGroup(prefix+"ActualDeck","本局实际卡组",()=>declaredDeck.ApplyOwned?"按面板配卡":"沿用游戏卡组",declaredDeck,"设置新开局配卡方式和支援卡阵容",dirtyCount:equipmentDeckDirtyCount,exactCount:false));
         var (legacyToolboxButtons,legacyToolboxMsg)=ToolboxActions(options,kind,id,(string?)node["id"]??"",prefix);
         equipment.Children.Add(new StackPanel{Spacing=5,Children={legacyToolboxButtons,legacyToolboxMsg}});
         var advanced=new StackPanel{Spacing=9};

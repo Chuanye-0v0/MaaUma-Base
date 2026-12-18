@@ -10,7 +10,7 @@ from scripts.larc_umaa_cut import CUT_OPTIONS, checked_batch, cut_snapshot, new_
 SCHEMA = 'uma.cut_panel_presets.v1'
 SLOT_FIELDS = CUT_OPTIONS - {'setup_confirmed', 'template_root'}
 IDENTITY_FIELDS = {'character_id','validation_mode','validation_character_name',
-                   'support_deck','borrow_card_id','borrow_min_level','borrow_min_break'}
+                   'support_deck','borrow_card_id','borrow_min_level','borrow_min_break','parent_selection'}
 
 
 def slot_id(value):
@@ -53,6 +53,8 @@ def sanitize_settings(value, endpoint):
     if 'support_profile' in value:
         from core.auto_trainer.run_support_profile import normalize_declaration
         result['support_profile']=normalize_declaration(value['support_profile'])
+        from core.auto_trainer.cut_support_selection import owned_plan
+        owned_plan(result['support_profile'], vars(config))
     if 'larc_policy' in value:
         from core.auto_trainer.larc_policy import normalize_larc_policy
         result['larc_policy']=normalize_larc_policy(value['larc_policy'],'cut')

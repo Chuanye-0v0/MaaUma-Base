@@ -341,6 +341,17 @@ def normalize(document):
             raise ValueError('策略需要career_options和cut_options参数对象。')
         for phase,options in (('career',policy.get('career_options', {})),('cut',policy.get('cut_options', {}))):
             from scripts.larc_panel_setup import parse_targets, parse_strategy_options
+            setup = options.get('setup' if phase == 'career' else 'cut') or {}
+            if isinstance(setup, dict) and setup.get('parent_selection'):
+                from core.auto_trainer.parent_identity import normalize_parent_selection
+                setup['parent_selection'] = normalize_parent_selection(setup['parent_selection'])
+            profile = options.get('support_profile')
+            if isinstance(profile, dict) and profile.get('apply_owned_cards') is True:
+                from core.auto_trainer.run_support_profile import normalize_declaration
+                from core.auto_trainer.cut_support_selection import owned_plan
+                if not isinstance(setup, dict):
+                    raise ValueError('请先指定开局卡组。')
+                owned_plan(normalize_declaration(profile), setup)
             if options.get('race_retry') is not None:
                 from core.auto_trainer.race_retry_budget import normalize as normalize_retry
                 normalize_retry(options['race_retry'])

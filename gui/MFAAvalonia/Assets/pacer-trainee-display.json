@@ -1,0 +1,3058 @@
+{
+  "growth_reference": "Read-only trainee growth reference for Switch G.\n\nOnly the six-digit outfit's five growth multipliers are carried from the\nexisting pinned UmaAi L'Arc reference; not the simulated training gains.\nOrigin: hzyhhzy/UmaAi, commit d69b0c815e7e9bad503a40f0783ebb24c2f981af,\ndb/umaDB.json, fiveStatusBonus. JP inherited, not universal CN verification.\n\nMIT License\n\nCopyright (c) [year] [fullname]\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
+  "records": {
+    "100101": {
+      "growth": [
+        0,
+        20,
+        0,
+        0,
+        10
+      ],
+      "apt": "AGFCAAGAAC",
+      "frame": [
+        248.55,
+        -50.78,
+        55.16
+      ],
+      "outfit": "特别追梦者",
+      "name": "特别周",
+      "aliases": [
+        "特别梦想家"
+      ]
+    },
+    "100102": {
+      "growth": [
+        0,
+        10,
+        10,
+        10,
+        0
+      ],
+      "apt": "AGFCAAGAAC",
+      "frame": [
+        230.1,
+        -25.16,
+        38.86
+      ],
+      "outfit": "雀跃♪维他命心拍",
+      "name": "特别周",
+      "aliases": []
+    },
+    "100103": {
+      "growth": [
+        10,
+        10,
+        0,
+        0,
+        10
+      ],
+      "apt": "AGFCAAGAAC",
+      "frame": [
+        191.0,
+        5.0,
+        51.88
+      ],
+      "outfit": "全国第一总大将",
+      "name": "特别周",
+      "aliases": [
+        "日之本一的总大将"
+      ]
+    },
+    "100201": {
+      "growth": [
+        20,
+        0,
+        0,
+        10,
+        0
+      ],
+      "apt": "AGDAAEACEG",
+      "frame": [
+        231.04,
+        -33.07,
+        50.03
+      ],
+      "outfit": "无声无瑕",
+      "name": "无声铃鹿",
+      "aliases": [
+        "无声无邪"
+      ]
+    },
+    "100202": {
+      "growth": [
+        15,
+        15,
+        0,
+        0,
+        0
+      ],
+      "apt": "AGDAAEACEG",
+      "frame": [
+        193.2,
+        4.02,
+        67.87
+      ],
+      "outfit": "浪间翠玉",
+      "name": "无声铃鹿",
+      "aliases": [
+        "波浪间的绿宝石"
+      ]
+    },
+    "100301": {
+      "growth": [
+        20,
+        10,
+        0,
+        0,
+        0
+      ],
+      "apt": "AGFEABDACE",
+      "frame": [
+        262.11,
+        -63.88,
+        47.2
+      ],
+      "outfit": "喜乐无边",
+      "name": "东海帝王",
+      "aliases": [
+        "无上喜悦",
+        "东海帝皇"
+      ]
+    },
+    "100302": {
+      "growth": [
+        10,
+        10,
+        0,
+        10,
+        0
+      ],
+      "apt": "AGFEABDACE",
+      "frame": [
+        191.33,
+        5.0,
+        56.26
+      ],
+      "outfit": "飞跃地平线",
+      "name": "东海帝王",
+      "aliases": [
+        "超越地平线",
+        "东海帝皇"
+      ]
+    },
+    "100303": {
+      "growth": [
+        10,
+        10,
+        0,
+        0,
+        10
+      ],
+      "apt": "AGFEAADACE",
+      "frame": [
+        199.17,
+        -23.87,
+        55.06
+      ],
+      "outfit": "紫云中的寻梦蝶",
+      "name": "东海帝王",
+      "aliases": [
+        "梦见紫云",
+        "东海帝皇"
+      ]
+    },
+    "100401": {
+      "growth": [
+        10,
+        0,
+        0,
+        0,
+        20
+      ],
+      "apt": "ADBABCAEGG",
+      "frame": [
+        224.11,
+        -25.88,
+        50.16
+      ],
+      "outfit": "绯红方程式",
+      "name": "丸善斯基",
+      "aliases": []
+    },
+    "100402": {
+      "growth": [
+        15,
+        0,
+        0,
+        0,
+        15
+      ],
+      "apt": "ADBABCAEGG",
+      "frame": [
+        223.22,
+        -26.89,
+        34.05
+      ],
+      "outfit": "飞跃☆夏夜",
+      "name": "丸善斯基",
+      "aliases": []
+    },
+    "100501": {
+      "growth": [
+        0,
+        0,
+        20,
+        0,
+        10
+      ],
+      "apt": "AFBABECACG",
+      "frame": [
+        223.36,
+        -24.82,
+        49.99
+      ],
+      "outfit": "流星歌剧",
+      "name": "富士奇石",
+      "aliases": [
+        "流星之歌剧"
+      ]
+    },
+    "100502": {
+      "growth": [
+        8,
+        0,
+        14,
+        0,
+        8
+      ],
+      "apt": "AFBABECACG",
+      "frame": [
+        191.0,
+        5.0,
+        58.46
+      ],
+      "outfit": "胜利之星",
+      "name": "富士奇石",
+      "aliases": [
+        "星光告捷"
+      ]
+    },
+    "100601": {
+      "growth": [
+        20,
+        0,
+        10,
+        0,
+        0
+      ],
+      "apt": "ABEAABFAAD",
+      "frame": [
+        219.71,
+        -21.53,
+        50.22
+      ],
+      "outfit": "星光跃动",
+      "name": "小栗帽",
+      "aliases": [
+        "星光鼓动"
+      ]
+    },
+    "100602": {
+      "growth": [
+        15,
+        15,
+        0,
+        0,
+        0
+      ],
+      "apt": "ABEAABFAAD",
+      "frame": [
+        215.49,
+        -15.2,
+        44.47
+      ],
+      "outfit": "奇迹的胜利之星",
+      "name": "小栗帽",
+      "aliases": [
+        "奇迹的白星",
+        "圣诞帽",
+        "圣诞小栗帽",
+        "圣诞栗"
+      ]
+    },
+    "100701": {
+      "growth": [
+        0,
+        20,
+        10,
+        0,
+        0
+      ],
+      "apt": "AGGCAAGBBA",
+      "frame": [
+        218.29,
+        -20.43,
+        49.97
+      ],
+      "outfit": "赤色纷争",
+      "name": "黄金船",
+      "aliases": []
+    },
+    "100702": {
+      "growth": [
+        0,
+        0,
+        20,
+        0,
+        10
+      ],
+      "apt": "AGGCAAGBBA",
+      "frame": [
+        202.21,
+        1.64,
+        63.11
+      ],
+      "outfit": "RUN！乱！发射！！",
+      "name": "黄金船",
+      "aliases": [
+        "RUN！乱！兰彻！！"
+      ]
+    },
+    "100703": {
+      "growth": [
+        8,
+        14,
+        8,
+        0,
+        0
+      ],
+      "apt": "AGGCAAGBBA",
+      "frame": [
+        191.24,
+        4.76,
+        32.0
+      ],
+      "outfit": "La mode 564",
+      "name": "黄金船",
+      "aliases": []
+    },
+    "100801": {
+      "growth": [
+        10,
+        0,
+        20,
+        0,
+        0
+      ],
+      "apt": "AGFAAFCBAF",
+      "frame": [
+        218.29,
+        -20.43,
+        51.69
+      ],
+      "outfit": "极速狂飙",
+      "name": "伏特加",
+      "aliases": []
+    },
+    "100802": {
+      "growth": [
+        20,
+        0,
+        0,
+        10,
+        0
+      ],
+      "apt": "AGFAAECBAF",
+      "frame": [
+        197.25,
+        4.7,
+        52.52
+      ],
+      "outfit": "不会结冰的生命之水",
+      "name": "伏特加",
+      "aliases": [
+        "防冻的水上维塔"
+      ]
+    },
+    "100901": {
+      "growth": [
+        10,
+        0,
+        0,
+        20,
+        0
+      ],
+      "apt": "AGFAABAAEG",
+      "frame": [
+        221.89,
+        -23.68,
+        48.39
+      ],
+      "outfit": "蔚蓝顶点",
+      "name": "大和赤骥",
+      "aliases": []
+    },
+    "100902": {
+      "growth": [
+        20,
+        0,
+        0,
+        0,
+        10
+      ],
+      "apt": "AGFBAAAAEG",
+      "frame": [
+        201.87,
+        0.34,
+        46.9
+      ],
+      "outfit": "绯红的星月之夜",
+      "name": "大和赤骥",
+      "aliases": [
+        "绯红色的纽伊·埃特瓦雷"
+      ]
+    },
+    "101001": {
+      "growth": [
+        20,
+        0,
+        0,
+        0,
+        10
+      ],
+      "apt": "ABAAEGCAEG",
+      "frame": [
+        216.53,
+        -18.38,
+        51.24
+      ],
+      "outfit": "狂野前线",
+      "name": "大树快车",
+      "aliases": [
+        "狂野边境"
+      ]
+    },
+    "101002": {
+      "growth": [
+        0,
+        0,
+        30,
+        0,
+        0
+      ],
+      "apt": "ABAAEGCAEG",
+      "frame": [
+        244.04,
+        -41.1,
+        42.24
+      ],
+      "outfit": "Bubblegum☆Memories",
+      "name": "大树快车",
+      "aliases": []
+    },
+    "101101": {
+      "growth": [
+        20,
+        0,
+        10,
+        0,
+        0
+      ],
+      "apt": "AGGABAFAAF",
+      "frame": [
+        241.84,
+        -43.44,
+        47.41
+      ],
+      "outfit": "穿岩绀蓝",
+      "name": "草上飞",
+      "aliases": []
+    },
+    "101102": {
+      "growth": [
+        0,
+        15,
+        0,
+        0,
+        15
+      ],
+      "apt": "AGGABAFAAF",
+      "frame": [
+        193.67,
+        -20.0,
+        43.74
+      ],
+      "outfit": "圣翠治愈师",
+      "name": "草上飞",
+      "aliases": [
+        "圣翡翠治愈师"
+      ]
+    },
+    "101201": {
+      "growth": [
+        0,
+        0,
+        20,
+        10,
+        0
+      ],
+      "apt": "AEDAABGBCA",
+      "frame": [
+        230.64,
+        -32.68,
+        52.54
+      ],
+      "outfit": "亚马逊青金石",
+      "name": "菱亚马逊",
+      "aliases": [
+        "亚马逊战士"
+      ]
+    },
+    "101202": {
+      "growth": [
+        10,
+        0,
+        10,
+        0,
+        10
+      ],
+      "apt": "AEDAABGBCA",
+      "frame": [
+        195.7,
+        2.65,
+        50.63
+      ],
+      "outfit": "Hungry Veil",
+      "name": "菱亚马逊",
+      "aliases": []
+    },
+    "101301": {
+      "growth": [
+        0,
+        20,
+        0,
+        0,
+        10
+      ],
+      "apt": "AEGFAABADF",
+      "frame": [
+        233.44,
+        -35.12,
+        50.5
+      ],
+      "outfit": "优雅曲线",
+      "name": "目白麦昆",
+      "aliases": [
+        "优雅前行"
+      ]
+    },
+    "101302": {
+      "growth": [
+        0,
+        10,
+        10,
+        0,
+        10
+      ],
+      "apt": "AEGFAABADF",
+      "frame": [
+        248.9,
+        -34.89,
+        52.19
+      ],
+      "outfit": "天际尽头",
+      "name": "目白麦昆",
+      "aliases": [
+        "天空的尽头"
+      ]
+    },
+    "101303": {
+      "growth": [
+        8,
+        8,
+        0,
+        0,
+        14
+      ],
+      "apt": "AEGFAABADF",
+      "frame": [
+        215.22,
+        -10.44,
+        57.39
+      ],
+      "outfit": "涟漪佳人",
+      "name": "目白麦昆",
+      "aliases": [
+        "涟漪公平女士"
+      ]
+    },
+    "101401": {
+      "growth": [
+        20,
+        0,
+        0,
+        0,
+        10
+      ],
+      "apt": "ABFAABEAAC",
+      "frame": [
+        204.98,
+        -21.23,
+        60.99
+      ],
+      "outfit": "小鹰☆Número 1",
+      "name": "神鹰",
+      "aliases": [
+        "神鹰☆Number 1"
+      ]
+    },
+    "101402": {
+      "growth": [
+        15,
+        0,
+        0,
+        15,
+        0
+      ],
+      "apt": "ABFAABEAAC",
+      "frame": [
+        191.63,
+        -9.309999999999999,
+        60.22
+      ],
+      "outfit": "羽蛇武斗家",
+      "name": "神鹰",
+      "aliases": [
+        "羽蛇神武斗家"
+      ]
+    },
+    "101501": {
+      "growth": [
+        0,
+        20,
+        0,
+        0,
+        10
+      ],
+      "apt": "AEGEAACAAG",
+      "frame": [
+        237.15,
+        -39.8,
+        45.06
+      ],
+      "outfit": "O sole suo！",
+      "name": "好歌剧",
+      "aliases": [
+        "你的太阳！"
+      ]
+    },
+    "101502": {
+      "growth": [
+        14,
+        8,
+        0,
+        0,
+        8
+      ],
+      "apt": "AEGEAACAAG",
+      "frame": [
+        192.0,
+        4.0,
+        37.73
+      ],
+      "outfit": "新春初晴·宝蓝绚烂",
+      "name": "好歌剧",
+      "aliases": [
+        "初晴·蓝色绚烂"
+      ]
+    },
+    "101601": {
+      "growth": [
+        10,
+        20,
+        0,
+        0,
+        0
+      ],
+      "apt": "AGFBAAGAAD",
+      "frame": [
+        232.23,
+        -34.59,
+        49.93
+      ],
+      "outfit": "Maverick",
+      "name": "成田白仁",
+      "aliases": []
+    },
+    "101602": {
+      "growth": [
+        10,
+        10,
+        0,
+        10,
+        0
+      ],
+      "apt": "AGFBAAGAAD",
+      "frame": [
+        191.0,
+        5.0,
+        52.23
+      ],
+      "outfit": "饿狼",
+      "name": "成田白仁",
+      "aliases": []
+    },
+    "101701": {
+      "growth": [
+        0,
+        20,
+        0,
+        10,
+        0
+      ],
+      "apt": "AGECAABAAC",
+      "frame": [
+        225.61,
+        -27.69,
+        47.14
+      ],
+      "outfit": "皇帝",
+      "name": "鲁道夫象征",
+      "aliases": []
+    },
+    "101702": {
+      "growth": [
+        8,
+        14,
+        0,
+        0,
+        8
+      ],
+      "apt": "AGECAABAAC",
+      "frame": [
+        192.05,
+        4.3,
+        49.29
+      ],
+      "outfit": "皓月下的神箭手",
+      "name": "鲁道夫象征",
+      "aliases": [
+        "皓月的弓箭手"
+      ]
+    },
+    "101801": {
+      "growth": [
+        10,
+        0,
+        20,
+        0,
+        0
+      ],
+      "apt": "AGCBAEDAAG",
+      "frame": [
+        220.07,
+        -22.2,
+        47.83
+      ],
+      "outfit": "女帝之路",
+      "name": "气槽",
+      "aliases": [
+        "皇后大道"
+      ]
+    },
+    "101802": {
+      "growth": [
+        10,
+        0,
+        10,
+        10,
+        0
+      ],
+      "apt": "AGCBAEDAAG",
+      "frame": [
+        195.38,
+        0.88,
+        61.92
+      ],
+      "outfit": "橡木王冠",
+      "name": "气槽",
+      "aliases": [
+        "橡树之冠"
+      ]
+    },
+    "101901": {
+      "growth": [
+        8,
+        8,
+        7,
+        0,
+        7
+      ],
+      "apt": "AAFAAGGAAB",
+      "frame": [
+        263.65,
+        -63.54,
+        48.61
+      ],
+      "outfit": "超级加急！全彩PP膜特殊加工",
+      "name": "爱丽数码",
+      "aliases": [
+        "超特急！全色特殊PP"
+      ]
+    },
+    "101902": {
+      "growth": [
+        7,
+        7,
+        8,
+        8,
+        0
+      ],
+      "apt": "AAFAAGGAAB",
+      "frame": [
+        191.0,
+        5.0,
+        49.48
+      ],
+      "outfit": "爱丽♡僵尸",
+      "name": "爱丽数码",
+      "aliases": []
+    },
+    "102001": {
+      "growth": [
+        0,
+        10,
+        0,
+        0,
+        20
+      ],
+      "apt": "AGGCAAABDE",
+      "frame": [
+        233.04,
+        -35.38,
+        47.58
+      ],
+      "outfit": "青云垂钓者",
+      "name": "青云天空",
+      "aliases": [
+        "青云垂钓"
+      ]
+    },
+    "102002": {
+      "growth": [
+        8,
+        0,
+        8,
+        14,
+        0
+      ],
+      "apt": "AGGCAAABDE",
+      "frame": [
+        191.25,
+        4.75,
+        38.89
+      ],
+      "outfit": "星夜猫咪舞会",
+      "name": "青云天空",
+      "aliases": [
+        "小猫派对"
+      ]
+    },
+    "102101": {
+      "growth": [
+        0,
+        20,
+        10,
+        0,
+        0
+      ],
+      "apt": "AFGEAAGAAA",
+      "frame": [
+        251.81,
+        -54.02,
+        51.99
+      ],
+      "outfit": "疾风迅雷",
+      "name": "玉藻十字",
+      "aliases": []
+    },
+    "102102": {
+      "growth": [
+        14,
+        8,
+        0,
+        8,
+        0
+      ],
+      "apt": "AFGEAAGAAA",
+      "frame": [
+        191.0,
+        5.0,
+        48.81
+      ],
+      "outfit": "轰鸣雷神",
+      "name": "玉藻十字",
+      "aliases": [
+        "猛鸣神"
+      ]
+    },
+    "102201": {
+      "growth": [
+        0,
+        0,
+        15,
+        0,
+        15
+      ],
+      "apt": "AGFAACDAEC",
+      "frame": [
+        230.25,
+        -34.25,
+        48.58
+      ],
+      "outfit": "Noble Seamair",
+      "name": "美妙姿势",
+      "aliases": []
+    },
+    "102202": {
+      "growth": [
+        0,
+        0,
+        0,
+        10,
+        20
+      ],
+      "apt": "AGFAACDAEC",
+      "frame": [
+        235.1,
+        -23.16,
+        60.1
+      ],
+      "outfit": "Titania",
+      "name": "美妙姿势",
+      "aliases": []
+    },
+    "102301": {
+      "growth": [
+        0,
+        0,
+        0,
+        10,
+        20
+      ],
+      "apt": "AFFCAAEABE",
+      "frame": [
+        210.43,
+        -13.53,
+        49.4
+      ],
+      "outfit": "pf.胜利公式",
+      "name": "琵琶晨光",
+      "aliases": [
+        "pf.胜利方程式..."
+      ]
+    },
+    "102302": {
+      "growth": [
+        0,
+        12,
+        12,
+        0,
+        6
+      ],
+      "apt": "AFFCAAEABE",
+      "frame": [
+        202.32,
+        -1.51,
+        49.92
+      ],
+      "outfit": "嫣红圣诞颂歌",
+      "name": "琵琶晨光",
+      "aliases": [
+        "圣诞深红颂歌"
+      ]
+    },
+    "102401": {
+      "growth": [
+        0,
+        20,
+        0,
+        10,
+        0
+      ],
+      "apt": "AEDDAAAABB",
+      "frame": [
+        254.19,
+        -56.38,
+        50.47
+      ],
+      "outfit": "竞争☆领域",
+      "name": "重炮",
+      "aliases": []
+    },
+    "102402": {
+      "growth": [
+        10,
+        10,
+        0,
+        0,
+        10
+      ],
+      "apt": "AEDDAAAABB",
+      "frame": [
+        239.69,
+        -38.26,
+        49.26
+      ],
+      "outfit": "阳光花束",
+      "name": "重炮",
+      "aliases": []
+    },
+    "102501": {
+      "growth": [
+        0,
+        30,
+        0,
+        0,
+        0
+      ],
+      "apt": "AGGFBAGCAC",
+      "frame": [
+        237.15,
+        -39.13,
+        46.04
+      ],
+      "outfit": "Creeping Black",
+      "name": "曼城茶座",
+      "aliases": []
+    },
+    "102502": {
+      "growth": [
+        0,
+        20,
+        10,
+        0,
+        0
+      ],
+      "apt": "AGGFBAGCAA",
+      "frame": [
+        196.84,
+        4.2,
+        55.87
+      ],
+      "outfit": "柳绿小夜",
+      "name": "曼城茶座",
+      "aliases": []
+    },
+    "102601": {
+      "growth": [
+        0,
+        20,
+        10,
+        0,
+        0
+      ],
+      "apt": "AGCBABAEGG",
+      "frame": [
+        224.11,
+        -26.52,
+        54.73
+      ],
+      "outfit": "MB-19890425",
+      "name": "美浦波旁",
+      "aliases": []
+    },
+    "102602": {
+      "growth": [
+        10,
+        10,
+        10,
+        0,
+        0
+      ],
+      "apt": "AGCBABAEGG",
+      "frame": [
+        225.23,
+        -27.31,
+        51.93
+      ],
+      "outfit": "CODE：淋面装饰",
+      "name": "美浦波旁",
+      "aliases": [
+        "代号：糖霜"
+      ]
+    },
+    "102701": {
+      "growth": [
+        0,
+        0,
+        20,
+        0,
+        10
+      ],
+      "apt": "AGECABFAAF",
+      "frame": [
+        220.79,
+        -22.91,
+        47.74
+      ],
+      "outfit": "一往无前",
+      "name": "目白莱恩",
+      "aliases": [
+        "目白赖恩"
+      ]
+    },
+    "102702": {
+      "growth": [
+        20,
+        0,
+        0,
+        0,
+        10
+      ],
+      "apt": "AGECABFAAF",
+      "frame": [
+        200.43,
+        4.48,
+        43.57
+      ],
+      "outfit": "玛格丽特拿铁",
+      "name": "目白莱恩",
+      "aliases": [
+        "玛格丽特·拉特",
+        "目白赖恩"
+      ]
+    },
+    "102801": {
+      "growth": [
+        0,
+        0,
+        20,
+        10,
+        0
+      ],
+      "apt": "AFABFGBACG",
+      "frame": [
+        199.5,
+        -1.8,
+        47.79
+      ],
+      "outfit": "Buono☆时尚",
+      "name": "菱曙",
+      "aliases": [
+        "Buono☆alla moda"
+      ]
+    },
+    "102901": {
+      "growth": [
+        10,
+        0,
+        0,
+        20,
+        0
+      ],
+      "apt": "ABDAAECAFG",
+      "frame": [
+        233.85,
+        -36.19,
+        48.8
+      ],
+      "outfit": "可可爱爱的六出冰花",
+      "name": "雪之美人",
+      "aliases": [
+        "棉胶布"
+      ]
+    },
+    "102902": {
+      "growth": [
+        8,
+        0,
+        8,
+        14,
+        0
+      ],
+      "apt": "AADAAECAFG",
+      "frame": [
+        197.92,
+        3.44,
+        41.98
+      ],
+      "outfit": "茶点雪女",
+      "name": "雪之美人",
+      "aliases": [
+        "小茶点小雪精"
+      ]
+    },
+    "103001": {
+      "growth": [
+        0,
+        10,
+        0,
+        20,
+        0
+      ],
+      "apt": "AGECAABACG",
+      "frame": [
+        243.59,
+        -45.17,
+        50.33
+      ],
+      "outfit": "玫瑰之梦",
+      "name": "米浴",
+      "aliases": [
+        "蔷薇之梦"
+      ]
+    },
+    "103002": {
+      "growth": [
+        0,
+        15,
+        15,
+        0,
+        0
+      ],
+      "apt": "AGECAABACG",
+      "frame": [
+        242.71,
+        -41.89,
+        48.28
+      ],
+      "outfit": "Make up Vampire！",
+      "name": "米浴",
+      "aliases": [
+        "Make up Vampire!"
+      ]
+    },
+    "103101": {
+      "growth": [
+        15,
+        0,
+        0,
+        15,
+        0
+      ],
+      "apt": "AGGAACACGG",
+      "frame": [
+        217.93,
+        -20.69,
+        54.18
+      ],
+      "outfit": "全时狂欢",
+      "name": "艾尼风神",
+      "aliases": [
+        "空前狂热",
+        "艾尼斯风神"
+      ]
+    },
+    "103102": {
+      "growth": [
+        14,
+        0,
+        0,
+        8,
+        8
+      ],
+      "apt": "AGGAACACGG",
+      "frame": [
+        214.92,
+        -4.72,
+        46.81
+      ],
+      "outfit": "MELTY GIFT",
+      "name": "艾尼风神",
+      "aliases": [
+        "艾尼斯风神"
+      ]
+    },
+    "103201": {
+      "growth": [
+        20,
+        0,
+        0,
+        10,
+        0
+      ],
+      "apt": "AGGDABEABF",
+      "frame": [
+        236.73,
+        -38.71,
+        49.13
+      ],
+      "outfit": "tach-nology",
+      "name": "爱丽速子",
+      "aliases": []
+    },
+    "103202": {
+      "growth": [
+        8,
+        0,
+        8,
+        0,
+        14
+      ],
+      "apt": "AGGDABEABF",
+      "frame": [
+        194.48,
+        3.84,
+        49.32
+      ],
+      "outfit": "Lunatic Lab",
+      "name": "爱丽速子",
+      "aliases": []
+    },
+    "103301": {
+      "growth": [
+        10,
+        0,
+        20,
+        0,
+        0
+      ],
+      "apt": "AGFCACGGBA",
+      "frame": [
+        237.15,
+        -40.14,
+        51.4
+      ],
+      "outfit": "Starry Nocturne",
+      "name": "爱慕织姬",
+      "aliases": [
+        "爱丽织姬"
+      ]
+    },
+    "103401": {
+      "growth": [
+        0,
+        10,
+        20,
+        0,
+        0
+      ],
+      "apt": "AAFBAAGBBA",
+      "frame": [
+        272.19,
+        -79.55,
+        53.14
+      ],
+      "outfit": "稻荷因缘江户紫",
+      "name": "稻荷一",
+      "aliases": [
+        "稻荷所缘江户紫"
+      ]
+    },
+    "103402": {
+      "growth": [
+        14,
+        0,
+        8,
+        0,
+        8
+      ],
+      "apt": "AAFBAAGBBA",
+      "frame": [
+        191.3,
+        4.7,
+        46.04
+      ],
+      "outfit": "梦之金原",
+      "name": "稻荷一",
+      "aliases": []
+    },
+    "103501": {
+      "growth": [
+        0,
+        10,
+        20,
+        0,
+        0
+      ],
+      "apt": "AGGFABGBAG",
+      "frame": [
+        231.04,
+        -33.07,
+        50.86
+      ],
+      "outfit": "Go To Winning！",
+      "name": "胜利奖券",
+      "aliases": [
+        "Go To Winning!"
+      ]
+    },
+    "103502": {
+      "growth": [
+        8,
+        0,
+        14,
+        8,
+        0
+      ],
+      "apt": "AGGFABGBAG",
+      "frame": [
+        191.0,
+        5.0,
+        58.67
+      ],
+      "outfit": "梦想传递员",
+      "name": "胜利奖券",
+      "aliases": [
+        "Dream Deliverer"
+      ]
+    },
+    "103601": {
+      "growth": [
+        0,
+        0,
+        0,
+        0,
+        30
+      ],
+      "apt": "AGGEAAGCAA",
+      "frame": [
+        220.79,
+        -22.91,
+        51.0
+      ],
+      "outfit": "unsigned",
+      "name": "空中神宫",
+      "aliases": []
+    },
+    "103602": {
+      "growth": [
+        0,
+        14,
+        8,
+        0,
+        8
+      ],
+      "apt": "AGGEAAGCAA",
+      "frame": [
+        194.9,
+        4.44,
+        55.43
+      ],
+      "outfit": "Belphegor's Prime",
+      "name": "空中神宫",
+      "aliases": []
+    },
+    "103701": {
+      "growth": [
+        0,
+        0,
+        10,
+        0,
+        20
+      ],
+      "apt": "AGGFAAGBAC",
+      "frame": [
+        229.85,
+        -30.91,
+        53.36
+      ],
+      "outfit": "Meisterschaft",
+      "name": "荣进闪耀",
+      "aliases": []
+    },
+    "103702": {
+      "growth": [
+        0,
+        8,
+        8,
+        0,
+        14
+      ],
+      "apt": "AGGFAAGBAC",
+      "frame": [
+        191.0,
+        5.0,
+        42.22
+      ],
+      "outfit": "精确无比·巧克力大师",
+      "name": "荣进闪耀",
+      "aliases": [
+        "巧克力匠人"
+      ]
+    },
+    "103801": {
+      "growth": [
+        10,
+        0,
+        20,
+        0,
+        0
+      ],
+      "apt": "AFADGGBAEG",
+      "frame": [
+        233.85,
+        -37.19,
+        48.77
+      ],
+      "outfit": "闪电少女",
+      "name": "真机伶",
+      "aliases": []
+    },
+    "103802": {
+      "growth": [
+        10,
+        0,
+        10,
+        0,
+        10
+      ],
+      "apt": "AFADGGBAEG",
+      "frame": [
+        222.46,
+        -15.22,
+        45.86
+      ],
+      "outfit": "朔月挚爱",
+      "name": "真机伶",
+      "aliases": [
+        "朔月的玛·谢利"
+      ]
+    },
+    "103901": {
+      "growth": [
+        0,
+        0,
+        10,
+        20,
+        0
+      ],
+      "apt": "AGDBAFGCAD",
+      "frame": [
+        227.14,
+        -28.88,
+        48.92
+      ],
+      "outfit": "粉红公主",
+      "name": "川上公主",
+      "aliases": [
+        "粉红色的公主"
+      ]
+    },
+    "103902": {
+      "growth": [
+        0,
+        8,
+        8,
+        14,
+        0
+      ],
+      "apt": "AGDBAFGCAD",
+      "frame": [
+        191.83,
+        -1.83,
+        48.43
+      ],
+      "outfit": "水干抚子",
+      "name": "川上公主",
+      "aliases": []
+    },
+    "104001": {
+      "growth": [
+        0,
+        0,
+        10,
+        20,
+        0
+      ],
+      "apt": "ADFABBFAAF",
+      "frame": [
+        229.07,
+        -31.12,
+        52.35
+      ],
+      "outfit": "真我/1928",
+      "name": "黄金城",
+      "aliases": [
+        "黄金城市"
+      ]
+    },
+    "104002": {
+      "growth": [
+        8,
+        0,
+        8,
+        0,
+        14
+      ],
+      "apt": "ADFABBFAAF",
+      "frame": [
+        192.06,
+        4.29,
+        61.63
+      ],
+      "outfit": "秋樱舞娘",
+      "name": "黄金城",
+      "aliases": [
+        "黄金城市"
+      ]
+    },
+    "104101": {
+      "growth": [
+        20,
+        0,
+        0,
+        0,
+        10
+      ],
+      "apt": "AGABGGAAFG",
+      "frame": [
+        236.32,
+        -38.3,
+        51.49
+      ],
+      "outfit": "樱花，前进！",
+      "name": "樱花进王",
+      "aliases": [
+        "樱花、暴进！"
+      ]
+    },
+    "104102": {
+      "growth": [
+        14,
+        0,
+        8,
+        0,
+        8
+      ],
+      "apt": "AGABGGAAFG",
+      "frame": [
+        205.28,
+        1.83,
+        41.48
+      ],
+      "outfit": "赤热☆队长",
+      "name": "樱花进王",
+      "aliases": [
+        "红热队长"
+      ]
+    },
+    "104201": {
+      "growth": [
+        10,
+        0,
+        0,
+        0,
+        20
+      ],
+      "apt": "AFAAEGCAAB",
+      "frame": [
+        216.53,
+        -17.45,
+        39.82
+      ],
+      "outfit": "Rocket☆Star",
+      "name": "采珠",
+      "aliases": []
+    },
+    "104301": {
+      "growth": [
+        10,
+        0,
+        10,
+        10,
+        0
+      ],
+      "apt": "FACABGGABF",
+      "frame": [
+        232.64,
+        -34.65,
+        53.83
+      ],
+      "outfit": "Wicked Punk",
+      "name": "新光风",
+      "aliases": []
+    },
+    "104401": {
+      "growth": [
+        10,
+        0,
+        20,
+        0,
+        0
+      ],
+      "apt": "AGEAADGGAA",
+      "frame": [
+        254.19,
+        -56.02,
+        53.45
+      ],
+      "outfit": "悬铃木魔女",
+      "name": "东商变革",
+      "aliases": [
+        "普拉塔纳斯·威奇"
+      ]
+    },
+    "104501": {
+      "growth": [
+        0,
+        10,
+        0,
+        0,
+        20
+      ],
+      "apt": "AGGGAADABG",
+      "frame": [
+        216.53,
+        -18.68,
+        48.77
+      ],
+      "outfit": "潺潺溪流",
+      "name": "超级溪流",
+      "aliases": []
+    },
+    "104502": {
+      "growth": [
+        14,
+        8,
+        0,
+        8,
+        0
+      ],
+      "apt": "AGGGAADABG",
+      "frame": [
+        191.43,
+        4.78,
+        57.27
+      ],
+      "outfit": "雪纺丝带木乃伊",
+      "name": "超级溪流",
+      "aliases": [
+        "雪纺丝带妈咪（木乃伊）"
+      ]
+    },
+    "104601": {
+      "growth": [
+        20,
+        0,
+        10,
+        0,
+        0
+      ],
+      "apt": "EABAAEADGG",
+      "frame": [
+        236.73,
+        -39.05,
+        50.67
+      ],
+      "outfit": "绝对☆LOVE",
+      "name": "醒目飞鹰",
+      "aliases": [
+        "Absolute☆LOVE"
+      ]
+    },
+    "104602": {
+      "growth": [
+        20,
+        0,
+        0,
+        10,
+        0
+      ],
+      "apt": "EABAAEADGG",
+      "frame": [
+        270.01,
+        -59.82,
+        49.49
+      ],
+      "outfit": "黄昏凯旋",
+      "name": "醒目飞鹰",
+      "aliases": [
+        "黄昏三人组"
+      ]
+    },
+    "104701": {
+      "growth": [
+        0,
+        10,
+        0,
+        0,
+        20
+      ],
+      "apt": "AGGEAAGAAE",
+      "frame": [
+        249.47,
+        -51.34,
+        48.49
+      ],
+      "outfit": "Heroic Author",
+      "name": "荒漠英雄",
+      "aliases": []
+    },
+    "104801": {
+      "growth": [
+        10,
+        0,
+        10,
+        10,
+        0
+      ],
+      "apt": "AGGFABCABG",
+      "frame": [
+        231.04,
+        -33.4,
+        52.8
+      ],
+      "outfit": "潮流☆Joker",
+      "name": "岛川乔丹",
+      "aliases": [
+        "流行乐☆Joker",
+        "东瀛佐敦"
+      ]
+    },
+    "104802": {
+      "growth": [
+        8,
+        8,
+        14,
+        0,
+        0
+      ],
+      "apt": "AGGFABCAAG",
+      "frame": [
+        201.82,
+        0.22,
+        48.14
+      ],
+      "outfit": "Aurore☆Vacances",
+      "name": "岛川乔丹",
+      "aliases": [
+        "东瀛佐敦"
+      ]
+    },
+    "104901": {
+      "growth": [
+        10,
+        10,
+        10,
+        0,
+        0
+      ],
+      "apt": "AGGCABGAAD",
+      "frame": [
+        233.85,
+        -36.19,
+        46.39
+      ],
+      "outfit": "死中求生",
+      "name": "中山庆典",
+      "aliases": []
+    },
+    "105001": {
+      "growth": [
+        10,
+        0,
+        0,
+        20,
+        0
+      ],
+      "apt": "AGFDAAGFBA",
+      "frame": [
+        245.37,
+        -46.58,
+        54.79
+      ],
+      "outfit": "Nevertheless",
+      "name": "成田大进",
+      "aliases": []
+    },
+    "105002": {
+      "growth": [
+        0,
+        8,
+        0,
+        8,
+        14
+      ],
+      "apt": "AGFDAAGFBA",
+      "frame": [
+        191.0,
+        5.0,
+        65.73
+      ],
+      "outfit": "另类工程师",
+      "name": "成田大进",
+      "aliases": [
+        "差分工程师"
+      ]
+    },
+    "105101": {
+      "growth": [
+        15,
+        0,
+        15,
+        0,
+        0
+      ],
+      "apt": "AFAAEGFAAG",
+      "frame": [
+        271.64,
+        -73.33,
+        51.63
+      ],
+      "outfit": "叠瓣花蕾",
+      "name": "西野花",
+      "aliases": [
+        "层叠花瓣"
+      ]
+    },
+    "105102": {
+      "growth": [
+        10,
+        0,
+        0,
+        0,
+        20
+      ],
+      "apt": "AFAAEGFAAG",
+      "frame": [
+        205.5,
+        -0.55,
+        43.0
+      ],
+      "outfit": "Sweet Juneberry",
+      "name": "西野花",
+      "aliases": []
+    },
+    "105201": {
+      "growth": [
+        0,
+        0,
+        10,
+        20,
+        0
+      ],
+      "apt": "GAABGGGGAB",
+      "frame": [
+        247.63,
+        -49.17,
+        54.6
+      ],
+      "outfit": "乌菈菈一等奖♪",
+      "name": "春乌菈菈",
+      "aliases": [
+        "乌拉拉一等奖♪",
+        "乌拉拉",
+        "春乌拉拉"
+      ]
+    },
+    "105202": {
+      "growth": [
+        0,
+        0,
+        20,
+        10,
+        0
+      ],
+      "apt": "GAAAGGGGAB",
+      "frame": [
+        191.39,
+        4.61,
+        68.0
+      ],
+      "outfit": "明媚新春♪樱花绽放",
+      "name": "春乌菈菈",
+      "aliases": [
+        "新春初晴♪绽放之樱",
+        "乌拉拉",
+        "春乌拉拉"
+      ]
+    },
+    "105301": {
+      "growth": [
+        10,
+        0,
+        10,
+        10,
+        0
+      ],
+      "apt": "ADAACGGEAC",
+      "frame": [
+        227.52,
+        -30.55,
+        53.05
+      ],
+      "outfit": "黑铁的壮志",
+      "name": "青竹回忆",
+      "aliases": [
+        "黑铁大志"
+      ]
+    },
+    "105302": {
+      "growth": [
+        14,
+        0,
+        8,
+        8,
+        0
+      ],
+      "apt": "ADAACGGEAC",
+      "frame": [
+        193.1,
+        2.9,
+        59.19
+      ],
+      "outfit": "Ultra☆Marine",
+      "name": "青竹回忆",
+      "aliases": []
+    },
+    "105401": {
+      "growth": [
+        10,
+        0,
+        10,
+        10,
+        0
+      ],
+      "apt": "AEABGGGEAB",
+      "frame": [
+        248.09,
+        -50.33,
+        51.7
+      ],
+      "outfit": "疾风飞驹·零式",
+      "name": "微光飞驹",
+      "aliases": []
+    },
+    "105501": {
+      "growth": [
+        0,
+        0,
+        15,
+        0,
+        15
+      ],
+      "apt": "AFGCABGAAC",
+      "frame": [
+        242.71,
+        -45.34,
+        62.3
+      ],
+      "outfit": "☆闪亮★心动☆雀跃∞美丽∞",
+      "name": "美丽周日",
+      "aliases": [
+        "☆基拉★多奇☆瓦克∞马贝∞"
+      ]
+    },
+    "105601": {
+      "growth": [
+        0,
+        20,
+        10,
+        0,
+        0
+      ],
+      "apt": "AFFCAAGBAF",
+      "frame": [
+        224.11,
+        -26.2,
+        42.78
+      ],
+      "outfit": "运气高升☆祈福运来",
+      "name": "待兼福来",
+      "aliases": []
+    },
+    "105602": {
+      "growth": [
+        0,
+        10,
+        0,
+        10,
+        10
+      ],
+      "apt": "AFFCAAGBAF",
+      "frame": [
+        191.75,
+        4.62,
+        46.01
+      ],
+      "outfit": "吉兆秋风",
+      "name": "待兼福来",
+      "aliases": [
+        "吉兆·初岚"
+      ]
+    },
+    "105701": {
+      "growth": [
+        10,
+        10,
+        0,
+        0,
+        10
+      ],
+      "apt": "AGGBAAGEAA",
+      "frame": [
+        222.25,
+        -23.73,
+        49.69
+      ],
+      "outfit": "Clear Bliss",
+      "name": "千明代表",
+      "aliases": []
+    },
+    "105801": {
+      "growth": [
+        0,
+        20,
+        0,
+        10,
+        0
+      ],
+      "apt": "AEGFAAFABE",
+      "frame": [
+        230.25,
+        -32.28,
+        49.72
+      ],
+      "outfit": "苍蓝/怒涛",
+      "name": "名将怒涛",
+      "aliases": [
+        "蓝色/怒涛"
+      ]
+    },
+    "105802": {
+      "growth": [
+        0,
+        0,
+        15,
+        0,
+        15
+      ],
+      "apt": "AEGFAAFABE",
+      "frame": [
+        191.0,
+        5.0,
+        63.87
+      ],
+      "outfit": "Dot-o'-Lantern",
+      "name": "名将怒涛",
+      "aliases": []
+    },
+    "105901": {
+      "growth": [
+        10,
+        0,
+        0,
+        0,
+        20
+      ],
+      "apt": "AGEAAFCBAG",
+      "frame": [
+        235.08,
+        -37.07,
+        52.52
+      ],
+      "outfit": "宛延曲线",
+      "name": "目白多伯",
+      "aliases": [
+        "乖僻血脉"
+      ]
+    },
+    "105902": {
+      "growth": [
+        20,
+        0,
+        0,
+        0,
+        10
+      ],
+      "apt": "AGEAAFCBAG",
+      "frame": [
+        251.33,
+        -47.12,
+        47.11
+      ],
+      "outfit": "假日宝石蓝",
+      "name": "目白多伯",
+      "aliases": [
+        "巴克斯·萨菲尔"
+      ]
+    },
+    "106001": {
+      "growth": [
+        0,
+        0,
+        20,
+        0,
+        10
+      ],
+      "apt": "AGGCAAFBAD",
+      "frame": [
+        233.44,
+        -35.45,
+        51.51
+      ],
+      "outfit": "绯青缎带",
+      "name": "优秀素质",
+      "aliases": []
+    },
+    "106002": {
+      "growth": [
+        0,
+        10,
+        10,
+        0,
+        10
+      ],
+      "apt": "AGGCAAFBAD",
+      "frame": [
+        191.0,
+        -10.0,
+        48.0
+      ],
+      "outfit": "RUN＆WIN",
+      "name": "优秀素质",
+      "aliases": []
+    },
+    "106003": {
+      "growth": [
+        14,
+        0,
+        8,
+        0,
+        8
+      ],
+      "apt": "AGGCAAFBAD",
+      "frame": [
+        194.57,
+        3.38,
+        51.89
+      ],
+      "outfit": "重叠交织的心意",
+      "name": "优秀素质",
+      "aliases": [
+        "万千祈愿"
+      ]
+    },
+    "106101": {
+      "growth": [
+        0,
+        0,
+        20,
+        10,
+        0
+      ],
+      "apt": "AGABBCGBAD",
+      "frame": [
+        234.26,
+        -36.26,
+        46.47
+      ],
+      "outfit": "翠玉之王",
+      "name": "帝王光辉",
+      "aliases": []
+    },
+    "106102": {
+      "growth": [
+        10,
+        0,
+        10,
+        10,
+        0
+      ],
+      "apt": "AGABBCGBAD",
+      "frame": [
+        191.0,
+        5.0,
+        52.68
+      ],
+      "outfit": "洁白傲气的激励之服",
+      "name": "帝王光辉",
+      "aliases": [
+        "纯白高雅的激励装束"
+      ]
+    },
+    "106201": {
+      "growth": [
+        0,
+        20,
+        0,
+        10,
+        0
+      ],
+      "apt": "AGGDAAFAAE",
+      "frame": [
+        230.25,
+        -32.61,
+        53.64
+      ],
+      "outfit": "跌跌撞撞向前冲",
+      "name": "待兼唐怀瑟",
+      "aliases": [
+        "锵锵～斜装登场",
+        "待兼诗歌剧"
+      ]
+    },
+    "106202": {
+      "growth": [
+        10,
+        0,
+        20,
+        0,
+        0
+      ],
+      "apt": "AGGDAAFAAE",
+      "frame": [
+        200.29,
+        0.05,
+        40.3
+      ],
+      "outfit": "碧蓝湍流",
+      "name": "待兼唐怀瑟",
+      "aliases": [
+        "蓝色旋风",
+        "待兼诗歌剧"
+      ]
+    },
+    "106401": {
+      "growth": [
+        10,
+        10,
+        0,
+        10,
+        0
+      ],
+      "apt": "AGGFAAAEFG",
+      "frame": [
+        231.44,
+        -33.79,
+        42.88
+      ],
+      "outfit": "Line Breakthrough",
+      "name": "目白善信",
+      "aliases": []
+    },
+    "106402": {
+      "growth": [
+        10,
+        20,
+        0,
+        0,
+        0
+      ],
+      "apt": "AGGFAAAEFG",
+      "frame": [
+        191.42,
+        5.0,
+        59.9
+      ],
+      "outfit": "赤诚的驯鹿小姐",
+      "name": "目白善信",
+      "aliases": [
+        "赤心的驯鹿先生"
+      ]
+    },
+    "106501": {
+      "growth": [
+        15,
+        0,
+        15,
+        0,
+        0
+      ],
+      "apt": "AGBABEAAGG",
+      "frame": [
+        239.69,
+        -39.64,
+        52.77
+      ],
+      "outfit": "Fun☆Fun☆嗨翻天",
+      "name": "大拓太阳神",
+      "aliases": [
+        "Fun☆Fun☆不坚持"
+      ]
+    },
+    "106601": {
+      "growth": [
+        30,
+        0,
+        0,
+        0,
+        0
+      ],
+      "apt": "AFGAAEAGGG",
+      "frame": [
+        253.23,
+        -55.43,
+        52.9
+      ],
+      "outfit": "狂奔！涡轮引擎",
+      "name": "双涡轮",
+      "aliases": []
+    },
+    "106701": {
+      "growth": [
+        0,
+        15,
+        0,
+        0,
+        15
+      ],
+      "apt": "AGGCAAGBAD",
+      "frame": [
+        230.25,
+        -31.96,
+        48.32
+      ],
+      "outfit": "Natural Brilliance",
+      "name": "里见光钻",
+      "aliases": []
+    },
+    "106702": {
+      "growth": [
+        15,
+        15,
+        0,
+        0,
+        0
+      ],
+      "apt": "AGGCAAGBAD",
+      "frame": [
+        223.68,
+        -14.07,
+        48.44
+      ],
+      "outfit": "当红之星·荣兴之翠",
+      "name": "里见光钻",
+      "aliases": [
+        "花形·弥荣之翠"
+      ]
+    },
+    "106703": {
+      "growth": [
+        8,
+        14,
+        0,
+        8,
+        0
+      ],
+      "apt": "AGGCAAGBAD",
+      "frame": [
+        193.99,
+        5.0,
+        47.76
+      ],
+      "outfit": "苍蓝骑士",
+      "name": "里见光钻",
+      "aliases": [
+        "施瓦利埃·布鲁"
+      ]
+    },
+    "106801": {
+      "growth": [
+        20,
+        10,
+        0,
+        0,
+        0
+      ],
+      "apt": "AGECAAABCG",
+      "frame": [
+        226.37,
+        -28.76,
+        49.96
+      ],
+      "outfit": "锦绣·溢彩盛典",
+      "name": "北部玄驹",
+      "aliases": [
+        "锦上添花"
+      ]
+    },
+    "106802": {
+      "growth": [
+        10,
+        0,
+        10,
+        0,
+        10
+      ],
+      "apt": "AGECAAABCG",
+      "frame": [
+        249.94,
+        -40.84,
+        50.9
+      ],
+      "outfit": "压轴主角·庆鹤之志",
+      "name": "北部玄驹",
+      "aliases": [
+        "真打・庆鹤之志"
+      ]
+    },
+    "106803": {
+      "growth": [
+        10,
+        0,
+        0,
+        20,
+        0
+      ],
+      "apt": "AGECAAABCG",
+      "frame": [
+        197.82,
+        2.92,
+        46.71
+      ],
+      "outfit": "满愿终舞花",
+      "name": "北部玄驹",
+      "aliases": [
+        "偿愿谢幕之花"
+      ]
+    },
+    "106901": {
+      "growth": [
+        10,
+        0,
+        0,
+        10,
+        10
+      ],
+      "apt": "AGEAAEBAFG",
+      "frame": [
+        234.26,
+        -37.59,
+        49.34
+      ],
+      "outfit": "举世无双·樱花耀夜",
+      "name": "樱花千代王",
+      "aliases": [
+        "日下开山·樱花烂漫"
+      ]
+    },
+    "106902": {
+      "growth": [
+        8,
+        0,
+        14,
+        0,
+        8
+      ],
+      "apt": "AGEAAEBAFG",
+      "frame": [
+        201.39,
+        2.35,
+        61.59
+      ],
+      "outfit": "Fleur Enneigée",
+      "name": "樱花千代王",
+      "aliases": []
+    },
+    "107001": {
+      "growth": [
+        0,
+        0,
+        10,
+        0,
+        20
+      ],
+      "apt": "AGGBACEACE",
+      "frame": [
+        211.75,
+        -15.75,
+        47.61
+      ],
+      "outfit": "Féroce",
+      "name": "天狼星象征",
+      "aliases": []
+    },
+    "107101": {
+      "growth": [
+        10,
+        0,
+        0,
+        0,
+        20
+      ],
+      "apt": "AFEBADCADG",
+      "frame": [
+        227.52,
+        -29.9,
+        46.42
+      ],
+      "outfit": "墨绿柔线",
+      "name": "目白雅丹",
+      "aliases": [
+        "斜绿泥石血脉",
+        "目白阿尔丹"
+      ]
+    },
+    "107102": {
+      "growth": [
+        8,
+        8,
+        0,
+        0,
+        14
+      ],
+      "apt": "AFEBADCADG",
+      "frame": [
+        193.55,
+        2.45,
+        39.85
+      ],
+      "outfit": "Neige Émeraude",
+      "name": "目白雅丹",
+      "aliases": [
+        "目白阿尔丹"
+      ]
+    },
+    "107201": {
+      "growth": [
+        0,
+        0,
+        20,
+        10,
+        0
+      ],
+      "apt": "AEGBAEFAAG",
+      "frame": [
+        253.71,
+        -55.18,
+        52.77
+      ],
+      "outfit": "四白流星之袭",
+      "name": "八重无敌",
+      "aliases": []
+    },
+    "107401": {
+      "growth": [
+        0,
+        14,
+        0,
+        8,
+        8
+      ],
+      "apt": "AGFCAAGDAA",
+      "frame": [
+        226.75,
+        -28.5,
+        51.12
+      ],
+      "outfit": "砺光韧线",
+      "name": "目白光明",
+      "aliases": [
+        "光辉血脉"
+      ]
+    },
+    "107402": {
+      "growth": [
+        0,
+        20,
+        0,
+        0,
+        10
+      ],
+      "apt": "AGFCAAGDAA",
+      "frame": [
+        191.0,
+        5.0,
+        49.88
+      ],
+      "outfit": "澄澈星空下的白雪洛丽塔",
+      "name": "目白光明",
+      "aliases": [
+        "清澈的星光"
+      ]
+    },
+    "107601": {
+      "growth": [
+        0,
+        20,
+        10,
+        0,
+        0
+      ],
+      "apt": "AEGCAAGBAB",
+      "frame": [
+        228.29,
+        -30.67,
+        52.45
+      ],
+      "outfit": "Saisir le rêve",
+      "name": "樱花桂冠",
+      "aliases": [
+        "樱花劳蕾尔"
+      ]
+    },
+    "107701": {
+      "growth": [
+        20,
+        10,
+        0,
+        0,
+        0
+      ],
+      "apt": "AGGCAAFABD",
+      "frame": [
+        219.0,
+        -22.37,
+        50.55
+      ],
+      "outfit": "The Proud Road",
+      "name": "成田路",
+      "aliases": []
+    },
+    "107801": {
+      "growth": [
+        10,
+        0,
+        0,
+        10,
+        10
+      ],
+      "apt": "ADBAAGEACG",
+      "frame": [
+        228.29,
+        -30.99,
+        41.6
+      ],
+      "outfit": "Fluttertail Spirit",
+      "name": "山人西风",
+      "aliases": [
+        "也文摄辉"
+      ]
+    },
+    "108301": {
+      "growth": [
+        0,
+        15,
+        15,
+        0,
+        0
+      ],
+      "apt": "AGGEAAGAAD",
+      "frame": [
+        215.83,
+        -17.99,
+        49.91
+      ],
+      "outfit": "Onyx Soldier",
+      "name": "克里斯象征",
+      "aliases": [
+        "吉兆",
+        "克莉斯耶丝象征"
+      ]
+    },
+    "108302": {
+      "growth": [
+        15,
+        0,
+        15,
+        0,
+        0
+      ],
+      "apt": "AGGEAAGAAD",
+      "frame": [
+        194.3,
+        4.01,
+        43.25
+      ],
+      "outfit": "Jetblack Automaton",
+      "name": "克里斯象征",
+      "aliases": [
+        "Jetblack Automation",
+        "吉兆",
+        "克莉斯耶丝象征"
+      ]
+    },
+    "108401": {
+      "growth": [
+        0,
+        0,
+        30,
+        0,
+        0
+      ],
+      "apt": "AFFAAFGDAA",
+      "frame": [
+        229.46,
+        -31.51,
+        33.55
+      ],
+      "outfit": "雷霆加身",
+      "name": "谷水琴蕾",
+      "aliases": []
+    },
+    "108501": {
+      "growth": [
+        0,
+        0,
+        20,
+        0,
+        10
+      ],
+      "apt": "AGAACGEBAA",
+      "frame": [
+        256.61,
+        -58.42,
+        52.15
+      ],
+      "outfit": "华丽红玉",
+      "name": "第一红宝",
+      "aliases": [
+        "华丽的红玉",
+        "第一红宝石"
+      ]
+    },
+    "108601": {
+      "growth": [
+        15,
+        0,
+        0,
+        0,
+        15
+      ],
+      "apt": "AFBAAEGAAF",
+      "frame": [
+        217.93,
+        -19.76,
+        48.73
+      ],
+      "outfit": "墨瑙魅线",
+      "name": "目白拉莫娜",
+      "aliases": [
+        "洋葱线",
+        "目白高峰",
+        "目白拉茉奴"
+      ]
+    },
+    "108701": {
+      "growth": [
+        20,
+        0,
+        0,
+        10,
+        0
+      ],
+      "apt": "AGABGGAAGG",
+      "frame": [
+        240.97,
+        -42.92,
+        60.05
+      ],
+      "outfit": "Flare",
+      "name": "阿斯顿真弓",
+      "aliases": [
+        "真弓快车",
+        "麻酱"
+      ]
+    },
+    "108801": {
+      "growth": [
+        0,
+        0,
+        15,
+        15,
+        0
+      ],
+      "apt": "AGGBAEGBAD",
+      "frame": [
+        224.48,
+        -26.25,
+        50.08
+      ],
+      "outfit": "黑翠千里行",
+      "name": "里见皇冠",
+      "aliases": []
+    },
+    "108901": {
+      "growth": [
+        0,
+        10,
+        0,
+        10,
+        10
+      ],
+      "apt": "AGGGAAGABF",
+      "frame": [
+        229.46,
+        -30.53,
+        42.2
+      ],
+      "outfit": "Grand itinéraire",
+      "name": "高尚骏逸",
+      "aliases": []
+    },
+    "109101": {
+      "growth": [
+        10,
+        0,
+        10,
+        0,
+        10
+      ],
+      "apt": "AGEAAGGDAC",
+      "frame": [
+        240.97,
+        -43.61,
+        56.61
+      ],
+      "outfit": "Voyage étincelant",
+      "name": "维普露斯",
+      "aliases": [
+        "强击",
+        "比布鲁斯",
+        "维普罗斯"
+      ]
+    },
+    "109301": {
+      "growth": [
+        15,
+        0,
+        0,
+        15,
+        0
+      ],
+      "apt": "AGABGGEABC",
+      "frame": [
+        235.49,
+        -37.82,
+        45.94
+      ],
+      "outfit": "Prism",
+      "name": "喜嘉奇迹",
+      "aliases": [
+        "凯斯奇迹"
+      ]
+    },
+    "109801": {
+      "growth": [
+        0,
+        0,
+        10,
+        0,
+        20
+      ],
+      "apt": "FACAAGAACG",
+      "frame": [
+        216.18,
+        -19.26,
+        47.9
+      ],
+      "outfit": "阴阳八卦☆开运服",
+      "name": "小林历奇",
+      "aliases": [
+        "阴阳八卦☆开运衣"
+      ]
+    },
+    "109901": {
+      "growth": [
+        10,
+        10,
+        0,
+        0,
+        10
+      ],
+      "apt": "GAFAAEBAGG",
+      "frame": [
+        230.64,
+        -32.68,
+        50.56
+      ],
+      "outfit": "星辉之航",
+      "name": "北幸樽前",
+      "aliases": [
+        "北港火山"
+      ]
+    },
+    "110001": {
+      "growth": [
+        0,
+        0,
+        0,
+        15,
+        15
+      ],
+      "apt": "GADAAECACE",
+      "frame": [
+        227.52,
+        -30.55,
+        47.42
+      ],
+      "outfit": "Butterfly Sting",
+      "name": "奇锐骏",
+      "aliases": []
+    },
+    "110401": {
+      "growth": [
+        10,
+        0,
+        10,
+        10,
+        0
+      ],
+      "apt": "AGEBABAAEG",
+      "frame": [
+        227.14,
+        -28.88,
+        54.98
+      ],
+      "outfit": "登龙之顶",
+      "name": "葛城荣主",
+      "aliases": [
+        "葛城王牌"
+      ]
+    },
+    "110501": {
+      "growth": [
+        0,
+        0,
+        0,
+        0,
+        30
+      ],
+      "apt": "AGFBABFAAC",
+      "frame": [
+        225.99,
+        -28.71,
+        57.41
+      ],
+      "outfit": "Universe-Naut",
+      "name": "新宇宙",
+      "aliases": []
+    },
+    "110601": {
+      "growth": [
+        7,
+        8,
+        7,
+        8,
+        0
+      ],
+      "apt": "AGGGAAGCAB",
+      "frame": [
+        233.04,
+        -35.05,
+        51.46
+      ],
+      "outfit": "奇迹装点！",
+      "name": "菱奇宝",
+      "aliases": [
+        "菱钻奇宝",
+        "菱奇迹"
+      ]
+    },
+    "110701": {
+      "growth": [
+        10,
+        0,
+        10,
+        10,
+        0
+      ],
+      "apt": "AGGEAAABFG",
+      "frame": [
+        222.25,
+        -22.15,
+        55.74
+      ],
+      "outfit": "GLITTER！",
+      "name": "跳舞城",
+      "aliases": [
+        "踢踏城市",
+        "踢踏舞城"
+      ]
+    }
+  }
+}

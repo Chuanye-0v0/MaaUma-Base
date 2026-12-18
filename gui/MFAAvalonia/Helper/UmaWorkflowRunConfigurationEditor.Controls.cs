@@ -365,7 +365,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         }
         Attach();
     }
-    private Control Text(JObject target,string key,string label,string prefix,bool settingRow=false,string? description=null,double width=120,string watermark="沿用保存值")
+    private Control Text(JObject target,string key,string label,string prefix,bool settingRow=false,string? description=null,double width=120,string watermark="沿用保存值",bool compact=false)
     {
         var field=new TextBox{
             Name=prefix+key,
@@ -418,13 +418,20 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         field.LostFocus+=(_,_)=>CommitText();
         handoffCommits.Add(()=>{CommitText();return true;});
         var comparison=TextDirty((BaselineFor(target) as JObject)?[key],field,numericIntKey,numericFloatKey);
+        if(compact)return InlineChoice(label,field,comparison);
         return settingRow?SettingRow(label,description??(key=="borrow_min_level"?"符合借卡等级要求":"沿用保存值或填写新的数值"),field,comparison):Field(label,field,comparison,description);
     }
-    private Control Pick(JObject target,string key,string label,string[] values,string prefix)
+    private Control Pick(JObject target,string key,string label,string[] values,string prefix,bool compact=false)
     {
         var field=new ComboBox{Name=prefix+key,ItemsSource=values,SelectedIndex=Math.Clamp((int?)target[key]??0,0,values.Length-1),MinWidth=170,Height=36,MinHeight=36,VerticalContentAlignment=VerticalAlignment.Center};
         field.SelectionChanged+=(_,_)=> {if(field.SelectedIndex>=0){target[key]=field.SelectedIndex;Emit();}};
         var saved=Math.Clamp((int?)(BaselineFor(target) as JObject)?[key]??0,0,values.Length-1);
+        if(compact){
+            field.MinWidth=key=="support_deck"?126:90;
+            field.Height=field.MinHeight=32;
+            field.FontSize=13;
+            return InlineChoice(label,field,ScalarDirty(values[saved],()=>field.SelectedIndex>=0?values[field.SelectedIndex]:"未设/沿用"));
+        }
         return SettingRow(label,key=="support_deck"?"沿用游戏当前卡组或指定序号":"符合借卡突破要求",field,
             ScalarDirty(values[saved],()=>field.SelectedIndex>=0?values[field.SelectedIndex]:"未设/沿用"));
     }

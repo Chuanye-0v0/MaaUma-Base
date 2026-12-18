@@ -17,10 +17,10 @@ namespace MFAAvalonia.Helper;
 public sealed partial class UmaWorkflowLibraryView
 {
     private sealed record PolishChange(string Label, int Section, bool Shared);
-    private readonly Border polishDirtyDot = new() { Width=8, Height=8, CornerRadius=new CornerRadius(4), IsVisible=false, Margin=new Thickness(-8,0,6,0), VerticalAlignment=VerticalAlignment.Center };
-    private readonly Border polishSaveBar = new() { Name="WorkflowUnifiedSaveBar", IsVisible=false, CornerRadius=new CornerRadius(10), BorderThickness=new Thickness(1), Padding=new Thickness(12,10) };
-    private readonly TextBlock polishSaveDescription = new() { Name="WorkflowUnifiedSaveSummary", TextWrapping=TextWrapping.Wrap, FontSize=15, VerticalAlignment=VerticalAlignment.Center };
-    private readonly TextBlock polishSaveFields = new() { Name="WorkflowUnifiedSaveFields", TextWrapping=TextWrapping.Wrap, FontSize=13, MaxLines=2, TextTrimming=TextTrimming.CharacterEllipsis };
+    private readonly Border polishDirtyDot = new() { Width=8, Height=8, CornerRadius=new CornerRadius(4), IsVisible=false, VerticalAlignment=VerticalAlignment.Center };
+    private readonly Border polishSaveBar = new() { Name="WorkflowUnifiedSaveBar", IsVisible=false, CornerRadius=new CornerRadius(10), BorderThickness=new Thickness(1), Padding=new Thickness(12,6) };
+    private readonly TextBlock polishSaveDescription = new() { Name="WorkflowUnifiedSaveSummary", TextWrapping=TextWrapping.Wrap, MaxLines=2, TextTrimming=TextTrimming.CharacterEllipsis, FontSize=15, VerticalAlignment=VerticalAlignment.Center };
+    private readonly TextBlock polishSaveFields = new() { Name="WorkflowUnifiedSaveFields", TextWrapping=TextWrapping.NoWrap, FontSize=13, MaxLines=1, TextTrimming=TextTrimming.CharacterEllipsis };
     private Button? polishSaveAs;
     private readonly Dictionary<string, Func<IReadOnlyList<string>>> polishPendingReaders = new();
     private readonly HashSet<string> polishTransientDirtySelections = new();
@@ -89,17 +89,20 @@ public sealed partial class UmaWorkflowLibraryView
     private static PolishChange DescribePolishPath(string path)
     {
         var p=path.ToLowerInvariant();
+        if(p.Split('.').Contains("parent_selection"))return new("种马",0,false);
         if(p.Contains("event_preferences"))
         {
-            if(p.Contains("target_skills"))return new("优先学习技能",3,false);
-            if(p.Contains("ignored_skills"))return new("不学习的技能",3,false);
+            if(p.Contains("target_skills"))return new("优先学习技能",4,false);
+            if(p.Contains("ignored_skills"))return new("不学习的技能",4,false);
             var name=p.Contains("manual_choices")?"事件指定":p.Contains("acupuncture")?"庸医扎针":p.Contains("mei_unlock")||p.Contains("mei_gamble")||p.Contains("mei_threshold")?"黄帽解锁":p.Contains("with_priority")||p.Contains("with_target")?"同行角色":"事件自动取舍";
             return new(name,3,true);
         }
-        if(p.Contains("custom_races")||p.Contains("race_calendar")||p.Contains("race_plan")||p.Contains("races")||p.Contains("race_style"))return new("赛程与跑法",3,false);
-        if(p.Contains("terminal_skills"))return new("结束前学完技能",3,false);
-        if(p.Split('.').Contains("arc_policy"))return new("终盘自动选技",3,false);
-        if(p.Contains("early_skill_allowlist")||p.Contains("mid_skill")||p.Contains("skill_learning"))return new("中途学技能",3,false);
+        if(p.Split('.').Contains("arc_policy"))return new("终盘自动选技",4,false);
+        if(p.Contains("terminal_skills"))return new("结束前学完技能",4,false);
+        if(p.Contains("custom_races")||p.Contains("race_calendar")||p.Contains("race_plan")||p.Contains("races")||
+           p.Contains("race_style")||p.Split('.').Any(key=>key is "running_style" or "race_running_styles"))
+            return new("赛程与跑法",5,false);
+        if(p.Contains("early_skill_allowlist")||p.Contains("mid_skill")||p.Contains("skill_learning"))return new("中途学技能",4,false);
         if(p.Contains("failure_limit"))return new("最高训练失败率",2,false);
         if(p.Contains("max_actions"))return new("最多推进回合",2,false);
         if(p.Contains("continuation"))return new("多节点条件筛选",2,false);
@@ -180,19 +183,22 @@ public sealed partial class UmaWorkflowLibraryView
         return changes;
     }
 
+    // One diff for the whole strip. Keep page identity independent of localized labels.
+    internal int[] PolishConfigCounts()
+    {
+        var counts=new int[6];
+        foreach(var change in ReadPolishChanges())counts[change.Section]++;
+        return counts;
+    }
+
     public int PolishChangesInSection(int section)=>ReadPolishChanges().Count(x=>x.Section==section);
 
-    public (int Events, int Skills, int Races) PolishChangesInRacesEventsSubTabs()
+    public (int Events,int Skills,int Races) PolishChangesInRacesEventsSubTabs()
     {
-        int eventsCount=0, skillsCount=0, racesCount=0;
-        foreach(var change in ReadPolishChanges().Where(x=>x.Section==3))
-        {
-            if(change.Label=="赛程与跑法")racesCount++;
-            else if(change.Label is "优先学习技能" or "不学习的技能" or "结束前学完技能" or "终盘自动选技" or "中途学技能")skillsCount++;
-            else eventsCount++;
-        }
-        return (eventsCount, skillsCount, racesCount);
+        var counts=PolishConfigCounts();
+        return (counts[3],counts[4],counts[5]);
     }
+
     private void RefreshPolishSaveBar()
     {
         var changes=ReadPolishChanges();
@@ -205,6 +211,7 @@ public sealed partial class UmaWorkflowLibraryView
         polishSaveDescription.Text=configCount==0?$"共享事件设置有 {sharedCount} 处未保存修改"
             :$"{displayName} 有 {changes.Count} 处未保存修改"+(sharedCount>0?$"（含共享事件设置 {sharedCount} 处）":"");
         polishSaveFields.Text=string.Join("、",changes.Select(x=>x.Shared?"共享·"+x.Label:x.Label));
+        ToolTip.SetTip(polishSaveDescription,polishSaveDescription.Text);
         ToolTip.SetTip(polishSaveFields,polishSaveFields.Text);
         if(polishSaveAs!=null)polishSaveAs.IsEnabled=!PolishBusy&&configCount>0;
         save.IsEnabled=!PolishBusy&&has;

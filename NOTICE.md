@@ -34,3 +34,7 @@ MaaFramework and its bindings are dependencies governed by LGPLv3; a reference c
 Prebuilt Python/.NET/OCR runtimes, DirectML, game resources, OCR weights and datasets are not part of this source export. A separately assembled binary distribution must preserve the terms and notices applying to every included dependency. In particular, MaaFramework's LGPL does not cover Microsoft's independently distributed DirectML binary.
 
 Official license downloads and checksums are recorded in [licenses/ORIGINS.json](licenses/ORIGINS.json).
+
+### Outfit illustrations
+
+The Windows package displays outfit illustrations from the Uma Musume BWIKI (https://wiki.biligame.com/umamusume/). The illustrations are game assets and remain the property of their respective rights holders. They are excluded from this source archive and its code license. See the public package manifest for the per-outfit source pages.

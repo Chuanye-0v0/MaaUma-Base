@@ -15,10 +15,13 @@
       "name": "特别周",
       "aliases": [],
       "name_source": "community",
-      "outfit": "特别梦想家",
+      "outfit": "特别追梦者",
       "release": "2021-02-24",
       "initial_key": null,
-      "icon": "100101.png"
+      "icon": "100101.png",
+      "outfit_aliases": [
+        "特别梦想家"
+      ]
     },
     {
       "id": "100102",
@@ -42,10 +45,13 @@
       "name": "特别周",
       "aliases": [],
       "name_source": "community",
-      "outfit": "日之本一的总大将",
+      "outfit": "全国第一总大将",
       "release": "2022-07-20",
       "initial_key": null,
-      "icon": "100103.png"
+      "icon": "100103.png",
+      "outfit_aliases": [
+        "日之本一的总大将"
+      ]
     },
     {
       "id": "100201",
@@ -54,10 +60,13 @@
       "name": "无声铃鹿",
       "aliases": [],
       "name_source": "community",
-      "outfit": "无声无邪",
+      "outfit": "无声无瑕",
       "release": "2021-02-24",
       "initial_key": null,
-      "icon": "100201.png"
+      "icon": "100201.png",
+      "outfit_aliases": [
+        "无声无邪"
+      ]
     },
     {
       "id": "100202",
@@ -66,46 +75,64 @@
       "name": "无声铃鹿",
       "aliases": [],
       "name_source": "community",
-      "outfit": "波浪间的绿宝石",
+      "outfit": "浪间翠玉",
       "release": "2023-07-31",
       "initial_key": null,
-      "icon": "100202.png"
+      "icon": "100202.png",
+      "outfit_aliases": [
+        "波浪间的绿宝石"
+      ]
     },
     {
       "id": "100301",
       "character_id": 1003,
       "costume_id": 100301,
       "name": "东海帝王",
-      "aliases": [],
+      "aliases": [
+        "东海帝皇"
+      ],
       "name_source": "community",
-      "outfit": "无上喜悦",
+      "outfit": "喜乐无边",
       "release": "2021-02-24",
       "initial_key": null,
-      "icon": "100301.png"
+      "icon": "100301.png",
+      "outfit_aliases": [
+        "无上喜悦"
+      ]
     },
     {
       "id": "100302",
       "character_id": 1003,
       "costume_id": 100302,
       "name": "东海帝王",
-      "aliases": [],
+      "aliases": [
+        "东海帝皇"
+      ],
       "name_source": "community",
-      "outfit": "超越地平线",
+      "outfit": "飞跃地平线",
       "release": "2021-03-30",
       "initial_key": null,
-      "icon": "100302.png"
+      "icon": "100302.png",
+      "outfit_aliases": [
+        "超越地平线"
+      ]
     },
     {
       "id": "100303",
       "character_id": 1003,
       "costume_id": 100343,
       "name": "东海帝王",
-      "aliases": [],
+      "aliases": [
+        "东海帝皇"
+      ],
       "name_source": "community",
-      "outfit": "梦见紫云",
+      "outfit": "紫云中的寻梦蝶",
       "release": "2023-10-30",
       "initial_key": null,
-      "icon": "100303.png"
+      "icon": "100303.png",
+      "outfit_aliases": [
+        "梦见紫云"
+      ]
     },
     {
       "id": "100401",
@@ -138,10 +165,13 @@
       "name": "富士奇石",
       "aliases": [],
       "name_source": "community",
-      "outfit": "流星之歌剧",
+      "outfit": "流星歌剧",
       "release": "2021-07-12",
       "initial_key": null,
-      "icon": "100501.png"
+      "icon": "100501.png",
+      "outfit_aliases": [
+        "流星之歌剧"
+      ]
     },
     {
       "id": "100502",
@@ -150,10 +180,13 @@
       "name": "富士奇石",
       "aliases": [],
       "name_source": "community",
-      "outfit": "星光告捷",
+      "outfit": "胜利之星",
       "release": "2022-03-29",
       "initial_key": null,
-      "icon": "100502.png"
+      "icon": "100502.png",
+      "outfit_aliases": [
+        "星光告捷"
+      ]
     },
     {
       "id": "100601",
@@ -162,10 +195,13 @@
       "name": "小栗帽",
       "aliases": [],
       "name_source": "community",
-      "outfit": "星光鼓动",
+      "outfit": "星光跃动",
       "release": "2021-02-24",
       "initial_key": null,
-      "icon": "100601.png"
+      "icon": "100601.png",
+      "outfit_aliases": [
+        "星光鼓动"
+      ]
     },
     {
       "id": "100602",
@@ -174,9 +210,9 @@
       "name": "小栗帽",
       "aliases": [],
       "name_source": "community",
-      "outfit": "奇迹的白星",
+      "outfit": "奇迹的胜利之星",
       "outfit_aliases": [
-        "奇迹的胜利之星"
+        "奇迹的白星"
       ],
       "release": "2021-11-29",
       "initial_key": null,
@@ -201,10 +237,13 @@
       "name": "黄金船",
       "aliases": [],
       "name_source": "community",
-      "outfit": "RUN！乱！兰彻！！",
+      "outfit": "RUN！乱！发射！！",
       "release": "2022-07-29",
       "initial_key": null,
-      "icon": "100702.png"
+      "icon": "100702.png",
+      "outfit_aliases": [
+        "RUN！乱！兰彻！！"
+      ]
     },
     {
       "id": "100703",
@@ -237,10 +276,13 @@
       "name": "伏特加",
       "aliases": [],
       "name_source": "community",
-      "outfit": "防冻的水上维塔",
+      "outfit": "不会结冰的生命之水",
       "release": "2022-11-28",
       "initial_key": null,
-      "icon": "100802.png"
+      "icon": "100802.png",
+      "outfit_aliases": [
+        "防冻的水上维塔"
+      ]
     },
     {
       "id": "100901",
@@ -261,10 +303,13 @@
       "name": "大和赤骥",
       "aliases": [],
       "name_source": "community",
-      "outfit": "绯红色的纽伊·埃特瓦雷",
+      "outfit": "绯红的星月之夜",
       "release": "2022-11-28",
       "initial_key": null,
-      "icon": "100902.png"
+      "icon": "100902.png",
+      "outfit_aliases": [
+        "绯红色的纽伊·埃特瓦雷"
+      ]
     },
     {
       "id": "101001",
@@ -273,10 +318,13 @@
       "name": "大树快车",
       "aliases": [],
       "name_source": "community",
-      "outfit": "狂野边境",
+      "outfit": "狂野前线",
       "release": "2021-02-24",
       "initial_key": null,
-      "icon": "101001.png"
+      "icon": "101001.png",
+      "outfit_aliases": [
+        "狂野边境"
+      ]
     },
     {
       "id": "101002",
@@ -309,10 +357,13 @@
       "name": "草上飞",
       "aliases": [],
       "name_source": "community",
-      "outfit": "圣翡翠治愈师",
+      "outfit": "圣翠治愈师",
       "release": "2021-06-29",
       "initial_key": null,
-      "icon": "101102.png"
+      "icon": "101102.png",
+      "outfit_aliases": [
+        "圣翡翠治愈师"
+      ]
     },
     {
       "id": "101201",
@@ -321,10 +372,13 @@
       "name": "菱亚马逊",
       "aliases": [],
       "name_source": "community",
-      "outfit": "亚马逊战士",
+      "outfit": "亚马逊青金石",
       "release": "2021-06-21",
       "initial_key": null,
-      "icon": "101201.png"
+      "icon": "101201.png",
+      "outfit_aliases": [
+        "亚马逊战士"
+      ]
     },
     {
       "id": "101202",
@@ -345,10 +399,13 @@
       "name": "目白麦昆",
       "aliases": [],
       "name_source": "community",
-      "outfit": "优雅前行",
+      "outfit": "优雅曲线",
       "release": "2021-02-24",
       "initial_key": null,
-      "icon": "101301.png"
+      "icon": "101301.png",
+      "outfit_aliases": [
+        "优雅前行"
+      ]
     },
     {
       "id": "101302",
@@ -357,10 +414,13 @@
       "name": "目白麦昆",
       "aliases": [],
       "name_source": "community",
-      "outfit": "天空的尽头",
+      "outfit": "天际尽头",
       "release": "2021-03-30",
       "initial_key": null,
-      "icon": "101302.png"
+      "icon": "101302.png",
+      "outfit_aliases": [
+        "天空的尽头"
+      ]
     },
     {
       "id": "101303",
@@ -369,10 +429,13 @@
       "name": "目白麦昆",
       "aliases": [],
       "name_source": "community",
-      "outfit": "涟漪公平女士",
+      "outfit": "涟漪佳人",
       "release": "2022-07-29",
       "initial_key": null,
-      "icon": "101303.png"
+      "icon": "101303.png",
+      "outfit_aliases": [
+        "涟漪公平女士"
+      ]
     },
     {
       "id": "101401",
@@ -381,10 +444,13 @@
       "name": "神鹰",
       "aliases": [],
       "name_source": "community",
-      "outfit": "神鹰☆Number 1",
+      "outfit": "小鹰☆Número 1",
       "release": "2021-02-24",
       "initial_key": null,
-      "icon": "101401.png"
+      "icon": "101401.png",
+      "outfit_aliases": [
+        "神鹰☆Number 1"
+      ]
     },
     {
       "id": "101402",
@@ -393,10 +459,13 @@
       "name": "神鹰",
       "aliases": [],
       "name_source": "community",
-      "outfit": "羽蛇神武斗家",
+      "outfit": "羽蛇武斗家",
       "release": "2021-06-29",
       "initial_key": null,
-      "icon": "101402.png"
+      "icon": "101402.png",
+      "outfit_aliases": [
+        "羽蛇神武斗家"
+      ]
     },
     {
       "id": "101501",
@@ -405,10 +474,13 @@
       "name": "好歌剧",
       "aliases": [],
       "name_source": "community",
-      "outfit": "你的太阳！",
+      "outfit": "O sole suo！",
       "release": "2021-03-02",
       "initial_key": null,
-      "icon": "101501.png"
+      "icon": "101501.png",
+      "outfit_aliases": [
+        "你的太阳！"
+      ]
     },
     {
       "id": "101502",
@@ -417,10 +489,13 @@
       "name": "好歌剧",
       "aliases": [],
       "name_source": "community",
-      "outfit": "初晴·蓝色绚烂",
+      "outfit": "新春初晴·宝蓝绚烂",
       "release": "2021-12-31",
       "initial_key": null,
-      "icon": "101502.png"
+      "icon": "101502.png",
+      "outfit_aliases": [
+        "初晴·蓝色绚烂"
+      ]
     },
     {
       "id": "101601",
@@ -465,10 +540,13 @@
       "name": "鲁道夫象征",
       "aliases": [],
       "name_source": "community",
-      "outfit": "皓月的弓箭手",
+      "outfit": "皓月下的神箭手",
       "release": "2021-10-28",
       "initial_key": null,
-      "icon": "101702.png"
+      "icon": "101702.png",
+      "outfit_aliases": [
+        "皓月的弓箭手"
+      ]
     },
     {
       "id": "101801",
@@ -477,10 +555,13 @@
       "name": "气槽",
       "aliases": [],
       "name_source": "community",
-      "outfit": "皇后大道",
+      "outfit": "女帝之路",
       "release": "2021-02-24",
       "initial_key": null,
-      "icon": "101801.png"
+      "icon": "101801.png",
+      "outfit_aliases": [
+        "皇后大道"
+      ]
     },
     {
       "id": "101802",
@@ -489,10 +570,13 @@
       "name": "气槽",
       "aliases": [],
       "name_source": "community",
-      "outfit": "橡树之冠",
+      "outfit": "橡木王冠",
       "release": "2021-05-28",
       "initial_key": null,
-      "icon": "101802.png"
+      "icon": "101802.png",
+      "outfit_aliases": [
+        "橡树之冠"
+      ]
     },
     {
       "id": "101901",
@@ -501,10 +585,13 @@
       "name": "爱丽数码",
       "aliases": [],
       "name_source": "community",
-      "outfit": "超特急！全色特殊PP",
+      "outfit": "超级加急！全彩PP膜特殊加工",
       "release": "2021-09-20",
       "initial_key": null,
-      "icon": "101901.png"
+      "icon": "101901.png",
+      "outfit_aliases": [
+        "超特急！全色特殊PP"
+      ]
     },
     {
       "id": "101902",
@@ -525,10 +612,13 @@
       "name": "青云天空",
       "aliases": [],
       "name_source": "community",
-      "outfit": "青云垂钓",
+      "outfit": "青云垂钓者",
       "release": "2021-06-10",
       "initial_key": null,
-      "icon": "102001.png"
+      "icon": "102001.png",
+      "outfit_aliases": [
+        "青云垂钓"
+      ]
     },
     {
       "id": "102002",
@@ -537,10 +627,13 @@
       "name": "青云天空",
       "aliases": [],
       "name_source": "community",
-      "outfit": "小猫派对",
+      "outfit": "星夜猫咪舞会",
       "release": "2022-03-29",
       "initial_key": null,
-      "icon": "102002.png"
+      "icon": "102002.png",
+      "outfit_aliases": [
+        "小猫派对"
+      ]
     },
     {
       "id": "102101",
@@ -561,10 +654,13 @@
       "name": "玉藻十字",
       "aliases": [],
       "name_source": "community",
-      "outfit": "猛鸣神",
+      "outfit": "轰鸣雷神",
       "release": "2022-10-28",
       "initial_key": null,
-      "icon": "102102.png"
+      "icon": "102102.png",
+      "outfit_aliases": [
+        "猛鸣神"
+      ]
     },
     {
       "id": "102201",
@@ -597,10 +693,13 @@
       "name": "琵琶晨光",
       "aliases": [],
       "name_source": "community",
-      "outfit": "pf.胜利方程式...",
+      "outfit": "pf.胜利公式",
       "release": "2021-03-18",
       "initial_key": null,
-      "icon": "102301.png"
+      "icon": "102301.png",
+      "outfit_aliases": [
+        "pf.胜利方程式..."
+      ]
     },
     {
       "id": "102302",
@@ -609,10 +708,13 @@
       "name": "琵琶晨光",
       "aliases": [],
       "name_source": "community",
-      "outfit": "圣诞深红颂歌",
+      "outfit": "嫣红圣诞颂歌",
       "release": "2021-11-29",
       "initial_key": null,
-      "icon": "102302.png"
+      "icon": "102302.png",
+      "outfit_aliases": [
+        "圣诞深红颂歌"
+      ]
     },
     {
       "id": "102401",
@@ -681,20 +783,23 @@
       "name": "美浦波旁",
       "aliases": [],
       "name_source": "community",
-      "outfit": "代号：糖霜",
+      "outfit": "CODE：淋面装饰",
       "release": "2022-01-28",
       "initial_key": null,
-      "icon": "102602.png"
+      "icon": "102602.png",
+      "outfit_aliases": [
+        "代号：糖霜"
+      ]
     },
     {
       "id": "102701",
       "character_id": 1027,
       "costume_id": 102701,
-      "name": "目白赖恩",
+      "name": "目白莱恩",
       "aliases": [
-        "目白莱恩"
+        "目白赖恩"
       ],
-      "name_source": "community",
+      "name_source": "cn_official; skill_sources.json",
       "outfit": "一往无前",
       "release": "2021-02-24",
       "initial_key": null,
@@ -704,13 +809,18 @@
       "id": "102702",
       "character_id": 1027,
       "costume_id": 102713,
-      "name": "目白赖恩",
-      "aliases": [],
-      "name_source": "community",
-      "outfit": "玛格丽特·拉特",
+      "name": "目白莱恩",
+      "aliases": [
+        "目白赖恩"
+      ],
+      "name_source": "cn_official; skill_sources.json",
+      "outfit": "玛格丽特拿铁",
       "release": "2023-01-30",
       "initial_key": null,
-      "icon": "102702.png"
+      "icon": "102702.png",
+      "outfit_aliases": [
+        "玛格丽特·拉特"
+      ]
     },
     {
       "id": "102801",
@@ -719,10 +829,13 @@
       "name": "菱曙",
       "aliases": [],
       "name_source": "community",
-      "outfit": "Buono☆alla moda",
+      "outfit": "Buono☆时尚",
       "release": "2021-09-10",
       "initial_key": null,
-      "icon": "102801.png"
+      "icon": "102801.png",
+      "outfit_aliases": [
+        "Buono☆alla moda"
+      ]
     },
     {
       "id": "102901",
@@ -731,10 +844,13 @@
       "name": "雪之美人",
       "aliases": [],
       "name_source": "community",
-      "outfit": "棉胶布",
+      "outfit": "可可爱爱的六出冰花",
       "release": "2022-09-12",
       "initial_key": null,
-      "icon": "102901.png"
+      "icon": "102901.png",
+      "outfit_aliases": [
+        "棉胶布"
+      ]
     },
     {
       "id": "102902",
@@ -743,10 +859,13 @@
       "name": "雪之美人",
       "aliases": [],
       "name_source": "community",
-      "outfit": "小茶点小雪精",
+      "outfit": "茶点雪女",
       "release": "2024-01-31",
       "initial_key": null,
-      "icon": "102902.png"
+      "icon": "102902.png",
+      "outfit_aliases": [
+        "小茶点小雪精"
+      ]
     },
     {
       "id": "103001",
@@ -755,10 +874,13 @@
       "name": "米浴",
       "aliases": [],
       "name_source": "community",
-      "outfit": "蔷薇之梦",
+      "outfit": "玫瑰之梦",
       "release": "2021-02-24",
       "initial_key": null,
-      "icon": "103001.png"
+      "icon": "103001.png",
+      "outfit_aliases": [
+        "蔷薇之梦"
+      ]
     },
     {
       "id": "103002",
@@ -767,30 +889,40 @@
       "name": "米浴",
       "aliases": [],
       "name_source": "community",
-      "outfit": "Make up Vampire!",
+      "outfit": "Make up Vampire！",
       "release": "2021-09-29",
       "initial_key": null,
-      "icon": "103002.png"
+      "icon": "103002.png",
+      "outfit_aliases": [
+        "Make up Vampire!"
+      ]
     },
     {
       "id": "103101",
       "character_id": 1031,
       "costume_id": 103101,
-      "name": "艾尼斯风神",
-      "aliases": [],
-      "name_source": "community",
-      "outfit": "空前狂热",
+      "name": "艾尼风神",
+      "aliases": [
+        "艾尼斯风神"
+      ],
+      "name_source": "cn_official; skill_sources.json",
+      "outfit": "全时狂欢",
       "release": "2022-05-10",
       "initial_key": null,
-      "icon": "103101.png"
+      "icon": "103101.png",
+      "outfit_aliases": [
+        "空前狂热"
+      ]
     },
     {
       "id": "103102",
       "character_id": 1031,
       "costume_id": 103113,
-      "name": "艾尼斯风神",
-      "aliases": [],
-      "name_source": "community",
+      "name": "艾尼风神",
+      "aliases": [
+        "艾尼斯风神"
+      ],
+      "name_source": "cn_official; skill_sources.json",
       "outfit": "MELTY GIFT",
       "release": "2023-01-30",
       "initial_key": null,
@@ -825,7 +957,9 @@
       "character_id": 1033,
       "costume_id": 103301,
       "name": "爱慕织姬",
-      "aliases": [],
+      "aliases": [
+        "爱丽织姬"
+      ],
       "name_source": "community",
       "outfit": "Starry Nocturne",
       "release": "2022-02-16",
@@ -839,10 +973,13 @@
       "name": "稻荷一",
       "aliases": [],
       "name_source": "community",
-      "outfit": "稻荷所缘江户紫",
+      "outfit": "稻荷因缘江户紫",
       "release": "2022-06-10",
       "initial_key": null,
-      "icon": "103401.png"
+      "icon": "103401.png",
+      "outfit_aliases": [
+        "稻荷所缘江户紫"
+      ]
     },
     {
       "id": "103402",
@@ -863,10 +1000,13 @@
       "name": "胜利奖券",
       "aliases": [],
       "name_source": "community",
-      "outfit": "Go To Winning!",
+      "outfit": "Go To Winning！",
       "release": "2021-02-24",
       "initial_key": null,
-      "icon": "103501.png"
+      "icon": "103501.png",
+      "outfit_aliases": [
+        "Go To Winning!"
+      ]
     },
     {
       "id": "103502",
@@ -875,10 +1015,13 @@
       "name": "胜利奖券",
       "aliases": [],
       "name_source": "community",
-      "outfit": "Dream Deliverer",
+      "outfit": "梦想传递员",
       "release": "2022-08-29",
       "initial_key": null,
-      "icon": "103502.png"
+      "icon": "103502.png",
+      "outfit_aliases": [
+        "Dream Deliverer"
+      ]
     },
     {
       "id": "103601",
@@ -923,10 +1066,13 @@
       "name": "荣进闪耀",
       "aliases": [],
       "name_source": "community",
-      "outfit": "巧克力匠人",
+      "outfit": "精确无比·巧克力大师",
       "release": "2022-01-28",
       "initial_key": null,
-      "icon": "103702.png"
+      "icon": "103702.png",
+      "outfit_aliases": [
+        "巧克力匠人"
+      ]
     },
     {
       "id": "103801",
@@ -947,10 +1093,13 @@
       "name": "真机伶",
       "aliases": [],
       "name_source": "community",
-      "outfit": "朔月的玛·谢利",
+      "outfit": "朔月挚爱",
       "release": "2022-05-30",
       "initial_key": null,
-      "icon": "103802.png"
+      "icon": "103802.png",
+      "outfit_aliases": [
+        "朔月的玛·谢利"
+      ]
     },
     {
       "id": "103901",
@@ -959,10 +1108,13 @@
       "name": "川上公主",
       "aliases": [],
       "name_source": "community",
-      "outfit": "粉红色的公主",
+      "outfit": "粉红公主",
       "release": "2021-10-11",
       "initial_key": null,
-      "icon": "103901.png"
+      "icon": "103901.png",
+      "outfit_aliases": [
+        "粉红色的公主"
+      ]
     },
     {
       "id": "103902",
@@ -1011,10 +1163,13 @@
       "name": "樱花进王",
       "aliases": [],
       "name_source": "community",
-      "outfit": "樱花、暴进！",
+      "outfit": "樱花，前进！",
       "release": "2021-02-24",
       "initial_key": "bakushin",
-      "icon": "104101.png"
+      "icon": "104101.png",
+      "outfit_aliases": [
+        "樱花、暴进！"
+      ]
     },
     {
       "id": "104102",
@@ -1023,10 +1178,13 @@
       "name": "樱花进王",
       "aliases": [],
       "name_source": "community",
-      "outfit": "红热队长",
+      "outfit": "赤热☆队长",
       "release": "2023-04-28",
       "initial_key": null,
-      "icon": "104102.png"
+      "icon": "104102.png",
+      "outfit_aliases": [
+        "红热队长"
+      ]
     },
     {
       "id": "104201",
@@ -1059,10 +1217,13 @@
       "name": "东商变革",
       "aliases": [],
       "name_source": "community",
-      "outfit": "普拉塔纳斯·威奇",
+      "outfit": "悬铃木魔女",
       "release": "2022-06-20",
       "initial_key": null,
-      "icon": "104401.png"
+      "icon": "104401.png",
+      "outfit_aliases": [
+        "普拉塔纳斯·威奇"
+      ]
     },
     {
       "id": "104501",
@@ -1083,10 +1244,13 @@
       "name": "超级溪流",
       "aliases": [],
       "name_source": "community",
-      "outfit": "雪纺丝带妈咪（木乃伊）",
+      "outfit": "雪纺丝带木乃伊",
       "release": "2021-09-29",
       "initial_key": null,
-      "icon": "104502.png"
+      "icon": "104502.png",
+      "outfit_aliases": [
+        "雪纺丝带妈咪（木乃伊）"
+      ]
     },
     {
       "id": "104601",
@@ -1095,10 +1259,13 @@
       "name": "醒目飞鹰",
       "aliases": [],
       "name_source": "community",
-      "outfit": "Absolute☆LOVE",
+      "outfit": "绝对☆LOVE",
       "release": "2021-05-06",
       "initial_key": null,
-      "icon": "104601.png"
+      "icon": "104601.png",
+      "outfit_aliases": [
+        "Absolute☆LOVE"
+      ]
     },
     {
       "id": "104602",
@@ -1107,7 +1274,10 @@
       "name": "醒目飞鹰",
       "aliases": [],
       "name_source": "community",
-      "outfit": "黄昏三人组",
+      "outfit": "黄昏凯旋",
+      "outfit_aliases": [
+        "黄昏三人组"
+      ],
       "release": "2022-08-24",
       "initial_key": null,
       "icon": "104602.png"
@@ -1133,10 +1303,13 @@
         "东瀛佐敦"
       ],
       "name_source": "https://www.taptap.cn/moment/819281583579072934",
-      "outfit": "流行乐☆Joker",
+      "outfit": "潮流☆Joker",
       "release": "2021-11-08",
       "initial_key": null,
-      "icon": "104801.png"
+      "icon": "104801.png",
+      "outfit_aliases": [
+        "流行乐☆Joker"
+      ]
     },
     {
       "id": "104802",
@@ -1183,10 +1356,13 @@
       "name": "成田大进",
       "aliases": [],
       "name_source": "community",
-      "outfit": "差分工程师",
+      "outfit": "另类工程师",
       "release": "2022-08-29",
       "initial_key": null,
-      "icon": "105002.png"
+      "icon": "105002.png",
+      "outfit_aliases": [
+        "差分工程师"
+      ]
     },
     {
       "id": "105101",
@@ -1195,10 +1371,13 @@
       "name": "西野花",
       "aliases": [],
       "name_source": "community",
-      "outfit": "层叠花瓣",
+      "outfit": "叠瓣花蕾",
       "release": "2022-04-11",
       "initial_key": null,
-      "icon": "105101.png"
+      "icon": "105101.png",
+      "outfit_aliases": [
+        "层叠花瓣"
+      ]
     },
     {
       "id": "105102",
@@ -1216,25 +1395,37 @@
       "id": "105201",
       "character_id": 1052,
       "costume_id": 105201,
-      "name": "乌拉拉",
-      "aliases": [],
-      "name_source": "community",
-      "outfit": "乌拉拉一等奖♪",
+      "name": "春乌菈菈",
+      "aliases": [
+        "乌拉拉",
+        "春乌拉拉"
+      ],
+      "name_source": "cn_official; skill_sources.json",
+      "outfit": "乌菈菈一等奖♪",
       "release": "2021-02-24",
       "initial_key": "urara",
-      "icon": "105201.png"
+      "icon": "105201.png",
+      "outfit_aliases": [
+        "乌拉拉一等奖♪"
+      ]
     },
     {
       "id": "105202",
       "character_id": 1052,
       "costume_id": 105210,
-      "name": "乌拉拉",
-      "aliases": [],
-      "name_source": "community",
-      "outfit": "新春初晴♪绽放之樱",
+      "name": "春乌菈菈",
+      "aliases": [
+        "乌拉拉",
+        "春乌拉拉"
+      ],
+      "name_source": "cn_official; skill_sources.json",
+      "outfit": "明媚新春♪樱花绽放",
       "release": "2021-12-31",
       "initial_key": null,
-      "icon": "105202.png"
+      "icon": "105202.png",
+      "outfit_aliases": [
+        "新春初晴♪绽放之樱"
+      ]
     },
     {
       "id": "105301",
@@ -1243,10 +1434,13 @@
       "name": "青竹回忆",
       "aliases": [],
       "name_source": "community",
-      "outfit": "黑铁大志",
+      "outfit": "黑铁的壮志",
       "release": "2022-08-10",
       "initial_key": null,
-      "icon": "105301.png"
+      "icon": "105301.png",
+      "outfit_aliases": [
+        "黑铁大志"
+      ]
     },
     {
       "id": "105302",
@@ -1279,10 +1473,13 @@
       "name": "美丽周日",
       "aliases": [],
       "name_source": "community",
-      "outfit": "☆基拉★多奇☆瓦克∞马贝∞",
+      "outfit": "☆闪亮★心动☆雀跃∞美丽∞",
       "release": "2023-06-19",
       "initial_key": null,
-      "icon": "105501.png"
+      "icon": "105501.png",
+      "outfit_aliases": [
+        "☆基拉★多奇☆瓦克∞马贝∞"
+      ]
     },
     {
       "id": "105601",
@@ -1303,10 +1500,13 @@
       "name": "待兼福来",
       "aliases": [],
       "name_source": "community",
-      "outfit": "吉兆·初岚",
+      "outfit": "吉兆秋风",
       "release": "2021-08-30",
       "initial_key": null,
-      "icon": "105602.png"
+      "icon": "105602.png",
+      "outfit_aliases": [
+        "吉兆·初岚"
+      ]
     },
     {
       "id": "105701",
@@ -1327,10 +1527,13 @@
       "name": "名将怒涛",
       "aliases": [],
       "name_source": "community",
-      "outfit": "蓝色/怒涛",
+      "outfit": "苍蓝/怒涛",
       "release": "2021-08-11",
       "initial_key": null,
-      "icon": "105801.png"
+      "icon": "105801.png",
+      "outfit_aliases": [
+        "蓝色/怒涛"
+      ]
     },
     {
       "id": "105802",
@@ -1351,10 +1554,13 @@
       "name": "目白多伯",
       "aliases": [],
       "name_source": "community",
-      "outfit": "乖僻血脉",
+      "outfit": "宛延曲线",
       "release": "2021-11-19",
       "initial_key": null,
-      "icon": "105901.png"
+      "icon": "105901.png",
+      "outfit_aliases": [
+        "乖僻血脉"
+      ]
     },
     {
       "id": "105902",
@@ -1363,10 +1569,13 @@
       "name": "目白多伯",
       "aliases": [],
       "name_source": "community",
-      "outfit": "巴克斯·萨菲尔",
+      "outfit": "假日宝石蓝",
       "release": "2022-06-30",
       "initial_key": null,
-      "icon": "105902.png"
+      "icon": "105902.png",
+      "outfit_aliases": [
+        "巴克斯·萨菲尔"
+      ]
     },
     {
       "id": "106001",
@@ -1399,10 +1608,13 @@
       "name": "优秀素质",
       "aliases": [],
       "name_source": "community",
-      "outfit": "万千祈愿",
+      "outfit": "重叠交织的心意",
       "release": "2024-01-09",
       "initial_key": null,
-      "icon": "106003.png"
+      "icon": "106003.png",
+      "outfit_aliases": [
+        "万千祈愿"
+      ]
     },
     {
       "id": "106101",
@@ -1423,34 +1635,47 @@
       "name": "帝王光辉",
       "aliases": [],
       "name_source": "community",
-      "outfit": "纯白高雅的激励装束",
+      "outfit": "洁白傲气的激励之服",
       "release": "2022-04-28",
       "initial_key": null,
-      "icon": "106102.png"
+      "icon": "106102.png",
+      "outfit_aliases": [
+        "纯白高雅的激励装束"
+      ]
     },
     {
       "id": "106201",
       "character_id": 1062,
       "costume_id": 106201,
-      "name": "待兼诗歌剧",
-      "aliases": [],
-      "name_source": "community",
-      "outfit": "锵锵～斜装登场",
+      "name": "待兼唐怀瑟",
+      "aliases": [
+        "待兼诗歌剧"
+      ],
+      "name_source": "cn_official; skill_sources.json",
+      "outfit": "跌跌撞撞向前冲",
       "release": "2022-02-24",
       "initial_key": null,
-      "icon": "106201.png"
+      "icon": "106201.png",
+      "outfit_aliases": [
+        "锵锵～斜装登场"
+      ]
     },
     {
       "id": "106202",
       "character_id": 1062,
       "costume_id": 106250,
-      "name": "待兼诗歌剧",
-      "aliases": [],
-      "name_source": "community",
-      "outfit": "蓝色旋风",
+      "name": "待兼唐怀瑟",
+      "aliases": [
+        "待兼诗歌剧"
+      ],
+      "name_source": "cn_official; skill_sources.json",
+      "outfit": "碧蓝湍流",
       "release": "2023-04-28",
       "initial_key": null,
-      "icon": "106202.png"
+      "icon": "106202.png",
+      "outfit_aliases": [
+        "蓝色旋风"
+      ]
     },
     {
       "id": "106401",
@@ -1471,10 +1696,13 @@
       "name": "目白善信",
       "aliases": [],
       "name_source": "community",
-      "outfit": "赤心的驯鹿先生",
+      "outfit": "赤诚的驯鹿小姐",
       "release": "2023-11-30",
       "initial_key": null,
-      "icon": "106402.png"
+      "icon": "106402.png",
+      "outfit_aliases": [
+        "赤心的驯鹿先生"
+      ]
     },
     {
       "id": "106501",
@@ -1483,10 +1711,13 @@
       "name": "大拓太阳神",
       "aliases": [],
       "name_source": "community",
-      "outfit": "Fun☆Fun☆不坚持",
+      "outfit": "Fun☆Fun☆嗨翻天",
       "release": "2023-01-20",
       "initial_key": null,
-      "icon": "106501.png"
+      "icon": "106501.png",
+      "outfit_aliases": [
+        "Fun☆Fun☆不坚持"
+      ]
     },
     {
       "id": "106601",
@@ -1519,10 +1750,13 @@
       "name": "里见光钻",
       "aliases": [],
       "name_source": "community",
-      "outfit": "花形·弥荣之翠",
+      "outfit": "当红之星·荣兴之翠",
       "release": "2022-12-29",
       "initial_key": null,
-      "icon": "106702.png"
+      "icon": "106702.png",
+      "outfit_aliases": [
+        "花形·弥荣之翠"
+      ]
     },
     {
       "id": "106703",
@@ -1531,10 +1765,13 @@
       "name": "里见光钻",
       "aliases": [],
       "name_source": "community",
-      "outfit": "施瓦利埃·布鲁",
+      "outfit": "苍蓝骑士",
       "release": "2023-09-11",
       "initial_key": null,
-      "icon": "106703.png"
+      "icon": "106703.png",
+      "outfit_aliases": [
+        "施瓦利埃·布鲁"
+      ]
     },
     {
       "id": "106801",
@@ -1543,10 +1780,13 @@
       "name": "北部玄驹",
       "aliases": [],
       "name_source": "community",
-      "outfit": "锦上添花",
+      "outfit": "锦绣·溢彩盛典",
       "release": "2022-02-24",
       "initial_key": null,
-      "icon": "106801.png"
+      "icon": "106801.png",
+      "outfit_aliases": [
+        "锦上添花"
+      ]
     },
     {
       "id": "106802",
@@ -1555,11 +1795,14 @@
       "name": "北部玄驹",
       "aliases": [],
       "name_source": "community",
-      "outfit": "真打・庆鹤之志",
+      "outfit": "压轴主角·庆鹤之志",
       "release": "2022-12-29",
       "initial_key": null,
       "icon": "106802.png",
-      "outfit_source": "community_zh_CN_reference"
+      "outfit_source": "community_zh_CN_reference",
+      "outfit_aliases": [
+        "真打・庆鹤之志"
+      ]
     },
     {
       "id": "106803",
@@ -1568,10 +1811,13 @@
       "name": "北部玄驹",
       "aliases": [],
       "name_source": "community",
-      "outfit": "偿愿谢幕之花",
+      "outfit": "满愿终舞花",
       "release": "2023-12-28",
       "initial_key": null,
-      "icon": "106803.png"
+      "icon": "106803.png",
+      "outfit_aliases": [
+        "偿愿谢幕之花"
+      ]
     },
     {
       "id": "106901",
@@ -1580,10 +1826,13 @@
       "name": "樱花千代王",
       "aliases": [],
       "name_source": "community",
-      "outfit": "日下开山·樱花烂漫",
+      "outfit": "举世无双·樱花耀夜",
       "release": "2022-01-20",
       "initial_key": null,
-      "icon": "106901.png"
+      "icon": "106901.png",
+      "outfit_aliases": [
+        "日下开山·樱花烂漫"
+      ]
     },
     {
       "id": "106902",
@@ -1618,10 +1867,13 @@
         "目白阿尔丹"
       ],
       "name_source": "https://www.9game.cn/shanyaoyoujunshaonu/9698938.html",
-      "outfit": "斜绿泥石血脉",
+      "outfit": "墨绿柔线",
       "release": "2022-02-08",
       "initial_key": null,
-      "icon": "107101.png"
+      "icon": "107101.png",
+      "outfit_aliases": [
+        "斜绿泥石血脉"
+      ]
     },
     {
       "id": "107102",
@@ -1656,10 +1908,13 @@
       "name": "目白光明",
       "aliases": [],
       "name_source": "community",
-      "outfit": "光辉血脉",
+      "outfit": "砺光韧线",
       "release": "2022-03-18",
       "initial_key": null,
-      "icon": "107401.png"
+      "icon": "107401.png",
+      "outfit_aliases": [
+        "光辉血脉"
+      ]
     },
     {
       "id": "107402",
@@ -1668,10 +1923,13 @@
       "name": "目白光明",
       "aliases": [],
       "name_source": "community",
-      "outfit": "清澈的星光",
+      "outfit": "澄澈星空下的白雪洛丽塔",
       "release": "2023-11-30",
       "initial_key": null,
-      "icon": "107402.png"
+      "icon": "107402.png",
+      "outfit_aliases": [
+        "清澈的星光"
+      ]
     },
     {
       "id": "107601",
@@ -1738,10 +1996,13 @@
         "克莉斯耶丝象征"
       ],
       "name_source": "https://www.taptap.cn/app/211956/topic?page=26&type=official",
-      "outfit": "Jetblack Automation",
+      "outfit": "Jetblack Automaton",
       "release": "2023-09-29",
       "initial_key": null,
-      "icon": "108302.png"
+      "icon": "108302.png",
+      "outfit_aliases": [
+        "Jetblack Automation"
+      ]
     },
     {
       "id": "108401",
@@ -1764,10 +2025,13 @@
         "第一红宝石"
       ],
       "name_source": "https://www.sina.cn/news/detail/5327798458647419.html",
-      "outfit": "华丽的红玉",
+      "outfit": "华丽红玉",
       "release": "2023-03-10",
       "initial_key": null,
-      "icon": "108501.png"
+      "icon": "108501.png",
+      "outfit_aliases": [
+        "华丽的红玉"
+      ]
     },
     {
       "id": "108601",
@@ -1779,10 +2043,13 @@
         "目白拉茉奴"
       ],
       "name_source": "https://www.gaoshouyou.com/zhuanqu/956193.html",
-      "outfit": "洋葱线",
+      "outfit": "墨瑙魅线",
       "release": "2023-10-19",
       "initial_key": null,
-      "icon": "108601.png"
+      "icon": "108601.png",
+      "outfit_aliases": [
+        "洋葱线"
+      ]
     },
     {
       "id": "108701",
@@ -1805,7 +2072,7 @@
       "costume_id": 108801,
       "name": "里见皇冠",
       "aliases": [],
-      "name_source": "community; 国服译名待核实",
+      "name_source": "cn_official; skill_sources.json",
       "outfit": "黑翠千里行",
       "release": "2023-12-11",
       "initial_key": null,
@@ -1817,7 +2084,7 @@
       "costume_id": 108901,
       "name": "高尚骏逸",
       "aliases": [],
-      "name_source": "community; 国服译名待核实",
+      "name_source": "cn_official; skill_sources.json",
       "outfit": "Grand itinéraire",
       "release": "2023-12-20",
       "initial_key": null,
@@ -1827,9 +2094,13 @@
       "id": "109101",
       "character_id": 1091,
       "costume_id": 109101,
-      "name": "比布鲁斯",
-      "aliases": [],
-      "name_source": "community; 国服译名待核实",
+      "name": "维普露斯",
+      "aliases": [
+        "强击",
+        "比布鲁斯",
+        "维普罗斯"
+      ],
+      "name_source": "cn_official; skill_sources.json",
       "outfit": "Voyage étincelant",
       "release": "2024-01-19",
       "initial_key": null,
@@ -1856,10 +2127,13 @@
       "name": "小林历奇",
       "aliases": [],
       "name_source": "https://www.taptap.cn/moment/839263163579892430",
-      "outfit": "阴阳八卦☆开运衣",
+      "outfit": "阴阳八卦☆开运服",
       "release": "2022-08-19",
       "initial_key": null,
-      "icon": "109801.png"
+      "icon": "109801.png",
+      "outfit_aliases": [
+        "阴阳八卦☆开运衣"
+      ]
     },
     {
       "id": "109901",
@@ -1932,11 +2206,12 @@
       "id": "110701",
       "character_id": 1107,
       "costume_id": 110701,
-      "name": "踢踏城市",
+      "name": "跳舞城",
       "aliases": [
-        "跳舞城"
+        "踢踏城市",
+        "踢踏舞城"
       ],
-      "name_source": "community; 国服译名待核实",
+      "name_source": "cn_official; skill_sources.json",
       "outfit": "GLITTER！",
       "release": "2023-11-20",
       "initial_key": null,

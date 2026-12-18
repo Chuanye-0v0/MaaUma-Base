@@ -2,6 +2,7 @@
 from functools import lru_cache
 import json
 import re
+from pathlib import Path
 
 from core.event_knowledge_lookup import (
     load_character_cn_overlay,
@@ -172,6 +173,47 @@ def event_catalog():
     return rows
 
 
+@lru_cache(maxsize=1)
+def _panel_character_labels():
+    """Use the same outfit id as the picker. These labels are never OCR aliases."""
+    display=load_character_cn_overlay().get('panel_display',{})
+    path=Path(__file__).resolve().parents[2]/'bridges/skills/backend/core/autonomous_training/plant_roster.json'
+    try:
+        records=json.loads(path.read_text(encoding='utf-8-sig'))['records']
+    except (OSError,ValueError,KeyError):
+        records=[]
+    roster={str(record['id']):record for record in records}
+    owners={}
+    for jp,variant in display.get('owner_ids',{}).items():
+        record=roster.get(variant)
+        if record and record.get('outfit'):
+            label=record['name']+' · '+record['outfit']
+            aliases=[*record.get('aliases',[]),*record.get('outfit_aliases',[]),
+                     *display.get('outfit_aliases',{}).get(variant,[])]
+            owners[jp]=(label,title_key(' '.join([label,variant,*aliases])))
+    races={}
+    for key,label in display.get('race_labels',{}).items():
+        # Compact UI labels read “赛后 · 全国杯”. Also accept the in-game “全国杯赛后”.
+        alias=label.removeprefix('赛后 · ')+'赛后' if label.startswith('赛后 · ') else ''
+        races[key]=(label,title_key(label)+' '+title_key(alias))
+    return owners,races
+
+
+def _panel_event(row):
+    # A generic race heading can describe several stories. Do not replace their
+    # titles, rule keys, scope or story ids in the shared decision catalog.
+    if row['source']!='character_reference':
+        return row
+    owners,races=_panel_character_labels()
+    jp=row['owner'].partition(' · ')[2]
+    if jp not in owners:
+        return row
+    owner,owner_search=owners[jp]
+    title,race_search=races.get(row['title'],(row['title'],''))
+    return dict(row,owner=owner,title=title,label=owner+' · '+title,
+                search_text=row['search_text']+' '+owner_search+race_search)
+
+
 def search_events(query='',*,keys=None,limit=40):
     from core.auto_trainer.larc_event_library import ALIASES
     query=str(query)
@@ -179,8 +221,8 @@ def search_events(query='',*,keys=None,limit=40):
     # Multiple words should narrow the list; title_key itself removes spaces.
     terms=[title_key(word) for word in str(query).split() if title_key(word)]
     allowed=set(keys) if isinstance(keys,list) else None
-    rows=[r for r in event_catalog().values() if (allowed is None or r['key'] in allowed)
-          and all(term in r['search_text'] for term in terms)]
+    candidates=(_panel_event(r) for r in event_catalog().values() if allowed is None or r['key'] in allowed)
+    rows=[r for r in candidates if all(term in r['search_text'] for term in terms)]
     rows.sort(key=lambda r:(r['source']!='support_library',r['owner'],r['title']))
     return {'total':len(rows),'events':[{k:v for k,v in row.items() if k!='search_text'} for row in rows[:max(1,min(100,int(limit)))]]}
 

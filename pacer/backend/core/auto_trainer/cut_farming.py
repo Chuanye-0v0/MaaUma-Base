@@ -83,6 +83,7 @@ class CutFarmingConfig:
     borrow_min_level: int = 1
     borrow_min_break: int = 0
     continuation: dict | None = None
+    parent_selection: dict | None = None
 
     @classmethod
     def from_dict(cls, value):
@@ -95,6 +96,9 @@ class CutFarmingConfig:
         # Missing strategy in a saved legacy record meant alpha; reading it
         # must not adopt the new constructor default or rewrite that record.
         parsed.setdefault('strategy', 'alpha')
+        if parsed.get('parent_selection') is not None:
+            from core.auto_trainer.parent_identity import normalize_parent_selection
+            parsed['parent_selection'] = normalize_parent_selection(parsed['parent_selection'])
         config = cls(**parsed)
         if config.continuation is not None:
             from core.auto_trainer.larc_continuation import normalize, feature_available
@@ -152,6 +156,7 @@ class CutFarmingConfig:
         result={'schema_version': 'uma.cut_farming_config.v1', **asdict(self)}
         # Disabled preview features must not make ordinary batches unreadable
         # after switching back to an older stable package.
+        if self.parent_selection is None:result.pop('parent_selection',None)
         if self.continuation is None:result.pop('continuation',None)
         return result
 

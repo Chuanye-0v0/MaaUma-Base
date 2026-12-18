@@ -149,7 +149,7 @@ def menu_icon_center(image):
     return None
 
 
-def analyze_restart_frame(path, *, config, phase, references=None, reader=None, ordinary_start_verified=False,support_start_verified=False,remaining_resources=None,selected_resource_kind=None,borrow_target=None,check_start_tp=True,support_preparation=None,abandon_pending=False,refill_selection=None,unavailable_resources=()):
+def analyze_restart_frame(path, *, config, phase, references=None, reader=None, ordinary_start_verified=False,support_start_verified=False,remaining_resources=None,selected_resource_kind=None,borrow_target=None,check_start_tp=True,support_preparation=None,abandon_pending=False,refill_selection=None,unavailable_resources=(),parent_picker=None):
     image=cv2.imread(str(path));result={'state':'unknown','reason':'restart_page_unrecognized','source':str(path)}
     if image is None or image.shape[1::-1] not in {(720,1280),(1440,2560)}:
         return result
@@ -284,6 +284,15 @@ def analyze_restart_frame(path, *, config, phase, references=None, reader=None, 
                     return {**result,'state':'dismiss_home_popup','reason':'dismiss_home_popup',
                         'center':[round(login_skip[0]*scale),round(login_skip[1]*scale)],
                         'next_phase':phase,'popup_kind':'login_reward_skip'}
+        if parent_picker is not None and not parent_picker.complete:
+            result_parent = parent_picker.analyze(image, tokens, scale=scale, source=path)
+            if result_parent is not None:
+                return {**result, **result_parent}
+            if (any(label in text for label in ('协助卡编成','辅助卡编成','支援卡编成','协助卡牌编成',
+                                                '选择好友协助卡','最终确认'))
+                    or any(t['text'].startswith('卡组') and 180<t['bbox'][1]<260 for t in tokens)):
+                return {**result, 'reason':'parent_selection_not_checked',
+                        'message':'请返回继承选择页，确认指定的成品种马。'}
         if support_preparation is not None:
             prepared=support_preparation.analyze(image,tokens,scale=scale,source=path)
             if prepared is not None:
@@ -297,6 +306,9 @@ def analyze_restart_frame(path, *, config, phase, references=None, reader=None, 
             if friend.get('gesture'):friend['gesture']=[round(value*scale) for value in friend['gesture']]
             return {**result,**friend}
         if '最终确认' in text:
+            if getattr(support_preparation,'owned',None) is not None and not support_start_verified:
+                return {**result,'reason':'support_owned_deck_not_checked',
+                        'message':'请返回协助卡编成页，按面板配卡后再开局。'}
             normal=[t for t in tokens if t['text'] in {'普通养成','普通育成'}]
             autonomous=[t for t in tokens if t['text'] in {'自主训练养成','自主训练育成','自主育成','自主训练'}]
             normal_selected=len(normal)==1 and _selected_mode_visible(image,normal[0])
@@ -365,6 +377,8 @@ def analyze_restart_frame(path, *, config, phase, references=None, reader=None, 
         filled_parent_cards = (all(term in text for term in ('第1人','第2人','契合度','继承技能'))
             and sum(token['text']=='更改' for token in tokens) == 2)
         if filled_parent_cards or '继承' in text and any(t in text for t in ('选择继承','继承优俊少女')):
+            if parent_picker is not None and not parent_picker.complete:
+                return {**result,'state':'wait','reason':'inheritance_select_content_loading','next_phase':phase}
             continued=SafeAdvancePlanner._inheritance_select_continue_button(Perception().analyze_image(image),image)
             missing=any(t in text for t in ('请选择继承','请选择优俊少女'))
             if continued is None and not missing:
@@ -377,7 +391,7 @@ def analyze_restart_frame(path, *, config, phase, references=None, reader=None, 
                 if selected and point and _green_enabled(image,point,boxes):continued=point
             if not missing and continued is None:
                 return {**result,'state':'wait','reason':'inheritance_select_content_loading','next_phase':phase}
-            if missing or (references and 'inheritance' in references and not retained_reference_matches(image,'inheritance',references)):
+            if missing or (parent_picker is None and references and 'inheritance' in references and not retained_reference_matches(image,'inheritance',references)):
                 return {**result,'reason':'inheritance_missing_or_changed','needs_configuration':'种马'}
             return action('continue_inheritance',('下一步','继续'),'setup')
         if any(t in text for t in ('选择育成优俊少女','育成优俊少女选择','选择养成优俊少女','养成优俊少女选择')):
@@ -488,11 +502,17 @@ class CutRestartRoute:
         borrow_target=self.session.data.get('legacy_borrow_target') or target_from_profile(ctx)
         if borrow_target and not self.session.config.borrow_card_id and 'legacy_borrow_target' not in self.session.data:
             self.session.data['legacy_borrow_target']=borrow_target;self.session.save()
+        parent_picker = None
+        parent_selection = getattr(self.session.config, 'parent_selection', None)
+        if parent_selection and not stop_after_abandon:
+            from core.auto_trainer.parent_picker import ParentPicker
+            parent_picker = ParentPicker(parent_selection)
         support_preparation=None
         if self.session.config.support_deck or self.session.config.borrow_card_id:
             from core.auto_trainer.cut_support_selection import SupportPreparation
             support_preparation=SupportPreparation(self.session.config,
-                filter_cache=self.session.data.setdefault('support_filter_cache',{}))
+                filter_cache=self.session.data.setdefault('support_filter_cache',{}),
+                plan=self.session.data.get('owned_support_plan'))
         friend_scans=0;home_entry_retries=0;abandon_confirmation_retries=0;home_popup_dismissals=0
         transition_budget=TransitionBudget(clock=self.clock);ordinary_reads=0
         setup_navigation_states={'continue_scenario','continue_trainee','continue_inheritance'}
@@ -512,7 +532,7 @@ class CutRestartRoute:
             sha=hashlib.sha256(source.read_bytes()).hexdigest()
             # After cooldown the exact same empty friend list can reappear.
             # Re-observe it under the support search budget, never replay blindly.
-            if sha==last_action_sha and not navigation_pending and not abandon_pending and last_action_state not in {'inspect_trainee','minimize_tp_refill','select_one_tp_refill','support_refresh'} and not (phase=='opening' and ordinary_verified) and not (support_preparation and support_preparation.pending):
+            if sha==last_action_sha and not navigation_pending and not abandon_pending and last_action_state not in {'inspect_trainee','minimize_tp_refill','select_one_tp_refill','support_refresh'} and not (phase=='opening' and ordinary_verified) and not (support_preparation and support_preparation.pending_action) and not (parent_picker and parent_picker.pending_action):
                 if waiting_until and self.clock()<waiting_until:self.sleep(.25);continue
                 # Pending abandon is re-observed below. Here only the global
                 # home entry can retry; unchanged purchase/Start inputs stop.
@@ -526,6 +546,7 @@ class CutRestartRoute:
                     ordinary_start_verified=ordinary_verified,support_start_verified=support_start_verified,
                         remaining_resources=self.session.remaining_resources(),selected_resource_kind=selected_resource_kind,
                         borrow_target=borrow_target,check_start_tp=False,
+                        **({'parent_picker':parent_picker} if parent_picker is not None else {}),
                         **({'support_preparation':support_preparation} if support_preparation is not None else {}),
                         refill_selection=refill_selection,unavailable_resources=unavailable_resources,
                         **({'abandon_pending':True} if abandon_pending else {}))
@@ -569,7 +590,7 @@ class CutRestartRoute:
                     waiting={**observed,'state':'wait','reason':'setup_navigation_transition',
                         'pending_navigation':last_action_state,'observed_state':observed.get('state'),
                         'observed_reason':observed.get('reason'),
-                        'support_pending_action':support_preparation.pending[0] if (support_preparation and support_preparation.pending) else None,
+                        'support_pending_action':support_preparation.pending_action if support_preparation else None,
                         'frame_in_wait_budget':navigation_frame_in_budget,
                         'recognition_seconds':round(self.clock()-captured_at,4)}
                     atomic_json(source.with_suffix('.json'),waiting)
@@ -614,7 +635,7 @@ class CutRestartRoute:
             if not opening_unrecognized:transition_budget.reset()
             # D1 bounds its support search itself (scrolls/refreshes/filters).
             # Do not consume the unrelated ordinary-page routing budget here.
-            if not observed.get('support_action') and not observed.get('trainee_action'):ordinary_reads+=1
+            if not observed.get('support_action') and not observed.get('trainee_action') and not observed.get('parent_action'):ordinary_reads+=1
             if ordinary_reads>64:return {'ok':False,'reason':'restart_step_limit'}
             if self.session.data.get('tp_refill_pending'):
                 receipt=(observed.get('state') in {'close_tp_result','close_tp_menu','dismiss_tp_unavailable'}
@@ -656,7 +677,8 @@ class CutRestartRoute:
                     and observed['reason']=='selected_scenario_not_larc')
                 if waiting_until and self.clock()<waiting_until and (scenario_departing or observed['reason'] in {'restart_page_unrecognized','refill_page_unrecognized','refill_foreground_boundary_unknown','refill_confirm_disabled_or_unverified'} or observed['reason'].endswith('_control_unverified')):
                     self.sleep(.25);continue
-                return {'ok':False,'reason':observed['reason'],'observation':observed}
+                return {'ok':False,'reason':observed['reason'],'observation':observed,
+                        **({'message':observed['message']} if observed.get('message') else {})}
             if stop_after_abandon:
                 if observed['state']=='enter_ordinary_career':
                     if phase!='setup' or last_action_state!='confirm_abandon' or observed.get('global_home_verified') is not True:
@@ -669,7 +691,7 @@ class CutRestartRoute:
                 if home_popup_dismissals>=3:
                     return {'ok':False,'reason':'restart_action_repeated_surface','observation':observed}
                 home_popup_dismissals+=1
-            elif observed['state']==last_action_state and not retrying_abandon and observed['state']!='scroll_friend_support' and not observed.get('support_action') and not observed.get('trainee_action'):
+            elif observed['state']==last_action_state and not retrying_abandon and observed['state']!='scroll_friend_support' and not observed.get('support_action') and not observed.get('trainee_action') and not observed.get('parent_action'):
                 if waiting_until and self.clock()<waiting_until:self.sleep(.25);continue
                 if (phase=='setup' and observed['state']=='enter_ordinary_career'
                         and observed.get('global_home_verified') is True and not home_entry_retries
@@ -696,7 +718,7 @@ class CutRestartRoute:
                     if observed.get('ordinary_start_verified'):
                         self.session.data['ordinary_start_submitted']=True
                     self.session.save()
-                    if (observed.get('support_action') or observed.get('trainee_action')) and observed.get('gesture'):
+                    if (observed.get('support_action') or observed.get('trainee_action') or observed.get('parent_action')) and observed.get('gesture'):
                         succeeded=frames.swipe(*observed['gesture'],observed.get('duration_ms',1100),scaled=False)
                     elif observed['state']=='scroll_friend_support':
                         if friend_scans>=12:return {'ok':False,'reason':'borrow_support_not_visible_after_bounded_scan'}
@@ -710,6 +732,11 @@ class CutRestartRoute:
                 continue
             if succeeded is not True:
                 return {'ok':False,'reason':'restart_input_unconfirmed','observation':observed}
+            if parent_picker is not None:
+                if observed.get('parent_action'):
+                    parent_picker.submitted(observed['parent_action'])
+                elif observed['state'] in {'ordinary_back_to_trainee','continue_trainee','reuse_previous_setup'}:
+                    parent_picker = ParentPicker(parent_selection)
             if support_preparation is not None:
                 if observed.get('support_action'):
                     support_preparation.submitted(observed['support_action'])
@@ -751,5 +778,7 @@ class CutRestartRoute:
                 unavailable_resources.add(observed['unavailable_resource_kind'])
                 refill_selection=None;selected_resource_kind=None
             elif observed.get('selected_resource_kind'):selected_resource_kind=observed['selected_resource_kind']
-            self.sleep(.5)
+            # These two lists keep coasting after the Android swipe returns.
+            # With the existing transport delay this matches the tested 2s settle.
+            self.sleep(1.5 if last_action_state in {'parent_scroll','support_owned_scroll'} else .5)
         return {'ok':False,'reason':'restart_step_limit'}

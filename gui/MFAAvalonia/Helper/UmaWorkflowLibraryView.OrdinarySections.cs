@@ -61,7 +61,7 @@ public sealed partial class UmaWorkflowLibraryView
         var nodes=(current.Obj("run_graph").Arr("nodes")??new()).OfType<JObject>()
             .Where(n=>(string?)n["kind"] is "career" or "cut")
             .GroupBy(n=>((string?)n["policy"]??"default")+"/"+(string?)n["kind"]).Select(g=>g.First()).ToArray();
-        if(nodes.Length==0)return Note("此模式没有培养步骤；可在高级设置 → 流程编排中查看。");
+        if(nodes.Length==0)return Note("此模式没有培养步骤；可在高级工具 → 流程编排中查看。");
         var unifySteps=capturedIsV2&&!HasLegacyGrowOverrides();
         if(unifySteps&&nodes.Length>1)
             nodes=new[]{nodes.FirstOrDefault(n=>(string?)n["kind"]=="cut")??nodes[0]};
@@ -173,6 +173,19 @@ public sealed partial class UmaWorkflowLibraryView
                 postCutContinueCareer:capturedModeId=="cut_then_career",visualBaseline:SavedVisualDocument());
                 settings.SkillLearningRequested+=RequestSkillLearning;
                 settings.RaceScheduleRequested+=RequestRaceSchedule;
+                settings.AdvancedWeightsRequested+=()=>{
+                    if(!CommitOrdinary())return;
+                    CaptureEditor();
+                    strategySelections[Key]=choice.Id;
+                    if(customWeightsPage)OpenStrategy(commitPending:false);
+                    if(CustomWeightsRequested!=null)CustomWeightsRequested.Invoke();
+                    else OpenStrategy(commitPending:false);
+                };
+                settings.DeckEventsRequested+=()=>{
+                    if(!CommitOrdinary())return;
+                    CaptureEditor();
+                    DeckEventsRequested?.Invoke();
+                };
                 settings.CutPostActionChanged+=continueCareer=> {
                     if(!capturedIsV2||capturedBuildId==null)return;
                     var fromMode=modeId;
@@ -229,6 +242,19 @@ public sealed partial class UmaWorkflowLibraryView
     {
         if(parent[key] is JObject value)return value;
         var created=new JObject();parent[key]=created;return created;
+    }
+    // A configuration host rebuilds its controls on reattach. Flush pending
+    // inputs of the outgoing tab to the existing draft, never to disk.
+    internal bool CommitConfigPage(int index)
+    {
+        var section=index switch
+        {
+            0=>"deck",1=>"strategy_targets",2=>"cycle",4=>"mid_skills",5=>"custom_races",_=>null
+        };
+        if(section==null || !activeSectionCommits.TryGetValue(section,out var commit)
+            || !polishPendingReaders.TryGetValue(section,out var read) || read().Count==0)return true;
+        try { return commit(); }
+        catch(Exception error) { ToastRequested?.Invoke(error.Message,false,"warn");return false; }
     }
     private bool CommitOrdinary()
     {

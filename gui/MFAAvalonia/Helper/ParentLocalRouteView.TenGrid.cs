@@ -98,7 +98,7 @@ public sealed partial class ParentLocalRouteView
         };
     }
 
-    private static string? ConfirmedStartRank(string? baseRank,int stars)
+    internal static string? ConfirmedStartRank(string? baseRank,int stars)
     {
         var bi=baseRank==null?-1:Array.IndexOf(StartRanks,baseRank);
         if(bi<0)return null;

@@ -124,7 +124,18 @@ public sealed class UmaParentLibraryPage : UserControl
     private async Task<JObject> Send(JObject input)
     {
         if((string?)input["action"]=="parent_library_devices")return await Devices((bool?)input["refresh"]==true);
-        var payload=BindSelectedTarget(input,knownDevices,BusyEndpoints());
+        return await SendToLibrary(BindSelectedTarget(input,knownDevices,BusyEndpoints()));
+    }
+
+    internal static Task<JObject> ReadParentData(JObject input)
+    {
+        if ((string?)input["action"] is not ("parent_library_picker_snapshot" or "parent_library_get"))
+            throw new InvalidOperationException("这里只能读取成品种马记录。");
+        return SendToLibrary(input);
+    }
+
+    private static async Task<JObject> SendToLibrary(JObject payload)
+    {
         var config=MaaUmaPortableCatalogConfig.Config();
         var repo=MaaUmaPortableCatalogConfig.ResolveBackendRepo(config,Path.Combine("desktop","parent_library_api.py"))??(string)config["repo"]!;
         var result=await CallApi(payload,(string)config["python"]!,repo);

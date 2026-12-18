@@ -359,6 +359,8 @@ class PacerHost:
         if request.get('run_root'):
             path = self.checked_run(request['run_root'], endpoint)
         else:
+            from core.auto_trainer.cut_support_selection import owned_plan
+            owned_plan(options.get('support_profile'), setup)
             path = create_panel_run(device_port=port, targets=targets, runs_dir=self.root / 'runs',
                 strategy=strategy, failure_limit=failure, mei_breaks=breaks,
                 with_ramonu=options.get('with_ramonu') is True, early_skill_allowlist=early, arc_policy=arc_policy,

@@ -32,6 +32,41 @@ def parse_tables(text):
     if not tables:raise ValueError('Missing data-only Lua tables')
     return tables
 
+def curated_roster(source, previous):
+    """Keep old display names searchable without adding OCR synonyms to the game runner."""
+    roster=load(source)
+    prior={str(row['id']):row for row in previous.get('records',[])}
+    for row in roster['records']:
+        old=prior.get(str(row['id']),{})
+        for title,key in [('name','aliases'),('outfit','outfit_aliases')]:
+            values=[*row.get(key,[]),old.get(title),*old.get(key,[])]
+            aliases=list(dict.fromkeys(v for v in values if v and v!=row[title]))
+            if aliases or key in row:row[key]=aliases
+    return roster
+
+
+def apply_roster(roster, entity, outfits):
+    # Knowledge and skill sources both use the six-digit trainee variant ID.
+    # A dress resource number can point to a DIFFERENT variant (e.g. 100103 -> 100102).
+    for row in roster['records']:
+        cid=str(row['character_id']);e=entity(cid);source=str(row.get('name_source')or'community')
+        previous=e['names'].get('zh_cn')
+        if previous and previous!=row['name']:e['aliases'].append(previous)
+        e['names']['zh_cn']=row['name']
+        e['name_sources']['zh_cn']=dict(status='user_confirmed'if'user-confirmed'in source else'community'if'community'in source else'curated_source',source=source)
+        e['aliases'].extend(row.get('aliases',[]))
+        oid=str(row['id'])
+        o=outfits.setdefault(oid,dict(costume_id=oid,character_id=cid,names={},name_sources={}))
+        if row.get('outfit'):
+            o['names']['zh_cn']=row['outfit']
+            o['name_sources']['zh_cn']=dict(status='existing_roster_reference',source='plant_roster.json')
+            if row.get('outfit_aliases'):o['aliases']=list(row['outfit_aliases'])
+    for row in roster['records']:
+        legacy=str(row['costume_id'])
+        if legacy not in outfits:
+            outfits[str(row['id'])]['legacy_costume_id']=legacy
+
+
 def main():
     sources=[]
     def copy(source,name,scope,url=None):
@@ -41,7 +76,13 @@ def main():
     reference=copy(FROZEN/'data/skills/cn-20260916/cn_skill_master.json','skills-reference.json','CN reference catalog snapshot')
     rich=copy(RICH/'data/skills/cn_larc_end/cn_skill_master.json','skills-rich.json','CN LArc historical knowledge; master boundary 2024-02-13')
     support=copy(RICH/'data/support_knowledge/cn_larc_end/support_library.json','support-library.json','Historical card/event/skill opportunities, not observed ownership')
-    roster=copy(FROZEN/'core/autonomous_training/plant_roster.json','roster.json','Existing curated CN names/outfits with original name_source')
+    source_path='backend/core/autonomous_training/plant_roster.json'
+    source=TASK.parent/source_path
+    target=HERE/'roster.json'
+    roster=curated_roster(source,load(target) if target.is_file() else {})
+    target.write_text(json.dumps(roster,ensure_ascii=False,indent=2)+'\n','utf-8')
+    sources.append(dict(file=target.name,source_path=source_path,sha256=sha(source),
+        scope='Curated CN roster; prior display names retained as search aliases',source_url=None))
     copy(RICH/'core/skill_conditions.py','vendor/skill_conditions.py','Existing user-project pure condition parser')
     names=copy(KACHI/'uma-skill-tools/data/skillnames.json','jp-skillnames.json','JP/English names, includes obsolete/variant IDs; no availability claim',
         'https://github.com/kachi-dev/uma-tools/blob/4401e25987d9c78707f2d3f8a9dcd02c1c56529c/uma-skill-tools/data/skillnames.json')
@@ -108,13 +149,7 @@ def main():
             oid=item['index'];cid=str(int(oid)//100);e=entity(cid)
             o=outfits.setdefault(oid,dict(costume_id=oid,character_id=cid,names={},name_sources={}))
             o['names'][locale]=item['text'];o['name_sources'][locale]=dict(status='wiki_text_reference',**wiki[server]['text_source'])
-    for row in roster['records']:
-        cid=str(row['character_id']);e=entity(cid);source=str(row.get('name_source')or'community')
-        if e['names'].get('zh_cn')and e['names']['zh_cn']!=row['name']:e['aliases'].append(e['names']['zh_cn'])
-        e['names']['zh_cn']=row['name'];e['name_sources']['zh_cn']=dict(status='user_confirmed'if'user-confirmed'in source else'community'if'community'in source else'curated_source',source=source)
-        e['aliases'].extend(row.get('aliases',[]))
-        oid=str(row['costume_id']);o=outfits.setdefault(oid,dict(costume_id=oid,character_id=cid,names={},name_sources={}))
-        if row.get('outfit'):o['names']['zh_cn']=row['outfit'];o['name_sources']['zh_cn']=dict(status='existing_roster_reference',source=source)
+    apply_roster(roster,entity,outfits)
     for o in outfits.values():entity(o['character_id'])['costumes'].append(o)
     for e in by_char.values():e['aliases']=sorted(set(e['aliases'])-set(e['names'].values()));e['costumes'].sort(key=lambda x:x['costume_id'])
     write(HERE/'entities.json',dict(characters=sorted(by_char.values(),key=lambda x:int(x['character_id'])),

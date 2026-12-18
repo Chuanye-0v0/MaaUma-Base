@@ -53,8 +53,13 @@ def test_time_only_is_not_a_member(observe):
     assert result["unresolved_requests"] == 1
 
 
-def _donation_list(observe, *cards):
+def _donation_list(observe, *cards, thumb=None):
     image = np.full((1280, 720, 3), 240, np.uint8)
+    if thumb:
+        # Observed geometry of the 720x1280 list and the right-hand shortcut.
+        image[113:1047, 690:697] = (219, 209, 211)
+        image[thumb[0]:thumb[1]+1, 690:697] = (142, 120, 125)
+        image[366:431, 690:697] = (222, 242, 252)
     rows = [('道具捐赠请求', [100, 50, 620, 83]), ('关闭', [300, 1160, 420, 1200])]
     for index, (item, sender) in enumerate(cards):
         y = 330 + index * 260
@@ -120,3 +125,81 @@ def test_pennants_only_can_exit_without_scrollbar(observe, tmp_path):
     result = GuildDailyRunner(device, lambda _: None, Event(), options={'request_item': None}).run()
     assert result['ok'] and result['game_task_complete'] and result['donated_requests'] == 0
     assert device.inputs == ['open_requests', 'scroll_requests_top', 'scroll_requests', 'close', 'return_home']
+
+
+@pytest.mark.parametrize('thumb,top,bottom', [
+    ((113, 883), True, False),
+    ((277, 1046), False, True),
+    ((196, 965), False, False),
+])
+def test_split_donation_scrollbar(observe, thumb, top, bottom):
+    listing = _donation_list(observe, ('短距离跑鞋', '团友甲1小时前'),
+                             ('全国初级优俊优胜锦旗', '团友乙3小时前'), thumb=thumb)
+    assert listing['list_top'] is top and listing['list_bottom'] is bottom
+    assert listing['skipped_pennants'] == 1
+    assert [row['item'] for row in listing['requests']] == ['short']
+
+
+@pytest.mark.parametrize("phase", ["select_then_fade", "resume_confirm", "picker_stuck", "already_submitted"])
+def test_request_after_fading_shoe_selection(observe, tmp_path, phase):
+    from core.guild_daily.runner import GuildDailyRunner
+
+    class Stop:
+        def is_set(self):
+            return False
+
+        def wait(self, seconds):
+            return False
+
+    def frame(page, *actions, **fields):
+        return dict(page=page, actions={action:{} for action in actions},
+                    frame_sha256=hashlib.sha256(page.encode()).hexdigest(), **fields)
+
+    picker = frame('guild_request_picker', 'select_short', 'select_mile', selected_item=None)
+    fading = frame('guild_request_picker', 'select_mile', selected_item=None)
+    confirm = frame('guild_request_confirm', 'confirm_request', 'close', item='short')
+    confirm['actions']['confirm_request'] = {'item':'short','effect':'request'}
+    accepted = frame('guild_request_success', 'close', item='short')
+    hub = frame('guild_hub', 'return_home')
+    home = frame('home')
+
+    class Device:
+        output_dir = tmp_path
+        endpoint = 'offline'
+
+        def __init__(self):
+            self.actions = []
+            self.reads = 0
+
+        def capture(self):
+            self.reads += 1
+            if phase in ('picker_stuck', 'select_then_fade'):
+                if self.reads == 1:
+                    return picker
+                if phase == 'picker_stuck' or self.reads == 2:
+                    return fading
+            return confirm
+
+        def step(self, action, stop, expected):
+            self.actions.append(action)
+            after = {'select_short': fading, 'confirm_request': accepted, 'close':hub, 'return_home':home}
+            return dict(action_id=action, performed=True, observation=after[action])
+
+    device = Device()
+    runner = GuildDailyRunner(device, lambda _: None, Stop(), options={'request_item':'short'})
+    runner.book.state.update(donated=list(range(6)), donation_done=True, claims_checked=True,
+                             selection_attempted=phase in ('resume_confirm', 'already_submitted'))
+    if phase == 'already_submitted':
+        runner.book.state['pending'] = dict(action_id='confirm_request', status='submitted', item='short')
+    runner.book.save()
+    result = GuildDailyRunner(device, lambda _: None, Stop(), options={'request_item':'short'}).run()
+    assert device.guild_state['donated'] == list(range(6))
+    if phase == 'already_submitted':
+        assert not result['ok'] and not device.actions and device.guild_state['pending']
+    elif phase == 'picker_stuck':
+        assert result['reason'] == 'guild_request_selection_unverified'
+        assert device.reads == 5 and device.actions == ['select_short']
+    else:
+        assert result['ok'] and result['request_status'] == 'requested', result['reason']
+        prefix = ['select_short'] if phase == 'select_then_fade' else []
+        assert device.actions == prefix + ['confirm_request','close','return_home']

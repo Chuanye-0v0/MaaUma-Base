@@ -303,6 +303,7 @@ public static class UmaPublicRuntime
             allowed.UnionWith(new[]
             {
                 "UmaAccountChoice", "UmaAccountManageDialog", "UmaAiOptions",
+                "UmaProfileContext", "UmaPacerProfileButton",
                 "UmaArcSkillPolicyEditor", "UmaAttributeGoalEditor", "UmaCareerPauseDates",
                 "UmaCareerWorkflowEditor", "UmaContinuationOptions", "UmaCustomRaceCalendarEditor",
                 "UmaCustomRaceEntry", "UmaDecisionPreferences", "UmaKnowledgeToolsPage",

@@ -132,6 +132,8 @@ def normalize_declaration(payload):
             card.pop('actual_effects',None);card.pop('actual_effects_source',None)
     checked=normalize_profile(value,'configuration')
     checked.pop('run_session_id',None)
+    if value.get('apply_owned_cards') is True:
+        checked['apply_owned_cards'] = True
     return checked
 
 
@@ -151,7 +153,10 @@ def freeze_declaration(run_root,run_id,payload):
             'cards':[],'max_vitality':None,'reference_snapshot':deepcopy(value),'declaration_frozen':True})
     declaration=normalize_profile(value,run_id)
     saved=_snapshot(declaration)
-    saved.update(declared_profile=_snapshot(declaration),declaration_frozen=True,
+    declared=_snapshot(declaration)
+    if value.get('apply_owned_cards') is True:
+        declared['apply_owned_cards'] = True
+    saved.update(declared_profile=declared,declaration_frozen=True,
                  observation_status='missing',conflicts=[])
     return save_profile(run_root,run_id,saved)
 

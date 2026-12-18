@@ -162,8 +162,10 @@ public sealed class UmaParentWorkspacePage : UserControl
         Loaded += (_, _) =>
         {
             if (host.Children.Count == 0) OpenSection("library");
+            UmaProfileContext.Changed += ProfileChangedElsewhere;
             _ = LoadAccountsAsync();
         };
+        Unloaded += (_, _) => UmaProfileContext.Changed -= ProfileChangedElsewhere;
     }
 
     private void AddGroupHeader(StackPanel parent, string text)
@@ -377,7 +379,9 @@ public sealed class UmaParentWorkspacePage : UserControl
         {
             var result = await UmaAccountManageDialog.CallHubApiAsync(new JObject { ["action"] = "accounts.list" });
             var (activeId, accounts) = UmaAccountManageDialog.ParseAccounts(result);
+            bool changedWhileHidden = activeAccountId!=null && activeId!=activeAccountId;
             activeAccountId = activeId;
+            if(changedWhileHidden) RefreshAccountViews();
 
             suppressAccountSelection = true;
             try
@@ -558,6 +562,21 @@ public sealed class UmaParentWorkspacePage : UserControl
     }
 
     private void NotifyAccountChanged()
+    {
+        RefreshAccountViews();
+        UmaProfileContext.Changed -= ProfileChangedElsewhere;
+        try { UmaProfileContext.Notify(); }
+        finally { if(IsLoaded) UmaProfileContext.Changed += ProfileChangedElsewhere; }
+    }
+
+    private void ProfileChangedElsewhere()
+    {
+        if(accountBusy)return;
+        if(UmaProfileContext.ActiveId==activeAccountId)RefreshAccountViews();
+        _ = LoadAccountsAsync();
+    }
+
+    private void RefreshAccountViews()
     {
         (library as UmaParentLibraryPage)?.ReloadForActiveAccount();
         _ = (toolbox as UmaKnowledgeToolsPage)?.ReloadAccountAssetsAsync();

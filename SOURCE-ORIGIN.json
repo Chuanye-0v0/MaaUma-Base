@@ -1,6 +1,6 @@
 {
   "project": "MaaUma Base",
-  "base_version": "0.8.2",
+  "base_version": "0.8.3",
   "exported_on": "2026-12-18",
   "upstream_gui": "Public generic Pacer & unified workspace UI overhaul; see docs/PROVENANCE.md",
   "upstream_gui_version": "v2.16.1",
@@ -3569,11 +3569,11 @@
       "private_strategy_packs_included": false
     }
   ],
-  "latest_ordinary_source_update": "0.8.2",
+  "latest_ordinary_source_update": "0.8.3",
   "latest_ordinary_source_revision": "preview",
   "edition": "community",
   "local_preparation_only": false,
-  "source_tag": "v0.8.2",
+  "source_tag": "v0.8.3",
   "source_repository": "https://github.com/Chuanye-0v0/MaaUma-Base",
-  "parent_source_commit": "2b168996f6cf80bff96a622231b8123234d90ec2"
+  "parent_source_commit": "93b64d26f8ee53128079f3e6f1ba3d8387bbae26"
 }

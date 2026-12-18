@@ -48,7 +48,7 @@ public sealed class PacerPurityDrawer : Grid
     private readonly Button editWeightsBtn = new()
     {
         Name = "PacerPurityDrawerEditWeights",
-        Content = "在「高级设置 → 评分权重」中编辑",
+        Content = "在「高级工具 → 评分权重与基础倍率」中编辑",
         Height = 34,
         Padding = new Thickness(12, 0),
         VerticalContentAlignment = VerticalAlignment.Center

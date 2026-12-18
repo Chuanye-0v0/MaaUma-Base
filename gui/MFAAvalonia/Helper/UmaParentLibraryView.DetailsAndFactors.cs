@@ -21,7 +21,7 @@ public sealed partial class UmaParentLibraryView
     private static string Kind(string? kind)=>kind switch{"blue"=>"蓝因子","red"=>"红因子","white"=>"白因子","green"=>"绿因子",_=>"类型待校对"};
     private static string Stars(JToken? value)=>value?.Type==JTokenType.Integer&&value.Value<int>() is >=1 and <=3?new string('★',value.Value<int>()):"星级未识别";
 
-    private static string ShortFactorName(string key) => key[(key.IndexOf(':') + 1)..] switch
+    internal static string ShortFactorName(string key) => key[(key.IndexOf(':') + 1)..] switch
     {
         "speed" => "速度", "stamina" => "耐力", "power" => "力量", "guts" => "毅力",
         "wisdom" or "intelligence" => "智力", "turf" => "草地", "dirt" => "泥地",

@@ -106,7 +106,7 @@ internal sealed partial class PacerCenterLayout : Grid
         Grid.SetRow(content, 3);
         workspace.Children.Add(content);
 
-        var (configHub, selectConfigTab, eventEditors) = BuildConfigurationHub(runtime, preferences, settings.MidSkills, libView);
+        var (configHub, selectConfigTab) = BuildConfigurationHub(runtime, preferences, settings.MidSkills, libView);
         var (strategyHub, selectStrategyTab) = BuildStrategyHub(runtime, settings.Weights, settings.AI, exchange);
 
         // Compatibility Navigation & Pages collection preserved for host bindings/tests
@@ -127,7 +127,7 @@ internal sealed partial class PacerCenterLayout : Grid
         var configItem = MakeCompatItem("育成配置", "☷", configHub);
         var reviewItem = MakeCompatItem("复盘与反馈", "▤", review);
         var parentLibraryItem = parentLibrary != null ? MakeCompatItem("种马库", "▦", parentLibrary) : null;
-        var strategyItem = MakeCompatItem("策略与权重", "◇", strategyHub);
+        var strategyItem = MakeCompatItem("高级工具", "◇", strategyHub);
         Pages = pages;
         Navigation = new SukiSideMenu
         {
@@ -190,7 +190,8 @@ internal sealed partial class PacerCenterLayout : Grid
         var btnConfig = MakeNavButton(configItem, "☷", "育成配置");
         var btnReview = MakeNavButton(reviewItem, "▤", "复盘与反馈");
         Button? btnParentLib = parentLibraryItem != null ? MakeNavButton(parentLibraryItem, "▦", "种马库") : null;
-        var btnAdvanced = MakeNavButton(strategyItem, "◇", "策略与权重", advMiniBadgeBorder);
+        var btnAdvanced = MakeNavButton(strategyItem, "◇", "高级工具", advMiniBadgeBorder);
+        btnAdvanced.Name = "Nav_策略与权重"; // Stable automation id across the label change.
 
         var commonHeader = new TextBlock { Text = "常用（99% 日常路径）", FontSize = 11, FontWeight = FontWeight.SemiBold, Margin = new Thickness(8, 2, 0, 4) };
         commonHeader.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
@@ -416,7 +417,7 @@ internal sealed partial class PacerCenterLayout : Grid
             }
             gettingStartedView ??= new MaaUmaPacerGettingStartedView(
                 openOverview: () => { Navigation.SelectedItem = overviewItem; Select(); },
-                openConfig: () => { Navigation.SelectedItem = configItem; selectConfigTab(0); Select(); },
+                openConfig: () => OpenConfig(ConfigPage.Deck),
                 openStrategy: () => { Navigation.SelectedItem = strategyItem; selectStrategyTab(0); Select(); },
                 openPlanning: () => MaaUmaSettingsNavigation.OpenParentWorkspace(this));
             showingGettingStarted = true;
@@ -450,29 +451,17 @@ internal sealed partial class PacerCenterLayout : Grid
         runtime.OverviewSettingsRequested += () => { Navigation.SelectedItem = overviewItem; Select(); };
         runtime.GettingStartedRequested += OpenGettingStarted;
         runtime.ConnectionSettingsRequested += () => { if(showConnectionBar){connectionExpander.IsExpanded=true;connectionCard.BringIntoView();} else MaaUmaSettingsNavigation.Open(this); };
-        runtime.WorkflowConfigurationRequested += () => { Navigation.SelectedItem = configItem; selectConfigTab(0); Select(); };
-        runtime.ConfigStrategyRequested += () => { Navigation.SelectedItem = configItem; selectConfigTab(1); Select(); };
-        runtime.RaceScheduleSettingsRequested += () =>
+        void OpenConfig(ConfigPage section)
         {
-            Navigation.SelectedItem = configItem;
-            selectConfigTab(3);
-            eventEditors.ShowRaces();
+            selectConfigTab((int)section);
+            Navigation.SelectedItem=configItem;
             Select();
-        };
-        runtime.ConfigEventsRequested += () =>
-        {
-            Navigation.SelectedItem = configItem;
-            selectConfigTab(3);
-            eventEditors.ShowEvents();
-            Select();
-        };
-        runtime.MidSkillSettingsRequested += () =>
-        {
-            Navigation.SelectedItem = configItem;
-            selectConfigTab(3);
-            eventEditors.ShowMidSkills();
-            Select();
-        };
+        }
+        runtime.WorkflowConfigurationRequested += () => OpenConfig(ConfigPage.Deck);
+        runtime.ConfigStrategyRequested += () => OpenConfig(ConfigPage.Strategy);
+        runtime.ConfigEventsRequested += () => OpenConfig(ConfigPage.Events);
+        runtime.MidSkillSettingsRequested += () => OpenConfig(ConfigPage.Skills);
+        runtime.RaceScheduleSettingsRequested += () => OpenConfig(ConfigPage.Races);
         runtime.CustomWeightsRequested += () => { Navigation.SelectedItem = strategyItem; selectStrategyTab(0); Select(); };
         if (libView != null)
             libView.CustomWeightsRequested += () => { Navigation.SelectedItem = strategyItem; selectStrategyTab(0); Select(); };

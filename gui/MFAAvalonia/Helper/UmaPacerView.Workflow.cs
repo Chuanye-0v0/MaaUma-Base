@@ -33,6 +33,7 @@ public sealed partial class UmaPacerView
         workflowLibrary = new UmaWorkflowLibraryView(RequestWorkflow, AcceptWorkflowSnapshot, CaptureWorkflowPolicies);
         workflowLibrary.SkillLearningRequested+=()=>MidSkillSettingsRequested?.Invoke();
         workflowLibrary.RaceScheduleRequested+=()=>RaceScheduleSettingsRequested?.Invoke();
+        workflowLibrary.DeckEventsRequested+=()=>ConfigEventsRequested?.Invoke();
         workflowLibrary.OrdinarySettingsRequested+=()=>OverviewSettingsRequested?.Invoke();
         workflowLibrary.ConfigurationRequested+=()=>WorkflowConfigurationRequested?.Invoke();
         workflowLibrary.SelectionChanged+=SyncIdleModeFromWorkflowLibrary;

@@ -319,6 +319,14 @@ class GuildDailyRunner:
                         action = 'confirm_request'
                     elif not state['selection_attempted']:
                         action = 'select_' + item
+                    elif observed.get('selected_item') is None and reads < 4:
+                        # A fading item label can change the OCR controls before
+                        # the confirmation opens. Observe only; never reselect.
+                        if self.stop.wait(0.25):
+                            raise RuntimeError('operator_stop')
+                        reads += 1
+                        observed = self.device.capture()
+                        continue
                     else:
                         raise RuntimeError('guild_request_selection_unverified')
                 elif page == 'guild_request_confirm':

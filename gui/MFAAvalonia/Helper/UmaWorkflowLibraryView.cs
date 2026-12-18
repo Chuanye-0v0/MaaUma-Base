@@ -117,6 +117,7 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
     public event Action? SelectionChanged;
     public event Action? SkillLearningRequested;
     public event Action? RaceScheduleRequested;
+    public event Action? DeckEventsRequested;
     public event Action? OrdinarySettingsRequested;
     public event Action? ConfigurationRequested;
     public event Action? CustomWeightsRequested;
@@ -169,8 +170,12 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
         }
         profiles.Width = 176; profiles.MinWidth = 176; profiles.Height = 32; profiles.MinHeight = 0;
         modes.Width = 198; modes.MinWidth = 198; modes.Height = 32; modes.MinHeight = 0;
+        leftPicks.Children.Add(CompactField("资料账号",new UmaPacerProfileButton()));
         leftPicks.Children.Add(CompactField("模式", modes));
-        var configPick = new StackPanel { Orientation=Orientation.Horizontal, Spacing=5, VerticalAlignment=VerticalAlignment.Center, Children={CompactField("配置",profiles), polishDirtyDot} };
+        // Only the dot disappears. Reserve its width so "管理配置" stays put while typing.
+        var dirtySlot = new Border { Width=8, Height=8, VerticalAlignment=VerticalAlignment.Center,
+            Margin=new Thickness(-8,0,6,0), Child=polishDirtyDot };
+        var configPick = new StackPanel { Orientation=Orientation.Horizontal, Spacing=5, VerticalAlignment=VerticalAlignment.Center, Children={CompactField("配置",profiles), dirtySlot} };
         leftPicks.Children.Add(configPick);
         var manageBtn = ActionButton("WorkflowManageConfigurations", "管理配置…", () => { _ = OpenProfileManagerModalAsync(); });
         manageBtn.Height = 32; manageBtn.Padding = new Thickness(11, 0); manageBtn.Margin = new Thickness(0, 2, 6, 2);
