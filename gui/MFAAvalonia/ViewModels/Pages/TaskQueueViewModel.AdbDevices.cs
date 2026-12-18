@@ -101,17 +101,32 @@ public partial class TaskQueueViewModel
             return -1;
         }
 
-        if (CurrentDevice is AdbDeviceInfo info)
+        var info = CurrentDevice as AdbDeviceInfo;
+        if (info == null && Processor.InstanceConfiguration.GetValue(ConfigurationKeys.RememberAdb, true)
+            && Processor.InstanceConfiguration.TryGetValue(ConfigurationKeys.AdbDevice, out AdbDeviceInfo saved,
+                new UniversalEnumConverter<AdbInputMethods>(), new UniversalEnumConverter<AdbScreencapMethods>()))
+            info = saved;
+        if (info != null && !string.IsNullOrWhiteSpace(info.AdbSerial))
         {
             LogUiStateChange("MatchAdbDevice", $"当前设备指纹：{DescribeAdbDeviceInfo(info)}");
             var matchedDevice = FindBestFingerprintMatchedAdbDevice(devices, info);
-            if (matchedDevice != null)
-            {
-                return devices.IndexOf(matchedDevice);
-            }
+            return matchedDevice == null ? -1 : devices.IndexOf(matchedDevice);
         }
 
-        return devices.Count > 0 ? 0 : -1;
+        // A console serial and its TCP alias are one target, not two instances.
+        return SingleAdbTargetIndex(devices);
+    }
+
+    internal static int SingleAdbTargetIndex(IList<AdbDeviceInfo> devices)
+    {
+        int first = -1;
+        for (var i = 0; i < devices.Count; i++)
+        {
+            if (string.IsNullOrWhiteSpace(devices[i].AdbSerial)) continue;
+            if (first < 0) first = i;
+            else if (!MaaUmaSharedConnection.SameSerial(devices[first].AdbSerial, devices[i].AdbSerial)) return -1;
+        }
+        return first;
     }
 
     private int FindPreferredAdbDeviceIndexByLaunchConfig(IList<AdbDeviceInfo> devices)
@@ -124,7 +139,8 @@ public partial class TaskQueueViewModel
 
         for (var i = 0; i < devices.Count; i++)
         {
-            if (TryGetIndexFromConfig(devices[i].Config, out var index) && index == targetIndex)
+            if (!string.IsNullOrWhiteSpace(devices[i].AdbSerial)
+                && TryGetIndexFromConfig(devices[i].Config, out var index) && index == targetIndex)
             {
                 LoggerHelper.Info($"按启动参数优先匹配 ADB 设备成功：多开号={targetIndex}，设备={DescribeAdbDeviceInfo(devices[i])}");
                 return i;
@@ -135,28 +151,22 @@ public partial class TaskQueueViewModel
         return -1;
     }
 
-    private AdbDeviceInfo? FindBestFingerprintMatchedAdbDevice(IEnumerable<AdbDeviceInfo> devices, AdbDeviceInfo savedDevice)
+    internal static AdbDeviceInfo? FindBestFingerprintMatchedAdbDevice(IEnumerable<AdbDeviceInfo> devices, AdbDeviceInfo savedDevice)
     {
+        var exact = devices.FirstOrDefault(d => !string.IsNullOrWhiteSpace(d.AdbSerial)
+            && string.Equals(d.AdbSerial, savedDevice.AdbSerial, StringComparison.OrdinalIgnoreCase));
+        if (exact != null) return exact;
+        var alias = devices.FirstOrDefault(d => MaaUmaSharedConnection.SameSerial(d.AdbSerial, savedDevice.AdbSerial));
+        if (alias != null) return alias;
+
         var matchedDevices = devices
-            .Where(device => device.MatchesFingerprint(savedDevice))
+            .Where(device => !string.IsNullOrWhiteSpace(device.AdbSerial) && device.MatchesFingerprint(savedDevice))
             .ToList();
 
         LoggerHelper.Info($"按指纹匹配到的设备数量：{matchedDevices.Count}");
 
-        if (matchedDevices.Count == 0)
-        {
-            return null;
-        }
-
-        matchedDevices.Sort((a, b) =>
-        {
-            var aPrefix = a.AdbSerial.Split(':', 2)[0];
-            var bPrefix = b.AdbSerial.Split(':', 2)[0];
-            var prefixCompare = string.Compare(aPrefix, bPrefix, StringComparison.Ordinal);
-            return prefixCompare != 0 ? prefixCompare : string.Compare(a.Name, b.Name, StringComparison.Ordinal);
-        });
-
-        return matchedDevices[0];
+        var index = SingleAdbTargetIndex(matchedDevices);
+        return index < 0 ? null : matchedDevices[index];
     }
 
     private int GetPreferredEmulatorIndexFromLaunchConfig()
@@ -229,7 +239,7 @@ public partial class TaskQueueViewModel
                 try
                 {
                     Devices = [savedDevice];
-                    CurrentDevice = savedDevice;
+                    SelectAdbDevice(savedDevice);
                 }
                 finally
                 {
@@ -280,21 +290,7 @@ public partial class TaskQueueViewModel
             var preferredDeviceIndex = FindPreferredAdbDeviceIndexByLaunchConfig(currentDevices);
             if (preferredDeviceIndex >= 0)
             {
-                var preferredDevice = currentDevices[preferredDeviceIndex];
-                DispatcherHelper.RunOnMainThread(() =>
-                {
-                    _suppressAutoConnect = true;
-                    try
-                    {
-                        SetAdbRecoverySelectionLock(false);
-                        Devices = new ObservableCollection<object>(currentDevices);
-                    }
-                    finally
-                    {
-                        _suppressAutoConnect = false;
-                    }
-                });
-                ApplyCurrentDeviceSelection(preferredDevice);
+                ApplyCurrentDeviceSelection(currentDevices[preferredDeviceIndex], currentDevices);
                 return;
             }
 
@@ -322,21 +318,7 @@ public partial class TaskQueueViewModel
             if (matchedDevice != null)
             {
                 LoggerHelper.Info($"已通过指纹匹配到设备：名称={matchedDevice.Name}，ADB 序列号={matchedDevice.AdbSerial}");
-                // 使用新搜索到的设备信息（AdbSerial等可能已更新）
-                DispatcherHelper.RunOnMainThread(() =>
-                {
-                    _suppressAutoConnect = true;
-                    try
-                    {
-                        SetAdbRecoverySelectionLock(false);
-                        Devices = new ObservableCollection<object>(currentDevices);
-                    }
-                    finally
-                    {
-                        _suppressAutoConnect = false;
-                    }
-                });
-                ApplyCurrentDeviceSelection(matchedDevice);
+                ApplyCurrentDeviceSelection(matchedDevice, currentDevices);
             }
             else
             {
@@ -378,7 +360,7 @@ public partial class TaskQueueViewModel
                 try
                 {
                     Devices = [savedDevice1];
-                    CurrentDevice = savedDevice1;
+                    SelectAdbDevice(savedDevice1);
                 }
                 finally
                 {

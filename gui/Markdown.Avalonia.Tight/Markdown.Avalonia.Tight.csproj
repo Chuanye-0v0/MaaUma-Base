@@ -37,7 +37,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <AvaloniaResource Include="Assets\ImageNotFound.bmp" />
+    <AvaloniaResource Include="Assets\ImageNotFound.bmp" Condition="Exists('Assets\ImageNotFound.bmp')" />
   </ItemGroup>
 
   <ItemGroup>

@@ -34,7 +34,9 @@ def _policy_slots(node, path=()):
         if isinstance(node.get('larc_policy'), dict):
             yield path, node['larc_policy']
         for key, child in node.items():
-            yield from _policy_slots(child, (*path, key))
+            # Imported slot snapshots are provenance, never executable policies.
+            if key != 'legacy_slots':
+                yield from _policy_slots(child, (*path, key))
     elif isinstance(node, list):
         for index, child in enumerate(node):
             key = index

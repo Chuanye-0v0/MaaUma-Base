@@ -39,6 +39,13 @@ public partial class MaaProcessor
         Interlocked.Exchange(ref _isConnecting, 1);
         try
         {
+            if (ViewModel?.CurrentController == MaaControllerTypes.Adb && !PlatformControllerFactory.CanInitializeWithoutDevice
+                && string.IsNullOrWhiteSpace(Config.AdbDevice.AdbSerial))
+            {
+                ViewModel.SetConnected(false);
+                LoggerHelper.Info("尚未选定 ADB 设备，跳过本次连接检测。");
+                return;
+            }
             await GetTaskerAsync(token);
             token.ThrowIfCancellationRequested();
             var task = MaaTasker?.Controller?.LinkStart();

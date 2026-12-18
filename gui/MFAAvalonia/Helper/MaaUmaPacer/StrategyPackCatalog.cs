@@ -314,12 +314,13 @@ public static class StrategyPackCatalog
 
     // Do not discover adjacent files, old installation directories or user ZIPs.
     // A session catalog is declarative data. No code is loaded from its folder.
-    private static (string Path, JObject Manifest)? ReadSessionCatalog()
+    private static (string Path, JObject Manifest)? ReadSessionCatalog(out bool requested)
     {
         var root = Environment.GetEnvironmentVariable("MAAUMA_SESSION_CATALOG");
         var digest = Environment.GetEnvironmentVariable("MAAUMA_SESSION_SHA256");
-        if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root)
-            || digest is not { Length: 64 }) return null;
+        requested = !string.IsNullOrWhiteSpace(root) && Path.IsPathFullyQualified(root)
+            && !string.IsNullOrEmpty(digest);
+        if (!requested || digest is not { Length: 64 }) return null;
         try
         {
             var path = Path.Combine(Path.GetFullPath(root), "manifest.json");
@@ -337,6 +338,30 @@ public static class StrategyPackCatalog
     }
 
     internal static bool IsSessionLaunch => HasExternalPack;
+
+    private static JObject ReadOpenCatalog()
+    {
+        using var stream = typeof(StrategyPackCatalog).Assembly.GetManifestResourceStream("larc-open-catalog.json")
+            ?? throw new InvalidDataException("缺少凯旋门内置策略目录。");
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return JObject.Parse(reader.ReadToEnd());
+    }
+
+    private static string? ReadPresetJson(JObject item, string field, string? sessionDirectory)
+    {
+        // Only a verified session can supply file references. Shipped presets are inline.
+        if (item["file"] is JValue { Type: JTokenType.String } file)
+        {
+            var relative = file.Value<string>()?.Trim();
+            if (sessionDirectory == null || string.IsNullOrEmpty(relative)) return null;
+            var root = sessionDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var target = Path.GetFullPath(Path.Combine(sessionDirectory, relative));
+            if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !File.Exists(target)) return null;
+            return JObject.Parse(File.ReadAllText(target)).ToString(Newtonsoft.Json.Formatting.None);
+        }
+        return (item[field] as JObject)?.ToString(Newtonsoft.Json.Formatting.None);
+    }
 
     private static Snapshot BuildSnapshot()
     {
@@ -356,49 +381,30 @@ public static class StrategyPackCatalog
         var seenBuildPresetIds = new HashSet<string>(StringComparer.Ordinal);
         string? packDefaultRevision = null;
 
-        if (ReadSessionCatalog() is { } session)
+        void AddCatalog(JObject obj, string? sessionDirectory)
         {
-            var (manifestPath, obj) = session;
             try
             {
-                var packDir = Path.GetDirectoryName(manifestPath)!;
                 var packId = ((string?)obj["pack_id"])?.Trim();
                 var packKey = string.IsNullOrEmpty(packId) ? "session" : packId;
 
-                var packName = (string?)obj["display_name"] ?? packId ?? Path.GetFileName(packDir);
-                packNames.Add(packName);
-
-                var defRev = (string?)obj["default_revision"];
-                if (!string.IsNullOrWhiteSpace(defRev))
-                    packDefaultRevision = defRev.Trim();
+                if (sessionDirectory != null)
+                {
+                    packNames.Add((string?)obj["display_name"] ?? packId ?? Path.GetFileName(sessionDirectory));
+                    var defRev = (string?)obj["default_revision"];
+                    if (!string.IsNullOrWhiteSpace(defRev))
+                        packDefaultRevision = defRev.Trim();
+                }
 
                 if (obj["weight_presets"] is JArray presetList)
                 {
-                    var packRootFull = Path.GetFullPath(packDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
                     foreach (var pItem in presetList.OfType<JObject>())
                     {
                         var pid = ((string?)pItem["id"] ?? "").Trim();
                         var pname = ((string?)pItem["name"] ?? "").Trim();
                         if (string.IsNullOrEmpty(pid) || string.IsNullOrEmpty(pname) || seenPresetIds.Contains(pid))
                             continue;
-                        string? profileJson = null;
-                        if (pItem["file"] is JValue { Type: JTokenType.String } fileTok)
-                        {
-                            var rel = (fileTok.Value<string>() ?? "").Trim();
-                            if (!string.IsNullOrEmpty(rel))
-                            {
-                                var targetFull = Path.GetFullPath(Path.Combine(packDir, rel));
-                                if (targetFull.StartsWith(packRootFull, StringComparison.OrdinalIgnoreCase) && File.Exists(targetFull))
-                                {
-                                    var parsedProfile = JObject.Parse(File.ReadAllText(targetFull));
-                                    profileJson = parsedProfile.ToString(Newtonsoft.Json.Formatting.None);
-                                }
-                            }
-                        }
-                        else if (pItem["profile"] is JObject inlineProfile)
-                        {
-                            profileJson = inlineProfile.ToString(Newtonsoft.Json.Formatting.None);
-                        }
+                        var profileJson = ReadPresetJson(pItem, "profile", sessionDirectory);
                         if (string.IsNullOrWhiteSpace(profileJson))
                             continue;
                         seenPresetIds.Add(pid);
@@ -415,31 +421,13 @@ public static class StrategyPackCatalog
 
                 if (obj["skill_ladder_presets"] is JArray ladderList)
                 {
-                    var packRootFull = Path.GetFullPath(packDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
                     foreach (var lItem in ladderList.OfType<JObject>())
                     {
                         var lid = ((string?)lItem["id"] ?? "").Trim();
                         var lname = ((string?)lItem["name"] ?? "").Trim();
                         if (string.IsNullOrEmpty(lid) || string.IsNullOrEmpty(lname) || seenLadderPresetIds.Contains(lid))
                             continue;
-                        string? policyJson = null;
-                        if (lItem["file"] is JValue { Type: JTokenType.String } lFileTok)
-                        {
-                            var rel = (lFileTok.Value<string>() ?? "").Trim();
-                            if (!string.IsNullOrEmpty(rel))
-                            {
-                                var targetFull = Path.GetFullPath(Path.Combine(packDir, rel));
-                                if (targetFull.StartsWith(packRootFull, StringComparison.OrdinalIgnoreCase) && File.Exists(targetFull))
-                                {
-                                    var parsedPolicy = JObject.Parse(File.ReadAllText(targetFull));
-                                    policyJson = parsedPolicy.ToString(Newtonsoft.Json.Formatting.None);
-                                }
-                            }
-                        }
-                        else if (lItem["policy"] is JObject inlinePolicy)
-                        {
-                            policyJson = inlinePolicy.ToString(Newtonsoft.Json.Formatting.None);
-                        }
+                        var policyJson = ReadPresetJson(lItem, "policy", sessionDirectory);
                         if (string.IsNullOrWhiteSpace(policyJson))
                             continue;
                         seenLadderPresetIds.Add(lid);
@@ -455,31 +443,13 @@ public static class StrategyPackCatalog
 
                 if (obj["screening_presets"] is JArray screenList)
                 {
-                    var packRootFull = Path.GetFullPath(packDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
                     foreach (var sItem in screenList.OfType<JObject>())
                     {
                         var sid = ((string?)sItem["id"] ?? "").Trim();
                         var sname = ((string?)sItem["name"] ?? "").Trim();
                         if (string.IsNullOrEmpty(sid) || string.IsNullOrEmpty(sname) || seenScreeningPresetIds.Contains(sid))
                             continue;
-                        string? configJson = null;
-                        if (sItem["file"] is JValue { Type: JTokenType.String } sFileTok)
-                        {
-                            var rel = (sFileTok.Value<string>() ?? "").Trim();
-                            if (!string.IsNullOrEmpty(rel))
-                            {
-                                var targetFull = Path.GetFullPath(Path.Combine(packDir, rel));
-                                if (targetFull.StartsWith(packRootFull, StringComparison.OrdinalIgnoreCase) && File.Exists(targetFull))
-                                {
-                                    var parsedCfg = JObject.Parse(File.ReadAllText(targetFull));
-                                    configJson = parsedCfg.ToString(Newtonsoft.Json.Formatting.None);
-                                }
-                            }
-                        }
-                        else if (sItem["config"] is JObject inlineCfg)
-                        {
-                            configJson = inlineCfg.ToString(Newtonsoft.Json.Formatting.None);
-                        }
+                        var configJson = ReadPresetJson(sItem, "config", sessionDirectory);
                         if (string.IsNullOrWhiteSpace(configJson))
                             continue;
                         seenScreeningPresetIds.Add(sid);
@@ -495,31 +465,13 @@ public static class StrategyPackCatalog
 
                 if (obj["build_presets"] is JArray buildPresetList)
                 {
-                    var packRootFull = Path.GetFullPath(packDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
                     foreach (var bItem in buildPresetList.OfType<JObject>())
                     {
                         var bid = ((string?)bItem["id"] ?? "").Trim();
                         var bname = ((string?)bItem["name"] ?? "").Trim();
                         if (string.IsNullOrEmpty(bid) || string.IsNullOrEmpty(bname) || seenBuildPresetIds.Contains(bid))
                             continue;
-                        string? buildJson = null;
-                        if (bItem["file"] is JValue { Type: JTokenType.String } bFileTok)
-                        {
-                            var rel = (bFileTok.Value<string>() ?? "").Trim();
-                            if (!string.IsNullOrEmpty(rel))
-                            {
-                                var targetFull = Path.GetFullPath(Path.Combine(packDir, rel));
-                                if (targetFull.StartsWith(packRootFull, StringComparison.OrdinalIgnoreCase) && File.Exists(targetFull))
-                                {
-                                    var parsedBuild = JObject.Parse(File.ReadAllText(targetFull));
-                                    buildJson = parsedBuild.ToString(Newtonsoft.Json.Formatting.None);
-                                }
-                            }
-                        }
-                        else if (bItem["build"] is JObject inlineBuild)
-                        {
-                            buildJson = inlineBuild.ToString(Newtonsoft.Json.Formatting.None);
-                        }
+                        var buildJson = ReadPresetJson(bItem, "build", sessionDirectory);
                         if (string.IsNullOrWhiteSpace(buildJson))
                             continue;
                         seenBuildPresetIds.Add(bid);
@@ -573,17 +525,24 @@ public static class StrategyPackCatalog
                             ReadW("wisdom", 1.0),
                             family!,
                             autoRouted,
-                            true,
+                            sessionDirectory != null,
                             aliases
                         );
                     }
                 }
             }
-            catch (Exception failure)
+            catch (Exception failure) when (sessionDirectory != null)
             {
                 LoggerHelper.Warning($"Could not load the session catalog: {failure.GetType().Name}");
             }
         }
+
+        // Match the backend: requested sessions are isolated. A failed digest
+        // leaves only the original baseline revisions.
+        if (ReadSessionCatalog(out var sessionRequested) is { } session)
+            AddCatalog(session.Manifest, Path.GetDirectoryName(session.Path)!);
+        else if (!sessionRequested)
+            AddCatalog(ReadOpenCatalog(), null);
 
         var ordered = byRevision.Values
             .OrderByDescending(entry => RevisionSortKey(entry.Revision, entry.AutoRouted))

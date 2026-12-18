@@ -300,3 +300,40 @@ def test_preview_marker_also_blocks_core_cycle_preflight(api):
     preview = api.store.payload()["document"]
     assert api.v2.PREVIEW_ONLY in preview
     assert not api.workflow.validate_start_document(preview)["ok"]
+
+
+@pytest.mark.parametrize("file,mode", [("career-settings.json", DIRECT), ("settings.json", "cut_preserve")])
+def test_first_shared_library_save_preserves_unknown_slot_and_new_copy(api, file, mode):
+    path = api.store.path.parent / file
+    original = {"variant": "baseline", "revision": MISSING, "attribute_weights": {"speed": 1.1}}
+    phase = "career" if mode == DIRECT else "cut"
+    raw = json.dumps({"schema_version": f"uma.{phase}_panel_presets.v1", "selected_id": 1,
+                      "slots": {"1": {"saved": True, "settings": {"larc_policy": original}}}}).encode()
+    path.write_bytes(raw)
+    payload = api.request("load_workflow_library_v2")
+    assert payload["unavailable_revisions"] == [MISSING]
+    lib = payload["library"]
+    old = build_for(lib, mode, "legacy-1")
+    assert old["recipe"]["larc_policy"] == original
+    new = deepcopy(old)
+    new.update(id="build_standard_copy", name="Standard copy")
+    new["recipe"]["larc_policy"]["revision"] = "2.3"
+    lib["builds"].append(new)
+    lib.update(selected_build_id=new["id"], selected_mode_id=mode)
+    saved = api.request("save_workflow_library_v2", library=lib)
+    assert saved["build_id"] == new["id"]
+    assert api.v2.PREVIEW_ONLY not in saved["document"]
+    assert build_for(saved["library"], mode, "legacy-1")["recipe"]["larc_policy"] == original
+    assert path.read_bytes() == raw
+
+
+def test_previous_dlc_revision_is_native_without_session(api):
+    catalog = json.loads((BACKEND / "core/auto_trainer/larc_open/catalog.json").read_bytes())
+    revision = next(r["revision"] for r in catalog["ui_revisions"] if r["revision"].endswith("_rickey"))
+    raw = write_v1(api, profile(api, DIRECT, "pearl", options=opts(revision)))
+    rendered = api.request("load_workflow_library_v2")
+    assert not rendered.get("unavailable_revisions")
+    assert api.v2.PREVIEW_ONLY not in rendered["document"]
+    assert build_for(rendered["library"], DIRECT, "pearl")["recipe"]["larc_policy"] == opts(revision)["larc_policy"]
+    assert api.store.v1_path.read_bytes() == raw
+    assert api.request("validate_workflow_start", mode_id=DIRECT, build_id=rendered["build_id"])["ok"]

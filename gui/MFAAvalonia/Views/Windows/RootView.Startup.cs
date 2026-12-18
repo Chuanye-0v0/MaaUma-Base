@@ -122,7 +122,7 @@ public partial class RootView
                             {
                                 vm.TryReadPlayCoverConfig();
                             }
-                            else
+                            else if (controllerType != MaaControllerTypes.Adb)
                             {
                                 vm.TryReadAdbDeviceFromConfig();
                             }
@@ -131,7 +131,17 @@ public partial class RootView
                             {
                                 Name = "连接检测",
                                 Type = MFATask.MFATaskType.MFA,
-                                Action = async () => await vm.Processor.TestConnecting(),
+                                Action = async () =>
+                                {
+                                    // Complete discovery and commit the selected device in this
+                                    // queue item before the first controller reads its serial.
+                                    if (controllerType == MaaControllerTypes.Adb && vm.CurrentController == controllerType)
+                                    {
+                                        var useFingerprint = vm.Processor.InstanceConfiguration.GetValue(ConfigurationKeys.UseFingerprintMatching, true);
+                                        vm.TryReadAdbDeviceFromConfig(inTask: false, strictLaunchTarget: useFingerprint);
+                                    }
+                                    await vm.Processor.TestConnecting();
+                                },
                                 OwnerViewModel = vm,
                             });
                             vm.Processor.Start(true, checkUpdate: false);

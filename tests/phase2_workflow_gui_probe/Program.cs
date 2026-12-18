@@ -39,6 +39,50 @@ try
     Environment.SetEnvironmentVariable("MAAUMA_STRATEGY_PACK_DIR", pack.FullName);
     AppBuilder.Configure<Application>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
 
+    // Exercise the real toolbar with an in-memory library. No device commands.
+    {
+        const string missing = "99.99_unavailable";
+        var library = NewLibrary(Dual);
+        var original = (JObject)library["builds"]![0]!;
+        original["recipe"]!["larc_policy"] = Policy(missing);
+        original["recipe"]!["larc_policy"]!["attribute_weights"] = new JObject { ["speed"] = 1.1 };
+        var initial = Clone(original);
+        JObject? persisted = null;
+        bool started = false;
+        Task<JObject> MemoryBridge(JObject req)
+        {
+            switch ((string?)req["action"])
+            {
+                case "workflow_schema": return Task.FromResult(new JObject { ["v2_supported"]=true });
+                case "workflow_library_v2": return Task.FromResult(new JObject {
+                    ["library"]=Clone(library), ["unavailable_revisions"]=new JArray(missing) });
+                case "decision_preferences_schema": return Task.FromResult(new JObject());
+                case "save_workflow_library_v2":
+                    persisted=Clone((JObject)req["library"]!);
+                    return Task.FromResult(new JObject { ["library"]=Clone(persisted) });
+                case "validate_workflow_start": break;
+                case "start_workflow": started=true;break;
+                default: throw new InvalidOperationException("Unexpected RPC "+req["action"]);
+            }
+            return Task.FromResult(new JObject { ["ok"]=true });
+        }
+        var loaded = new UmaWorkflowLibraryView(MemoryBridge, _ => { });
+        await loaded.InitializeAsync();
+        var migrate=loaded.SelectorBar.GetLogicalDescendants().OfType<Button>().Single(b=>b.Name=="WorkflowCopyToStandard");
+        Check(migrate.IsVisible && migrate.IsEnabled && persisted==null,"missing strategy shows copy action without writing");
+        try { await loaded.StartSelectedAsync(); throw new Exception("unavailable revision started"); }
+        catch(InvalidOperationException e) when(e.Message.Contains(missing)) { Check(!started,"missing strategy blocks only the selected launch"); }
+        migrate.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Check(persisted!=null && JToken.DeepEquals(initial,persisted["builds"]![0]),"standard copy keeps original intact");
+        var copy = (JObject)persisted!["builds"]![1]!;
+        Check((string?)copy["recipe"]!["larc_policy"]!["revision"]=="2.3"
+            && (double?)copy["recipe"]!["larc_policy"]!["attribute_weights"]!["speed"]==1.1
+            && JToken.DeepEquals(copy["mode_settings"],initial["mode_settings"])
+            && !migrate.IsVisible && !started,"copy changes only missing version and keeps overrides");
+        await loaded.StartSelectedAsync();
+        Check(started,"copy can launch after explicit selection");
+    }
+
     var old = NewLibrary(Legacy);
     Settings(old).Remove(Ace);
     Settings(old)[Legacy]!["ss_sieve"]!["year1_min"] = 12;

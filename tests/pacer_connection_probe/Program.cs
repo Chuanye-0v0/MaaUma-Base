@@ -30,6 +30,11 @@ static void Check(bool pass, string name)
 const string endpoint = "127.0.0.1:16416";
 const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
 AppBuilder.Configure<Application>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+if (args is ["--adb-selection"])
+{
+    AdbSelectionProbe.Run();
+    return 0;
+}
 if (args is ["--schema-retry"])
 {
     SchemaRetryProbe.Run();

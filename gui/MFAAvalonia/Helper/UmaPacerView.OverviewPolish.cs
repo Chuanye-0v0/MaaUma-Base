@@ -121,7 +121,7 @@ public sealed partial class UmaPacerView
         }
         SizeActions(false);
         UpdateOverviewActionStyles();
-        ToolTip.SetTip(start,"按当前配置开始；已有育成则沿用原局规则。");
+        ToolTip.SetTip(start,StartTip);
         ToolTip.SetTip(stop,"停止脚本会保留当前育成。");
 
         var panel=new Grid{ColumnDefinitions=new("*,Auto"),RowDefinitions=new("Auto"),ColumnSpacing=16,RowSpacing=8};
@@ -242,6 +242,35 @@ public sealed partial class UmaPacerView
         return ("待检测", PacerPolishTheme.Mute, false);
     }
 
+    private string? lastStartBlock;
+    private const string StartTip = "按当前配置开始。已有育成则沿用原局规则。";
+
+    private void DisplayStartReason(string reason)
+    {
+        var blocked = !start.IsEnabled && !string.IsNullOrWhiteSpace(reason);
+        if(blocked && lastStartBlock!=reason && !submitting && !presetBusy)
+            LoggerHelper.Info($"育成中心暂时无法开始 · {reason}");
+        lastStartBlock=blocked?reason:null;
+        ToolTip.SetTip(start,blocked?reason:StartTip);
+        overviewWarning.Text=reason;
+        overviewWarning.IsVisible=!string.IsNullOrWhiteSpace(reason);
+        ToolTip.SetTip(overviewWarning,reason.Length>0?reason:hint.Text);
+        if(overviewWarningRow!=null)overviewWarningRow.IsVisible=overviewWarning.IsVisible||overviewGoConnection.IsVisible;
+        FitOverviewWarning();
+    }
+
+    private void DisplayRefreshError(string message)
+    {
+        start.IsEnabled=false;
+        hint.Text=message;
+        if(!pacerCenter)return;
+        var endpoint=context().Endpoint;
+        overviewGoConnection.IsVisible=!endpointAllowed(endpoint);
+        DisplayStartReason(message);
+        PrimaryRunStateChanged?.Invoke(start.Content?.ToString()??"开始新一轮",false,
+            Active.Contains(snapshot.Obj("control").Str("state")??"idle"));
+    }
+
     private void UpdateOverviewStatus(UmaPacerContext current,string state,bool active,bool busy,bool pending,bool ready)
     {
         UpdateOverviewActionStyles();
@@ -270,20 +299,21 @@ public sealed partial class UmaPacerView
         SetOverviewDot(overviewOwnerDot,snapshot==null?PacerPolishTheme.Mute:
             busy||pending||(current.DailyRunning&&!active)?PacerPolishTheme.Bad:PacerPolishTheme.Ok);
 
-        // Explain exactly the pre-existing enabled condition. A disconnected
-        // device is not an extra execution gate: the old workflow checks it on start.
-        string reason=start.IsEnabled?"":!endpointValid?"尚未选择可用模拟器，暂时无法开始":
-            busy||pending||(current.DailyRunning&&!active)?"同设备仍有其他任务或待核实记录，暂时无法开始":
+        var connectionReason=(bridge as MaaUmaSharedConnectionBridge)?.ConnectionMessage
+            ?? "尚未选择可用的模拟器，请先选择 ADB 设备。";
+        string reason=start.IsEnabled?"":!endpointValid?connectionReason:
+            busy?"设备正在被其他任务使用，请等待任务结束。":
+            pending?"日活记录待核实，请先检查该设备上一项任务的结果。":
+            current.DailyRunning&&!active?"正在执行日活，请等待任务结束。":
             submitting||presetBusy?"正在处理请求，请稍候":active&&state!="paused"?(state=="running"?"":"当前育成尚未停止或暂停"):
             (ManualHandoffWaiting||ManualHandoffTerminal)&&!NewCareerSelected(current)?"当前为人工交接停点，请先处理原局":
-            !ready?"当前配置或连接状态尚未就绪":"当前状态待确认，暂时无法开始";
-        if(!string.IsNullOrWhiteSpace(commandError)&&!start.IsEnabled)reason=RuntimeText(commandError);
+            workflowLibrary?.InitializationError is string initError?"配置读取失败，"+RuntimeText(initError):
+            workflowLibrary?.MissingStrategy is string missing?$"当前策略 {missing} 不可用，请在上方复制并改用 2.3 或切换配置。":
+            !ready?"当前配置尚未就绪，请检查育成配置。":"当前状态待确认，暂时无法开始";
+        if(!string.IsNullOrWhiteSpace(commandError)&&!start.IsEnabled&&endpointValid&&ready&&!busy&&!pending)reason=RuntimeText(commandError);
         overviewGoConnection.IsVisible=!endpointValid||connection.Failed;
         if(string.IsNullOrWhiteSpace(reason)&&connection.Failed)reason="模拟器连接异常，请检查设备和端口。";
-        overviewWarning.Text=reason;overviewWarning.IsVisible=!string.IsNullOrWhiteSpace(reason);
-        ToolTip.SetTip(overviewWarning,reason.Length>0?reason:hint.Text);
-        if(overviewWarningRow!=null)overviewWarningRow.IsVisible=overviewWarning.IsVisible||overviewGoConnection.IsVisible;
-        FitOverviewWarning();
+        DisplayStartReason(reason);
     }
 
     private void SetOverviewDot(Border dot,string tone)

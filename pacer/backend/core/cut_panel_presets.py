@@ -19,6 +19,50 @@ def slot_id(value):
     return value
 
 
+def unavailable_revision(settings):
+    from core.auto_trainer.larc_strategy_versions import REVISION_POLICY_VERSIONS
+    policy = settings.get('larc_policy') if isinstance(settings, dict) else None
+    revision = policy.get('revision') if isinstance(policy, dict) else None
+    if isinstance(revision, str) and revision and revision not in REVISION_POLICY_VERSIONS:
+        return revision
+    return None
+
+
+def editable_slot(value, sanitize, context):
+    """Validate the form around an unavailable policy, never replace the policy on display."""
+    if not unavailable_revision(value):
+        return sanitize(value, context)
+    result = sanitize({**value, 'larc_policy': None}, context)
+    result['larc_policy'] = deepcopy(value['larc_policy'])
+    return result
+
+
+def prepare_slot_save(settings, slots, previous, mode):
+    """Copy a stored historical policy verbatim. New policies still need a registered revision."""
+    from scripts.larc_panel_setup import upgrade_panel_settings
+    policy = settings.get('larc_policy')
+    if unavailable_revision(previous) and (policy is None or isinstance(policy, dict) and not policy.get('revision')):
+        settings = {**settings, 'larc_policy': deepcopy(previous['larc_policy'])}
+    if unavailable_revision(settings):
+        if not any(row.get('settings', {}).get('larc_policy') == settings['larc_policy'] for row in slots.values()):
+            raise ValueError('larc_policy_revision_unknown')
+        return settings, None
+    return upgrade_panel_settings(settings, task_mode=mode, previous=previous)
+
+
+def slot_payload(rows, selected, current):
+    result = dict(slots=rows, selected_id=selected, current_record=current)
+    missing = []
+    for row in rows:
+        revision = unavailable_revision(row['settings'])
+        if revision:
+            row['unavailable_revision'] = revision
+            missing.append(row['label'])
+    if missing:
+        result['metadata_warning'] = '、'.join(missing) + '使用未安装的历史策略，原配置已保留。启动前请切换到可用策略。'
+    return result
+
+
 def sanitize_settings(value, endpoint):
     """Copy permitted future-run options; no setup receipt or counters survive."""
     if not isinstance(value,dict) or not isinstance(value.get('cut',{}),dict):
@@ -133,7 +177,7 @@ class CutPanelPresets:
         for index in (1,2,3):
             saved=data['slots'].get(str(index))
             if isinstance(saved,dict):
-                settings=sanitize_settings(saved.get('settings',{}),self.endpoint)
+                settings=editable_slot(saved.get('settings',{}),sanitize_settings,self.endpoint)
                 is_saved=saved.get('saved') is True
             else:
                 settings=new_batch_defaults([current] if current else []);is_saved=False
@@ -167,7 +211,7 @@ class CutPanelPresets:
         try:data=self._read();warning=None
         except ValueError as exc:
             data={'schema_version':SCHEMA,'selected_id':1,'slots':{}};warning=str(exc)
-        result={'slots':self._slots(data,current),'selected_id':data['selected_id'],'current_record':current}
+        result=slot_payload(self._slots(data,current),data['selected_id'],current)
         if warning:result['metadata_warning']=warning
         return result
 
@@ -175,20 +219,24 @@ class CutPanelPresets:
         data=deepcopy(self._read())
         # Materialize the read-only identity seed without authorizing spend.
         rows=self._slots(data,self.current_record(active_root=active_root))
-        data['slots']={str(row['id']):{'settings':row['settings'],'saved':row['saved'],
-            'decision_preferences_saved':row['decision_preferences_saved']} for row in rows}
+        for row in rows:
+            if not unavailable_revision(row['settings']):
+                data['slots'][str(row['id'])]={'settings':row['settings'],'saved':row['saved'],
+                    'decision_preferences_saved':row['decision_preferences_saved']}
         return data
 
     def save(self,index,settings,*,active_root=None):
-        from scripts.larc_panel_setup import upgrade_panel_settings,save_policy_migration
+        from scripts.larc_panel_setup import save_policy_migration
         index=slot_id(index)
-        previous=deepcopy(self._read().get('slots',{}).get(str(index),{}).get('settings',{}))
+        data=self._read()
+        previous=deepcopy(data['slots'].get(str(index),{}).get('settings',{}))
         if 'larc_policy' not in settings and not previous:
             from core.auto_trainer.larc_policy import normalize_larc_policy
             settings={**settings,'larc_policy':normalize_larc_policy(None,'cut')}
-        settings,prepared=upgrade_panel_settings(settings,task_mode='cut',previous=previous)
-        settings=sanitize_settings(settings,self.endpoint)
-        save_policy_migration(self.path.parent,prepared,label=f'cut-slot-{index}',previous_settings=previous)
+        settings,prepared=prepare_slot_save(settings,data['slots'],previous,'cut')
+        settings=editable_slot(settings,sanitize_settings,self.endpoint)
+        if prepared is not None:
+            save_policy_migration(self.path.parent,prepared,label=f'cut-slot-{index}',previous_settings=previous)
         data=self._editable(active_root)
         data['slots'][str(index)]={'settings':settings,'saved':True,'decision_preferences_saved':True}
         if 'decision_preferences' in settings['cut']:
@@ -199,7 +247,7 @@ class CutPanelPresets:
             ai_options=read_json(self.ai_options_path)
             ai_options[str(index)]=settings['cut']['ai_options']
             atomic_json(self.ai_options_path,ai_options)
-        self._strip_preferences(data)
+        self._strip_preferences(data,changed=str(index))
         atomic_json(self.path,data)
         return self.payload(active_root=active_root)
 
@@ -210,11 +258,13 @@ class CutPanelPresets:
         atomic_json(self.path,data)
         return self.payload(active_root=active_root)
 
-    def _strip_preferences(self,data):
+    def _strip_preferences(self,data,*,changed=None):
         from core.auto_trainer.larc_user_preferences import feature_available,save_panel_preferences
         enabled=feature_available()
         preferences=read_json(self.preferences_path) if enabled else {}
         for index,slot in data['slots'].items():
+            if index != changed and unavailable_revision(slot['settings']):
+                continue
             value=slot['settings']['cut'].get('decision_preferences')
             if enabled and value is not None and index not in preferences:
                 save_panel_preferences(self.preferences_path,index,value,preferences,

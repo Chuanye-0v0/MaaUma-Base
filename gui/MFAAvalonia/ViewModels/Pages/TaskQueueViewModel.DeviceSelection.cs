@@ -7,6 +7,7 @@ using MFAAvalonia.Helper;
 using MFAAvalonia.Helper.ValueType;
 using MFAAvalonia.ViewModels.UsersControls.Settings;
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
@@ -25,7 +26,7 @@ public partial class TaskQueueViewModel
 
     partial void OnDevicesChanged(ObservableCollection<object> value)
     {
-        if (CurrentController != MaaControllerTypes.Adb)
+        if (_suppressAutoConnect || CurrentController != MaaControllerTypes.Adb)
             return;
 
         if (string.IsNullOrWhiteSpace(Processor.Config.AdbDevice.AdbSerial))
@@ -64,71 +65,70 @@ public partial class TaskQueueViewModel
         if (CurrentController != MaaControllerTypes.Adb || string.IsNullOrWhiteSpace(Processor.Config.AdbDevice.AdbSerial))
             return;
 
-        var matchedDevice = Devices.OfType<AdbDeviceInfo>().FirstOrDefault(device =>
-            string.Equals(device.AdbPath, Processor.Config.AdbDevice.AdbPath, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(device.AdbSerial, Processor.Config.AdbDevice.AdbSerial, StringComparison.OrdinalIgnoreCase));
+        var selected = Processor.Config.AdbDevice;
+        bool SameTarget(AdbDeviceInfo device) =>
+            string.Equals(device.AdbPath, selected.AdbPath, StringComparison.OrdinalIgnoreCase)
+            && MaaUmaSharedConnection.SameSerial(device.AdbSerial, selected.AdbSerial);
+        var matchedDevice = Devices.OfType<AdbDeviceInfo>().FirstOrDefault(SameTarget);
 
         if (matchedDevice == null)
         {
             var currentDevices = MaaProcessor.Toolkit.AdbDevice.Find();
-            matchedDevice = currentDevices.FirstOrDefault(device =>
-                string.Equals(device.AdbPath, Processor.Config.AdbDevice.AdbPath, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(device.AdbSerial, Processor.Config.AdbDevice.AdbSerial, StringComparison.OrdinalIgnoreCase));
+            matchedDevice = currentDevices.FirstOrDefault(SameTarget);
 
             if (matchedDevice != null)
-            {
-                DispatcherHelper.RunOnMainThread(() =>
-                {
-                    _suppressAutoConnect = true;
-                    try
-                    {
-                        Devices = new ObservableCollection<object>(currentDevices);
-                    }
-                    finally
-                    {
-                        _suppressAutoConnect = false;
-                    }
-                });
-            }
-        }
-
-        if (matchedDevice == null)
+                ApplyCurrentDeviceSelection(matchedDevice, currentDevices);
             return;
+        }
 
         ApplyCurrentDeviceSelection(matchedDevice);
     }
 
-    private void ApplyCurrentDeviceSelection(object matchedDevice)
+    private void ApplyCurrentDeviceSelection(AdbDeviceInfo matchedDevice, IEnumerable<AdbDeviceInfo>? discovered = null)
     {
         DispatcherHelper.RunOnMainThread(() =>
         {
+            if (CurrentController != MaaControllerTypes.Adb) return;
+            var suppressConnect = _suppressAutoConnect;
+            var suppressToast = _suppressDeviceSelectionToast;
             _suppressAutoConnect = true;
             _suppressDeviceSelectionToast = true;
             try
             {
-                Dispatcher.UIThread.Post(() =>
+                if (discovered != null)
                 {
-                    _suppressAutoConnect = true;
-                    _suppressDeviceSelectionToast = true;
-                    try
-                    {
-                        CurrentDevice = matchedDevice;
-                        OnPropertyChanged(nameof(CurrentDevice));
-                        OnPropertyChanged(nameof(CurrentDeviceTooltipText));
-                    }
-                    finally
-                    {
-                        _suppressDeviceSelectionToast = false;
-                        _suppressAutoConnect = false;
-                    }
-                }, DispatcherPriority.Background);
+                    SetAdbRecoverySelectionLock(false);
+                    Devices = new ObservableCollection<object>(discovered);
+                }
+                SelectAdbDevice(matchedDevice);
+                OnPropertyChanged(nameof(CurrentDevice));
+                OnPropertyChanged(nameof(CurrentDeviceTooltipText));
             }
             finally
             {
-                _suppressDeviceSelectionToast = false;
-                _suppressAutoConnect = false;
+                _suppressDeviceSelectionToast = suppressToast;
+                _suppressAutoConnect = suppressConnect;
             }
         });
+    }
+
+    private void SelectAdbDevice(AdbDeviceInfo device)
+    {
+        CurrentDevice = device;
+        // An equal selection does not raise ChangedDevice. During controller
+        // setup it can also be suppressed. Keep the runtime target in sync.
+        var target = Processor.Config.AdbDevice;
+        if (!ReferenceEquals(target.Info, device) || target.AdbSerial != device.AdbSerial || target.AdbPath != device.AdbPath)
+            CommitAdbTarget(target, device);
+    }
+
+    internal static void CommitAdbTarget(AdbDeviceCoreConfig target, AdbDeviceInfo device)
+    {
+        target.Name = device.Name;
+        target.AdbPath = device.AdbPath;
+        target.Config = device.Config;
+        target.Info = device;
+        target.AdbSerial = device.AdbSerial;
     }
 
     private void SetEmptyDeviceState(MaaControllerTypes? controllerType = null)
@@ -254,13 +254,9 @@ public partial class TaskQueueViewModel
             var isSameDevice = !string.IsNullOrEmpty(Processor.Config.AdbDevice.AdbSerial)
                 && Processor.Config.AdbDevice.AdbSerial == device.AdbSerial
                 && Processor.Config.AdbDevice.AdbPath == device.AdbPath;
-            Processor.Config.AdbDevice.Name = device.Name;
-            Processor.Config.AdbDevice.AdbPath = device.AdbPath;
-            Processor.Config.AdbDevice.AdbSerial = device.AdbSerial;
-            Processor.Config.AdbDevice.Config = device.Config;
-            Processor.Config.AdbDevice.Info = device;
+            CommitAdbTarget(Processor.Config.AdbDevice, device);
             // 正在连接或设备未变更时跳过 SetTasker，避免打断进行中的连接
-            if (!Processor.IsConnecting && !isSameDevice)
+            if (!Processor.IsConnecting && !isSameDevice && (Processor.MaaTasker != null || Processor.ScreenshotTasker != null))
                 ResetTaskerInBackground();
             Processor.InstanceConfiguration.SetValue(ConfigurationKeys.AdbDevice, device);
         }
@@ -312,6 +308,16 @@ public partial class TaskQueueViewModel
                     if (CurrentController == MaaControllerTypes.Adb && _lockCurrentAdbSelectionDuringRecovery)
                     {
                         LoggerHelper.Info("恢复已保存模拟器期间仅刷新设备列表，保留当前选中目标不变。");
+                    }
+                    else if (CurrentController == MaaControllerTypes.Adb)
+                    {
+                        if (index >= 0 && index < devices.Count && devices[index] is AdbDeviceInfo target)
+                            SelectAdbDevice(target);
+                        else
+                        {
+                            ClearActiveAdbDeviceConfig();
+                            CurrentDevice = null;
+                        }
                     }
                     else
                     {

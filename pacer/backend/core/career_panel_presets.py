@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from core.auto_trainer.cut_farming import atomic_json
-from core.cut_panel_presets import slot_id
+from core.cut_panel_presets import editable_slot, prepare_slot_save, slot_id, slot_payload, unavailable_revision
 from scripts.larc_panel_setup import (DEFAULT_TARGETS,parse_targets,parse_strategy_options,
     parse_mei_breaks,parse_early_skill_allowlist,parse_arc_skill_policy)
 from scripts.larc_ordinary_setup import parse_ordinary_setup
@@ -366,16 +366,18 @@ class CareerPanelPresets:
             preferences_saved = panel_preferences_saved(self.preferences_path,index,preferences,
                 embedded=self.path.is_file() and ('decision_preferences' in stored
                     or 'decision_preferences' in (stored.get('larc_policy') or {})))
-            rows.append({'id':index,'label':f'配置{index}','settings':sanitize_settings(settings,self.root),
+            rows.append({'id':index,'label':f'配置{index}','settings':editable_slot(settings,sanitize_settings,self.root),
                          'saved':entry.get('saved') is True,'decision_preferences_saved':preferences_saved})
-        return {'slots':rows,'selected_id':data['selected_id'],'current_record':self.current_record(active_root)}
+        return slot_payload(rows,data['selected_id'],self.current_record(active_root))
 
-    def _write(self,data):
+    def _write(self,data,*,changed=None):
         from core.auto_trainer.larc_user_preferences import feature_available,save_panel_preferences
         package=self.root.parent if self.root.name.casefold()=='backend' else self.root
         enabled=feature_available(package)
         preferences=_read(self.preferences_path) if enabled else {}
         for index,row in data['slots'].items():
+            if index != changed and unavailable_revision(row['settings']):
+                continue
             row['settings']=settings_for_storage(row['settings'])
             value=row['settings'].get('decision_preferences')
             if enabled and value is not None and index not in preferences:
@@ -385,12 +387,13 @@ class CareerPanelPresets:
         atomic_json(self.path,data)
 
     def save(self,index,settings,*,active_root=None):
-        from scripts.larc_panel_setup import upgrade_panel_settings,save_policy_migration
+        from scripts.larc_panel_setup import save_policy_migration
         index=slot_id(index);data=deepcopy(self._read())
         previous=deepcopy(data['slots'].get(str(index),{}).get('settings',{}))
-        settings,prepared=upgrade_panel_settings(settings,task_mode='career',previous=previous)
-        settings=sanitize_settings(settings,self.root)
-        save_policy_migration(self.path.parent,prepared,label=f'career-slot-{index}',previous_settings=previous)
+        settings,prepared=prepare_slot_save(settings,data['slots'],previous,'career')
+        settings=editable_slot(settings,sanitize_settings,self.root)
+        if prepared is not None:
+            save_policy_migration(self.path.parent,prepared,label=f'career-slot-{index}',previous_settings=previous)
         data['slots'][str(index)]={'settings':deepcopy(settings),'saved':True,'decision_preferences_saved':True}
         for key,path in [('decision_preferences',self.preferences_path),('ai_options',self.ai_options_path)]:
             if key in settings:
@@ -400,7 +403,7 @@ class CareerPanelPresets:
                     save_panel_preferences(path,index,settings[key],shared)
                 else:
                     shared[str(index)]=deepcopy(settings[key]);atomic_json(path,shared)
-        self._write(data);return self.payload(active_root=active_root)
+        self._write(data,changed=str(index));return self.payload(active_root=active_root)
 
     def select(self,index,*,active_root=None):
         index=slot_id(index);data=deepcopy(self._read());data['selected_id']=index

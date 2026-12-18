@@ -136,7 +136,7 @@ public static class PacerPurity
         else
         {
             rev = larcPolicy["revision"]?.Type == JTokenType.String ? (string?)larcPolicy["revision"] : null;
-            if (string.IsNullOrEmpty(rev) || Array.IndexOf(UmaPacerView.StrategyRevisions, rev) < 0)
+            if (string.IsNullOrEmpty(rev) || !StrategyPackCatalog.TryGetKnownNotice(rev, out _))
             {
                 items.Add(new PurityItem(
                     PurityLayer.L0Revision,

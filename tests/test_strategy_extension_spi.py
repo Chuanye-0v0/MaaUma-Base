@@ -44,7 +44,7 @@ class TestStrategyExtensionSPI(unittest.TestCase):
 
         reload_extensions()
 
-    def test_public_baseline_only_and_open_run_control(self) -> None:
+    def test_builtin_larc_and_open_run_control(self) -> None:
         from core.auto_trainer import larc_strategy_params as sp
         from core.auto_trainer import larc_strategy_versions as sv
         from core.auto_trainer.cut_runtime_license import LicensedRunControl
@@ -53,7 +53,7 @@ class TestStrategyExtensionSPI(unittest.TestCase):
 
         self.assertEqual(sv.CURRENT_REVISION, "2.3")
         self.assertEqual(
-            set(sp.PRESET_REGISTRY.keys()),
+            set(sp.BASE_PRESET_REGISTRY.keys()),
             {
                 "2.1",
                 "2.2",
@@ -71,15 +71,15 @@ class TestStrategyExtensionSPI(unittest.TestCase):
         status = strategy_pack_status()
         self.assertFalse(status["has_external_pack"])
         self.assertEqual(status["load_errors"], [])
-        self.assertEqual(status["build_preset_count"], 0)
-        self.assertEqual(status["build_presets"], [])
+        self.assertEqual(status["build_preset_count"], 11)
+        self.assertEqual(len(status["build_presets"]), 11)
         self.assertEqual(status["current_revision"], "2.3")
         self.assertEqual(status["unlocked_workflow_modes"], ["direct_career", "cut_preserve", "cut_then_career", "ss_sieve_cycle", "ace_career_cycle"])
         self.assertTrue(status["allow_custom_workflows"])
-        self.assertEqual(status["weight_preset_count"], 0)
-        self.assertEqual(status["skill_ladder_preset_count"], 0)
-        self.assertEqual(status["skill_ladder_presets"], [])
-        self.assertEqual(tiered_ladder_presets.list_tiered_ladder_presets(), [])
+        self.assertEqual(status["weight_preset_count"], 6)
+        self.assertEqual(status["skill_ladder_preset_count"], 10)
+        self.assertEqual(len(status["skill_ladder_presets"]), 10)
+        self.assertEqual(len(tiered_ladder_presets.list_tiered_ladder_presets()), 10)
         with self.assertRaises(ValueError):
             tiered_ladder_presets.resolve_tiered_ladder_preset("nonexistent")
 
@@ -245,9 +245,9 @@ class TestStrategyExtensionSPI(unittest.TestCase):
             st_reset = strategy_pack_status()
             self.assertEqual(st_reset["unlocked_workflow_modes"], ["direct_career", "cut_preserve", "cut_then_career", "ss_sieve_cycle", "ace_career_cycle"])
             self.assertTrue(st_reset["allow_custom_workflows"])
-            self.assertEqual(st_reset["weight_preset_count"], 0)
-            self.assertEqual(st_reset["skill_ladder_preset_count"], 0)
-            self.assertEqual(tiered_ladder_presets.list_tiered_ladder_presets(), [])
+            self.assertEqual(st_reset["weight_preset_count"], 6)
+            self.assertEqual(st_reset["skill_ladder_preset_count"], 10)
+            self.assertEqual(len(tiered_ladder_presets.list_tiered_ladder_presets()), 10)
 
     def test_mei_unlock_gamble_enabled_in_ordinary_auto_career(self) -> None:
         from core.auto_trainer.larc_mei_unlock_policy import gamble_selection, select_mei_unlock

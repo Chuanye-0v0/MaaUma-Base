@@ -23,6 +23,65 @@ static void Reject(Action conversion, string what)
     throw new InvalidOperationException("Unexpected success: " + what);
 }
 
+static void CheckOpenCatalog(string[] modes)
+{
+    var choices = StrategyPackCatalog.Choices;
+    Check(choices.Length == 4 + 19 && choices.All(x => !x.FromExternalPack)
+          && StrategyPackCatalog.LoadedPackSummary.Length == 0, "19 built-in revisions and four original choices");
+    Check(choices[StrategyPackCatalog.FactoryStrategyIndex - 1].Revision == "2.3"
+          && choices.All(x => x.Aliases.All(a => StrategyPackCatalog.Find(a)?.Revision == x.Revision)),
+          "factory selection and unambiguous aliases");
+
+    var blank = UmaWorkflowLibraryModel.CreateBlankBuild("strategy probe", null);
+    var doc = UmaWorkflowLibraryModel.CompileV2(blank, "direct_career");
+    var editor = new UmaWorkflowRunConfigurationEditor(doc, value => doc = value, section:"strategy_targets");
+    var picker = editor.GetLogicalDescendants().OfType<ComboBox>()
+        .Single(x => x.Name?.EndsWith("StrategyRevision", StringComparison.Ordinal) == true);
+    foreach (var (choice, i) in choices.Select((item, index) => (item, index)))
+    {
+        picker.SelectedIndex = i + 1;
+        if ((string?)doc.SelectToken("policies.default.career_options.larc_policy.revision") != choice.Revision)
+            throw new InvalidOperationException("Strategy selection mismatch: " + choice.Revision);
+    }
+    Check(picker.ItemCount == choices.Length + 1, "all strategy selections write their exact revision");
+
+    var weights = StrategyPackCatalog.WeightPresets;
+    var ladders = StrategyPackCatalog.SkillLadderPresets;
+    var screenings = StrategyPackCatalog.ScreeningPresets;
+    Check(weights.Length == 6 && weights.All(x => x.PackId == "larc_open"
+          && StrategyPackCatalog.Find(x.RecommendedRevision) != null
+          && JObject.Parse(x.ProfileJson)["preferences"] is JObject), "six built-in weight profiles");
+    Check(ladders.Count == 10 && ladders.All(x => x.PackId == "larc_open"
+          && JObject.Parse(x.PolicyJson)["ladder"] != null), "ten built-in skill ladders");
+    Check(screenings.Count == 5 && screenings.All(x => x.PackId == "larc_open"
+          && JObject.Parse(x.ConfigJson)["enabled"] != null), "five built-in screening templates");
+    Check(ControlByName<ComboBox>(new UmaDecisionPreferences(), "PacerPackWeightPresetPicker").ItemCount == weights.Length
+          && ControlByName<ComboBox>(new UmaArcSkillPolicyEditor(), "ArcLadderPackPreset").ItemCount == ladders.Count
+          && new UmaContinuationOptions().GetLogicalDescendants().OfType<ComboBox>()
+              .Any(c => c.Items.Cast<object>().Take(screenings.Count).SequenceEqual(screenings.Select(s => s.Name))),
+          "weight, skill and screening pickers expose shipped presets");
+
+    var templates = StrategyPackCatalog.BuildPresets;
+    Check(templates.Count == 11 && templates.All(t => t.PackId == "larc_open"
+          && StrategyPackCatalog.Find(t.RecommendedRevision) != null), "eleven templates reference available strategies");
+    foreach (var template in templates)
+    {
+        var original = JObject.Parse(template.BuildJson);
+        var created = UmaWorkflowLibraryModel.CreateBuildFromTemplate(original, template.Name);
+        var keepDeck = UmaWorkflowLibraryModel.CreateBuildFromTemplate(original, template.Name, 7);
+        Check((string?)original["id"] == "tpl_" + template.Id && (string?)created["id"] != (string?)original["id"]
+              && (int?)original.SelectToken("recipe.setup.support_deck") == 0
+              && (int?)keepDeck.SelectToken("recipe.setup.support_deck") == 7
+              && modes.All(mode => {
+                  var policy = UmaWorkflowLibraryModel.CompileV2(created, mode).SelectToken("policies.default")!;
+                  var cut = mode is "cut_preserve" or "cut_then_career";
+                  var options = policy[cut ? "cut_options" : "career_options"]!;
+                  return (int?)options[cut ? "cut" : "setup"]?["support_deck"] == 0
+                      && (string?)options["larc_policy"]?["revision"] == template.RecommendedRevision;
+              }), "create and compile template in five modes, inherit or preserve deck: " + template.Id);
+    }
+}
+
 AppBuilder.Configure<Application>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
 var root = Directory.CreateTempSubdirectory("community-gui-").FullName;
 var oldFlag = "MAAUMA_STRATEGY_PACK_DIR";
@@ -51,6 +110,7 @@ try
     var legacy=JObject.Parse("""{"schema_version":"maauma.suite.v1","base_product_id":"umaa-public","component_id":"pacer","component_product_id":"uma-cut"}""");
     selfCheck(inventory,legacy,tasks);
     Console.WriteLine("PASS legacy self-test registration");
+    File.WriteAllText(Path.Combine(root,"public-package-manifest.json"), """{"version":"0.8.0"}""");
     File.WriteAllText(Path.Combine(root,"maauma-edition.json"),
         """{"edition":"community","version":"0.8.0","base_version":"0.8.0","release_notes":{"version":"0.8.0","community":["社区版公告内容"]}}""");
     Check(MaaUmaWindowTitle.Resolve(root)=="MaaUma v0.8.0","community title");
@@ -67,8 +127,8 @@ try
     Environment.SetEnvironmentVariable(hash, null);
     StrategyPackCatalog.Reload();
     Check(!StrategyPackCatalog.HasExternalPack && StrategyPackCatalog.DefaultRevision == "2.3", "legacy path ignored");
-    Check(StrategyPackCatalog.WeightPresets.Length == 0, "no additional presets loaded");
     var modes = new[]{"direct_career","cut_preserve","cut_then_career","ss_sieve_cycle","ace_career_cycle"};
+    CheckOpenCatalog(modes);
     Check(UmaWorkflowLibraryModel.VisibleModes().Select(m=>m.Id).SequenceEqual(modes)
           && StrategyPackCatalog.UnlockedWorkflowModeIds.SequenceEqual(modes)
           && StrategyPackCatalog.AllowCustomWorkflowModes, "all five workflows and custom editing");
@@ -124,12 +184,17 @@ try
     Environment.SetEnvironmentVariable(source, root);
     Environment.SetEnvironmentVariable(hash, new string('0',64));
     StrategyPackCatalog.Reload();
-    Check(!StrategyPackCatalog.HasExternalPack, "reject mismatched session catalog");
+    Check(!StrategyPackCatalog.HasExternalPack && StrategyPackCatalog.Choices.Length==4
+          && StrategyPackCatalog.BuildPresets.Count==0 && StrategyPackCatalog.DefaultRevision=="2.3",
+          "reject mismatched session catalog and keep only baseline revisions");
     Check(MaaUmaWindowTitle.Resolve(root)=="MaaUma v0.8.0","invalid catalog keeps normal title");
     Environment.SetEnvironmentVariable(hash, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file))).ToLowerInvariant());
     StrategyPackCatalog.Reload();
     Check(StrategyPackCatalog.HasExternalPack&&StrategyPackCatalog.DefaultRevision=="2.3.5"
-        &&StrategyPackCatalog.WeightPresets.Length==1, "load declared session catalog");
+        &&StrategyPackCatalog.WeightPresets.Length==1 && StrategyPackCatalog.WeightPresets[0].PackId=="probe"
+        &&StrategyPackCatalog.BuildPresets.Count==0 && StrategyPackCatalog.SkillLadderPresets.Count==0
+        &&StrategyPackCatalog.ScreeningPresets.Count==0 && StrategyPackCatalog.Choices.Length==5,
+        "verified session uses its own catalog without open presets");
     Check(MaaUmaWindowTitle.Resolve(root)=="MaaUma 内测版 v0.8.0","internal title");
     Reject(()=>PacerConfigTransfer.CreateExportEnvelope(build),"session export blocked");
     var sessionView=new MaaUmaActivationView(root,Request,()=>Task.FromResult(true));
@@ -137,6 +202,11 @@ try
     await sessionView.PrepareUpdate();
     Check(requests.Count==count&&!ControlByName<Button>(sessionView,"MaaUmaPrepareUpdate").IsVisible, "session update blocked");
     Check(!new MaaUmaNativeStopDiagnosticsButton().IsVisible,"session diagnostic export blocked");
+    Environment.SetEnvironmentVariable(source,null);
+    Environment.SetEnvironmentVariable(hash,null);
+    StrategyPackCatalog.Reload();
+    Check(!StrategyPackCatalog.HasExternalPack && StrategyPackCatalog.BuildPresets.Count==11
+          && StrategyPackCatalog.Choices.Length==23, "normal launch restores only built-in presets");
 }
 finally
 {

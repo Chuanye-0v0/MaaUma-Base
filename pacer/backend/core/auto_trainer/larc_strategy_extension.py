@@ -623,11 +623,22 @@ def ensure_bootstrapped() -> StrategyExtensionRegistry:
     if _BOOTSTRAPPED:
         return _REGISTRY
     _BOOTSTRAPPED = True
-    for pack_dir in discover_pack_dirs():
+    sources = discover_pack_dirs()
+    if not sources:
+        # The built-in L'Arc provider is ordinary package code. No path lookup
+        # or authentication is involved, and the baseline default is unchanged.
+        try:
+            from .larc_open import register_builtin
+            register_builtin(_REGISTRY)
+        except Exception:
+            _REGISTRY.reset()
+            _BOOTSTRAPPED = False
+            raise
+    for pack_dir in sources:
         try:
             _load_pack_dir(pack_dir, _REGISTRY)
         except Exception as exc:
-            # A partially registered provider must not override the baseline.
+            # An invalid external session must not partially replace a strategy.
             _REGISTRY.reset()
             _REGISTRY.load_errors.append({"pack_dir": str(pack_dir), "error": f"{type(exc).__name__}: {exc}"})
     _REGISTRY._notify_reload()

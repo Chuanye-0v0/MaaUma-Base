@@ -17,12 +17,12 @@ namespace MFAAvalonia.Helper;
 /// <summary>Local release notes. Reading or dismissing them never invokes a task or service.</summary>
 public static class MaaUmaUpdateAnnouncement
 {
-    public const string CurrentVersion = "0.8.4";
+    public const string CurrentVersion = "0.8.5";
     private const bool EnhancedBuild = true;
     private static readonly string[] CurrentNotes = {
-        "新增「系统设置 → 更新 / 反馈 → 查看日活占用」。核对上次任务、设备和待确认状态后，可手动归档已处理的旧记录。",
-        "大赛中途停止后，可用原设备和原设置再次启动大赛，尝试完成已报名的一轮。记录不足时保留现场，不重新报名。",
-        "国内更新目录可直接提供增量包信息。社区版查询增量时遇到网络超时或连接失败，会自动改用校验过的完整包。"
+        "修复启动时偶发的模拟器未选中问题。连接检测将等待设备选择写入，育成中心会显示无法开始的原因。",
+        "凯旋门新增 19 个可选策略版本和 11 套模板，保留 2.3 默认策略和原有方案设置。",
+        "升级后自动识别可用的旧策略。遇到未安装的历史版本，可点击「复制并改用 2.3」，原方案保留。"
     };
     private const string SeenFile = "maauma-update-announcements.json";
     private static readonly Dictionary<string, Window> OpenWindows = new(StringComparer.OrdinalIgnoreCase);

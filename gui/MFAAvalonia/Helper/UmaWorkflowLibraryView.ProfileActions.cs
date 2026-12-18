@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 
@@ -108,22 +109,40 @@ public sealed partial class UmaWorkflowLibraryView
         var result=await request(req);
         return ReadLibrary(result,"保存结果未返回配置库，请刷新确认。");
     }
-    public async Task SaveAsAsync()
+    // Use the loaded registry's missing revisions. The picker deliberately
+    // hides some supported legacy aliases, so its choices are not a registry.
+    private IEnumerable<JObject> UnavailablePolicies(JObject source) =>
+        source.Descendants().OfType<JProperty>()
+            .Where(p=>p.Name=="larc_policy" && !p.Ancestors().OfType<JProperty>().Any(a=>a.Name=="legacy_slots"))
+            .Select(p=>p.Value).OfType<JObject>()
+            .Where(p=>p["revision"]?.Type==JTokenType.String && unavailableRevisions.Contains((string)p["revision"]!));
+
+    private void UseStandardForMissing(JObject copy)
+    {
+        foreach(var policy in UnavailablePolicies(copy).ToArray())
+            policy["revision"]=StrategyPackCatalog.BaselineDefaultRevision;
+    }
+
+    public Task SaveAsAsync()=>SaveAsCoreAsync(false);
+
+    private async Task SaveAsCoreAsync(bool migrate)
     {
         if(busy||!initialized||!CommitOrdinary())return;
+        if(migrate && !UnavailablePolicies(ReadSelectedDocument()).Any())return;
         if(v2BuiltinMode) {
             if(ActiveBuild() is not JObject origBuild)return;
             CaptureEditor();
             var curBuild=(JObject)(ActiveBuild()!).DeepClone();
             var candidate=(JObject)savedLibrary.DeepClone();
             bool BuildNameUsed(string n)=>BuildNameExists(library,n)||BuildNameExists(candidate,n);
-            var bName=saveAsName.Text?.Trim()??"";
+            var bName=migrate?"":saveAsName.Text?.Trim()??"";
             if(bName.Length==0) {
-                var stem=SelectedConfigurationLabel+" 副本";
+                var stem=SelectedConfigurationLabel+(migrate?" · 2.3 副本":" 副本");
                 bName=stem;
                 for(var number=2;BuildNameUsed(bName);number++)bName=stem+" "+number;
             } else if(BuildNameUsed(bName)){status.Text="已有同名培养方案，请换一个另存为名称。";return;}
-            var copyBuild=UmaWorkflowLibraryModel.CopyBuild(curBuild,bName,saveAsPurify.IsChecked==true);
+            var copyBuild=UmaWorkflowLibraryModel.CopyBuild(curBuild,bName,!migrate && saveAsPurify.IsChecked==true);
+            if(migrate)UseStandardForMissing(copyBuild);
             var copyBid=(string)copyBuild["id"]!;
             candidate.RequireArr("builds").Add(copyBuild);
             candidate["selected_build_id"]=copyBid;
@@ -144,7 +163,8 @@ public sealed partial class UmaWorkflowLibraryView
         }
         if(Mode() is not JObject editingMode||Profile() is not JObject original)return;
         var draft=(JObject)ReadSelectedDocument().DeepClone();
-        if(saveAsPurify.IsChecked==true)
+        if(migrate)UseStandardForMissing(draft);
+        else if(saveAsPurify.IsChecked==true)
             PacerPurity.PurifyDocument(draft,PurityLayer.DecisionPreferences|PurityLayer.L1Attribute);
         var candidateV1=(JObject)savedLibrary.DeepClone();
         var modesArr=(isV2?candidateV1["custom_modes"]:candidateV1["modes"]) as JArray??new JArray();
@@ -156,9 +176,9 @@ public sealed partial class UmaWorkflowLibraryView
             status.Text="运行配置列表未读完整，请刷新后重试。";return;
         }
         bool NameUsed(string name)=>ProfileNameExists(editingMode,name)||ProfileNameExists(targetMode,name);
-        var name=saveAsName.Text?.Trim()??"";
+        var name=migrate?"":saveAsName.Text?.Trim()??"";
         if(name.Length==0) {
-            var stem=SelectedConfigurationLabel+" 副本";
+            var stem=SelectedConfigurationLabel+(migrate?" · 2.3 副本":" 副本");
             name=stem;
             for(var number=2;NameUsed(name);number++)name=stem+" "+number;
         } else if(NameUsed(name)){status.Text="此育成模式已有同名配置，请换一个另存为名称。";return;}

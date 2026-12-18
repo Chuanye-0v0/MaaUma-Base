@@ -368,8 +368,7 @@ public sealed partial class UmaPacerView : UserControl
             // Legacy dedicated panels keep their target restriction. The
             // shared center can prepare application-local settings first.
             if (!standaloneCutProfiles && !endpointAllowed(context().Endpoint)) {
-                start.IsEnabled = false;
-                hint.Text = "请先在系统设置中选择模拟器，任务会沿用同一连接。";
+                DisplayRefreshError("请先在系统设置中选择模拟器，任务会沿用同一连接。");
                 return;
             }
             await ReadSchemaAsync("decision_preferences_schema",
@@ -402,7 +401,7 @@ public sealed partial class UmaPacerView : UserControl
             }
             if (!endpointAllowed(endpoint))
             {
-                start.IsEnabled = false; hint.Text="请先在系统设置中选择 MuMu 设备，随后回到育成中心。";
+                DisplayRefreshError("请先在系统设置中选择 MuMu 设备，随后回到育成中心。");
                 // Continue polling an already running career even if selection changes.
                 if (snapshot.Obj("control").Str("state") is not string prior || !Active.Contains(prior)) return;
                 endpoint = (string?)snapshot?["endpoint"] ?? "";
@@ -443,7 +442,13 @@ public sealed partial class UmaPacerView : UserControl
             }
             Render(current);
         }
-        catch (Exception error) { FreezeRuntimeClock(); hint.Text=error.Message; start.IsEnabled=false; }
+        catch (Exception error)
+        {
+            FreezeRuntimeClock();
+            DisplayRefreshError(error.Message.Contains("larc_policy_revision_unknown",StringComparison.Ordinal)
+                ? "旧配置的策略不可用，请切换配置或复制为标准策略。"
+                : "读取育成状态失败，"+RuntimeText(error.Message));
+        }
         finally { refreshing=false; }
     }
 }

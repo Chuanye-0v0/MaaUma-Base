@@ -112,6 +112,10 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
     private int autoRetryCount;
     private readonly Button retryInitButton;
     public bool LibraryReady => initialized;
+    internal string? InitializationError => lastInitError;
+    internal string? MissingStrategy { get; private set; }
+    private readonly HashSet<string> unavailableRevisions = new(StringComparer.Ordinal);
+    private readonly Button copyWithStandardStrategy;
     public Control SelectorBar { get; }
     public Control ConfigurationPage { get; }
     public event Action? SelectionChanged;
@@ -195,6 +199,10 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
 
         var rightPicks = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         rightPicks.Children.Add(retryInitButton);
+        copyWithStandardStrategy=ActionButton("WorkflowCopyToStandard","复制并改用 2.3",()=>SaveAsCoreAsync(true));
+        copyWithStandardStrategy.IsVisible=false;
+        ToolTip.SetTip(copyWithStandardStrategy,"仅替换副本中无法使用的策略版本。保留原方案、配卡、权重和补给设置。");
+        rightPicks.Children.Add(copyWithStandardStrategy);
         rightPicks.Children.Add(purityBadge);
         InitializePolishSaveBar();
 

@@ -108,6 +108,9 @@ public sealed partial class UmaWorkflowLibraryView
                 response=await request(payload);
             }
             library=ReadLibrary(response,"模式库未读完整，原配置未覆盖。");
+            unavailableRevisions.Clear();
+            if(response["unavailable_revisions"] is JArray missing)
+                unavailableRevisions.UnionWith(missing.Values<string>().OfType<string>());
             if(response["builtin_templates"] is JObject btpls) builtinTemplates=(JObject)btpls.DeepClone();
             savedLibrary=(JObject)library.DeepClone();
             InitSelectionFromLoadedLibrary();

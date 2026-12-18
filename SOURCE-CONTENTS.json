@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.4",
+  "based_on_version": "0.8.5",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -359,6 +359,7 @@
     "config/public-defaults.json",
     "config/service.example.json",
     "docs/BUILD.md",
+    "docs/LARC-OPEN.md",
     "docs/LICENSING.md",
     "docs/PARENT-PLANNING-DATA-SOURCES.md",
     "docs/PROVENANCE.md",
@@ -2041,6 +2042,10 @@
     "pacer/backend/core/auto_trainer/larc_mei_unlock_policy.py",
     "pacer/backend/core/auto_trainer/larc_mood.py",
     "pacer/backend/core/auto_trainer/larc_mood_calendar.py",
+    "pacer/backend/core/auto_trainer/larc_open/__init__.py",
+    "pacer/backend/core/auto_trainer/larc_open/catalog.json",
+    "pacer/backend/core/auto_trainer/larc_open/hooks.py",
+    "pacer/backend/core/auto_trainer/larc_open/presets.py",
     "pacer/backend/core/auto_trainer/larc_opening.py",
     "pacer/backend/core/auto_trainer/larc_opportunity_forecast.py",
     "pacer/backend/core/auto_trainer/larc_outing_route.py",
@@ -2642,6 +2647,7 @@
     "resource/pipeline/strongest-team.json",
     "resources/required-inputs.json",
     "scripts/build.py",
+    "scripts/check_larc_workflows.py",
     "scripts/check_source.py",
     "scripts/community-source-fixtures.json",
     "tests/_backend_isolation.py",
@@ -2658,6 +2664,7 @@
     "tests/deck_visual_gui_probe/Program.cs",
     "tests/pacer_config_navigation_probe/PacerConfigNavigationProbe.csproj",
     "tests/pacer_config_navigation_probe/Program.cs",
+    "tests/pacer_connection_probe/AdbSelectionProbe.cs",
     "tests/pacer_connection_probe/ManualHandoffProbe.cs",
     "tests/pacer_connection_probe/PacerConnectionProbe.csproj",
     "tests/pacer_connection_probe/Program.cs",
@@ -2723,6 +2730,7 @@
     "tests/test_larc_deck_borrowed_level.py",
     "tests/test_larc_expectation_ocr_guard.py",
     "tests/test_larc_input_parity.py",
+    "tests/test_larc_open.py",
     "tests/test_larc_outing_connecting_wait.py",
     "tests/test_larc_overseas_rest.py",
     "tests/test_larc_overseas_rest_and_pt10_rootfix.py",
@@ -2739,6 +2747,7 @@
     "tests/test_larc_tail263_clipped_wisdom.py",
     "tests/test_larc_weight_propagation.py",
     "tests/test_larc_year1_adaptation_reconnect.py",
+    "tests/test_legacy_panel_slots.py",
     "tests/test_legend_transition_refactor.py",
     "tests/test_mei_return_0717.py",
     "tests/test_nemu_ipc_display_id.py",
@@ -2834,7 +2843,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.8.4",
+  "latest_ordinary_source_update": "0.8.5",
   "ordinary_updates": [
     {
       "version": "0.4.10",
@@ -6327,7 +6336,7 @@
   "latest_ordinary_source_revision": "preview",
   "edition": "community",
   "local_preparation_only": false,
-  "source_tag": "v0.8.4",
+  "source_tag": "v0.8.5",
   "source_repository": "https://github.com/Chuanye-0v0/MaaUma-Base",
-  "parent_source_commit": "7bcca1034a6020babf3655c6d0f7e14d97ccf44d"
+  "parent_source_commit": "4376a74b52173134c74af0fea01961fcb456afbf"
 }

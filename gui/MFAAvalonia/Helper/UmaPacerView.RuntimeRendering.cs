@@ -245,7 +245,7 @@ public sealed partial class UmaPacerView
         if(IsCut && !active && selectedBatch && selected!.Path!=(string?)snapshot["run_root"])cut=selected.Cut;
         var freshSelectedBatch=selectedBatch && selected!.Path==(string?)snapshot["run_root"];
         var canResume=(freshSelectedBatch ? (bool?)cut?["can_resume"] : null) ?? selected?.CanResume ?? true;
-        var ready=workflowLibrary!=null?workflowLibrary.LibraryReady:(IsCut ? (standaloneCutProfiles ? CutCharacter!=null && (CutCharacter.Manual!=true || !string.IsNullOrWhiteSpace(cutName.Text)) : selectedBatch ? canResume : cutConfirmed.IsChecked==true)
+        var ready=workflowLibrary!=null?(workflowLibrary.LibraryReady && workflowLibrary.MissingStrategy==null):(IsCut ? (standaloneCutProfiles ? CutCharacter!=null && (CutCharacter.Manual!=true || !string.IsNullOrWhiteSpace(cutName.Text)) : selectedBatch ? canResume : cutConfirmed.IsChecked==true)
             : CareerCharacter?.Manual!=true || !string.IsNullOrWhiteSpace(careerCharacterName.Text));
         start.Content=state=="paused" ? (IsCut ? "继续识别" : "继续育成") : IsCut ? (selectedBatch ? "续跑本批次" : "开始刷切") : "开始育成";
         if(standaloneCutProfiles)start.Content=state=="paused" ? (IsCut?"继续本轮":"继续当前局") : IsCut?"开始新一轮":"按当前配置开始";

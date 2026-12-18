@@ -219,13 +219,14 @@ class BuildLibraryStore:
                 if initial_policies is None:
                     raise
                 v1_loaded = LibraryStore(self.root).load(None)
-            return migrate_v1_to_v2(v1_loaded)
+            result = migrate_v1_to_v2(v1_loaded)
+            missing = sorted(set(_missing_revisions(result).values()))
         else:
             return self._load_initial(initial_policies)
         if missing:
             self._last_load_warnings.append(
-                "部分旧版方案使用了历史策略版本，原配置已完整保留；"
-                "启动受影响的方案前，请在「育成配置」中切换为当前内置策略（如 2.3 标准策略）。"
+                f"部分方案的策略暂不可用（{'、'.join(missing)}）。原配置已保留。"
+                "可切换方案，或选中受影响的方案后点击「复制并改用 2.3」。"
             )
         return result
 
@@ -263,8 +264,10 @@ class BuildLibraryStore:
                     f'培养方案库已被其他窗口更新（磁盘 v{disk_rev}，提交 v{client_rev}），请刷新后再保存。'
                 )
         existing = existing_v2
-        if existing is None and self.v1_path.is_file() and _missing_revisions(library):
-            existing = _v1_for_migration(_read_json_obj(self.v1_path))
+        if existing is None and self._has_any_v1_source() and _missing_revisions(library):
+            # First save after importing standalone slots. Only revisions already
+            # present in the on-disk source can be kept on their original paths.
+            existing = self.load()
         value, _ = _editable_library(library, existing=existing or {})
         value['revision'] = disk_rev + 1
 
@@ -339,6 +342,7 @@ class BuildLibraryStore:
         }
         if self._last_load_warnings:
             result['warnings'] = list(self._last_load_warnings)
+            result['unavailable_revisions'] = sorted(set(_missing_revisions(lib).values()))
         return result
 
 

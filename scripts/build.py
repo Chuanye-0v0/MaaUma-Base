@@ -140,6 +140,9 @@ def build(work, dotnet, offline=False):
     source = work / 'source'; source.mkdir()
     for name in ('gui', 'tools'):
         shutil.copytree(ROOT / name, source / name, ignore=shutil.ignore_patterns(*SKIP))
+    catalog = Path('pacer/backend/core/auto_trainer/larc_open/catalog.json')
+    (source / catalog).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / catalog, source / catalog)
     shutil.copy2(ROOT / 'global.json', source / 'global.json')
     shutil.copy2(ROOT / 'NuGet.Config', source / 'NuGet.Config')
     icon = source / 'gui/MFAAvalonia/Assets/logo.ico'

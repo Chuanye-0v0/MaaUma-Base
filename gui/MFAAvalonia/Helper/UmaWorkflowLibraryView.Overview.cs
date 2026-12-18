@@ -41,6 +41,8 @@ public sealed partial class UmaWorkflowLibraryView
         var cut=(string?)node?["kind"]=="cut";
         var optObj=policy.Obj(cut?"cut_options":"career_options");
         var settings=(cut?optObj?["cut"]:optObj?["setup"]) as JObject;
+        MissingStrategy=unavailableRevisions.Count==0?null:UnavailablePolicies(doc).FirstOrDefault().Str("revision");
+        copyWithStandardStrategy.IsVisible=MissingStrategy!=null;
         var reports=EvaluateCurrentPurity(doc);
         var hasUndo=v2BuiltinMode?(buildId!=null&&purityUndoBuilds.ContainsKey(buildId)):purityUndo.ContainsKey(Key);
         purityBadge.Update(reports,hasUndo);
@@ -102,6 +104,7 @@ public sealed partial class UmaWorkflowLibraryView
             int T(string k,int def)=>(int?)tObj[k]??def;
             summary.Text+=$" · 目标 {T("speed",1550)}/{T("stamina",1200)}/{T("power",1200)}/{T("guts",1200)}/{T("wisdom",1200)}";
         }
+        if(MissingStrategy!=null)summary.Text=$"策略 {MissingStrategy} 不可用，可复制并改用 2.3。原配置保留。  "+summary.Text;
         ToolTip.SetTip(summary,summary.Text);
         var isDirty=v2BuiltinMode?(buildId!=null&&dirtyBuilds.Contains(buildId)):dirty.Contains(Key);
         save.Content="保存（Ctrl+S）";
@@ -173,6 +176,8 @@ public sealed partial class UmaWorkflowLibraryView
                 ? "当前育成配置存在未通过校验的输入，请切到「育成配置」检查并保存后再启动。"
                 : status.Text);
         var document = ReadSelectedDocument();
+        if(unavailableRevisions.Count!=0 && UnavailablePolicies(document).FirstOrDefault().Str("revision") is string missing)
+            throw new InvalidOperationException($"策略 {missing} 不可用，请切换方案或点击「复制并改用 2.3」。");
         var primary = PrimaryOptions((JObject)document.DeepClone());
         var parents = ((primary["setup"] as JObject ?? primary)["parent_selection"] as JObject);
         var account = await UmaProfileContext.VerifyParentsForStartAsync(parents, UmaParentLibraryPage.ReadParentData);

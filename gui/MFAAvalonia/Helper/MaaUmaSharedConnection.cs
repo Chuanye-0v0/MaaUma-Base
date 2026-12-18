@@ -10,13 +10,43 @@ namespace MFAAvalonia.Helper;
 /// <summary>The active ordinary-panel ADB selection, validated without contacting a device.</summary>
 public sealed record MaaUmaSharedConnection(string AdbPath, string Endpoint)
 {
+    internal static bool SameSerial(string? first, string? second)
+    {
+        if (string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(second)) return false;
+        if (string.Equals(first, second, StringComparison.OrdinalIgnoreCase)) return true;
+        try { return UmaPublicRuntime.NormalizeAddress(first) == UmaPublicRuntime.NormalizeAddress(second); }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    // The controller accepts a bare command. The portable host needs its
+    // absolute path, but must never replace an explicitly configured path.
+    private static string ResolveAdbPath(string configured)
+    {
+        var path = configured.Trim().Trim('"');
+        if (!string.Equals(path, "adb", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(path, "adb.exe", StringComparison.OrdinalIgnoreCase))
+            return Path.GetFullPath(path);
+        var executable = OperatingSystem.IsWindows() ? "adb.exe" : path;
+        var local = Path.Combine(AppContext.BaseDirectory, executable);
+        if (File.Exists(local)) return local;
+        var search = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var part in search.Split(Path.PathSeparator, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            var folder = part.Trim('"');
+            if (!Path.IsPathFullyQualified(folder)) continue;
+            var candidate = Path.Combine(folder, executable);
+            if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+        }
+        return local;
+    }
+
     public static MaaUmaSharedConnection FromValues(string adbPath, string address)
     {
         var endpoint = UmaPublicRuntime.NormalizeAddress(address);
         if (string.IsNullOrWhiteSpace(adbPath))
             throw new InvalidOperationException("请先在日活页选择本机模拟器的 ADB 设备。");
         string fullPath;
-        try { fullPath = Path.GetFullPath(adbPath); }
+        try { fullPath = ResolveAdbPath(adbPath); }
         catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
         { throw new InvalidOperationException("主面板的 ADB 路径无效，请重新选择设备。", error); }
         if (!File.Exists(fullPath))

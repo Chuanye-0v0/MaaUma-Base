@@ -206,6 +206,18 @@ class LibraryStore:
         documents = {d['template_id']: d for d in templates()}
         cut, selected_cut = self._legacy_slots('cut')
         career, selected_career = self._legacy_slots('career')
+        # The GUI also sends the currently selected slots as template seeds.
+        # Keep unavailable policies in their actual profiles, not as defaults
+        # for an unrelated mode without any saved slots.
+        seed = (initial_policies or {}).get('default')
+        if isinstance(seed, dict) and (cut or career):
+            from core.cut_panel_presets import unavailable_revision
+            seed = dict(seed)
+            for key, slots in (('career_options', career), ('cut_options', cut)):
+                revision = unavailable_revision(seed.get(key))
+                if revision and any(unavailable_revision(row['options']) == revision for row in slots.values()):
+                    del seed[key]
+            initial_policies = {**initial_policies, 'default': seed}
         modes = []
         for identifier, name, phase in (
                 ('direct_career', '自动育成', 'career'),
@@ -270,7 +282,16 @@ class LibraryStore:
                     'document': deepcopy(document), 'policies': deepcopy(document['policies'])}],
                 'selected_profile_id': 'imported', 'legacy_source': str(self.root / LEGACY_WORKFLOW)})
             selected_mode = 'legacy_workflow'
-        return normalize_library({'schema_version': SCHEMA, 'revision': 0, 'modes': modes, 'selected_mode_id': selected_mode})
+        # Before any library exists, saved standalone slots become profiles.
+        # Use the same read-only compatibility projection as the V1 migrator;
+        # resolve() and explicit saves continue to validate runnable policies.
+        def initial_profile(mode, profile):
+            if profile.get('legacy_slots'):
+                from core.career_workflow_library_v2_parts.migration import _editable_profile
+                return _editable_profile(mode, profile)
+            return _resolved(mode, profile)
+        return _normalize_library({'schema_version': SCHEMA, 'revision': 0, 'modes': modes,
+                                   'selected_mode_id': selected_mode}, initial_profile)
 
     def load(self, initial_policies=None):
         value = _read(self.path)

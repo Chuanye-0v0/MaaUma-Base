@@ -99,6 +99,23 @@ STRATEGY_LEAK_PATTERNS = tuple(
     )
 )
 QUOTED_VERSION_LEAK_LABELS = frozenset({'"2.9"', '"2.8"', '"2.7"', '"2.6"', '"2.5"', '"2.4"'})
+# Only the bundled L'Arc sources use these previously private symbols. Keep
+# experiment labels, unrelated files and all non-strategy checks in scope.
+LARC_OPEN_ROOT = 'pacer/backend/core/auto_trainer/larc_open/'
+LARC_CATALOG_VERSIONS = {'2.8.3', '2.9.1', '2.9.2', '"2.9"', '"2.8"', '"2.5"', '"2.4"'}
+LARC_SHARED_SYMBOLS = {
+    'v27_', 'v28_', 'v29_', 'v29c_', '"2.7"', 'thin_surplus_enabled',
+    'year1_tuning_bridge', 'dynamic_risk_enabled', 'ss_early_exception_4p',
+    'arc2_step_vitality', 'event_energy_tempo', 'arc1_cn_race_ap',
+    'arc1_race_a1', 'arc1_race_a2', 'arc2_courage_zero_stamina',
+    'arc2_high_cash_monetization',
+}
+LARC_OPEN_MARKERS = {
+    LARC_OPEN_ROOT + '__init__.py': {'PRESET_2_[4-9]'},
+    LARC_OPEN_ROOT + 'catalog.json': LARC_CATALOG_VERSIONS,
+    LARC_OPEN_ROOT + 'hooks.py': LARC_SHARED_SYMBOLS | {'arc2_unmodeled_reserve'},
+    LARC_OPEN_ROOT + 'presets.py': LARC_SHARED_SYMBOLS | LARC_CATALOG_VERSIONS | {'PRESET_2_[4-9]'},
+}
 SKILL_CATALOG_PREFIXES = (
     'backend/data/skills/',
     'knowledge-tools/data/knowledge/',
@@ -171,13 +188,14 @@ def check(root=ROOT, *, strict_legacy=False):
             issues.append({'path': name, 'kind': 'credential_signature'})
         if path.suffix.lower() in STRATEGY_LEAK_TEXT_EXTS and name not in STRATEGY_LEAK_SKIP_FILES:
             is_axaml = path.suffix.lower() == '.axaml'
-            is_skill_catalog = name.startswith(SKILL_CATALOG_PREFIXES)
+            allowed = LARC_OPEN_MARKERS.get(name, ())
+            if name.startswith(SKILL_CATALOG_PREFIXES):
+                allowed = QUOTED_VERSION_LEAK_LABELS
+            patterns = [(label, rx) for label, rx in STRATEGY_LEAK_PATTERNS if label not in allowed]
             for lineno, line in enumerate(text.splitlines(), 1):
                 if is_axaml and 'ScaleTransform.Scale' in line:
                     continue
-                for label, rx in STRATEGY_LEAK_PATTERNS:
-                    if is_skill_catalog and label in QUOTED_VERSION_LEAK_LABELS:
-                        continue
+                for label, rx in patterns:
                     if rx.search(line):
                         issues.append({
                             'path': f'{name}:{lineno}',

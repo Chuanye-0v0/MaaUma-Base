@@ -37,11 +37,14 @@ public partial class MaaProcessor
         switch (controllerType)
         {
             case MaaControllerTypes.Adb:
+                var serial = Config.AdbDevice.AdbSerial;
+                if (string.IsNullOrWhiteSpace(serial))
+                    throw new MaaException("尚未选定 ADB 设备，请刷新后选择模拟器。");
                 if (logConfig)
                 {
                     LoggerHelper.Info($"设备名称：{Config.AdbDevice.Name}");
                     LoggerHelper.Info($"ADB 路径：{Config.AdbDevice.AdbPath}");
-                    LoggerHelper.Info($"ADB 序列号：{Config.AdbDevice.AdbSerial}");
+                    LoggerHelper.Info($"ADB 序列号：{serial}");
                     LoggerHelper.Info($"截图模式：{Config.AdbDevice.ScreenCap}");
                     LoggerHelper.Info($"输入模式：{Config.AdbDevice.Input}");
                     LoggerHelper.Info($"控制器配置：{Config.AdbDevice.Config}");
@@ -49,7 +52,7 @@ public partial class MaaProcessor
 
                 return new MaaAdbController(
                     Config.AdbDevice.AdbPath,
-                    Config.AdbDevice.AdbSerial,
+                    serial,
                     Config.AdbDevice.ScreenCap, Config.AdbDevice.Input,
                     !string.IsNullOrWhiteSpace(Config.AdbDevice.Config) ? Config.AdbDevice.Config : "{}",
                     Path.Combine(AppPaths.InstallRoot, "libs", "MaaAgentBinary")
