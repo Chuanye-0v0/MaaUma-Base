@@ -64,6 +64,37 @@ def probe(directory, endpoint):
     return None
 
 @contextmanager
+def review_guard(directory, endpoint, *, acquire):
+    """Check the original device, even if the panel now points to another one.
+
+    The service process has no bound controller. Never rebind it or change
+    owner metadata. A release holds the same OS lock as task execution.
+    """
+    from desktop.umaa_public_context import normalize_endpoint
+    endpoint = normalize_endpoint(endpoint)
+    path = Path(directory).resolve() / (endpoint.replace(':', '_') + '.lock')
+    if str(path) in _held.get():
+        raise DeviceBusy()
+    if not acquire and not path.exists():
+        yield
+        return
+    if acquire:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a+b' if acquire else 'r+b') as stream:
+        if acquire and path.stat().st_size == 0:
+            stream.write(b'0')
+            stream.flush()
+        try:
+            _lock(stream)
+        except OSError:
+            raise DeviceBusy() from None
+        try:
+            yield
+        finally:
+            _unlock(stream)
+
+
+@contextmanager
 def hold(directory, endpoint, owner):
     root, path = _paths(directory, endpoint)
     key = str(path)

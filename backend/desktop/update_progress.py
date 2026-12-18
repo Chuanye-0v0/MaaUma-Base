@@ -120,7 +120,7 @@ class ProgressReporter:
 
     def transfer(self,item_id,kind,total=None,fallback_reason=None):
         if item_id not in self._items or kind not in {'file_patch','full'}:return
-        if fallback_reason not in {None,'no_patch','local_state_mismatch','patch_unusable'}:return
+        if fallback_reason not in {None,'no_patch','local_state_mismatch','patch_unusable','patch_lookup_unavailable'}:return
         with self._lock:
             self._item_id=item_id
             self._items[item_id].update(total=self._size(total),total_source='manifest' if self._size(total) else 'unknown',

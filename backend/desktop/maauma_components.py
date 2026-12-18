@@ -140,7 +140,8 @@ def prepare(root,*,mode=None,progress=None):
     try:
         if base_entry:
             row,plan=patches.prepare_transfer(root,stage,kind='base',full=base_entry,
-                source_version=installed['version'],trace_id=None,public=not private_required,progress=progress)
+                source_version=installed['version'],trace_id=None,public=not private_required,progress=progress,
+                community_patches=catalog.get('patches') if community else None)
             ticket['entries'].append(row);plans.append(plan)
             if plan['manifest_name']!=name:_error('manifest_name_changed')
             if progress is not None:progress.complete_item()

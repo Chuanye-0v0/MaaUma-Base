@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.3",
+  "based_on_version": "0.8.4",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -293,6 +293,7 @@
     "backend/desktop/maauma_file_patches.py",
     "backend/desktop/maauma_service.py",
     "backend/desktop/maauma_updater_bootstrap.py",
+    "backend/desktop/mfa_attempt_review.py",
     "backend/desktop/mfa_backend.py",
     "backend/desktop/mfa_guild_daily.py",
     "backend/desktop/mfa_harvest_factor_handoff.py",
@@ -602,6 +603,7 @@
     "gui/MFAAvalonia/Helper/MFALinkCommand.cs",
     "gui/MFAAvalonia/Helper/MFAUrls.cs",
     "gui/MFAAvalonia/Helper/MaaUmaActivationView.Maintenance.cs",
+    "gui/MFAAvalonia/Helper/MaaUmaActivationView.PublicAttempts.cs",
     "gui/MFAAvalonia/Helper/MaaUmaActivationView.Updates.cs",
     "gui/MFAAvalonia/Helper/MaaUmaActivationView.cs",
     "gui/MFAAvalonia/Helper/MaaUmaConnectionSettingsView.cs",
@@ -2643,6 +2645,9 @@
     "scripts/check_source.py",
     "scripts/community-source-fixtures.json",
     "tests/_backend_isolation.py",
+    "tests/active_attempt_gui_probe/NuGet.Config",
+    "tests/active_attempt_gui_probe/Program.cs",
+    "tests/active_attempt_gui_probe/active_attempt_gui_probe.csproj",
     "tests/community_gui_probe/NuGet.Config",
     "tests/community_gui_probe/Program.cs",
     "tests/community_gui_probe/community_gui_probe.csproj",
@@ -2683,6 +2688,7 @@
     "tests/test_bridge_sync_guard.py",
     "tests/test_build_paths.py",
     "tests/test_career_review_export_expectation_and_strategy.py",
+    "tests/test_champions_pending_reentry.py",
     "tests/test_champions_round_retention.py",
     "tests/test_checkpoint_stats_refresh.py",
     "tests/test_cn_official_naming_alignment.py",
@@ -2755,6 +2761,7 @@
     "tests/test_phase2_workflow_concurrency.py",
     "tests/test_phase2_workflow_migration.py",
     "tests/test_phase_a_outer_loop_and_tiered_skills.py",
+    "tests/test_public_attempt_review.py",
     "tests/test_public_source_boundary.py",
     "tests/test_race_timeout_diag_and_ss_readiness.py",
     "tests/test_regressions_20261215.py",
@@ -2827,7 +2834,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.8.3",
+  "latest_ordinary_source_update": "0.8.4",
   "ordinary_updates": [
     {
       "version": "0.4.10",
@@ -6320,7 +6327,7 @@
   "latest_ordinary_source_revision": "preview",
   "edition": "community",
   "local_preparation_only": false,
-  "source_tag": "v0.8.3",
+  "source_tag": "v0.8.4",
   "source_repository": "https://github.com/Chuanye-0v0/MaaUma-Base",
-  "parent_source_commit": "93b64d26f8ee53128079f3e6f1ba3d8387bbae26"
+  "parent_source_commit": "7bcca1034a6020babf3655c6d0f7e14d97ccf44d"
 }

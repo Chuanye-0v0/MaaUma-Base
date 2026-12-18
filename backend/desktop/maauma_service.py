@@ -24,6 +24,7 @@ _logger = logging.getLogger(__name__)
 PUBLIC_CONFIG='config/public-update.json'
 COMMUNITY_ORIGIN='https://maauma-community-updates.2234198378.workers.dev'
 COMMUNITY_COS='https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com'
+COMMUNITY_PREVIEW_CATALOG=COMMUNITY_COS+'/public/community/preview/catalog.json'
 CONFIG='config/private-service.json'
 AUTH='config/private-service-auth.json'
 RECEIPT='config/distribution-receipt.json'
@@ -296,12 +297,13 @@ def _public_wire_origin(root,base,path,*,timeout=45,binary=False,download_source
     if base==COMMUNITY_COS:
         if binary or path!='/v1/public/catalog?channel=preview':
             raise ServiceError('invalid_public_service_path')
-        url=COMMUNITY_COS+'/public/community/preview/catalog.json'
+        url=COMMUNITY_PREVIEW_CATALOG
     else:
         url=base+path
     request=Request(url,headers=headers,method='GET')
     try:
-        handlers=(ProxyHandler({}),) if transport.direct_cn_api(dict(cfg,base_url=base),binary=binary) else ()
+        direct_cos=base==COMMUNITY_COS and cfg.get('api_transport','cn')=='cn'
+        handlers=(ProxyHandler({}),) if direct_cos or transport.direct_cn_api(dict(cfg,base_url=base),binary=binary) else ()
         response=build_opener(NoRedirect(),*handlers).open(request,timeout=timeout)
         if binary:return response
         with response:raw=response.read(2*1024**2+1)
@@ -350,6 +352,8 @@ def public_catalog(root):
     if (result.get('schema_version')!='maauma.public_catalog.v1' or 'base' not in result or result.get('components')!=[]
             or result.get('base') is not None and (not isinstance(result['base'],dict)
                 or result['base'].get('product_id')!='umaa-public')):
+        raise ServiceError('service_mismatch')
+    if 'patches' in result and community_installation(root) and not isinstance(result['patches'],dict):
         raise ServiceError('service_mismatch')
     return result
 
@@ -444,7 +448,7 @@ def patch_catalog(root,*,kind,from_version,to_version,base_version):
     channel=config(root)['channel']
     if kind=='base':
         path='/v1/public/patches?'+urlencode({'from_version':from_version,'to_version':to_version,'channel':channel})
-        value=public_wire(root,path)
+        value=public_wire(root,path,timeout=8) if community_installation(root) else public_wire(root,path)
     elif kind=='pacer':
         path='/v1/suite/patches/pacer?'+urlencode({'from_version':from_version,'to_version':to_version,
                                                'base_version':base_version,'channel':channel})
@@ -585,6 +589,9 @@ def dispatch(root,value,*,progress=None):
     if not isinstance(value,dict):raise ServiceError('invalid_request')
     action=value.get('action')
     if community_installation(root):
+        if action in ('inspect_public_attempt', 'archive_public_attempt'):
+            from desktop.mfa_attempt_review import review
+            return review(root, value)
         if action not in {'pacer_storage_policy','info','check_update_connectivity','configure','catalog',
                           'prepare_update','install','apply','rollback','migrate_local_settings'}:
             raise ServiceError('community_feature_unavailable')

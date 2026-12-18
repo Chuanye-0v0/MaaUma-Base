@@ -333,17 +333,33 @@ def close(plans):
 
 
 def prepare_transfer(root, stage, *, kind, full, source_version, trace_id, public,
-                     progress=None, force_full=False, fallback_reason=None):
+                     progress=None, force_full=False, fallback_reason=None, community_patches=None):
     from desktop import maauma_components as components
     item = 'base' if kind == 'base' else 'authorized_extension'
+    community = kind == 'base' and public and updates.community_installation(root)
     entry = None
     reason = fallback_reason
     if not force_full and source_version is not None:
         if prefer_full(root,kind,source_version,full):reason='local_state_mismatch'
         else:
-            value=service.patch_catalog(root,kind=kind,from_version=source_version,
-                                        to_version=full['version'],base_version=full.get('base_version',full['version']))
-            if value is None:reason='no_patch'
+            # The anonymous catalog can carry the exact descriptors with the
+            # full release. An empty map explicitly offers only a full package.
+            if community and community_patches is not None:
+                value=community_patches.get(source_version)
+                if source_version in community_patches and value is None:
+                    raise service.ServiceError('service_mismatch')
+            else:
+                try:
+                    value=service.patch_catalog(root,kind=kind,from_version=source_version,
+                                                to_version=full['version'],base_version=full.get('base_version',full['version']))
+                except service.ServiceError as error:
+                    # Only a missing transport to the optional lookup can
+                    # select a full archive. HTTP replies remain authoritative.
+                    if (not community or getattr(error,'maauma_transport_retryable',False) is not True
+                            or 'http_status' in getattr(error,'network_diagnostics',{})):
+                        raise
+                    value=None;reason='patch_lookup_unavailable'
+            if value is None:reason=reason or 'no_patch'
             else:
                 try:
                     entry=descriptor(value,full,kind=kind,source=source_version,channel=service.config(root)['channel'])
@@ -353,7 +369,9 @@ def prepare_transfer(root, stage, *, kind, full, source_version, trace_id, publi
                         _,name,_=updates.installation(root)
                         if _hash(root/name)!=entry['from_manifest_sha256']:
                             entry=None;reason='local_state_mismatch'
-                except PatchUnusable:entry=None;reason='patch_unusable'
+                except PatchUnusable:
+                    if community:raise
+                    entry=None;reason='patch_unusable'
     elif reason is None:reason='no_patch'
     if entry is not None:
         if progress is not None:progress.transfer(item,'file_patch',entry['size_bytes'] if kind=='base' else None)
@@ -368,7 +386,9 @@ def prepare_transfer(root, stage, *, kind, full, source_version, trace_id, publi
             row['receipt']=plan['receipt']
             return row,plan
         except LocalMismatch:reason='local_state_mismatch'
-        except PatchUnusable:reason='patch_unusable'
+        except PatchUnusable:
+            if community:raise
+            reason='patch_unusable'
         # Only a locally unusable patch selects this one full fallback. Network,
         # service/receipt authorization and filesystem errors propagate unchanged.
     if progress is not None:progress.transfer(item,'full',full['size_bytes'] if kind=='base' else None,reason)

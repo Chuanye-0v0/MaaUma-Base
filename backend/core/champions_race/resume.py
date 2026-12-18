@@ -147,6 +147,17 @@ def _saved_match_frame(path, packet, *, directory, endpoint, event, index, book)
     return True
 
 
+def _confirmed_input(receipt):
+    # Native receipts predate the optional input accounting fields.
+    for record in (receipt, receipt.get('action_outcome') or {}):
+        if record.get('execution_status') not in (None, 'executed'):
+            return False
+        if ('input_attempts' in record or 'acknowledged_inputs' in record) and (
+                record.get('input_attempts') != 1 or record.get('acknowledged_inputs') != 1):
+            return False
+    return True
+
+
 def verify_preview_source(directory, endpoint, event, index, phase=None, *, viewed=False, dismissed=False, standing_action=None, book=None):
     """Only this match's native launch/roster receipts authorize its preview."""
     try:
@@ -195,12 +206,8 @@ def verify_preview_source(directory, endpoint, event, index, phase=None, *, view
             receipt = next((r for r in receipts if r.get('action_id') == action and r.get('source_frame_sha256') == marker['source_frame_sha256']), None)
             if receipt is None:
                 raise ValueError('receipt_missing')
-            for record in (receipt, receipt.get('action_outcome') or {}):
-                if record.get('execution_status') not in (None, 'executed'):
-                    raise ValueError('input_unverified')
-                if ('input_attempts' in record or 'acknowledged_inputs' in record) and (
-                        record.get('input_attempts') != 1 or record.get('acknowledged_inputs') != 1):
-                    raise ValueError('input_unverified')
+            if not _confirmed_input(receipt):
+                raise ValueError('input_unverified')
             parsed(receipt['observation'], outcome_expected=page == 'champions_preview')
             return receipt
         if type(index) is not int or not 1 <= index <= 5:
@@ -295,10 +302,18 @@ def load_pending(source, endpoint, division=None):
                     raise ValueError('entry_cost_source')
                 receipts = [read(p) for p in directory.glob('*-receipt.json')]
                 entry = next((r for r in receipts if r.get('action_id') == 'confirm_entry' and r.get('source_frame_sha256') == marker['source_frame_sha256']), None)
-                if entry is None:
+                if entry is None or not _confirmed_input(entry):
                     raise ValueError('entry_receipt_missing')
                 frame(entry['observation'])
             records = [read(p) for p in directory.glob('*-receipt.json')]
+            claim_path = directory / 'claim_round-submitted.json'
+            if claim_path.exists():
+                claim = read(claim_path)
+                if (claim.get('action_id') != 'claim_round' or claim.get('event') != active.get('event')
+                        or not any(r.get('action_id') == 'claim_round' and
+                                   r.get('source_frame_sha256') == claim['source_frame_sha256'] and
+                                   _confirmed_input(r) for r in records)):
+                    raise ValueError('claim_receipt_missing')
             for receipt in records:
                 # Re-use the exact same round/marker/receipt checks on resume.
                 # Never bypass entry cost, settlement, retry or unknown input checks.
@@ -411,7 +426,18 @@ def load_pending(source, endpoint, division=None):
                 before = next((f for f in snapshots if f.get('frame_sha256') == marker.get('source_frame_sha256')), None)
                 if before is None:
                     raise ValueError('launch_source_missing')
-                parsed = frame(before)
+                try:
+                    parsed = frame(before)
+                except FileNotFoundError:
+                    # A legacy cleanup can also remove the launch-side copy
+                    # of a frame. Only an already viewed match can use its
+                    # native launch -> standings -> preview proof in its place.
+                    try:
+                        verify_preview_source(directory, endpoint, active.get('event'), index,
+                                              round_phase(book), viewed=True, book=book)
+                    except RuntimeError as error:
+                        raise ValueError('launch_source_missing') from error
+                    parsed = before
                 if parsed.get('table_verified') is not True or parsed.get('next_match') != index or (not any((r.get('action_id') == action and r.get('source_frame_sha256') == marker['source_frame_sha256'] for r in records))):
                     raise ValueError('launch_not_bound')
                 launched.append(index)

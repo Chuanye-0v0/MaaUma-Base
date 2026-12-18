@@ -21,6 +21,15 @@ def receipt_text(event, account=''):
             text = message.get('configuration_message') or '本项任务配置无效，请检查设置'
         elif message.get('reason') == 'harvest_empty_home_verified':
             text = '没有可收取的育成，已回主页并跳过收菜'
+        elif message.get('reason') == 'mfa_active_attempt_requires_review':
+            record = message.get('occupancy') or {}
+            title = record.get('task_label') or '上次日活'
+            device = record.get('endpoint') or '设备未记录'
+            state = {True:'有待确认操作', False:'未完成收尾'}.get(record.get('pending'), '结果待核对')
+            action = '可在原账号按原设置单独重启大赛尝试收尾。' if record.get('can_resume') else ''
+            text = f'{title}（{device}）{state}。{action}请到「系统设置 → 更新 / 反馈 → 查看日活占用」处理。'
+        elif message.get('reason') == 'champions_pending_round_home_verified' and message.get('game_task_complete'):
+            text = '已完成先前报名的大赛轮次并返回主页，没有另行报名。'
         elif message.get('kind') == 'racing_carnival':
             text = f"竞速嘉年华：已完成 {message.get('races_completed',0)} 场（挑战赛 {message.get('challenge_completed',0)} 场），已有小药 {message.get('jelly_confirmed',0)}；" + ('活动未开放已跳过' if message.get('skip_verified') else '已收尾' if message.get('ok') else '现场已保留：'+str(message.get('reason','未确认')))
         elif message.get('kind') == 'batch':
@@ -35,7 +44,9 @@ def receipt_text(event, account=''):
             text = 'LOH未编队，待配置；继续其他日活'
         elif message.get('ok') is False:
             if message.get('kind') == 'champions_race' and message.get('missing_proof_frame'):
-                text = '大赛缺少比赛校验截图，已暂停。请在游戏中确认本轮进度，勿重复报名。'
+                text = '大赛缺少比赛校验截图，请核对游戏进度，勿重复报名。处理后到「系统设置 → 更新 / 反馈 → 查看日活占用」解除占用。'
+            elif message.get('kind') == 'champions_race' and message.get('pending') is True:
+                text = '大赛有待确认的轮次。请核对游戏进度，原设置重试只尝试收尾，也可到「系统设置 → 更新 / 反馈 → 查看日活占用」处理。原因 ' + str(message.get('reason') or '待核实')
             elif message.get('reason') == 'filter_not_off':
                 observed = message.get('failure_observation') or message.get('last_observation') or {}
                 if observed.get('filter_state') == 'on':
@@ -44,8 +55,6 @@ def receipt_text(event, account=''):
                     text = '未能识别选马页的筛选状态。请在游戏选马页确认左下角显示「筛选：关」后重试。'
             elif message.get('retry_allowed'):
                 text = '本次未完成，尚未提交参赛；可以直接点击开始重试'
-            elif message.get('reason') == 'mfa_active_attempt_requires_review':
-                text = '另一个任务尚未结束或未留下结束记录；已结束的失败任务不会占用入口'
             else:
                 text = '未完成：' + str(message.get('reason', '结果未确认'))
         else:

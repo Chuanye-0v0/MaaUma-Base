@@ -3,8 +3,12 @@ from hashlib import sha256
 import io
 import json
 from pathlib import Path
+import socket
+import ssl
 from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.error import HTTPError, URLError
+from urllib.request import ProxyHandler
 from zipfile import ZipFile
 
 import pytest
@@ -45,13 +49,15 @@ def api(monkeypatch,tmp_path):
     monkeypatch.setenv('UMA_PUBLIC_LOCK_ROOT',str(tmp_path/'empty'))
     with backend_imports(ROOT/'backend'):
         from desktop import maauma_service as svc, maauma_components as components, product_updates as updates
-        from desktop.maauma_components_parts import installation
+        from desktop.maauma_components_parts import archives, installation, maintenance
         from desktop import community_migration as migration
         monkeypatch.setattr(installation,'_terminate_installation_pacer_processes',Mock(return_value=[]))
+        monkeypatch.setattr(maintenance,'_live_suite_helpers',Mock(return_value=set()))
         monkeypatch.setattr(svc,'identity_helper',Mock(side_effect=AssertionError('device helper')))
         monkeypatch.setattr(svc.transport,'snapshot',Mock(side_effect=AssertionError('legacy auth snapshot')))
         monkeypatch.setattr(svc,'_wire_origin',Mock(side_effect=AssertionError('signed request')))
         monkeypatch.setattr(svc, 'build_opener', Mock(side_effect=AssertionError('network')))
+        monkeypatch.setattr(archives,'build_opener',Mock(side_effect=AssertionError('network')))
         monkeypatch.setattr(svc,'_pacer_storage_cleanup',Mock(return_value={}))
         yield SimpleNamespace(s=svc,c=components,u=updates,m=migration,root=create_root(tmp_path/'new'))
 
@@ -258,10 +264,8 @@ def test_legacy_migration_skips_unsafe_and_never_overwrites(api,tmp_path):
         assert normalize_library_v2(data)['selected_build_id']=='ordinary'
 
 
-def test_anonymous_file_patch_preserves_settings_and_rolls_back(api,monkeypatch):
+def release_pair(root):
     """Use the actual patch reader with one replacement and one unchanged member."""
-    root=api.root
-    write(root/'config/my_settings.json', {'my_pref': 'kept'})
     original=(root/'public-package-manifest.json').read_bytes()
     updated=json.dumps(manifest('0.8.1')).encode()
     app=b'patch-version'
@@ -292,6 +296,14 @@ def test_anonymous_file_patch_preserves_settings_and_rolls_back(api,monkeypatch)
                url='/v1/public/downloads/999')
     descriptor=dict(**identity,schema_version='maauma.file_patch.v1',transfer='file_patch',
                     url='/v1/public/patches/'+patch_id+'/download',size_bytes=len(patch),sha256=digest(patch))
+    return entry,body,descriptor,patch
+
+
+def test_anonymous_file_patch_preserves_settings_and_rolls_back(api,monkeypatch):
+    root=api.root
+    write(root/'config/my_settings.json', {'my_pref': 'kept'})
+    original=(root/'public-package-manifest.json').read_bytes()
+    entry,_,descriptor,patch=release_pair(root)
     received=[]
     def route(root_arg,base,path,**kwargs):
         received.append(path)
@@ -307,11 +319,141 @@ def test_anonymous_file_patch_preserves_settings_and_rolls_back(api,monkeypatch)
     assert read(ticket)['entries'][0]['delivery']=='file_patch'
     assert len(received)==3 and not any('/suite/' in url for url in received)
     assert api.c.apply_prepared(root,ticket)['ok']
-    assert (root/'app.exe').read_bytes()==app
+    assert (root/'app.exe').read_bytes()==b'patch-version'
     assert read(root/'config/my_settings.json')=={'my_pref':'kept'}
     assert api.c.rollback(root,ticket)['ok']
     assert (root/'public-package-manifest.json').read_bytes()==original
     assert (root/'app.exe').read_bytes()==b'old-version'
+
+
+@pytest.fixture
+def domestic(api,monkeypatch):
+    from desktop.maauma_components_parts import archives
+    full,body,descriptor,patch=release_pair(api.root)
+    cos=api.s.COMMUNITY_COS+'/public/0.8.1/'
+    full['public_download_url']=cos+'full.zip'
+    descriptor['public_download_url']=cos+'patch.zip'
+    catalog=dict(ok=True,schema_version='maauma.public_catalog.v1',components=[],base=full,
+                 patches={'0.8.0':descriptor})
+    files={full['public_download_url']:body,descriptor['public_download_url']:patch}
+    lookup=api.s.COMMUNITY_ORIGIN+'/v1/public/patches?from_version=0.8.0&to_version=0.8.1&channel=preview'
+    state=SimpleNamespace(catalog=catalog,full=full['public_download_url'],patch=descriptor['public_download_url'],
+                          files=files,lookup=lookup,reply=None,seen=[])
+    def opener(*handlers):
+        def get(request,timeout):
+            url=request.full_url
+            state.seen.append(url)
+            assert set(k.lower() for k in request.headers)=={'user-agent','accept'}
+            if url==lookup:
+                assert timeout<=8 and state.reply is not None
+                if isinstance(state.reply,Exception):
+                    raise state.reply
+                return io.BytesIO(state.reply)
+            assert any(isinstance(h,ProxyHandler) and h.proxies=={} for h in handlers)
+            if url==api.s.COMMUNITY_PREVIEW_CATALOG:
+                return io.BytesIO(json.dumps(catalog).encode())
+            assert url in files, url
+            return io.BytesIO(files[url])
+        return SimpleNamespace(open=get)
+    monkeypatch.setattr(api.s,'build_opener',opener)
+    monkeypatch.setattr(archives,'build_opener',opener)
+    return state
+
+
+@pytest.mark.parametrize('has_patch',[True,False])
+def test_direct_cos_catalog_and_archive_without_worker(api,domestic,has_patch):
+    if not has_patch:
+        domestic.catalog['patches']={}
+    stale_component(api)
+    ticket=Path(api.c.prepare(api.root)['ticket'])
+    assert domestic.seen==[api.s.COMMUNITY_PREVIEW_CATALOG, domestic.patch if has_patch else domestic.full]
+    row,=read(ticket)['entries']
+    assert row['kind']=='base' and (row.get('delivery')=='file_patch')==has_patch
+    assert api.c.apply_prepared(api.root,ticket)['ok']
+    assert (api.root/'app.exe').read_bytes()==b'patch-version'
+    assert api.c.rollback(api.root,ticket)['ok']
+    assert (api.root/'app.exe').read_bytes()==b'old-version'
+
+
+@pytest.mark.parametrize('preference',['cn','overseas'])
+def test_connectivity_probes_preferred_catalog_and_head_only(api,domestic,monkeypatch,preference):
+    import urllib.request
+    api.s.configure(api.root,api.s.COMMUNITY_ORIGIN,api_transport=preference)
+    url=(api.s.COMMUNITY_PREVIEW_CATALOG if preference=='cn'
+         else api.s.COMMUNITY_ORIGIN+'/v1/public/catalog?channel=preview')
+    def probe(request,timeout):
+        domestic.seen.append((request.method,request.full_url))
+        if request.method=='GET':
+            return io.BytesIO(json.dumps(domestic.catalog).encode())
+        response=io.BytesIO()
+        response.status=200
+        return response
+    monkeypatch.setattr(urllib.request,'build_opener',lambda *handlers: SimpleNamespace(open=probe))
+    monkeypatch.setattr(urllib.request,'getproxies',lambda:{})
+    result=api.s.dispatch(api.root,dict(action='check_update_connectivity'))
+    assert result['downloaded_payload_bytes']==0 and all(row['ok'] for row in result['checks'])
+    assert sorted(domestic.seen)==sorted([('GET',url),('HEAD',domestic.full)]*2)
+
+
+@pytest.mark.parametrize('cause',[TimeoutError(),socket.gaierror(),ConnectionRefusedError()])
+def test_old_catalog_unreachable_lookup_falls_back_to_verified_cos_package(api,domestic,cause):
+    del domestic.catalog['patches']
+    from desktop.update_progress import ProgressReporter
+    domestic.reply=URLError(cause)
+    events=[]
+    ticket=Path(api.c.prepare(api.root,progress=ProgressReporter(events.append))['ticket'])
+    assert any(e.get('transfer_kind')=='full' and e.get('fallback_reason')=='patch_lookup_unavailable'
+               for e in events)
+    assert domestic.seen==[api.s.COMMUNITY_PREVIEW_CATALOG,domestic.lookup,domestic.full]
+    row,=read(ticket)['entries']
+    assert row['file']=='base.zip' and 'patch_entry' not in row
+    assert api.c.apply_prepared(api.root,ticket)['ok']
+    assert (api.root/'app.exe').read_bytes()==b'patch-version'
+
+
+def test_lookup_timeout_cannot_bypass_full_archive_hash(api,domestic):
+    del domestic.catalog['patches']
+    domestic.reply=TimeoutError()
+    domestic.files[domestic.full]+=b'bad'
+    with pytest.raises(api.u.UpdateError,match='package_integrity_failed'):
+        api.c.prepare(api.root)
+    assert (api.root/'app.exe').read_bytes()==b'old-version'
+
+
+@pytest.mark.parametrize('reply',[403,503,b'not JSON',b'{"ok":false}',b'{"ok":true}',
+                                  URLError(ssl.SSLCertVerificationError())])
+def test_old_catalog_failed_response_is_not_no_patch(api,domestic,reply):
+    del domestic.catalog['patches']
+    domestic.reply=HTTPError(domestic.lookup,reply,'error',{},io.BytesIO(b'{}')) if isinstance(reply,int) else reply
+    with pytest.raises(api.s.ServiceError):
+        api.c.prepare(api.root)
+    assert domestic.seen==[api.s.COMMUNITY_PREVIEW_CATALOG,domestic.lookup]
+
+
+@pytest.mark.parametrize('case',['bad_map','wrong_target','damaged_patch'])
+def test_bad_inline_patch_cannot_silently_switch_delivery(api,domestic,case):
+    if case=='bad_map':
+        domestic.catalog['patches']=[]
+    elif case=='wrong_target':
+        domestic.catalog['patches']['0.8.0']['target_archive_sha256']='0'*64
+    else:
+        domestic.files[domestic.patch]+=b'bad'
+    with pytest.raises((api.s.ServiceError,api.u.UpdateError),match='service_mismatch|patch_descriptor_invalid|patch_integrity_failed'):
+        api.c.prepare(api.root)
+    assert domestic.full not in domestic.seen
+    assert (api.root/'app.exe').read_bytes()==b'old-version'
+
+
+@pytest.mark.parametrize('kind,public',[('base',True),('base',False),('pacer',False)])
+def test_legacy_lookup_errors_do_not_select_full_archive(api,monkeypatch,tmp_path,kind,public):
+    from desktop import maauma_file_patches as patches
+    root=create_root(tmp_path/'legacy',edition='enhanced')
+    failure=api.s.transport.mark(api.s.ServiceError('service_unavailable'),TimeoutError())
+    monkeypatch.setattr(api.s,'patch_catalog',Mock(side_effect=failure))
+    monkeypatch.setattr(api.c,'download',Mock(side_effect=AssertionError('unexpected fallback')))
+    with pytest.raises(api.s.ServiceError,match='service_unavailable'):
+        patches.prepare_transfer(root,tmp_path,kind=kind,public=public,source_version='0.8.0',
+                                 full={'version':'0.8.1'},trace_id=None)
 
 
 def test_install_checks_device_occupancy_before_touching_files(api,monkeypatch):

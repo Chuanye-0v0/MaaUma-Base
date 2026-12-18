@@ -115,7 +115,15 @@ public sealed partial class MaaUmaActivationView : UserControl
         foreach(var button in new[]{refresh,retryApply,repairRollback,feedback,announcement,networkCheck,configure,saveStorageRetention})PacerPolishTheme.Secondary(button);
         foreach(var button in new[]{prepare,install})PacerPolishTheme.Primary(button);
         foreach(var button in new[]{refresh,prepare,install,retryApply,repairRollback,feedback,announcement,networkCheck}){button.Margin=new Thickness(0,0,12,8);actions.Children.Add(button);}
-        body.Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=8,Children={actions,progress,downloadProgress,message,lastUpdateStatus,startupMaintenanceStatus,cacheCleanupStatus,pacerCleanupStatus}}));
+        var updateBody=new StackPanel {Spacing=8,Children={actions}};
+        if (!StrategyPackCatalog.IsSessionLaunch && IsCommunityPackage())
+        {
+            actions.Children.Add(inspectAttempt);
+            updateBody.Children.Add(BuildAttemptDetails());
+        }
+        foreach (var control in new Control[]{progress,downloadProgress,message,lastUpdateStatus,startupMaintenanceStatus,cacheCleanupStatus,pacerCleanupStatus})
+            updateBody.Children.Add(control);
+        body.Children.Add(PacerPolishTheme.Card(updateBody));
         if (!StrategyPackCatalog.IsSessionLaunch)
         {
             PacerPolishTheme.Secondary(chooseMigration);
@@ -266,6 +274,7 @@ public sealed partial class MaaUmaActivationView : UserControl
     private bool SettingsSaved=>SelectedChannel==savedChannel && SelectedDownloadSource==savedDownloadSource && (address.Text??"").Trim()==savedAddress;
     private void Buttons()
     {
+        UpdateAttemptButtons();
         chooseMigration.IsEnabled = !busy;
         applyMigration.IsEnabled = !busy && currentIdle && migrationSource != null;
         configure.IsEnabled=refresh.IsEnabled=!busy;networkCheck.IsEnabled=!busy&&SettingsSaved;

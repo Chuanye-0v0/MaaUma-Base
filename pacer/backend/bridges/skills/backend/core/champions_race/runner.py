@@ -420,6 +420,10 @@ class ChampionsRaceRunner:
     def run(self, resume_from=None, *, restart_task=False):
         self.resuming = resume_from is not None
         self.restart_task = restart_task is True
+        # A manual retry owns the unfinished round only. A worker reconnect
+        # during that retry must not restore the original multi-round budget.
+        current_round_only = self.resuming and not self.restart_task
+        self.owns = False
         self.at_task_entry = True
         ok = False
         reason = 'champions_race_incomplete'
@@ -431,7 +435,15 @@ class ChampionsRaceRunner:
             if resume_from is not None:
                 from core.champions_race.resume import load_pending
                 self.output = Path(resume_from).resolve()
-                self.book = load_pending(self.output, self.device.endpoint, self.device.division)
+                loaded = load_pending(self.output, self.device.endpoint, self.device.division)
+                if current_round_only or loaded.get('current_round_only'):
+                    current_round_only = True
+                    self.restart_task = False
+                    if (loaded.get('state') != 'pending' or loaded.get('started') is not True
+                            or loaded['requested_rounds'] != self.max_rounds):
+                        raise RuntimeError('champions_pending_round_unverified')
+                    loaded['current_round_only'] = True
+                self.book = loaded
                 if self.device.division is None:
                     self.device.division = self.book.get('division')
                     self.device.event['division'] = self.device.division
@@ -441,6 +453,8 @@ class ChampionsRaceRunner:
                 with (self.output / 'active.json').open('x', encoding='utf8') as stream:
                     json.dump(self.book, stream)
             self.owns = True
+            if current_round_only:
+                self._persist()
             self._scope()
             self._capture()
             self._wait(OWNED_PAGES | {'home', 'races', 'events', 'profile', 'menu', 'uma_list', 'uma_detail', 'champions_choose'}, 'champions_initial_page_unverified')
@@ -459,7 +473,7 @@ class ChampionsRaceRunner:
                 self._navigate()
             if self.current.get('page') == 'champions_choose':
                 raise RuntimeError('大赛尚未报名，请在大赛选项中选择中级或高级')
-            while self._completed_rounds() < self.max_rounds:
+            while not current_round_only and self._completed_rounds() < self.max_rounds:
                 try:
                     self._enter()
                 except RuntimeError as error:
@@ -477,6 +491,8 @@ class ChampionsRaceRunner:
             self._wait({'home'}, 'champions_home_unverified')
             ok = True
             reason = 'champions_race_available_entries_finished' if limited else 'champions_race_home_verified'
+            if current_round_only:
+                reason = 'champions_pending_round_home_verified'
         except (RuntimeError, OSError, ValueError) as error:
             reason = str(error)
             failure = failure_details(error)
@@ -493,6 +509,12 @@ class ChampionsRaceRunner:
                 ok = True
                 failure = {}
         result = dict(kind='champions_race', ok=ok, complete=ok, reason=reason, **failure, requested_rounds=self.max_rounds, completed_rounds=self._completed_rounds(), requested_matches=self.max_rounds * 5, completed_matches=self._completed_rounds() * 5, rounds=self.book.get('rounds', []), started=self.book.get('started', False), pending_matches=self.book.get('pending_matches', 0), pending=self.book.get('started', False) or self.current.get('page') in OWNED_PAGES - {'champions_hub', 'champions_entry_confirm'}, resources_used=self.book.get('resources_used', {}), jewels_used=self.book.get('resources_used', {}).get('jewels', 0), refills=0, items_used=0, device_actions=self.book.get('device_actions', 0), last_observation=self.current, champions_race_output_dir=str(self.output), skipped=limited or self.unavailable_skipped, limit_reason='free_tickets_exhausted' if limited else None)
+        if self.resuming and not self.owns:
+            # Failed evidence loading must leave the existing owner and its
+            # journals intact, even if no observation could be returned.
+            result['pending'] = True
+        if current_round_only:
+            result.update(resumed_pending_round=True, complete=ok and result['completed_rounds'] >= self.max_rounds)
         if self.unavailable_skipped:
             result.update(complete=False, activity_completed=False, skip_reason='event_unavailable')
         if self.owns:

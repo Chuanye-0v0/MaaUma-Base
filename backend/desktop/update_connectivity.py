@@ -110,11 +110,15 @@ def diagnose(root):
     from desktop import maauma_service as service,maauma_components as components
     cfg=service.config(root)
     path='/v1/public/catalog?'+urlencode({'channel':cfg['channel']})
+    catalog_url=cfg['base_url']+path
+    if (cfg['base_url']==service.COMMUNITY_ORIGIN and cfg['channel']=='preview'
+            and cfg.get('api_transport','cn')=='cn'):
+        catalog_url=service.COMMUNITY_PREVIEW_CATALOG
     def probe(route):
         opener=build_opener(service.NoRedirect(),*([ProxyHandler({})] if route=='direct' else []))
         rows=[]
         try:
-            request=Request(cfg['base_url']+path,headers={'Accept':'application/json','User-Agent':'MaaUma-Suite/1'},method='GET')
+            request=Request(catalog_url,headers={'Accept':'application/json','User-Agent':'MaaUma-Suite/1'},method='GET')
             with opener.open(request,timeout=8) as response:raw=response.read(2*1024**2+1)
             if len(raw)>2*1024**2:raise ValueError('invalid_response')
             value=json.loads(raw.decode('utf-8-sig'))

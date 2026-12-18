@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import stat
 from urllib.error import HTTPError
-from urllib.request import Request, build_opener
+from urllib.request import Request, build_opener, ProxyHandler
 from zipfile import BadZipFile, ZipFile
 from desktop import maauma_service as service
 from desktop import product_updates as updates
@@ -148,23 +148,30 @@ def _public_download_url(entry,product):
     return url
 
 
-@observed_phase('public_cos_download')
 def _anonymous_download(url):
+    return _open_cos_download(url)
+
+
+@observed_phase('public_cos_download')
+def _open_cos_download(url,*handlers):
     # Deliberately independent of service configuration, device identity and
     # authorization. No service header or grant crosses to the public bucket.
     request=Request(url,headers={'Accept':'application/octet-stream','User-Agent':'MaaUma-Suite/1'},method='GET')
-    try:return build_opener(service.NoRedirect()).open(request,timeout=90)
+    try:return build_opener(service.NoRedirect(),*handlers).open(request,timeout=90)
     except (HTTPError,OSError,ValueError) as error:raise transport_failure(service.ServiceError('service_unavailable'),error) from None
 
 
 def download(root,entry,target,*,product,public=False,progress=None,item_id=None):
     from desktop.update_progress import content_length,read_chunk
     if public and product!='umaa-public':_error('wrong_product')
-    source=service.config(root)['download_source']
+    cfg=service.config(root)
+    source=cfg['download_source']
     if not public and product=='uma-cut' and source!='origin' and entry.get('direct_delivery_url'):
         from desktop import maauma_direct_delivery
         return maauma_direct_delivery.download(root,entry,target,progress=progress,item_id=item_id)
     public_url=_public_download_url(entry,product) if source!='origin' else None
+    direct_cos=(public_url is not None and public and cfg.get('api_transport','cn')=='cn'
+                and updates.community_installation(root))
     if source=='cos' and product=='umaa-public' and public_url is None:
         raise service.ServiceError('source_unavailable')
     # Only public base files can go directly to COS. An authorized extension
@@ -175,7 +182,8 @@ def download(root,entry,target,*,product,public=False,progress=None,item_id=None
         if progress is not None:progress.start_item(item_id)
         size=0
         try:
-            if url is not None:response=_anonymous_download(url)
+            if url is not None:
+                response=_open_cos_download(url,ProxyHandler({})) if direct_cos else _anonymous_download(url)
             else:
                 path=_entry_url(root,entry)
                 response=(service.public_wire(root,path,binary=True,timeout=90,download_source=selected) if public else

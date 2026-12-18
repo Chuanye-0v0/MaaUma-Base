@@ -21,7 +21,7 @@ public static class MaaUmaUpdateProgressPipe
     private static readonly HashSet<string> Stages=new(){"checking","connecting","downloading","verifying","preparing","prepared","current","failed"};
     private static readonly HashSet<string> Steps=new(){"archive_integrity","file_integrity","personalized_integrity","archive_metadata","receipt"};
     private static readonly HashSet<string> TransferKinds=new(){"file_patch","full"};
-    private static readonly HashSet<string> FallbackReasons=new(){"no_patch","local_state_mismatch","patch_unusable"};
+    private static readonly HashSet<string> FallbackReasons=new(){"no_patch","local_state_mismatch","patch_unusable","patch_lookup_unavailable"};
     public static bool Normalize(JObject value,out JObject safe)
     {
         safe=new JObject();
@@ -299,6 +299,6 @@ public sealed class MaaUmaUpdateProgressView : Border
     private static string SizeProgress(double bytes,double? total)=>Size(bytes)+(total is {} known?" / "+Size(known)+(known>0?$"（{bytes/known*100:0.0}%）":""):" / 总大小未知");
     private static string Eta(double? seconds){if(seconds is not {} value)return "暂无法估算";var span=TimeSpan.FromSeconds(Math.Min(value,TimeSpan.MaxValue.TotalSeconds-1));return span.TotalHours>=1?$"约 {span.TotalHours:0} 小时":span.TotalMinutes>=1?$"约 {(int)span.TotalMinutes} 分 {span.Seconds} 秒":$"约 {Math.Ceiling(value):0} 秒";}
     private static string StageText(string value)=>value switch {"checking"=>"正在检查可用更新", "connecting"=>"正在连接下载服务", "downloading"=>"正在下载", "verifying"=>"正在校验本地文件内容", "preparing"=>"正在准备安装文件", "prepared"=>"文件已准备，正在确认最终结果", "current"=>"当前项目无需更新", "failed"=>"本次准备未完成", _=>"正在等待进度"};
-    private static string FallbackText(string? value)=>value switch {"no_patch"=>"没有适用的增量包。","local_state_mismatch"=>"本机文件与增量更新基础不一致。","patch_unusable"=>"增量包无法使用。",_=>""};
+    private static string FallbackText(string? value)=>value switch {"no_patch"=>"没有适用的增量包。","local_state_mismatch"=>"本机文件与增量更新基础不一致。","patch_unusable"=>"增量包无法使用。","patch_lookup_unavailable"=>"增量查询超时或连接失败。",_=>""};
     private static string VerificationText(string? value)=>value switch {"archive_integrity"=>"压缩包完整性校验","file_integrity"=>"本地文件校验（含复用文件，不消耗下载流量）","personalized_integrity"=>"分发包完整性校验","archive_metadata"=>"压缩包信息核验","receipt"=>"分发凭据核验",_=>"校验"};
 }

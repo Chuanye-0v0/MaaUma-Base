@@ -6,6 +6,7 @@ import json
 import time
 from pathlib import Path
 from desktop.mfa_preflight import check_device_idle
+from desktop.mfa_attempt_review import blocked, champions_source, same_endpoint
 from core.action_recovery import failure_details
 
 _logger = logging.getLogger(__name__)
@@ -86,9 +87,20 @@ def release_retryable_attempt(root, endpoint, *, request_task=None, request_opti
             attempt = json.loads(original)
             output = Path(attempt['output']).resolve()
             relative = output.relative_to(root)
-            if len(relative.parts) != 2 or relative.parts[-1] != attempt.get('task') or attempt.get('endpoint') != endpoint:
+            if len(relative.parts) != 2 or relative.parts[-1] != attempt.get('task') or not same_endpoint(attempt.get('endpoint'), endpoint):
                 return False
             result = json.loads((output / 'adapter_result.json').read_text(encoding='utf8'))
+            if result.get('kind', attempt['task']) != attempt['task']:
+                return False
+            # A crash can fall between writing the terminal receipt and
+            # removing the marker. Retire only an unambiguous final result.
+            if (result.get('ok') is True and result.get('pending') is not True
+                    and (result.get('game_task_complete') is True or result.get('skip_verified') is True)):
+                destination = output / 'completed-released.json'
+                if destination.exists() or active.read_bytes() != original:
+                    return False
+                active.rename(destination)
+                return True
             if attempt.get('task') in {'loh', 'guild_daily', 'strongest_team'}:
                 return False
             if attempt.get('task') == 'racing_carnival':
@@ -200,6 +212,10 @@ def execute_current(task, options, **kwargs):
     if kwargs.get('resume_deferred_harvest'):
         raise RuntimeError('public_private_deferred_harvest_not_supported')
     if task in {'loh', 'guild_daily', 'strongest_team', 'racing_carnival'}:
+        return _execute_current(task, options, **kwargs)
+    if task == 'champions_race' and kwargs.get('resume_champions_race_from') == kwargs.get('output') and kwargs.get('output') is not None:
+        # An explicit retry only finishes an existing round. No stall-restart
+        # fallback may turn an incomplete receipt into a second admission.
         return _execute_current(task, options, **kwargs)
     if any((kwargs.get(key) is not None for key in ('resume_factor_choice_proof', 'verify_factor_choice_owner', 'verify_factor_choice_account'))):
         raise RuntimeError('public_private_resume_proof_not_supported')
@@ -506,7 +522,7 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
         from core.champions_race.runner import ChampionsRaceRunner
         device = ChampionsRaceDevice(endpoint, adb_path, output)
         device.connect()
-        result = ChampionsRaceRunner(device, emit, stop, prepare_entry=lambda: prepare_task_entry(device, stop, emit), max_rounds=options['rounds'], allow_final_jewels=options['allow_final_jewels'], allow_jewels=options['allow_jewels'], verify_resume_account=verify_restart_account).run(resume_from=resume_champions_race_from, restart_task=True)
+        result = ChampionsRaceRunner(device, emit, stop, prepare_entry=lambda: prepare_task_entry(device, stop, emit), max_rounds=options['rounds'], allow_final_jewels=options['allow_final_jewels'], allow_jewels=options['allow_jewels'], verify_resume_account=verify_restart_account).run(resume_from=resume_champions_race_from, restart_task=resume_champions_race_from != output)
     elif task == 'strongest_team':
         from desktop.mfa_strongest_team import execute as execute_team
         return execute_team(options,endpoint=endpoint,adb_path=adb_path,output=output,emit=emit,stop=stop,resume_from=resume_strongest_team_from)
@@ -548,7 +564,10 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
         if resume_activities_from is not None:
             (daily_output / 'context.json').write_text(json.dumps(device.context, ensure_ascii=False, indent=2), encoding='utf8')
             result.setdefault('daily_output_dir', str(daily_output))
-    (output / 'context.json').write_text(json.dumps(device.context, ensure_ascii=False, indent=2), encoding='utf8')
+    # The champions runner owns its context. A failed resume may have no
+    # device context at all and must not overwrite the saved book.
+    if task != 'champions_race' or resume_champions_race_from != output:
+        (output / 'context.json').write_text(json.dumps(device.context, ensure_ascii=False, indent=2), encoding='utf8')
     return result
 
 class CurrentAccountBackend:
@@ -641,8 +660,11 @@ class CurrentAccountBackend:
                 from desktop.mfa_guild_daily import active_source as guild_active_source
                 guild_source = guild_active_source(self.root, options, self.endpoint)
         except RuntimeError as error:
+            if (self.root / 'active.json').is_file():
+                return {**base, **blocked(self.root), 'pending': True, 'resume_reason': str(error)}
             return {**base, 'reason': str(error), 'pending': True, 'device_actions': 0}
-        owner_source = carnival_source or strongest_source or loh_source or guild_source
+        race_source = champions_source(self.root, options, self.endpoint, validate_options) if task == 'champions_race' else None
+        owner_source = race_source or carnival_source or strongest_source or loh_source or guild_source
         output = owner_source or self.root / str(time.time_ns()) / task
         active = self.root / 'active.json'
         if owner_source is None:
@@ -650,10 +672,12 @@ class CurrentAccountBackend:
                 with active.open('x', encoding='utf8') as stream:
                     json.dump(dict(task=task, endpoint=self.endpoint, output=str(output), options=options), stream)
             except FileExistsError:
-                return {**base, 'reason': 'mfa_active_attempt_requires_review', 'device_actions': 0}
+                return {**base, **blocked(self.root)}
         elif (output / 'backend_result.json').is_file():
             (output / ('previous-result-' + str(time.time_ns()) + '.json')).write_bytes((output / 'backend_result.json').read_bytes())
         output.mkdir(parents=True, exist_ok=owner_source is not None)
+        if race_source is not None and (output/'adapter_result.json').is_file():
+            (output / ('previous-adapter-' + str(time.time_ns()) + '.json')).write_bytes((output/'adapter_result.json').read_bytes())
         from contextlib import nullcontext
         from core.passive_popup_runtime import PassivePopupSession
         popup_scope = PassivePopupSession(self.endpoint, stop) if task != 'batch' else nullcontext()
@@ -666,6 +690,8 @@ class CurrentAccountBackend:
                     resume_options['resume_racing_carnival_from'] = carnival_source
                 if guild_source is not None:
                     resume_options['resume_guild_from'] = guild_source
+                if race_source is not None:
+                    resume_options['resume_champions_race_from'] = race_source
                 result = self.executor(task, options, endpoint=self.endpoint, adb_path=self.adb_path, output=output, skill_database=self.skill_database, emit=emit, stop=stop, **resume_options)
                 if popups is not None:
                     popups.annotate(result)
@@ -698,7 +724,19 @@ class CurrentAccountBackend:
                 complete = complete and result.get('reason') == 'champions_registration_home_verified' and (result.get('pending') is False and (registration.get('division') == options['division'] or (options.get('preserve_existing') is True and result.get('already_registered') is True and (registration.get('division') in {'intermediate', 'advanced'}))) and (bool(registration.get('period')) or registration.get('identity_basis') == 'visible_registered_league') and bool(registration.get('frame_sha256')) and (registration.get('endpoint') == self.endpoint) and (observed.get('page') == 'home') and (observed.get('endpoint') == self.endpoint))
             elif task == 'champions_race':
                 observed = result.get('last_observation', {})
-                complete = complete and result.get('reason') in {'champions_race_home_verified', 'champions_race_available_entries_finished'} and (result.get('pending') is False and result.get('pending_matches') == 0 and (type(result.get('completed_rounds')) is int) and (0 <= result['completed_rounds'] <= 4) and (result['completed_rounds'] >= options['rounds'] or (result.get('reason') == 'champions_race_available_entries_finished' and result.get('skipped') is True and (result.get('limit_reason') == 'free_tickets_exhausted'))) and (observed.get('page') == 'home') and (observed.get('endpoint') == self.endpoint))
+                finished = result.get('completed_rounds')
+                if race_source is not None:
+                    settled = (result.get('reason') == 'champions_pending_round_home_verified'
+                               and result.get('resumed_pending_round') is True and type(finished) is int
+                               and 1 <= finished <= options['rounds'])
+                else:
+                    settled = (type(finished) is int and 0 <= finished <= 4 and
+                               (result.get('reason') in {'champions_race_home_verified', 'champions_race_available_entries_finished'}
+                                and (finished >= options['rounds'] or
+                                     (result.get('reason') == 'champions_race_available_entries_finished'
+                                      and result.get('skipped') is True and result.get('limit_reason') == 'free_tickets_exhausted'))))
+                complete = (complete and settled and result.get('pending') is False and result.get('pending_matches') == 0
+                            and observed.get('page') == 'home' and observed.get('endpoint') == self.endpoint)
             elif task == 'strongest_team':
                 from desktop.mfa_strongest_team import classify as classify_team
                 proof=classify_team(result,self.endpoint)
@@ -729,7 +767,7 @@ class CurrentAccountBackend:
             elif task == 'daily_legend':
                 observed = result.get('last_observation', {})
                 complete = complete and result.get('reason') in ('all_remaining_finished', 'no_remaining_tickets') and (result.get('tickets_after') == 0 and (not result.get('pending')) and (observed.get('page') == 'home') and (observed.get('endpoint') == self.endpoint))
-            if task in {'limited_legend', 'champions_race'} and (not stop.is_set()) and (not result.get('dry_run')):
+            if race_source is None and task in {'limited_legend', 'champions_race'} and (not stop.is_set()) and (not result.get('dry_run')):
                 from core.event_menu import skipped_result_verified
                 accepted_skip = skipped_result_verified(result, task, self.endpoint)
                 if task == 'limited_legend':
@@ -767,8 +805,11 @@ class CurrentAccountBackend:
             from core.limited_legend.recovery import navigation_only_failure
             result['pre_entry_verified'] = navigation_only_failure(result, output, self.endpoint)
             result['pending'] = not result['pre_entry_verified']
-        if task in {'champions_registration', 'champions_race'} and (not result.get('game_task_complete')):
-            result.setdefault('pending', True)
+        if task in {'champions_registration', 'champions_race'} and not result.get('game_task_complete'):
+            if race_source is not None:
+                result['pending'] = True
+            else:
+                result.setdefault('pending', True)
         if task in {'loh', 'guild_daily', 'strongest_team', 'racing_carnival'}:
             result.setdefault('pending', True)
             if result.get('pending') or result.get('account_conflict') or stop.is_set():
