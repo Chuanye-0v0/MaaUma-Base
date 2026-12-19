@@ -207,7 +207,14 @@ def configure(root,base_url,channel='preview',download_source=None,api_transport
         preference=previous.get('api_transport','cn') if api_transport is None else api_transport
         if preference not in {'cn','overseas'}:raise ServiceError('invalid_transport_preference')
         cfg=dict(base_url=base,channel=channel,download_source=source,api_transport=preference)
+        try:
+            prior=config(root)  # Includes community defaults and migrated aliases.
+        except (ServiceError,UpdateError,OSError,ValueError):
+            prior={}
         write_json(path,cfg)
+        if any(prior.get(key, 'cn' if key == 'api_transport' else None) != item for key, item in cfg.items()):
+            from desktop.maauma_components_parts.tickets import forget_prepared
+            forget_prepared(root)
         return dict(ok=True,status='configured',**cfg)
     with transport.guard(root):
         _transport_call(transport.recover,root)
@@ -461,15 +468,18 @@ def patch_catalog(root,*,kind,from_version,to_version,base_version):
 def info(root):
     from desktop.maauma_components import last_update_result, pending_rollback_ticket, retryable_ticket
     if community_installation(root):
+        from desktop.maauma_components_parts.tickets import prepared_update
         try:
             cfg=config(root)
         except (ServiceError,UpdateError,OSError,ValueError):
             cfg={}
+        ready, version = prepared_update(root, cfg)
         return dict(ok=True,status='service_info',edition='community',
                     configured=bool(cfg) and contained(root,PUBLIC_CONFIG).is_file(),
                     base_url=cfg.get('base_url'),channel=cfg.get('channel','preview'),
                     download_source=cfg.get('download_source','auto'),api_transport=cfg.get('api_transport','cn'),
                     modules={'components':{}},last_update_result=last_update_result(root),
+                    prepared_ticket=ready,prepared_version=version,
                     retryable_ticket=retryable_ticket(root),pending_rollback_ticket=pending_rollback_ticket(root),
                     update_from_main_installation=bool(os.environ.get('MAAUMA_SESSION_CATALOG','').strip()))
     try:cfg=config(root)

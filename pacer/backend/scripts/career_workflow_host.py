@@ -13,6 +13,7 @@ from core.career_workflow_library_v2 import (
     SCHEMA_V2 as LIBRARY_SCHEMA_V2,
     builtin_templates,
 )
+from core.career_workflow_library_v2_parts.migration import _sanitize_unregistered_revisions, _validate_editable
 from scripts.career_workflow_runtime import DOCUMENT, STATE, WorkflowState, read
 
 ACTIONS = {'workflow_schema', 'validate_workflow', 'validate_workflow_start', 'save_workflow', 'load_workflow', 'start_workflow',
@@ -82,6 +83,22 @@ def _workflow_resume_status(host, store, root, endpoint, sieve, ace):
         return False, str(error)
 
 
+def _readonly_workflow_state(root, *, endpoint):
+    """Build a read-only WorkflowState when a persisted run uses an unregistered revision."""
+    try:
+        return WorkflowState(root, endpoint=endpoint), []
+    except ValueError as err:
+        if 'larc_policy_revision_unknown' not in str(err):
+            raise
+    raw = read(Path(root) / DOCUMENT)
+    normalized, missing = _validate_editable(raw, normalize)
+    preview, _ = _sanitize_unregistered_revisions(raw)
+    store = WorkflowState(root, document=preview, endpoint=endpoint, readonly=True)
+    store.document = normalized
+    store.document[PREVIEW_ONLY] = missing
+    return store, missing
+
+
 def snapshot(host):
     # Before the first start, only the configured standalone endpoint is bound.
     endpoint = getattr(host, 'endpoint', None) or getattr(host, '_connection_endpoint', None)
@@ -100,10 +117,14 @@ def snapshot(host):
     if not (root / DOCUMENT).is_file():
         return None
     effective_endpoint = endpoint or pointer.get('endpoint')
-    store = WorkflowState(root, endpoint=effective_endpoint)
+    store, missing = _readonly_workflow_state(root, endpoint=effective_endpoint)
     sieve = ss_sieve_node(store.document) is not None
     ace = ace_cycle_node(store.document) is not None
-    can_resume, resume_reason = _workflow_resume_status(host, store, root, effective_endpoint, sieve, ace)
+    if missing:
+        can_resume = False
+        resume_reason = f"该历史记录使用了当前未安装的旧版策略（{'、'.join(missing)}），仅供查看；请在「育成配置」中切换当前内置策略后新开一局。"
+    else:
+        can_resume, resume_reason = _workflow_resume_status(host, store, root, effective_endpoint, sieve, ace)
     result = {'root': str(root), 'document': store.document, 'state': store.data,
               'can_resume': can_resume, 'resume_reason': resume_reason,
               'execution_mode': 'career' if not (sieve or ace) and (not any(node['kind'] in {'cut', 'restart'} for node in store.nodes.values())
@@ -167,8 +188,11 @@ def dispatch(host, request, *, endpoint):
         return store.payload(request.get('mode_id'), request.get('profile_id'),
             initial_policies=request.get('initial_policies'))
     if action == 'load_workflow':
-        document = read(host.root / PRESET) or templates()[0]
-        return {'document': normalize(document), 'workflow': snapshot(host)}
+        raw = read(host.root / PRESET) or templates()[0]
+        doc, missing = _validate_editable(raw, normalize)
+        if missing:
+            doc[PREVIEW_ONLY] = missing
+        return {'document': doc, 'workflow': snapshot(host)}
     if action in {'validate_workflow', 'save_workflow', 'validate_workflow_start', 'start_workflow'}:
         document = request.get('document')
         if isinstance(document, dict) and PREVIEW_ONLY in document:
@@ -213,7 +237,12 @@ def dispatch(host, request, *, endpoint):
         root = Path(resume_root).resolve(strict=True)
         if root == host.root / 'runs' or not root.is_relative_to((host.root / 'runs').resolve()):
             raise ValueError('工作流记录必须位于本程序runs目录。')
-        store = WorkflowState(root, endpoint=endpoint)
+        try:
+            store = WorkflowState(root, endpoint=endpoint)
+        except ValueError as err:
+            if 'larc_policy_revision_unknown' in str(err):
+                raise ValueError('该历史记录使用了当前未安装的旧版策略，不能续跑；请在「育成配置」中切换当前内置策略后新开一局。') from err
+            raise
         document = store.document
         from scripts.career_batch_runtime import prepare_resume
         prepare_resume(store)

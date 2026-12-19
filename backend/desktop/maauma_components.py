@@ -76,9 +76,12 @@ from .maauma_components_parts.maintenance import (
 from .maauma_components_parts.tickets import (
     _assert_idle,
     _ticket,
+    begin_preparation,
     last_update_result,
     pending_rollback_ticket,
+    prepared_update,
     record_apply_result,
+    remember_prepared,
     retryable_ticket,
 )
 
@@ -92,6 +95,9 @@ def prepare(root,*,mode=None,progress=None):
     if mode not in {'pacer','update'}:_error('invalid_update_mode')
     root,name,installed=updates.installation(root)
     if installed['product_id']!='umaa-public':_error('wrong_product')
+    if community:
+        original_manifest = begin_preparation(root, name)
+        source_config = service.config(root)
     cleanup_staged_updates(root)
     current={'components':{}} if community else state(root)
     has_pacer='pacer' in current['components']
@@ -180,6 +186,8 @@ def prepare(root,*,mode=None,progress=None):
         if progress is not None:progress.stage('preparing')
         updates.write_json(stage/'ticket.json',ticket)
         prepared=True
+        if community:
+            remember_prepared(root, stage, ticket, source_config, original_manifest)
         return {'ok':True,'status':'prepared','ticket':str(stage/'ticket.json'),'version':target_version,
                 'components':['pacer'] if component_entry else [],'requires_exit':True,**context}
     finally:
@@ -188,10 +196,25 @@ def prepare(root,*,mode=None,progress=None):
             if not prepared:_discard_failed_preparation(root,stage)
 
 
+def _abandoned_helper(root, stage, parent_pid):
+    """The GUI can cancel at its second idle check, before starting the helper."""
+    try:
+        request = updates.read_json(updates.contained(stage, 'helper/request.json'))
+        owner = request.get('parent_pid')
+        if (request.get('action') != 'apply' or request.get('ticket') != str(stage / 'ticket.json')
+                or (owner != parent_pid and not _download_owner_exited(owner))):
+            return False
+        path, _ = prepared_update(root, service.config(root))
+        return path == request['ticket']
+    except (OSError, ValueError, updates.UpdateError, service.ServiceError):
+        return False
+
+
 def launch_install(root,ticket_path,*,parent_pid=None):
     updates.require_primary_update()
     root,stage,ticket=_ticket(root,ticket_path)
-    if updates.community_installation(root):
+    community = updates.community_installation(root)
+    if community:
         updates.require_base_ticket(ticket)
     if type(parent_pid) is not int or parent_pid<=0:_error('application_pid_required')
     # Check before telling the UI to close. apply_prepared checks again after
@@ -202,7 +225,9 @@ def launch_install(root,ticket_path,*,parent_pid=None):
         journal_file=stage/'journal.json'
         journal_phase=updates.read_json(journal_file).get('phase') if journal_file.is_file() else None
         live=_live_suite_helpers(root)
-        if journal_phase in {'rolled_back','rollback_failed'} and live is not None and stage.name not in live:
+        if (live is not None and stage.name not in live and
+                (journal_phase in {'rolled_back','rollback_failed'} or
+                 (community and not live and journal_phase is None and _abandoned_helper(root, stage, parent_pid)))):
             shutil.rmtree(helper)
         else:
             _error('installer_already_prepared')

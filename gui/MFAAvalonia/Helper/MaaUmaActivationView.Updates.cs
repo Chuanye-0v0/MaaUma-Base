@@ -15,64 +15,105 @@ namespace MFAAvalonia.Helper;
 
 public sealed partial class MaaUmaActivationView
 {
-    private async Task UpdateIdle(){try{currentIdle=await idle();}catch{currentIdle=false;}Buttons();}
-    internal static bool HasLockedDeviceOccupancyFile(string packageRoot, bool includeGlobalLocks = true)
+    private const string CheckingIdle = "正在检查运行状态…";
+    private const string UnknownIdle = "暂时无法确认任务状态，面板会自动重试。";
+    private string? idleBlock = CheckingIdle;
+    private bool checkingIdle;
+    private int idleRevision;
+
+    private async Task UpdateIdle()
     {
-        if(string.IsNullOrWhiteSpace(packageRoot))return false;
-        var folders=new System.Collections.Generic.List<string>
+        if (busy || checkingIdle) return;
+        checkingIdle = true;
+        recheck.IsEnabled=false;
+        try { await CheckIdleAsync(); }
+        finally { checkingIdle = false; Buttons(); }
+    }
+
+    private async Task<bool> CheckIdleAsync()
+    {
+        var revision = ++idleRevision;
+        string? reason;
+        try
+        {
+            reason = idleOverride == null
+                ? await RuntimeBlockForRoot(root)
+                : await idleOverride() ? null : "还有任务在运行或暂停中，请先停止任务。";
+        }
+        catch (Exception) { reason = UnknownIdle; }
+        // A timer tick started before a request must not replace a newer check.
+        if (revision != idleRevision) return false;
+        idleBlock = reason;
+        currentIdle = reason == null;
+        Buttons();
+        return currentIdle;
+    }
+
+    internal static bool HasLockedDeviceOccupancyFile(string packageRoot, bool includeGlobalLocks = true) =>
+        DeviceBlock(packageRoot, includeGlobalLocks) != null;
+
+    private static string? DeviceBlock(string packageRoot, bool includeGlobalLocks = true)
+    {
+        if (string.IsNullOrWhiteSpace(packageRoot)) return null;
+        var folders = new System.Collections.Generic.List<string>
         {
             Path.Combine(packageRoot,"backend","runs","device-occupancy"),
             Path.Combine(packageRoot,"pacer","backend","runs","device-occupancy"),
             Path.Combine(packageRoot,"temp","UmaSuite","device-locks"),
         };
-        if(includeGlobalLocks)
+        if (includeGlobalLocks)
         {
-            var lockBase=Environment.GetEnvironmentVariable("UMA_PUBLIC_LOCK_ROOT");
-            if(string.IsNullOrWhiteSpace(lockBase))
-                lockBase=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if(!string.IsNullOrWhiteSpace(lockBase))
+            var lockBase = Environment.GetEnvironmentVariable("UMA_PUBLIC_LOCK_ROOT");
+            if (string.IsNullOrWhiteSpace(lockBase))
+                lockBase = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrWhiteSpace(lockBase))
                 folders.Add(Path.Combine(lockBase,"UmaSuite","device-locks"));
         }
-        foreach(var folder in folders)
+        const string inaccessible = "无法读取设备占用状态，请检查安装目录和本地数据目录的读写权限。";
+        foreach (var folder in folders)
         {
-            if(!Directory.Exists(folder))continue;
             string[] locks;
-            try{locks=Directory.GetFiles(folder,"*.lock");}
-            catch{continue;}
-            foreach(var file in locks)
+            try { locks = Directory.GetFiles(folder,"*.lock"); }
+            catch (DirectoryNotFoundException) { continue; }
+            catch (UnauthorizedAccessException) { return inaccessible; }
+            catch (IOException) { return inaccessible; }
+            foreach (var file in locks)
             {
+                // The lock files persist between tasks. Only a live lease blocks the update.
                 try
                 {
-                    using var fs=new FileStream(file,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite);
-#pragma warning disable CA1416 // An unsupported byte-range lock is treated as occupied by the catch below.
-                    if(fs.Length>0){fs.Lock(0,1);fs.Unlock(0,1);}
+                    using var fs = new FileStream(file,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite);
+#pragma warning disable CA1416
+                    if (fs.Length>0) { fs.Lock(0,1); fs.Unlock(0,1); }
 #pragma warning restore CA1416
                 }
-                catch (FileNotFoundException)
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+                catch (UnauthorizedAccessException) { return inaccessible; }
+                catch (IOException)
                 {
-                    // The owner removed this lock after it was enumerated.
+                    var target = Path.GetFileNameWithoutExtension(file);
+                    var device = target.StartsWith("127.0.0.1_", StringComparison.Ordinal)
+                        && ushort.TryParse(target["127.0.0.1_".Length..], out var port) ? $"端口 {port} " : "";
+                    return $"模拟器{device}仍被占用，请检查本机其他面板或后台任务。";
                 }
-                catch (DirectoryNotFoundException)
-                {
-                    // The lock directory disappeared before it could be checked.
-                }
-                catch(IOException){return true;}
-                catch{return true;}
             }
         }
-        return false;
+        return null;
     }
 
-    private static Task<bool> RuntimeIdle()=>RuntimeIdleForRoot(AppContext.BaseDirectory);
-    private static async Task<bool> RuntimeIdleForRoot(string packageRoot)
+    private static async Task<string?> RuntimeBlockForRoot(string packageRoot)
     {
-        try {
-            if(HasLockedDeviceOccupancyFile(packageRoot))return false;
-            if(Instances.InstanceTabBarViewModel.Tabs.Any(x=>x.IsRunning || x.TaskQueueViewModel?.IsRunning==true))return false;
-            if(AdditionalIdleCheck!=null)return await AdditionalIdleCheck();
-            return await UmaPacerBridge.AreAllActiveIdleAsync();
-        }catch{return false;}
+        var tab = Instances.InstanceTabBarViewModel.Tabs.FirstOrDefault(
+            x=>x.IsRunning || x.TaskQueueViewModel?.IsRunning==true);
+        if (tab != null)
+            return $"实例「{tab.Name}」还有任务正在运行或排队，请等待完成或停止任务。";
+        if (await UmaPacerBridge.ActiveUpdateBlockAsync() is { } pacer) return pacer;
+        if (AdditionalIdleCheck is { } extra && !await extra())
+            return "育成任务还未停止，请在运行总览中查看。";
+        return DeviceBlock(packageRoot);
     }
+
     public async Task RefreshInfo()
     {
         if(busy)return;Busy(true);
@@ -84,7 +125,7 @@ public sealed partial class MaaUmaActivationView
     }
     public async Task Configure()
     {
-        if(busy)return;Busy(true);ticket=null;
+        if(busy)return;Busy(true);
         try {
             var result=await request(new JObject {["action"]="configure",["base_url"]=(address.Text??"").Trim(),["channel"]=SelectedChannel,["download_source"]=SelectedDownloadSource});
             Apply(result);
@@ -102,7 +143,10 @@ public sealed partial class MaaUmaActivationView
     }
     public async Task PrepareUpdate()
     {
-        if(StrategyPackCatalog.IsSessionLaunch || busy || !SettingsSaved)return;Busy(true);ticket=null;
+        if(StrategyPackCatalog.IsSessionLaunch || busy || !SettingsSaved)return;
+        Busy(true);
+        SetPrepared(null,null);
+        preparedMissing=false;
         message.Text="正在准备更新，可切换到其它页面。";
         try {Apply(await RequestPreparation(new JObject {["action"]="prepare_update"}));}
         catch{message.Text="更新准备未确认，可以重试；当前安装未被替换。";}finally{Busy(false);await UpdateIdle();}
@@ -175,15 +219,41 @@ public sealed partial class MaaUmaActivationView
         if(!path.StartsWith(prefix,StringComparison.OrdinalIgnoreCase) || !File.Exists(path))throw new IOException();
         return path;
     }
-    public async Task Install()
+    public Task Install()=>InstallTicket(ticket);
+
+    private async Task InstallTicket(string? selectedTicket)
     {
-        if(StrategyPackCatalog.IsSessionLaunch || busy || ticket==null || !SettingsSaved)return;Busy(true);
+        if(StrategyPackCatalog.IsSessionLaunch || busy || string.IsNullOrWhiteSpace(selectedTicket)
+            || !SettingsSaved || !string.IsNullOrWhiteSpace(pendingRollbackTicket))return;
+        Busy(true);
+        message.Text="";
         try {
-            if(!await idle()){message.Text="仍有任务运行或状态未确认，请全部停止后安装。";return;}
-            var result=await request(new JObject {["action"]="install",["ticket"]=ticket,["parent_pid"]=Environment.ProcessId});
-            if((bool?)result["ok"]!=true){message.Text="安装准备未确认，当前程序仍保留。";return;}
-            if(!await idle()){message.Text="任务状态发生变化，尚未启动安装助手；请停止全部任务后重试。";return;}
-            await UmaPacerBridge.StopAllForUpdateAsync(TimeSpan.FromSeconds(10));
+            if(!await CheckIdleAsync())return;
+            var result=await request(new JObject {["action"]="install",["ticket"]=selectedTicket,["parent_pid"]=Environment.ProcessId});
+            if((bool?)result["ok"]!=true)
+            {
+                var code=result.Str("code");
+                if(code is "device_busy" or "device_lock_unknown" or "application_running" or "installer_already_prepared")
+                {
+                    currentIdle=false;
+                    idleBlock=code switch {
+                        "device_busy"=>"模拟器仍有任务在运行，请等待任务结束。",
+                        "device_lock_unknown"=>"未能确认模拟器占用，请检查连接设置后重试。",
+                        "application_running"=>"请先关闭同目录的其他面板。",
+                        _=>"安装助手仍在运行，请稍后刷新状态。"
+                    };
+                }
+                else if(code is "invalid_update_ticket" or "invalid_update_ticket_path")
+                {
+                    SetPrepared(null,null);
+                    retryableTicket=null;
+                    preparedMissing=true;
+                    downloadProgress.Clear();
+                }
+                else message.Text="安装准备未完成，请刷新状态后重试。当前程序未修改。";
+                return;
+            }
+            if(!await CheckIdleAsync())return;
             if(result["helper_arguments"] is not JArray arguments || arguments.Any(x=>x.Type!=JTokenType.String))throw new IOException();
             var executable=OwnedPath(result,"helper_executable");
             var script=(string?)result["helper_script"] ?? arguments.Values<string>().FirstOrDefault(x=>x?.EndsWith(".py",StringComparison.OrdinalIgnoreCase)==true);
@@ -196,6 +266,11 @@ public sealed partial class MaaUmaActivationView
             var info=new ProcessStartInfo(executable){WorkingDirectory=working,UseShellExecute=false,CreateNoWindow=true};
             foreach(var argument in arguments.Values<string>())info.ArgumentList.Add(argument!);
             info.Environment["DOTNET_ROOT"]=Path.Combine(root,"dotnet");
+            if(!await UmaPacerBridge.StopAllForUpdateAsync(TimeSpan.FromSeconds(10)))
+            {
+                message.Text="育成后台尚未退出，未开始安装。请稍后重试。";
+                return;
+            }
             launch(info);if(TopLevel.GetTopLevel(this) is Window window)window.IsEnabled=false;exit();
         }catch{message.Text="独立安装助手尚未确认，当前程序没有退出或替换。";}
         finally{Busy(false);}
@@ -207,7 +282,7 @@ public sealed partial class MaaUmaActivationView
         Busy(true);
         message.Text="正在恢复未完成的更新状态，请稍候…";
         try {
-            if(!await idle()){message.Text="仍有任务运行或状态未确认，请全部停止后修复。";return;}
+            if(!await CheckIdleAsync()){message.Text="已暂停修复，请先处理上方提示。";return;}
             var result=await request(new JObject {["action"]="rollback",["ticket"]=pendingRollbackTicket});
             if((bool?)result["ok"]==true) {
                 pendingRollbackTicket=null;

@@ -127,6 +127,9 @@ def record_for_path(value, *, root, endpoint):
     settings['cut'].update(options)
     if policy is not None:settings['larc_policy']=deepcopy(policy)
     if declaration is not None:settings['support_profile']=deepcopy(declaration)
+    missing_rev = unavailable_revision(settings)
+    if cut['can_resume'] and missing_rev:
+        cut = {**cut, 'can_resume': False, 'resume_reason': f'该历史记录使用了当前未安装的旧版策略（{missing_rev}），不能续跑；请切换当前内置策略后新开一局。'}
     return {'path':str(path),'label':path.parent.name if path.name=='batch' else path.name,
             'settings':settings,'can_resume':cut['can_resume'],'resume_reason':cut['resume_reason'],'cut':cut}
 

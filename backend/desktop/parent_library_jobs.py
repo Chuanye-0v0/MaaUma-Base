@@ -159,6 +159,7 @@ class ScanDevice:
         reply = subprocess.run([self.adb, 'connect', self.endpoint], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf8', errors='replace', timeout=15, creationflags=flags)
         combined = f"{reply.stdout or ''}\n{reply.stderr or ''}"
         if reply.returncode or any((marker in combined.lower() for marker in _CONNECT_FAILURE_MARKERS)):
+            print(f"[parent_library_scan] adb connect failed (stage=connect, endpoint={self.endpoint}, rc={reply.returncode}): {combined.strip()[:300]}", file=sys.stderr, flush=True)
             raise RuntimeError('ADB连接未成功，请检查所选模拟器端口。')
         accepted = {('connected to ' + self.endpoint).lower(), ('already connected to ' + self.endpoint).lower()}
         if accepted.intersection((line.strip().lower() for line in combined.splitlines() if line.strip())):
@@ -166,11 +167,14 @@ class ScanDevice:
         state = subprocess.run([self.adb, '-s', self.endpoint, 'get-state'], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf8', errors='replace', timeout=10, creationflags=flags)
         state_text = (state.stdout or '').strip().lower()
         if state.returncode or (state_text and state_text != 'device'):
+            state_detail = f"{state.stdout or ''} {state.stderr or ''}".strip()[:300]
+            print(f"[parent_library_scan] adb connect failed (stage=get-state, endpoint={self.endpoint}, rc={state.returncode}): {state_detail}", file=sys.stderr, flush=True)
             raise RuntimeError('ADB连接未成功，请检查所选模拟器端口。')
         if state_text == 'device':
             return
         probe = subprocess.run([self.adb, '-s', self.endpoint, 'shell', 'true'], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, creationflags=flags)
         if probe.returncode:
+            print(f"[parent_library_scan] adb connect failed (stage=shell-true, endpoint={self.endpoint}, rc={probe.returncode})", file=sys.stderr, flush=True)
             raise RuntimeError('ADB连接未成功，请检查所选模拟器端口。')
 
     def _capture_via_pull(self):

@@ -28,7 +28,7 @@ public sealed partial class MaaUmaActivationView : UserControl
     private readonly Func<JObject,Action<JObject>,Task<JObject>>? progressRequest;
     private readonly MaaUmaUpdateProgressView downloadProgress=new();
     private readonly ConcurrentQueue<(Guid Invocation,JObject Event)> preparationEvents=new();
-    private readonly Func<Task<bool>> idle;
+    private readonly Func<Task<bool>>? idleOverride;
     private readonly Action<ProcessStartInfo> launch;
     private readonly Action exit;
     private readonly Action<ProcessStartInfo> openFeedback;
@@ -79,7 +79,7 @@ public sealed partial class MaaUmaActivationView : UserControl
     {
         root=Path.GetFullPath(packageRoot);var client=new SuiteClient(root);
         request=service??client.Request;progressRequest=progressService??(service==null?client.RequestWithProgress:null);
-        idle=runtimeIdle ?? (() => RuntimeIdleForRoot(root));
+        idleOverride=runtimeIdle;
         openFeedback=feedbackBrowser ?? (info=>{using var browser=Process.Start(info);});
         launch=launchHelper ?? (info=>{using var child=Process.Start(info) ?? throw new IOException("无法启动安装助手。");});
         exit=closeWindow ?? (()=>{if(TopLevel.GetTopLevel(this) is Window window)window.Close();});
@@ -106,7 +106,7 @@ public sealed partial class MaaUmaActivationView : UserControl
         var body=new StackPanel {Margin=new Thickness(24),Spacing=12,MaxWidth=920,HorizontalAlignment=HorizontalAlignment.Stretch};
         var title=PacerPolishTheme.TextBlock("更新与反馈",PacerPolishTheme.TitleSize);title.Name="MaaUmaUpdateTitle";title.FontWeight=FontWeight.SemiBold;body.Children.Add(title);
         body.Children.Add(PacerPolishTheme.TextBlock(StrategyPackCatalog.IsSessionLaunch
-            ? "请在主程序中更新版本。" : "下载完成后，请停止任务再安装。", PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
+            ? "请在主程序中更新版本。" : "可以在任务运行时下载更新。任务结束后会自动解锁安装按钮。", PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
         if (StrategyPackCatalog.IsSessionLaunch) prepare.IsVisible = install.IsVisible = settings.IsVisible = networkCheck.IsVisible = false;
         var actions=new WrapPanel {Orientation=Orientation.Horizontal};
         // MaaUma local update announcement v1
@@ -115,7 +115,7 @@ public sealed partial class MaaUmaActivationView : UserControl
         foreach(var button in new[]{refresh,retryApply,repairRollback,feedback,announcement,networkCheck,configure,saveStorageRetention})PacerPolishTheme.Secondary(button);
         foreach(var button in new[]{prepare,install})PacerPolishTheme.Primary(button);
         foreach(var button in new[]{refresh,prepare,install,retryApply,repairRollback,feedback,announcement,networkCheck}){button.Margin=new Thickness(0,0,12,8);actions.Children.Add(button);}
-        var updateBody=new StackPanel {Spacing=8,Children={actions}};
+        var updateBody=new StackPanel {Spacing=8,Children={actions, BuildInstallNotice()}};
         if (!StrategyPackCatalog.IsSessionLaunch && IsCommunityPackage())
         {
             actions.Children.Add(inspectAttempt);
@@ -157,7 +157,7 @@ public sealed partial class MaaUmaActivationView : UserControl
         saveStorageRetention.Click+=async(_,_)=>await SaveStoragePolicy();
         storageRetention.SelectionChanged+=(_,_)=>{if(!applyingStoragePolicy)storagePolicyDirty=true;};
         install.Click+=async(_,_)=>await Install();
-        retryApply.Click+=async(_,_)=>{if(!string.IsNullOrWhiteSpace(retryableTicket))ticket=retryableTicket;await Install();};
+        retryApply.Click+=async(_,_)=>await InstallTicket(retryableTicket);
         repairRollback.Click+=async(_,_)=>await RepairRollback();
         channel.SelectionChanged+=(_,_)=>Buttons();
         downloadSource.SelectionChanged+=(_,_)=>Buttons();
@@ -165,7 +165,9 @@ public sealed partial class MaaUmaActivationView : UserControl
             try {openFeedback(new ProcessStartInfo(FeedbackUrl){UseShellExecute=true});}
             catch {message.Text="无法打开浏览器，请稍后重试。";}
         };
-        address.TextChanged+=(_,_)=>{ticket=null;retryableTicket=null;pendingRollbackTicket=null;if(!busy)downloadProgress.Clear();Buttons();};
+        // An info response can post TextChanged after restoring a verified ticket.
+        // SettingsSaved already prevents installing with uncommitted edits.
+        address.TextChanged+=(_,_)=>Buttons();
         Loaded += async (_, _) =>
         {
             timer.Start();
@@ -226,7 +228,7 @@ public sealed partial class MaaUmaActivationView : UserControl
         Busy(true);
         try
         {
-            if (!preview && !await idle())
+            if (!preview && !await CheckIdleAsync())
             {
                 migrationStatus.Text = "任务仍在运行或状态未确认。请停止任务后重新预览。";
                 return;
@@ -269,6 +271,53 @@ public sealed partial class MaaUmaActivationView : UserControl
         finally { Busy(false); await UpdateIdle(); }
     }
 
+    private readonly Border installNotice = new() {
+        Name="MaaUmaInstallNotice", IsVisible=false, CornerRadius=new CornerRadius(8), Padding=new Thickness(12,9)
+    };
+    private readonly TextBlock installState = PacerPolishTheme.TextBlock("",14);
+    private readonly TextBlock installReason = PacerPolishTheme.TextBlock("",14,PacerPolishTheme.Sub);
+    private readonly Button recheck = new() { Name="MaaUmaRecheckIdle", Content="重新检测" };
+    private string? preparedVersion;
+    private bool preparedMissing;
+
+    private Control BuildInstallNotice()
+    {
+        installState.Name="MaaUmaInstallState";
+        installState.FontWeight=FontWeight.SemiBold;
+        installReason.Name="MaaUmaInstallReason";
+        PacerPolishTheme.Bind(installNotice,Border.BackgroundProperty,PacerPolishTheme.Panel2);
+        PacerPolishTheme.Secondary(recheck);
+        recheck.Click+=async (_,_)=>await UpdateIdle();
+        var row=new Grid { ColumnDefinitions=new("*,Auto"), ColumnSpacing=12 };
+        row.Children.Add(new StackPanel { Spacing=3, VerticalAlignment=VerticalAlignment.Center,
+            Children={installState,installReason} });
+        Grid.SetColumn(recheck,1);
+        row.Children.Add(recheck);
+        installNotice.Child=row;
+        return installNotice;
+    }
+
+    private void ShowInstallState(bool repair, bool retry)
+    {
+        var ready=ticket!=null;
+        installNotice.IsVisible=!StrategyPackCatalog.IsSessionLaunch && !downloadProgress.IsActive
+            && (ready || repair || retry || preparedMissing || !SettingsSaved);
+        if(!installNotice.IsVisible)return;
+        var blocked=!currentIdle && (repair || retry || ready);
+        var version=string.IsNullOrWhiteSpace(preparedVersion)?"更新":$"v{preparedVersion}";
+        installState.Text=repair?"上次安装未完成":retry?"上次更新已回滚":ready?$"{version} 已准备好":
+            preparedMissing?"已下载的更新暂不可用":"更新设置尚未保存";
+        installReason.Text=!SettingsSaved?"请先保存更新设置，或还原刚才的改动。":
+            blocked?idleBlock??CheckingIdle:
+            repair?"请先点击「修复更新状态」，恢复后再更新。":
+            retry?"点击「重试应用已下载补丁」即可继续。":
+            ready?"任务已空闲，点击「安装并重开」即可更新。":
+            "请点击「检查并准备更新」重新获取更新文件。";
+        recheck.IsVisible=blocked && SettingsSaved;
+        recheck.IsEnabled=!busy && !checkingIdle;
+        ToolTip.SetTip(install,installReason.Text);
+    }
+
     private string SelectedChannel=>channel.SelectedIndex==1 ? "preview" : "stable";
     private string SelectedDownloadSource=>downloadSource.SelectedIndex switch {1=>"cos",2=>"origin",_=>"auto"};
     private bool SettingsSaved=>SelectedChannel==savedChannel && SelectedDownloadSource==savedDownloadSource && (address.Text??"").Trim()==savedAddress;
@@ -281,15 +330,19 @@ public sealed partial class MaaUmaActivationView : UserControl
         prepare.IsEnabled=!StrategyPackCatalog.IsSessionLaunch && !busy && SettingsSaved;
         address.IsEnabled=channel.IsEnabled=downloadSource.IsEnabled=!busy;
         saveStorageRetention.IsEnabled=storageRetention.IsEnabled=!busy&&storagePolicyAvailable;
-        install.IsEnabled=!StrategyPackCatalog.IsSessionLaunch && !busy && ticket!=null && currentIdle && SettingsSaved;
-        retryApply.IsVisible=!StrategyPackCatalog.IsSessionLaunch && !string.IsNullOrWhiteSpace(retryableTicket);
-        retryApply.IsEnabled=!busy && !string.IsNullOrWhiteSpace(retryableTicket) && currentIdle && SettingsSaved;
-        repairRollback.IsVisible=!StrategyPackCatalog.IsSessionLaunch && !string.IsNullOrWhiteSpace(pendingRollbackTicket);
-        repairRollback.IsEnabled=!busy && !string.IsNullOrWhiteSpace(pendingRollbackTicket) && currentIdle && SettingsSaved;
+        var canInstall=!StrategyPackCatalog.IsSessionLaunch && !busy && currentIdle && SettingsSaved;
+        var repair=!string.IsNullOrWhiteSpace(pendingRollbackTicket);
+        var retry=!repair && ticket==null && !string.IsNullOrWhiteSpace(retryableTicket);
+        install.IsEnabled=canInstall && !repair && ticket!=null;
+        retryApply.IsVisible=!StrategyPackCatalog.IsSessionLaunch && retry;
+        retryApply.IsEnabled=canInstall && retry;
+        repairRollback.IsVisible=!StrategyPackCatalog.IsSessionLaunch && repair;
+        repairRollback.IsEnabled=canInstall && repair;
+        ShowInstallState(repair,retry);
         progress.IsVisible=busy&&!downloadProgress.IsActive;
         prepare.Content=downloadProgress.HasFailed?"重新尝试下载":"检查并准备更新";
     }
-    private void Busy(bool value){busy=value;Buttons();}
+    private void Busy(bool value){if(value)++idleRevision;busy=value;Buttons();}
 
     internal static string? FormatLastUpdateFailure(JObject? lastResult)
     {
@@ -310,6 +363,12 @@ public sealed partial class MaaUmaActivationView : UserControl
         if(!string.IsNullOrWhiteSpace(logPath))parts.Add($"详情日志：{logPath}");
         return string.Join("；",parts);
     }
+    private void SetPrepared(string? path,string? version)
+    {
+        ticket=string.IsNullOrWhiteSpace(path)?null:path;
+        preparedVersion=ticket!=null && Version.TryParse(version,out _)?version:null;
+    }
+
     private void Apply(JObject result,bool displayMessage=true)
     {
         savedChannel=(string?)result["channel"] ?? savedChannel;
@@ -318,14 +377,32 @@ public sealed partial class MaaUmaActivationView : UserControl
         if((string?)result["download_source"] is string source && source is "auto" or "cos" or "origin") {
             savedDownloadSource=source;downloadSource.SelectedIndex=source switch {"cos"=>1,"origin"=>2,_=>0};
         }
-        if(result.Property("ticket")!=null)ticket=result["ticket"]?.Type==JTokenType.String ? (string?)result["ticket"] : null;
         if(result.Property("retryable_ticket")!=null)
-        {
-            retryableTicket=result["retryable_ticket"]?.Type==JTokenType.String ? (string?)result["retryable_ticket"] : null;
-            if(string.IsNullOrWhiteSpace(ticket) && !string.IsNullOrWhiteSpace(retryableTicket))ticket=retryableTicket;
-        }
+            retryableTicket=result.Str("retryable_ticket");
         if(result.Property("pending_rollback_ticket")!=null)
-            pendingRollbackTicket=result["pending_rollback_ticket"]?.Type==JTokenType.String ? (string?)result["pending_rollback_ticket"] : null;
+            pendingRollbackTicket=result.Str("pending_rollback_ticket");
+        if(!StrategyPackCatalog.IsSessionLaunch && result.Bool("ok")==true)
+        {
+            switch(result.Str("status"))
+            {
+                case "prepared":
+                    SetPrepared(result.Str("ticket"),result.Str("version"));
+                    preparedMissing=ticket==null;
+                    break;
+                case "service_info" when result.Property("prepared_ticket")!=null:
+                    var hadTicket=ticket!=null;
+                    SetPrepared(result.Str("prepared_ticket"),result.Str("prepared_version"));
+                    preparedMissing=ticket==null && (hadTicket || preparedMissing);
+                    if(ticket==null && hadTicket)downloadProgress.Clear();
+                    break;
+                case "current":
+                case "no_update":
+                case "configured":
+                    SetPrepared(null,null);
+                    preparedMissing=false;
+                    break;
+            }
+        }
         if(result.Property("last_update_result")!=null)
         {
             var lastObj=result["last_update_result"] as JObject;
@@ -353,10 +430,10 @@ public sealed partial class MaaUmaActivationView : UserControl
         if(displayMessage)message.Text=(bool?)result["ok"]==false
             ? MaaUmaUpdateConnectivity.FailureText(result) is { Length:>0 } failure?failure:"操作未完成，请检查更新设置后重试。当前安装未修改。"
             : (string?)result["status"] switch {
-                "prepared"=>"更新已准备；停止任务后可安装并重开。",
+                "prepared"=>"",
                 "current" or "no_update"=>"当前已是可用的最新版本。",
                 "configured"=>"更新设置已保存。",
-                "service_info"=>"版本信息已刷新。",
+                "service_info"=>ticket!=null || preparedMissing?"":"版本信息已刷新。",
                 _=>"状态已更新。"
             };
         ApplyMaintenanceResult(result,(string?)result["status"]=="service_info");

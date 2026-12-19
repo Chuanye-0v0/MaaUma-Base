@@ -470,7 +470,7 @@ class ADB:
                 self._capture_succeeded(connected=True)
                 print(f"[ADB] connected to {self.address}")
                 return True
-            print(f"[ADB] connect failed: {stdout.strip()} {stderr.strip()}")
+            print(f"[ADB] connect failed (rc={result.returncode}): {stdout.strip()} {stderr.strip()}")
             self._capture_failed('adb-shell-png', 'connect', 'connection_failed', result=result)
             return False
         except Exception as exc:
@@ -505,7 +505,15 @@ class ADB:
     def is_connected(self):
         """Return whether adb reports the device as connected."""
         result, ok = self._run("get-state")
-        return ok and "device" in (result.stdout if result else "")
+        if not ok or result is None:
+            return False
+        state_text = (result.stdout or "").strip().lower()
+        if state_text == "device":
+            return True
+        if state_text:
+            return False
+        _, probe_ok = self._run("shell", "true", timeout=5)
+        return bool(probe_ok)
 
     @_capture_exceptions
     def screenshot(

@@ -226,19 +226,17 @@ public sealed class MaaUmaSharedConnectionBridge : IUmaPacerBridge
     /// <summary>Read the existing host state for updates without selecting or probing a device.</summary>
     public async Task<bool> CheckRuntimeIdle()
     {
-        await gate.WaitAsync();
+        if (inner is UmaPacerBridge) return await UmaPacerBridge.AreAllActiveIdleAsync();
+        if (!gate.Wait(0)) return false;
         try
         {
             var request = new JObject { ["action"] = "snapshot" };
             if (bound != null) request["endpoint"] = bound.Endpoint;
             var response = await inner.Request(request);
             var snapshot = response["snapshot"] as JObject ?? response;
-            Observe(response);
-            var actualState = snapshot.Obj("control").Str("state");
-            if (actualState == null) state = "unknown";
-            return actualState is "idle" or "stopped";
+            return UmaPacerBridge.UpdateBlockReason(snapshot) == null;
         }
-        catch { state = "unknown"; throw; }
+        catch { return false; }
         finally { gate.Release(); }
     }
 

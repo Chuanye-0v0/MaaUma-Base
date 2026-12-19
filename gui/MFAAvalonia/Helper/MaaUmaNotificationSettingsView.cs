@@ -59,14 +59,16 @@ public sealed class MaaUmaNotificationSettingsView : UserControl
     public async Task Execute(string action)
     {
         if(busy)return;
+        if(action=="save"&&string.IsNullOrWhiteSpace(token.Text)){status.Text="请先填写 PushPlus 令牌再保存；如需停用请点击「关闭推送」。";return;}
         if(action=="test"&&!string.IsNullOrWhiteSpace(token.Text)){status.Text="请先保存新令牌，再发送测试通知。";return;}
         var input=new JObject {["action"]=action};
-        if(action=="save"){input["token"]=(token.Text??"").Trim();token.Text="";}
+        if(action=="save")input["token"]=(token.Text??"").Trim();
         else if(action=="set_events")input["events"]=new JObject(events.Where(row=>row.Value.IsVisible).Select(row=>new JProperty(row.Key,row.Value.IsChecked==true)));
         else if(action is not ("status" or "disable" or "test"))return;
         busy=true;token.IsEnabled=false;foreach(var button in buttons)button.IsEnabled=false;
         try {
             var result=await request(input);
+            if(action=="save"&&(bool?)result["ok"]!=false)token.Text="";
             if(result["events"] is JObject flags)foreach(var row in events)if(flags[row.Key]?.Type==JTokenType.Boolean)row.Value.IsChecked=(bool)flags[row.Key]!;
             status.Text=(string?)result["status"] switch {
                 "accepted"=>"测试通知已由服务受理，请查看接收端；尚未确认送达。",
@@ -74,7 +76,7 @@ public sealed class MaaUmaNotificationSettingsView : UserControl
                 "not_configured"=>"尚未保存可用令牌，请先填写并保存。",
                 "saved_token_unreadable"=>"已保存的通知配置无法读取，请重新保存令牌；未回退旧来源。",
                 "failed" or "rejected"=>"通知未发送成功；不会自动重试。",
-                _=>(bool?)result["ok"]==false?"通知设置未完成，请检查后重试。":
+                _=>(bool?)result["ok"]==false?(!string.IsNullOrWhiteSpace((string?)result["message"])?(string)result["message"]!:"通知设置未完成，请检查后重试。"):
                     (string?)result["mode"]=="off"?"PushPlus 已关闭。":
                     (string?)result["mode"]=="legacy"?"尚未覆盖旧来源查找；保存令牌后统一使用公共配置。":
                     action=="set_events"?"事件开关已保存。":"通知设置已保存或读取，令牌保持隐藏。"};

@@ -17,11 +17,13 @@ namespace MFAAvalonia.Helper;
 /// <summary>Local release notes. Reading or dismissing them never invokes a task or service.</summary>
 public static class MaaUmaUpdateAnnouncement
 {
-    public const string CurrentVersion = "0.8.7";
+    public const string CurrentVersion = "0.8.8";
     private const bool EnhancedBuild = true;
     private static readonly string[] CurrentNotes = {
-        "修复部分模拟器或系统环境下 ADB 输出被捕获为空时，种马库、协助卡库等扫描误报连接未成功的问题。",
-        "补充扫描截图管道为空时的本地拉取降级处理，保留原有端口及离线状态校验。"
+        "优化面板内更新安装体验：在安装按钮下方显示阻塞原因并支持「重新检测」，重开面板可恢复同目录已校验的更新包。",
+        "修复更新空闲检测与育成中心读取旧版未注册策略（如历史扩展策略记录）时报错卡住的问题，历史记录保留只读查看且不覆盖原配置。",
+        "修复社区版保存 PushPlus 推送令牌与 AI 接口密钥失败的问题，兼容直接读取旧版已加密保存的令牌并改进保存状态提示。",
+        "补全静默 ADB 输出环境下的在线状态检测、设备预检与扫描失败日志记录（结合 0.8.7 修复旧版育成中心开局报连接失败的问题）。"
     };
     private const string SeenFile = "maauma-update-announcements.json";
     private static readonly Dictionary<string, Window> OpenWindows = new(StringComparer.OrdinalIgnoreCase);

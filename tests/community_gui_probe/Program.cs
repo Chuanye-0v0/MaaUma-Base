@@ -173,6 +173,7 @@ try
     Check(ControlByName<ComboBox>(view,"MaaUmaChannel").SelectedIndex==1,"preview channel independent of old rights");
     await view.PrepareUpdate();
     Check(requests.SequenceEqual(new[]{"info","prepare_update"}),"base update only");
+    await UpdateInstallProbe.Run(root);
     var migrate=typeof(MaaUmaActivationView).GetMethod("MigrateLocalSettings",BindingFlags.NonPublic|BindingFlags.Instance)!;
     await (Task)migrate.Invoke(view,new object?[]{true,root})!;
     var button=ControlByName<Button>(view,"MaaUmaApplyMigration");
@@ -181,6 +182,24 @@ try
     Check(!button.IsVisible && ControlByName<TextBlock>(view,"MaaUmaMigrationPreview").Text!.Contains("重启"),"migration result");
     var notifications=new MaaUmaNotificationSettingsView(Request);
     Check(ControlByName<CheckBox>(notifications,"MaaUmaNotifyEvent_career_completed").IsVisible,"notification editing");
+    var notifyCalls=new List<JObject>();
+    var notifyMode="fail";
+    var notifyView=new MaaUmaNotificationSettingsView(input=>{
+        notifyCalls.Add((JObject)input.DeepClone());
+        if((string?)input["action"]=="save" && notifyMode=="fail")
+            return Task.FromResult(new JObject {["ok"]=false,["status"]="error",["message"]="本机加密组件不可用，令牌未保存。"});
+        return Task.FromResult(new JObject {["ok"]=true,["status"]="configured",["mode"]="token"});
+    });
+    var notifyBox=ControlByName<TextBox>(notifyView,"MaaUmaNotificationToken");
+    var notifyStatus=ControlByName<TextBlock>(notifyView,"MaaUmaNotificationStatus");
+    await notifyView.Execute("save");
+    Check(notifyCalls.Count==0 && notifyStatus.Text!.Contains("请先填写"),"empty pushplus save blocked client-side");
+    notifyBox.Text="pp_probe_token";
+    await notifyView.Execute("save");
+    Check(notifyBox.Text=="pp_probe_token" && notifyStatus.Text=="本机加密组件不可用，令牌未保存。","failed pushplus save keeps input and shows error");
+    notifyMode="ok";
+    await notifyView.Execute("save");
+    Check(string.IsNullOrEmpty(notifyBox.Text) && notifyStatus.Text!.Contains("已保存"),"successful pushplus save clears input");
     Environment.SetEnvironmentVariable(source, root);
     Environment.SetEnvironmentVariable(hash, new string('0',64));
     StrategyPackCatalog.Reload();

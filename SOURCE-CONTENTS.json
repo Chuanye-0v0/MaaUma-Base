@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.7",
+  "based_on_version": "0.8.8",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2656,6 +2656,7 @@
     "tests/active_attempt_gui_probe/active_attempt_gui_probe.csproj",
     "tests/community_gui_probe/NuGet.Config",
     "tests/community_gui_probe/Program.cs",
+    "tests/community_gui_probe/UpdateInstallProbe.cs",
     "tests/community_gui_probe/community_gui_probe.csproj",
     "tests/conftest.py",
     "tests/daily_queue_gui_probe/Program.cs",
@@ -2671,6 +2672,7 @@
     "tests/pacer_connection_probe/PublicSelfTestProbe.cs",
     "tests/pacer_connection_probe/RuntimeLayoutProbe.cs",
     "tests/pacer_connection_probe/SchemaRetryProbe.cs",
+    "tests/pacer_connection_probe/UpdateIdleProbe.cs",
     "tests/parent_selection_gui_probe/ParentSelectionGuiProbe.csproj",
     "tests/parent_selection_gui_probe/Program.cs",
     "tests/phase2_workflow_gui_probe/Phase2WorkflowGuiProbe.csproj",
@@ -2761,6 +2763,7 @@
     "tests/test_pacer_device_link.py",
     "tests/test_pacer_luck_v32_and_dark_trough_charge.py",
     "tests/test_pacer_run_retention_orphans.py",
+    "tests/test_pacer_update_idle.py",
     "tests/test_parent_identity.py",
     "tests/test_parent_picker.py",
     "tests/test_parent_selection_flow.py",
@@ -2774,6 +2777,7 @@
     "tests/test_phase_a_outer_loop_and_tiered_skills.py",
     "tests/test_public_attempt_review.py",
     "tests/test_public_source_boundary.py",
+    "tests/test_pushplus_community_dpapi.py",
     "tests/test_race_timeout_diag_and_ss_readiness.py",
     "tests/test_regressions_20261215.py",
     "tests/test_reverse_skill_scroll_feedback.py",
@@ -2845,7 +2849,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.8.7",
+  "latest_ordinary_source_update": "0.8.8",
   "ordinary_updates": [
     {
       "version": "0.4.10",
@@ -6338,7 +6342,7 @@
   "latest_ordinary_source_revision": "preview",
   "edition": "community",
   "local_preparation_only": false,
-  "source_tag": "v0.8.7",
+  "source_tag": "v0.8.8",
   "source_repository": "https://github.com/Chuanye-0v0/MaaUma-Base",
-  "parent_source_commit": "db7bcb0e7edbc7bcc41c613385e22d0c9f617e8b"
+  "parent_source_commit": "711fbf2d3ee910d05ff45c57a5c9fdfb39f850f9"
 }

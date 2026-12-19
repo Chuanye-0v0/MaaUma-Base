@@ -120,7 +120,7 @@ public sealed partial class MaaUmaActivationView
         attemptSummary.Text=archive?"正在核对并归档日活记录…":"正在读取日活记录…";
         try
         {
-            if (archive && !await idle())
+            if (archive && !await CheckIdleAsync())
             {
                 attemptSummary.Text="仍有任务运行或状态未确认，未归档。请停止任务后重新查看。";
                 return;

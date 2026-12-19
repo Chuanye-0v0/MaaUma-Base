@@ -69,8 +69,10 @@ public sealed class MaaUmaPacerPage : UserControl
             () => RuntimeView.CanApplySharedWeights, () => RuntimeView.CurrentPresetLabel, this.bridge);
         var messages = new StackPanel { Spacing = 6, Children = {
             status, new TextBlock { Name = "MaaUmaPacerUpdateNotice", Text = UpdateNotice, TextWrapping = Avalonia.Media.TextWrapping.Wrap } } };
-        // The shell's existing fix4 library remains the one library navigation entry.
-        MaaUmaActivationView.AdditionalIdleCheck = () => this.bridge.CheckRuntimeIdle();
+        // Portable hosts are already registered globally. Only an injected
+        // non-portable service needs a separate idle check.
+        if (bridge != null && bridge is not UmaPacerBridge)
+            MaaUmaActivationView.AdditionalIdleCheck = this.bridge.CheckRuntimeIdle;
         Context();
         Content = new PacerCenterLayout(fields, messages, RuntimeView, preferences, reviews, updates, exchange, parentLibrary: null, showConnectionBar: false);
     }

@@ -37,7 +37,9 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
     private Task<string?>? pendingReply;
     private Task<string?>? staleSnapshotRead;
     private string? staleSnapshotRequestId;
+    private bool staleSnapshotIsUpdateCheck;
     internal TimeSpan SnapshotTimeout { get; set; } = TimeSpan.FromSeconds(45);
+    internal TimeSpan UpdateCheckTimeout { get; set; } = TimeSpan.FromSeconds(3);
     internal int MaxConsecutiveSnapshotTimeouts { get; set; } = 3;
     internal TimeSpan BrokenProcessGracePeriod { get; set; } = TimeSpan.FromSeconds(10);
     private int consecutiveSnapshotTimeouts;
@@ -299,25 +301,25 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
         }
     }
 
-    private void ValidateSynchronizedReply(string? line, string expectedRequestId, string? actionName, out JObject response)
+    private void ValidateSynchronizedReply(string? line, string expectedRequestId, string? actionName, out JObject response, bool updateCheck = false)
     {
         if (line == null)
         {
-            if (actionName != "export_stop_diagnostics") BreakProtocol(kind: "eof");
+            if (!updateCheck && actionName != "export_stop_diagnostics") BreakProtocol(kind: "eof");
             throw new InvalidOperationException("育成后台已退出，请先查看原记录中的停点。 " + protocolFailure);
         }
         try { response = JObject.Parse(line); }
         catch (JsonReaderException)
         {
-            if (actionName != "export_stop_diagnostics") BreakProtocol(kind: "non_json");
+            if (!updateCheck && actionName != "export_stop_diagnostics") BreakProtocol(kind: "non_json");
             throw new InvalidOperationException("后台输出不是控制回执，已请求安全停止；不会重放指令。 " + protocolFailure);
         }
         if ((string?)response["request_id"] != expectedRequestId)
         {
-            if (actionName != "export_stop_diagnostics") BreakProtocol(kind: "id_mismatch");
+            if (!updateCheck && actionName != "export_stop_diagnostics") BreakProtocol(kind: "id_mismatch");
             throw new InvalidOperationException("控制回执不匹配，已请求安全停止。 " + protocolFailure);
         }
-        lock (protocolSync) consecutiveSnapshotTimeouts = 0;
+        if (!updateCheck) lock (protocolSync) consecutiveSnapshotTimeouts = 0;
     }
 
     private void ResetStalledHost(Task<string?> failedRead)
@@ -342,12 +344,13 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
         KillProcessTreeSafe(stalled);
     }
 
-    private JObject ParseAndValidateReply(string? line, string expectedRequestId, string? actionName, string? requestMode)
+    private JObject ParseAndValidateReply(string? line, string expectedRequestId, string? actionName, string? requestMode, bool updateCheck = false)
     {
-        ValidateSynchronizedReply(line, expectedRequestId, actionName, out var response);
+        ValidateSynchronizedReply(line, expectedRequestId, actionName, out var response, updateCheck);
         if ((bool?)response["ok"] != true)
             throw new InvalidOperationException((string?)response["error"] ?? "控制请求被拒绝。");
         var result = response.RequireObj("result");
+        if (updateCheck) return result;
         if (allowCareer && actionName != "export_stop_diagnostics")
         {
             var actual = (string?)result["mode"] ?? result.Obj("snapshot").Str("mode");
@@ -363,6 +366,15 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
         try
         {
             EnsureProcess();
+            return await RequestUnderGateAsync(request, updateCheck: false);
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<JObject> RequestUnderGateAsync(JObject request, bool updateCheck)
+    {
+        try
+        {
             request = (JObject)request.DeepClone();
             request["mode"] = allowCareer ? request["mode"] ?? DefaultMode : "cut";
             if ((string?)request["mode"] is not ("cut" or "career")) throw new InvalidOperationException("未知育成模式，未发送请求。");
@@ -379,7 +391,10 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
             }
             if (inFlight != null)
             {
-                if (actionName == "snapshot")
+                // Never queue another poll behind a delayed reply. A late update
+                // reply is consumed for framing only, never as a display snapshot.
+                if (updateCheck && !inFlight.IsCompleted) throw new TimeoutException();
+                if (actionName == "snapshot" && !updateCheck && !staleSnapshotIsUpdateCheck)
                 {
                     string? staleLine;
                     try { staleLine = await inFlight.WaitAsync(SnapshotTimeout); }
@@ -410,6 +425,8 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
                 try { drainedLine = await inFlight.WaitAsync(TimeSpan.FromSeconds(30)); }
                 catch (TimeoutException)
                 {
+                    if (staleSnapshotIsUpdateCheck)
+                        throw new InvalidOperationException("育成后台仍未返回状态，请稍后重试。");
                     if (actionName != "export_stop_diagnostics") BreakProtocol(inFlight, "timeout");
                     throw new InvalidOperationException("后台响应超时，已请求安全停止；不会重复开始或购买。 " + protocolFailure);
                 }
@@ -418,7 +435,7 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
                     staleSnapshotRead = null;
                     staleSnapshotRequestId = null;
                 }
-                ValidateSynchronizedReply(drainedLine, inFlightId!, actionName, out _);
+                ValidateSynchronizedReply(drainedLine, inFlightId!, actionName, out _, staleSnapshotIsUpdateCheck);
             }
             await process!.StandardInput.WriteLineAsync(request.ToString(Formatting.None));
             await process.StandardInput.FlushAsync();
@@ -435,7 +452,7 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
                 line = actionName == "export_stop_diagnostics"
                     ? await pendingRead
                     : actionName == "snapshot"
-                        ? await pendingRead.WaitAsync(SnapshotTimeout)
+                        ? await pendingRead.WaitAsync(updateCheck ? UpdateCheckTimeout : SnapshotTimeout)
                         : await pendingRead.WaitAsync(TimeSpan.FromSeconds(30));
             }
             catch (TimeoutException)
@@ -447,6 +464,8 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
                     {
                         staleSnapshotRead = pendingRead;
                         staleSnapshotRequestId = (string)request["request_id"]!;
+                        staleSnapshotIsUpdateCheck = updateCheck;
+                        if (updateCheck) throw;
                         count = ++consecutiveSnapshotTimeouts;
                     }
                     if (count >= MaxConsecutiveSnapshotTimeouts)
@@ -464,9 +483,9 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
                 if (actionName != "export_stop_diagnostics") BreakProtocol(pendingRead, "timeout");
                 throw new InvalidOperationException("后台响应超时，已请求安全停止；不会重复开始或购买。 " + protocolFailure);
             }
-            return ParseAndValidateReply(line, (string)request["request_id"]!, actionName, requestMode);
+            return ParseAndValidateReply(line, (string)request["request_id"]!, actionName, requestMode, updateCheck);
         }
-        finally { lock (protocolSync) pendingReply = null; gate.Release(); }
+        finally { lock (protocolSync) pendingReply = null; }
     }
 
     public static bool DelayClose(Action retryClose, Func<string,Task<bool>>? confirmFrontendExit=null)
@@ -478,29 +497,57 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
         return true;
     }
 
-    public static async Task<bool> AreAllActiveIdleAsync()
+    private const string WaitingForStop = "育成后台正在收尾，请等待任务停止后再试。";
+    private const string NoResponse = "育成后台暂未响应，请到育成中心确认任务状态后重试。";
+    private const string UnknownState = "无法确认育成状态，请到育成中心刷新并确认任务已停止。";
+
+    internal static string? UpdateBlockReason(JObject snapshot)
     {
-        UmaPacerBridge[] active;
-        lock (Bridges) active = Bridges.Where(bridge => !bridge.closed && !bridge.detachedForExit && bridge.process is { HasExited: false }).ToArray();
-        if (active.Length == 0) return true;
-        foreach (var bridge in active)
+        var control = snapshot.Obj("control");
+        if ((bool?)snapshot["closing"] == true) return WaitingForStop;
+        return control.Str("state") switch
         {
-            bool isBroken;
-            lock (bridge.protocolSync) isBroken = bridge.broken;
-            if (isBroken) return false;
-            try
-            {
-                var snap = await bridge.Request(new JObject { ["action"] = "snapshot" }).WaitAsync(TimeSpan.FromSeconds(3));
-                if (snap.Obj("control").Str("state") is not ("idle" or "stopped"))
-                    return false;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-        return true;
+            "paused" or "pause_requested" => "育成任务已暂停或正在暂停，请到育成中心点击「停止并保留」后再试。",
+            "starting" or "running" or "resume_requested" => "育成任务正在运行，请等待结束或在育成中心点击「停止并保留」。",
+            "stop_requested" => WaitingForStop,
+            "unresponsive" => NoResponse,
+            "idle" or "stopped" when (bool?)control?["tap_in_flight"] == true => WaitingForStop,
+            "idle" or "stopped" when snapshot["device_owner"] is JObject => "设备正被其他任务使用，请停止该任务后再试。",
+            "idle" or "stopped" => null,
+            _ => UnknownState
+        };
     }
+
+    private async Task<string?> ExistingUpdateBlockAsync()
+    {
+        // A status check must never launch, restart or stop a portable host.
+        if (!gate.Wait(0)) return "育成后台正在处理请求，请稍后再试。";
+        try
+        {
+            if (process is not { HasExited: false }) return null;
+            if (closing || closed || detachedForExit) return WaitingForStop;
+            lock (protocolSync) if (broken) return NoResponse;
+            var result = await RequestUnderGateAsync(new JObject
+            {
+                ["action"] = "snapshot", ["update_check"] = true
+            }, updateCheck: true);
+            return UpdateBlockReason(result);
+        }
+        catch (TimeoutException) { return NoResponse; }
+        catch (Exception) { return UnknownState; }
+        finally { gate.Release(); }
+    }
+
+    public static async Task<string?> ActiveUpdateBlockAsync()
+    {
+        UmaPacerBridge[] bridges;
+        lock (Bridges) bridges = Bridges.ToArray();
+        foreach (var bridge in bridges)
+            if (await bridge.ExistingUpdateBlockAsync() is { } reason) return reason;
+        return null;
+    }
+
+    public static async Task<bool> AreAllActiveIdleAsync() => await ActiveUpdateBlockAsync() == null;
 
     public static async Task<bool> StopAllForUpdateAsync(TimeSpan timeout)
     {

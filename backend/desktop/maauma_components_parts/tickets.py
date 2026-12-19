@@ -18,6 +18,8 @@ from .files import (
     _write_last_result,
 )
 
+_PREPARED = 'updates/community-prepared.json'
+
 
 def _ticket(root,path):
     root=Path(root).resolve(strict=True);path=Path(path).resolve(strict=True)
@@ -33,10 +35,11 @@ def _assert_idle(root):
     updates.assert_device_idle(root)
     # All suite task families use existing one-byte OS lock files. Checking every
     # existing lease covers background jobs after their parent GUI has exited.
-    folders=[root/'backend/runs/device-occupancy',root/'pacer/backend/runs/device-occupancy']
-    local=os.environ.get('LOCALAPPDATA')
+    folders=[root/'backend/runs/device-occupancy',root/'pacer/backend/runs/device-occupancy',
+             root/'temp/UmaSuite/device-locks']
+    local=os.environ.get('UMA_PUBLIC_LOCK_ROOT','').strip() or os.environ.get('LOCALAPPDATA')
     if local:folders.append(Path(local)/'UmaSuite/device-locks')
-    for folder in folders:
+    for folder in dict.fromkeys(folders):
         for path in folder.glob('*.lock'):
             try:
                 with path.open('r+b') as stream:
@@ -48,7 +51,89 @@ def _assert_idle(root):
                     else:
                         import fcntl
                         fcntl.flock(stream.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB);fcntl.flock(stream.fileno(),fcntl.LOCK_UN)
+            except FileNotFoundError:continue  # Released between enumeration and open.
             except OSError:_error('device_busy')
+
+
+def forget_prepared(root):
+    """Forget only the UI selection, never the stage or its rollback journal."""
+    path = updates.contained(Path(root).resolve(), _PREPARED)
+    if path.is_file():
+        path.unlink(missing_ok=True)
+
+
+def _stamp(path):
+    st = path.stat()
+    return dict(volume=st.st_dev, file_id=st.st_ino, size=st.st_size,
+                mtime_ns=st.st_mtime_ns, ctime_ns=st.st_ctime_ns)
+
+
+def begin_preparation(root, manifest_name):
+    forget_prepared(root)
+    return _stamp(root / manifest_name)
+
+
+def _prepared_record(root, stage, ticket, cfg):
+    """Identify one verified community download across short-lived service processes.
+
+    This is a UI hint. Installation still revalidates the actual package and all
+    reused files. Never guess a ticket from the contents of suite-staged.
+    """
+    from desktop.maauma_service import COMMUNITY_ORIGIN
+    updates.require_primary_update()
+    updates.require_base_ticket(ticket)
+    row, = ticket['entries']
+    entry = row['entry']
+    version = ticket['base_version']
+    channel = cfg['channel']
+    if (cfg['base_url'] != COMMUNITY_ORIGIN or ticket['base_manifest'] != 'public-package-manifest.json'
+            or entry['product_id'] != 'umaa-public' or entry['version'] != version
+            or entry.get('channel', channel) != channel or row['from_version'] != ticket['from_version']
+            or not updates.newer(version, ticket['from_version'])):
+        return None
+    if any((stage / name).exists() for name in ('journal.json', 'backup', 'incoming', 'retired')):
+        return None
+    tx_path = updates.contained(root, TRANSACTION)
+    if tx_path.is_file():
+        tx = updates.read_json(tx_path)
+        if tx.get('phase') not in ('installed', 'rolled_back') or tx.get('ticket') == str(stage / 'ticket.json'):
+            return None
+    patch = row.get('delivery') == 'file_patch'
+    if row['file'] != ('base-patch.zip' if patch else 'base.zip'):
+        return None
+    payload = row['patch_entry'] if patch else entry
+    package = updates.contained(stage, row['file'])
+    archive = _stamp(package)
+    if payload.get('channel', channel) != channel or archive['size'] != payload['size_bytes']:
+        return None
+    return dict(stage=stage.name, root=str(root), channel=channel, source=cfg['download_source'],
+                transport=cfg.get('api_transport', 'cn'), manifest=_stamp(updates.contained(root, ticket['base_manifest'])),
+                transaction=_stamp(tx_path) if tx_path.is_file() else None, archive=archive,
+                ticket_sha256=hashlib.sha256((stage / 'ticket.json').read_bytes()).hexdigest())
+
+
+def remember_prepared(root, stage, ticket, cfg, original_manifest):
+    try:
+        record = _prepared_record(root, stage, ticket, cfg)
+        if record and record['manifest'] == original_manifest:
+            updates.write_json(updates.contained(root, _PREPARED), record)
+    except (OSError, ValueError, TypeError, KeyError, updates.UpdateError) as exc:
+        _logger.debug('Could not remember the prepared download (%s)', type(exc).__name__)
+
+
+def prepared_update(root, cfg):
+    try:
+        root = Path(root).resolve(strict=True)
+        path = updates.contained(root, _PREPARED)
+        if path.is_file():
+            saved = updates.read_json(path)
+            ticket_path = updates.contained(root, 'updates/suite-staged/' + saved['stage'] + '/ticket.json')
+            _, stage, ticket = _ticket(root, ticket_path)
+            if saved == _prepared_record(root, stage, ticket, cfg):
+                return str(ticket_path), ticket['base_version']
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, updates.UpdateError) as exc:
+        _logger.debug('Prepared download unavailable (%s)', type(exc).__name__)
+    return None, None
 
 
 def last_update_result(root):

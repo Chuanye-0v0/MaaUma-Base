@@ -32,8 +32,9 @@ def read(path):
 
 
 class WorkflowState:
-    def __init__(self, root, document=None, *, endpoint=None):
+    def __init__(self, root, document=None, *, endpoint=None, readonly=False):
         self.root = Path(root).resolve()
+        self.readonly = bool(readonly)
         self.document = normalize(document or read(self.root / DOCUMENT))
         self.nodes = {node['id']: node for node in self.document['run_graph']['nodes']}
         self.edges = {(edge['from'], edge['outcome']): edge['to']
@@ -52,6 +53,8 @@ class WorkflowState:
         return self.nodes[self.data['active_node']]
 
     def save(self):
+        if self.readonly:
+            return
         atomic_json(self.root / STATE, self.data)
 
     def advance_controls(self):

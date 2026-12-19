@@ -275,7 +275,8 @@ class LibraryStore:
         if legacy is not None:
             # Keep its complete graph, editor layout and extension fields. It
             # remains a separate mode instead of replacing a default template.
-            document = normalize(legacy)
+            from core.career_workflow_library_v2_parts.migration import _validate_editable
+            document, _ = _validate_editable(legacy, normalize)
             label = document.get('label')
             modes.append({'id': 'legacy_workflow', 'name': label if isinstance(label, str) and label.strip() else '原已保存工作流',
                 'document': deepcopy(document), 'profiles': [{'id': 'imported', 'name': '原工作流配置',
@@ -286,7 +287,7 @@ class LibraryStore:
         # Use the same read-only compatibility projection as the V1 migrator;
         # resolve() and explicit saves continue to validate runnable policies.
         def initial_profile(mode, profile):
-            if profile.get('legacy_slots'):
+            if profile.get('legacy_slots') or mode.get('id') == 'legacy_workflow':
                 from core.career_workflow_library_v2_parts.migration import _editable_profile
                 return _editable_profile(mode, profile)
             return _resolved(mode, profile)

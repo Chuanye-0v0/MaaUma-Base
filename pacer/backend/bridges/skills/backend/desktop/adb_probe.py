@@ -54,6 +54,10 @@ class AdbProbe:
             result['reason'] = 'adb_state_failed'
             return result
         state = self._decode(getattr(state_response, 'stdout', b'')).strip()
+        if not state:
+            probe_response, probe_error = self._run_command([adb_path, '-s', self.endpoint, 'shell', 'true'])
+            if probe_error is None and probe_response is not None:
+                state = 'device'
         result['state'] = state
         if state != 'device':
             result['reason'] = 'adb_device_not_ready'

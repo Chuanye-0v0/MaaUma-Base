@@ -217,6 +217,14 @@ class StandaloneHost(PacerHost):
 
     def dispatch(self,request):
         endpoint = self._connection_endpoint
+        if request.get('action') == 'snapshot' and request.get('update_check') is True:
+            # Local update checks require only live control state. Do not read
+            # historical runs, load presets, select a device or change the view.
+            if request.get('endpoint', endpoint) != endpoint:
+                raise ValueError('设备与已保存连接配置不同。')
+            control = self.service.snapshot() if self.service else {'state': 'idle'}
+            return {'control': {'state': control['state'], 'tap_in_flight': control.get('tap_in_flight', False)},
+                    'closing': self.closing}
         self._sync_workflow_career()
         from scripts.larc_umaa_host import ACTIVE
         action=request.get('action')

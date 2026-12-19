@@ -21,6 +21,14 @@ if (args is ["--public-selftest"])
     return 0;
 }
 
+if (args is ["--update-probe-host"])
+    return UpdateIdleProbe.Host();
+if (args is ["--update-idle"])
+{
+    await UpdateIdleProbe.Run();
+    return 0;
+}
+
 static void Check(bool pass, string name)
 {
     if (!pass) throw new InvalidOperationException(name);

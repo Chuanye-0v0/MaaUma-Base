@@ -291,9 +291,17 @@ def record_for_path(value,*,root,endpoint,include_settings=True,review_only=Fals
     complete=sieve_review or terminal.get('status')=='complete' or terminal.get('phase')=='complete'
     from core.auto_trainer.larc_manual_handoff import snapshot as manual_snapshot
     manual=manual_snapshot(path)
+    missing_rev = unavailable_revision(settings) or unavailable_revision(_read(path / 'goal.json'))
+    can_resume = not complete and not manual['terminal'] and not missing_rev
+    resume_reason = (
+        '本局已交还用户收尾。' if manual['terminal']
+        else '这局已正常结算。' if complete
+        else f'该历史记录使用了当前未安装的旧版策略（{missing_rev}），不能续跑；请切换当前内置策略后新开一局。' if missing_rev
+        else None
+    )
     return {'path':str(path),'mode':'career','label':f"{marker.get('started_at',path.name)} · 已推进 {progress.get('actions_completed',0)} 步",
-        'settings':settings,'manual_handoff':manual,'can_resume':not complete and not manual['terminal'],
-        'resume_reason':'本局已交还用户收尾。' if manual['terminal'] else '这局已正常结算。' if complete else None,
+        'settings':settings,'manual_handoff':manual,'can_resume':can_resume,
+        'resume_reason':resume_reason,
         'modified':(path/'progress.json').stat().st_mtime}
 
 

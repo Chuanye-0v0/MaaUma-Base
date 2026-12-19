@@ -212,3 +212,76 @@ def test_adb_connect_silent_stdout_and_wrong_endpoint_rejection(monkeypatch, bac
             ]) as run:
                 assert adb._reconnect_transport(timeout=3) is True
                 assert run.call_count == 2
+
+
+@pytest.mark.parametrize('backend_rel', ['backend', 'pacer/backend'])
+def test_adb_is_connected_silent_get_state(monkeypatch, backend_rel):
+    monkeypatch.setenv('UMA_PUBLIC_ENDPOINT', ENDPOINT)
+    monkeypatch.setenv('UMA_ADB_PORT', '16384')
+    with backend_imports(REPO / backend_rel):
+        from core.adb import ADB
+        adb = ADB(port=16384)
+        notes = []
+        if backend_rel == 'pacer/backend':
+            monkeypatch.setattr(adb, '_note_device_link', notes.append)
+        with patch.object(subprocess, 'run', side_effect=[
+            subprocess.CompletedProcess([], 0, '', ''),
+            subprocess.CompletedProcess([], 0, '', ''),
+        ]) as run:
+            assert adb.is_connected() is True
+            assert run.call_count == 2
+        if backend_rel == 'pacer/backend':
+            assert notes == ['connected']
+        with patch.object(subprocess, 'run', side_effect=[
+            subprocess.CompletedProcess([], 0, '', ''),
+            subprocess.CompletedProcess([], 1, '', ''),
+        ]):
+            assert adb.is_connected() is False
+        with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'offline\n', '')):
+            assert adb.is_connected() is False
+
+
+@pytest.mark.parametrize('backend_rel', ['backend', 'pacer/backend/bridges/skills/backend'])
+def test_adb_probe_silent_get_state(monkeypatch, tmp_path, backend_rel):
+    monkeypatch.setenv('UMA_PUBLIC_ENDPOINT', ENDPOINT)
+    png = _png_bytes()
+    with backend_imports(REPO / backend_rel):
+        from desktop.adb_probe import AdbProbe
+        calls = []
+
+        def fake_runner(cmd, **_kwargs):
+            calls.append(cmd)
+            if 'connect' in cmd:
+                return subprocess.CompletedProcess(cmd, 0, b'', b'')
+            if 'get-state' in cmd:
+                return subprocess.CompletedProcess(cmd, 0, b'', b'')
+            if 'shell' in cmd and 'true' in cmd:
+                return subprocess.CompletedProcess(cmd, 0, b'', b'')
+            if 'wm' in cmd:
+                return subprocess.CompletedProcess(cmd, 0, b'Physical size: 720x1280\n', b'')
+            if 'exec-out' in cmd:
+                return subprocess.CompletedProcess(cmd, 0, png, b'')
+            return subprocess.CompletedProcess(cmd, 1, b'', b'unexpected')
+
+        adb_bin = tmp_path / 'adb.exe'
+        adb_bin.write_bytes(b'')
+        result = AdbProbe(str(adb_bin), ENDPOINT, tmp_path / 'out', command_runner=fake_runner).run()
+        assert result['ok'] is True
+        assert result['state'] == 'device'
+        assert result['screen_size'] == [720, 1280]
+        assert any('shell' in c and 'true' in c for c in calls)
+
+
+def test_scan_device_connect_writes_stderr_on_failure(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv('UMA_PUBLIC_ENDPOINT', ENDPOINT)
+    with backend_imports(REPO / 'backend'):
+        from desktop.parent_library_jobs import ScanDevice
+        dev = ScanDevice(ADB_EXE, ENDPOINT, tmp_path / 'job', tmp_path)
+        with patch.object(subprocess, 'run', side_effect=[
+            subprocess.CompletedProcess([], 0, '', ''),
+            subprocess.CompletedProcess([], 1, '', 'error: device not found'),
+        ]):
+            with pytest.raises(RuntimeError, match='ADB连接未成功'):
+                dev.connect()
+        err = capsys.readouterr().err
+        assert 'stage=get-state' in err and 'rc=1' in err and ENDPOINT in err

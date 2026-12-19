@@ -110,6 +110,7 @@ def test_community_info_ignores_stale_auth_and_stays_offline(api):
         value=api.s.dispatch(api.root,{'action':'info'})
         assert value['configured'] is configured and value['edition']=='community'
         assert value['modules']=={'components':{}}
+        assert value['prepared_ticket'] is value['prepared_version'] is None
         assert not value.get('activated') and not value.get('trace_id')
         api.s.build_opener.assert_not_called()
 
@@ -358,6 +359,132 @@ def domestic(api,monkeypatch):
     monkeypatch.setattr(api.s,'build_opener',opener)
     monkeypatch.setattr(archives,'build_opener',opener)
     return state
+
+
+@pytest.mark.parametrize('has_patch',[True,False])
+def test_prepared_info_restores_only_the_last_verified_download(api,domestic,has_patch,monkeypatch):
+    if not has_patch:
+        domestic.catalog['patches']={}
+    prepared=api.c.prepare(api.root)
+    assert api.s.dispatch(api.root,{'action':'info'})['prepared_ticket']==prepared['ticket']
+    from desktop.maauma_components_parts import tickets
+    monkeypatch.setattr(tickets, '_digest', Mock(side_effect=AssertionError('rehashing the archive')))
+    monkeypatch.setattr(Path, 'iterdir', Mock(side_effect=AssertionError('scanning staged folders')))
+    calls=list(domestic.seen)
+    for _ in range(2):
+        info=api.s.info(api.root)
+        assert info['prepared_ticket']==prepared['ticket']
+        assert info['prepared_version']==prepared['version']=='0.8.1'
+    assert domestic.seen==calls
+
+
+def test_prepared_info_does_not_pick_an_older_or_copied_download(api,monkeypatch):
+    from shutil import copytree
+    route(api,monkeypatch)
+    first=api.c.prepare(api.root)
+    latest=api.c.prepare(api.root)
+    assert first['ticket']!=latest['ticket']
+    api.s.configure(api.root,api.s.COMMUNITY_ORIGIN)
+    assert api.s.info(api.root)['prepared_ticket']==latest['ticket']
+    copied=copytree(api.root,api.root.parent/'copied')
+    assert api.s.info(copied)['prepared_ticket'] is None
+    Path(latest['ticket']).unlink()
+    assert api.s.info(api.root)['prepared_ticket'] is None
+    assert Path(first['ticket']).is_file()
+
+
+@pytest.mark.parametrize('change', ['missing', 'corrupt', 'ticket', 'manifest', 'applied', 'rollback',
+                                    'transaction', 'channel', 'session', 'new_check', 'failed_check'])
+def test_prepared_info_does_not_revive_an_invalid_or_superseded_stage(api,monkeypatch,change):
+    root=api.root
+    route(api,monkeypatch)
+    ticket=Path(api.c.prepare(root)['ticket'])
+    assert api.s.info(root)['prepared_ticket']==str(ticket)
+    package=ticket.parent/'base.zip'
+    if change=='missing':
+        package.unlink()
+    elif change=='corrupt':
+        package.write_bytes(b'x'*package.stat().st_size)
+    elif change=='ticket':
+        write(ticket,{**read(ticket),'base_version':'0.8.2'})
+    elif change=='manifest':
+        write(root/'public-package-manifest.json',manifest('0.8.2'))
+    elif change in ('applied','rollback'):
+        phase='installed' if change=='applied' else 'rolled_back'
+        write(ticket.parent/'journal.json',dict(phase=phase))
+        write(root/api.c.TRANSACTION,dict(ticket=str(ticket),phase=phase))
+    elif change=='transaction':
+        write(root/api.c.TRANSACTION,dict(ticket=str(ticket),phase='applying'))
+    elif change=='channel':
+        api.s.configure(root,api.s.COMMUNITY_ORIGIN,channel='stable')
+        api.s.configure(root,api.s.COMMUNITY_ORIGIN,channel='preview')
+    elif change=='session':
+        monkeypatch.setenv('MAAUMA_SESSION_CATALOG','test-session')
+    elif change=='new_check':
+        route(api,monkeypatch,version='0.8.0')
+        assert api.c.prepare(root)['status']=='current'
+    else:
+        route(api,monkeypatch,broken=True)
+        with pytest.raises(api.u.UpdateError):
+            api.c.prepare(root)
+    info=api.s.info(root)
+    assert info['prepared_ticket'] is info['prepared_version'] is None
+    assert ticket.is_file()
+    if change=='rollback':
+        assert info['retryable_ticket']==str(ticket)
+
+
+def test_prepared_helper_rebuilt_only_when_abandoned(api,monkeypatch):
+    # launch_install only stages files and returns the GUI command. Never execute it.
+    route(api,monkeypatch)
+    ticket=Path(api.c.prepare(api.root)['ticket'])
+    (api.root/'runtime').mkdir()
+    (api.root/'runtime/python.exe').write_bytes(b'placeholder')
+    def stage():
+        return api.c.launch_install(api.root,ticket,parent_pid=42)
+    assert stage()['status']=='installer_ready'
+    request=ticket.parent/'helper/request.json'
+    original=request.read_bytes()
+    for live in (None,{ticket.parent.name}):
+        monkeypatch.setattr(api.c,'_live_suite_helpers',lambda _:live)
+        with pytest.raises(api.u.UpdateError,match='installer_already_prepared'):
+            stage()
+        assert request.read_bytes()==original
+    monkeypatch.setattr(api.c,'_live_suite_helpers',lambda _:set())
+    assert stage()['status']=='installer_ready'
+    monkeypatch.setattr(api.c,'_download_owner_exited',lambda pid:False)
+    with pytest.raises(api.u.UpdateError,match='installer_already_prepared'):
+        api.c.launch_install(api.root,ticket,parent_pid=43)
+    monkeypatch.setattr(api.c,'_download_owner_exited',lambda pid:pid==42)
+    assert api.c.launch_install(api.root,ticket,parent_pid=43)['status']=='installer_ready'
+    assert read(request)['parent_pid']==43
+    original=request.read_bytes()
+    write(ticket.parent/'journal.json',{'phase':'applying'})
+    with pytest.raises(api.u.UpdateError,match='installer_already_prepared'):
+        stage()
+    assert request.read_bytes()==original
+
+
+@pytest.mark.parametrize('base',['override','fallback','local'])
+def test_prepared_idle_guard_checks_the_same_lock_folders_as_gui(api,monkeypatch,base):
+    override=api.root/'test-override'
+    local=api.root/'test-local'
+    monkeypatch.setenv('LOCALAPPDATA',str(local))
+    monkeypatch.setenv('UMA_PUBLIC_LOCK_ROOT',str(override) if base!='local' else '')
+    directory={'override':override,'fallback':api.root/'temp','local':local}[base]/'UmaSuite/device-locks'
+    directory.mkdir(parents=True)
+    lock=directory/'synthetic.lock'
+    lock.write_bytes(b'0')
+    original=Path.open
+    def busy(path,*args,**kwargs):
+        if path==lock:
+            raise PermissionError()
+        return original(path,*args,**kwargs)
+    monkeypatch.setattr(Path,'open',busy)
+    with pytest.raises(api.u.UpdateError,match='device_busy'):
+        api.c._assert_idle(api.root)
+    lock.unlink()
+    api.c._assert_idle(api.root)
 
 
 @pytest.mark.parametrize('has_patch',[True,False])

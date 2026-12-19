@@ -62,7 +62,14 @@ def _store_for(run_root):
         return None
     if not (state_root / 'session/career_workflow.json').is_file():
         return None
-    return WorkflowState(state_root, endpoint=binding.get('device'))
+    try:
+        return WorkflowState(state_root, endpoint=binding.get('device'))
+    except ValueError as err:
+        if 'larc_policy_revision_unknown' not in str(err):
+            raise
+        from core.career_workflow_library_v2_parts.migration import _sanitize_unregistered_revisions
+        preview, _ = _sanitize_unregistered_revisions(_read(state_root / 'session/career_workflow.json'))
+        return WorkflowState(state_root, document=preview, endpoint=binding.get('device'), readonly=True)
 
 
 def current_run(run_root, endpoint):
@@ -70,6 +77,8 @@ def current_run(run_root, endpoint):
     root = Path(run_root).resolve()
     store = _store_for(root)
     if store is None or store.data.get('endpoint') != endpoint:
+        return root
+    if store.readonly and store.data.get('career_batch') is None:
         return root
     batch = ensure_batch(store, store.root)
     return Path(batch['runs'][-1]['run_root']) if batch is not None else root
