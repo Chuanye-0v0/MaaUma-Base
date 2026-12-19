@@ -2,7 +2,7 @@
 
 面向赛马娘（国服）的桌面自动化工具，整合**日常任务管理**与 **Pacer 育成中心**，开箱即用。
 
-[下载 Windows x64 完整包](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.6/maauma-community-0.8.6-windows-x64.zip) · [国内镜像下载](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.6/maauma-community-0.8.6-windows-x64.zip) · [v0.8.6 更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.6) · [问题反馈](https://github.com/Chuanye-0v0/MaaUma-Base/issues)
+[下载 Windows x64 完整包](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.7/maauma-community-0.8.7-windows-x64.zip) · [国内镜像下载](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.7/maauma-community-0.8.7-windows-x64.zip) · [v0.8.7 更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.7) · [问题反馈](https://github.com/Chuanye-0v0/MaaUma-Base/issues)
 
 ---
 
@@ -18,12 +18,12 @@
 
 ## 快速上手
 
-1. 前往 [Releases](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.6) 下载最新 `windows-x64.zip` 完整包，解压至独立的英文或中文可写目录。
+1. 前往 [Releases](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.7) 下载最新 `windows-x64.zip` 完整包，解压至独立的英文或中文可写目录。
 2. 双击目录内的 `打开MaaUma.cmd` 启动主界面，选择并连接你的模拟器。
 3. 核对当前登录的游戏账号、模拟器设备及任务选项，按需勾选启动。
 4. **从旧版迁移**：在「**系统设置 → 更新与反馈**」中点击「**从旧版导入本地设置…**」，选择原安装目录，预览确认后即可迁移常用配置（迁移后请重新核对体力补给与刷切上限设置）。
 
-旧社区版如遇到“查询增量更新失败”，可下载 [0.8.6 国内更新工具](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.6/MaaUma-CN-Update-0.8.6.zip)。退出面板和任务后，将工具包内的 CMD 和文件夹一起解压到含有 MFAAvalonia.exe 的目录，双击 MaaUma-Update-0.8.6.cmd。该工具适用于官方 0.8.0 至 0.8.5 社区版。
+旧社区版如遇到“查询增量更新失败”，可下载 [0.8.7 国内更新工具](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.7/MaaUma-CN-Update-0.8.7.zip)。退出面板和任务后，将工具包内的 CMD 和文件夹一起解压到含有 MFAAvalonia.exe 的目录，双击 MaaUma-Update-0.8.7.cmd。该工具适用于官方 0.8.0 至 0.8.6 社区版。
 
 > 本软件完全开源免费；自动化运行仍遵循游戏内正常联网与资源消耗规则，开始任务前请核对好对应配置。
 

@@ -204,7 +204,7 @@
   "pacer/backend/bridges/skills/backend/core/support_library/__init__.py": "47a08fa064930ce6bbd6863ab6c221abe0ede3c583101dd458e746c4a3403fb2",
   "pacer/backend/bridges/skills/backend/core/support_library/art_matcher.py": "9059c8357560306e834e3b70cd5d0028ec5976478bec4617cabf023d8d2ba794",
   "pacer/backend/bridges/skills/backend/core/support_library/card_inventory.py": "5094b7deecc050cbb569f6a782ed0412249ac0be025c0a2270de63f84d1b8eea",
-  "pacer/backend/bridges/skills/backend/core/support_library/live.py": "32f3ebd4d4f0c4759007f24cc4bfaf60f1826919c6ee078898b27cec721c68aa",
+  "pacer/backend/bridges/skills/backend/core/support_library/live.py": "13dbf835f8a64f77dba7934aa0776f9f5a47f5d90c8ba297e7859f37b94130df",
   "pacer/backend/bridges/skills/backend/core/support_library/models.py": "cfe760fa9d8f8c561022e2533a375d7cc9430ce58932411cbf4d112f420719cf",
   "pacer/backend/bridges/skills/backend/core/task_entry.py": "83471c9d052d928c37d04899ab9b5e51aecd3fdd7960aa01c331203287a467f4",
   "pacer/backend/bridges/skills/backend/core/title_screen.py": "6b4782a7893452f00bb6f696ac62724078ab9087b12471e8c5d00107aa680830",

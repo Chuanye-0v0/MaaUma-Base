@@ -17,11 +17,11 @@ namespace MFAAvalonia.Helper;
 /// <summary>Local release notes. Reading or dismissing them never invokes a task or service.</summary>
 public static class MaaUmaUpdateAnnouncement
 {
-    public const string CurrentVersion = "0.8.6";
+    public const string CurrentVersion = "0.8.7";
     private const bool EnhancedBuild = true;
     private static readonly string[] CurrentNotes = {
-        "修复日常传奇赛事详情页把称号当作对手姓名的问题。遇到菱曙等带称号的对手时，仍会核对所选对手。",
-        "日常传奇赛事停在详情页时，回执会提示下一步操作。已提交参赛或消耗情况不明时，请先核对游戏进度。"
+        "修复部分模拟器或系统环境下 ADB 输出被捕获为空时，种马库、协助卡库等扫描误报连接未成功的问题。",
+        "补充扫描截图管道为空时的本地拉取降级处理，保留原有端口及离线状态校验。"
     };
     private const string SeenFile = "maauma-update-announcements.json";
     private static readonly Dictionary<string, Window> OpenWindows = new(StringComparer.OrdinalIgnoreCase);

@@ -10,6 +10,39 @@ import math
 from config.settings import ADB_HOST, ADB_PATH, ADB_PORT, SWIPE_DELAY, TAP_DELAY
 from core.coordinates import CoordinateConfig, CoordinateScaler, DEFAULT_REFERENCE_SIZE
 
+def _verify_silent_adb_connect(adb_path: str, address: str, *, timeout: float = 5) -> bool:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    try:
+        state = subprocess.run(
+            [adb_path, "-s", address, "get-state"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=flags,
+        )
+    except Exception:
+        return False
+    state_text = (state.stdout or "").strip().lower()
+    if state.returncode != 0 or (state_text and state_text != "device"):
+        return False
+    if state_text == "device":
+        return True
+    try:
+        probe = subprocess.run(
+            [adb_path, "-s", address, "shell", "true"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
+            creationflags=flags,
+        )
+    except Exception:
+        return False
+    return probe.returncode == 0
+
+
 class ADB:
 
     def __init__(self, host=ADB_HOST, port=ADB_PORT, *, skill_scroll_endpoint=_public_endpoint()):
@@ -39,7 +72,7 @@ class ADB:
             stderr = result.stderr or ''
             output_lines = {line.strip().lower() for line in f'{stdout}\n{stderr}'.splitlines() if line.strip()}
             accepted_lines = {f'connected to {self.address}'.lower(), f'already connected to {self.address}'.lower()}
-            if result.returncode == 0 and output_lines & accepted_lines:
+            if result.returncode == 0 and ((output_lines & accepted_lines) or (not output_lines and _verify_silent_adb_connect(ADB_PATH, self.address))):
                 self._connected = True
                 print(f'[ADB] connected to {self.address}')
                 return True

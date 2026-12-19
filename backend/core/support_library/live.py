@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import time
@@ -231,6 +232,8 @@ class SupportDevice:
             while True:
                 try:
                     raw = self._read_screenshot_once()
+                    if raw == b'' and getattr(self, 'output_dir', None) is not None:
+                        raw = self._pull_screenshot_once()
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                     adb_errors += 1
                     if adb_errors >= 5:
@@ -255,6 +258,30 @@ class SupportDevice:
         return subprocess.run([self.adb, '-s', self.endpoint, 'exec-out', 'screencap', '-p'],
                               capture_output=True, timeout=15, check=True,
                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
+
+    def _pull_screenshot_once(self):
+        out_dir = getattr(self, 'output_dir', None)
+        if out_dir is None:
+            return b''
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        remote = f'/sdcard/uma_support_scan_{os.getpid()}.png'
+        local = out_dir / f'_capture_fallback_{os.getpid()}.png'
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        try:
+            subprocess.run([self.adb, '-s', self.endpoint, 'shell', 'screencap', '-p', remote],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=True, creationflags=flags)
+            subprocess.run([self.adb, '-s', self.endpoint, 'pull', remote, str(local)],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=True, creationflags=flags)
+            return local.read_bytes() if local.is_file() else b''
+        except (OSError, subprocess.SubprocessError):
+            return b''
+        finally:
+            if local.exists():
+                try:
+                    local.unlink()
+                except OSError:
+                    pass
 
     def close(self):
         """Base capture uses one-shot ADB processes; nothing persistent to close."""
@@ -281,8 +308,15 @@ class SupportDevice:
 
     def connect(self):
         self.command('connect', self.endpoint)
-        if self.command('-s', self.endpoint, 'get-state').strip() != b'device':
+        state = self.command('-s', self.endpoint, 'get-state').strip()
+        if state == b'device':
+            return
+        if state:
             raise RuntimeError('device_not_ready')
+        try:
+            self.command('-s', self.endpoint, 'shell', 'true')
+        except subprocess.SubprocessError:
+            raise RuntimeError('device_not_ready') from None
 
     def capture(self):
         raw = self.command('-s', self.endpoint, 'exec-out', 'screencap', '-p')

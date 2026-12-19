@@ -45,6 +45,39 @@ _PRE_SHELL_TRANSPORT_ERROR_PATTERNS = (
 )
 
 
+def _verify_silent_adb_connect(adb_path: str, address: str, *, timeout: float = 5) -> bool:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    try:
+        state = subprocess.run(
+            [adb_path, "-s", address, "get-state"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=flags,
+        )
+    except Exception:
+        return False
+    state_text = (state.stdout or "").strip().lower()
+    if state.returncode != 0 or (state_text and state_text != "device"):
+        return False
+    if state_text == "device":
+        return True
+    try:
+        probe = subprocess.run(
+            [adb_path, "-s", address, "shell", "true"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
+            creationflags=flags,
+        )
+    except Exception:
+        return False
+    return probe.returncode == 0
+
+
 def _is_pre_shell_transport_disconnect(stdout: str | None, stderr: str | None) -> bool:
     """True only when adb host/daemon rejected transport before opening a device shell."""
     out = (stdout or "").strip()
@@ -358,7 +391,7 @@ class ADB:
             f"connected to {self.address}".lower(),
             f"already connected to {self.address}".lower(),
         }
-        if result.returncode == 0 and (output_lines & accepted_lines):
+        if result.returncode == 0 and ((output_lines & accepted_lines) or (not output_lines and _verify_silent_adb_connect(ADB_PATH, self.address, timeout=timeout))):
             self._connected = True
             return True
         return False
@@ -427,7 +460,7 @@ class ADB:
                 f"connected to {self.address}".lower(),
                 f"already connected to {self.address}".lower(),
             }
-            if result.returncode == 0 and output_lines & accepted_lines:
+            if result.returncode == 0 and ((output_lines & accepted_lines) or (not output_lines and _verify_silent_adb_connect(ADB_PATH, self.address))):
                 self.close()
                 self._screen_size_cache = None
                 self._display_dimensions_cache = None

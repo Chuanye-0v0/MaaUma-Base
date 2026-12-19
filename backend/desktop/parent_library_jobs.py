@@ -133,24 +133,75 @@ def stop_scan(request, root=None):
         state['message'] = '正在停止；已读取的成品会保留。'
     return state
 
+_CONNECT_FAILURE_MARKERS = (
+    'failed to connect',
+    'cannot connect',
+    'unable to connect',
+    'cannot resolve',
+    'bad port',
+    'refused',
+    'protocol fault',
+    'device offline',
+    'unauthorized',
+)
+
 class ScanDevice:
 
     def __init__(self, adb, endpoint, job, base):
         self.adb, self.endpoint, self.job, self.base = (adb, endpoint, job, base)
+        self._exec_out_failed = False
 
     def command(self, *args):
-        return subprocess.run([self.adb, '-s', self.endpoint, *map(str, args)], capture_output=True, timeout=15, check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        return subprocess.run([self.adb, '-s', self.endpoint, *map(str, args)], stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
     def connect(self):
-        reply = subprocess.run([self.adb, 'connect', self.endpoint], capture_output=True, text=True, encoding='utf8', errors='replace', timeout=15, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        accepted = {'connected to ' + self.endpoint, 'already connected to ' + self.endpoint}
-        if reply.returncode or not accepted.intersection((line.strip() for line in reply.stdout.splitlines())):
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        reply = subprocess.run([self.adb, 'connect', self.endpoint], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf8', errors='replace', timeout=15, creationflags=flags)
+        combined = f"{reply.stdout or ''}\n{reply.stderr or ''}"
+        if reply.returncode or any((marker in combined.lower() for marker in _CONNECT_FAILURE_MARKERS)):
             raise RuntimeError('ADB连接未成功，请检查所选模拟器端口。')
+        accepted = {('connected to ' + self.endpoint).lower(), ('already connected to ' + self.endpoint).lower()}
+        if accepted.intersection((line.strip().lower() for line in combined.splitlines() if line.strip())):
+            return
+        state = subprocess.run([self.adb, '-s', self.endpoint, 'get-state'], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf8', errors='replace', timeout=10, creationflags=flags)
+        state_text = (state.stdout or '').strip().lower()
+        if state.returncode or (state_text and state_text != 'device'):
+            raise RuntimeError('ADB连接未成功，请检查所选模拟器端口。')
+        if state_text == 'device':
+            return
+        probe = subprocess.run([self.adb, '-s', self.endpoint, 'shell', 'true'], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, creationflags=flags)
+        if probe.returncode:
+            raise RuntimeError('ADB连接未成功，请检查所选模拟器端口。')
+
+    def _capture_via_pull(self):
+        import cv2, numpy as np
+        remote = f'/sdcard/uma_parent_scan_{os.getpid()}.png'
+        self.job.mkdir(parents=True, exist_ok=True)
+        local = self.job / '_capture_fallback.png'
+        try:
+            self.command('shell', 'screencap', '-p', remote)
+            self.command('pull', remote, local)
+            raw = local.read_bytes() if local.is_file() else b''
+            return cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR) if raw else None
+        except (OSError, subprocess.SubprocessError):
+            return None
+        finally:
+            if local.exists():
+                try:
+                    local.unlink()
+                except OSError as exc:
+                    print(f'[parent_library_scan] cleanup skipped: {exc}', file=sys.stderr)
 
     def capture(self):
         import cv2, numpy as np
-        data = self.command('exec-out', 'screencap', '-p').stdout
-        frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+        frame = None
+        if not getattr(self, '_exec_out_failed', False):
+            data = self.command('exec-out', 'screencap', '-p').stdout
+            frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR) if data else None
+            if frame is None:
+                self._exec_out_failed = True
+        if frame is None:
+            frame = self._capture_via_pull()
         if frame is None:
             raise RuntimeError('未取得模拟器画面，请检查连接。')
         self.last_frame = frame
