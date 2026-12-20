@@ -58,7 +58,6 @@ def api(monkeypatch,tmp_path):
         monkeypatch.setattr(svc,'_wire_origin',Mock(side_effect=AssertionError('signed request')))
         monkeypatch.setattr(svc, 'build_opener', Mock(side_effect=AssertionError('network')))
         monkeypatch.setattr(archives,'build_opener',Mock(side_effect=AssertionError('network')))
-        monkeypatch.setattr(svc,'_pacer_storage_cleanup',Mock(return_value={}))
         yield SimpleNamespace(s=svc,c=components,u=updates,m=migration,root=create_root(tmp_path/'new'))
 
 
@@ -113,6 +112,38 @@ def test_community_info_ignores_stale_auth_and_stays_offline(api):
         assert value['prepared_ticket'] is value['prepared_version'] is None
         assert not value.get('activated') and not value.get('trace_id')
         api.s.build_opener.assert_not_called()
+
+
+@pytest.mark.parametrize('migrated', [False, True])
+def test_bundled_pacer_maintenance_uses_public_inventory_and_keeps_watch(api, migrated):
+    # Exercise the real standalone entrypoint. Substitute only the leaf that
+    # would inspect and clean the installed user's runs.
+    storage = 'pacer/backend/core/auto_trainer/pacer_storage.py'
+    retention = 'pacer/backend/core/auto_trainer/pacer_run_retention.py'
+    target = api.root / storage
+    target.parent.mkdir(parents=True)
+    target.write_bytes((ROOT / storage).read_bytes())
+    (api.root / retention).write_text(
+        'def maintain(workspace, **kw):\n'
+        '    assert kw["shared_backend"] == workspace.parent.parent / "backend"\n'
+        '    return dict(watch_enabled=True, interval=kw["min_interval"])\n', encoding='utf8')
+    if migrated:
+        write(api.root / 'config/maauma-modules.json', dict(schema_version='maauma.modules.v1', components={}))
+    base = manifest()
+    base['files'].extend([storage, retention])
+    write(api.root / 'public-package-manifest.json', base)
+    for forced, interval in [(True, 0), (False, 3600)]:
+        response = api.s.dispatch(api.root, dict(action='info', maintenance=forced))
+        assert response['pacer_cleanup']['run_retention'] == dict(watch_enabled=True, interval=interval)
+        assert response['modules'] == {'components':{}}
+
+
+def test_unlisted_pacer_residue_does_not_enable_maintenance(api):
+    stale_component(api)
+    target = api.root / 'pacer/backend/core/auto_trainer/pacer_storage.py'
+    target.parent.mkdir(parents=True)
+    target.write_text('raise AssertionError("unlisted module")', encoding='utf8')
+    assert api.s.dispatch(api.root, dict(action='info',maintenance=True))['pacer_cleanup']['skipped'] == 'not_installed'
 
 
 @pytest.mark.parametrize('action',['activate','license','prepare_pacer','migrate_service_transport','rollback_service_transport'])
@@ -382,6 +413,7 @@ def test_prepared_info_does_not_pick_an_older_or_copied_download(api,monkeypatch
     from shutil import copytree
     route(api,monkeypatch)
     first=api.c.prepare(api.root)
+    route(api,monkeypatch,version='0.8.2')
     latest=api.c.prepare(api.root)
     assert first['ticket']!=latest['ticket']
     api.s.configure(api.root,api.s.COMMUNITY_ORIGIN)
@@ -424,7 +456,7 @@ def test_prepared_info_does_not_revive_an_invalid_or_superseded_stage(api,monkey
         route(api,monkeypatch,version='0.8.0')
         assert api.c.prepare(root)['status']=='current'
     else:
-        route(api,monkeypatch,broken=True)
+        route(api,monkeypatch,version='0.8.2',broken=True)
         with pytest.raises(api.u.UpdateError):
             api.c.prepare(root)
     info=api.s.info(root)
@@ -432,6 +464,59 @@ def test_prepared_info_does_not_revive_an_invalid_or_superseded_stage(api,monkey
     assert ticket.is_file()
     if change=='rollback':
         assert info['retryable_ticket']==str(ticket)
+
+
+@pytest.mark.parametrize('has_patch', [True, False])
+def test_identical_offer_rechecks_archive_without_new_stage_or_network_bytes(api, domestic, has_patch):
+    from desktop.update_progress import ProgressReporter
+    if not has_patch:
+        domestic.catalog['patches'] = {}
+    first = api.c.prepare(api.root)
+    original = Path(first['ticket']).read_bytes()
+    events = []
+    second = api.c.prepare(api.root, progress=ProgressReporter(events.append))
+    assert second['reused'] and second['ticket'] == first['ticket']
+    assert Path(first['ticket']).read_bytes() == original
+    assert api.s.info(api.root)['prepared_ticket'] == first['ticket']
+    assert domestic.seen == [api.s.COMMUNITY_PREVIEW_CATALOG,
+                             domestic.patch if has_patch else domestic.full, api.s.COMMUNITY_PREVIEW_CATALOG]
+    assert list((api.root / 'updates/suite-staged').iterdir()) == [Path(first['ticket']).parent]
+    assert events[-1]['completed_items'] == 1 and events[-1]['overall_received_bytes'] == 0
+    assert any(e['verification_step'] == 'archive_integrity' for e in events)
+    assert api.c.apply_prepared(api.root, second['ticket'])['ok']
+    assert (api.root / 'app.exe').read_bytes() == b'patch-version'
+
+
+def test_failed_catalog_recheck_clears_previously_prepared_selection(api, domestic, monkeypatch):
+    first = api.c.prepare(api.root)
+    monkeypatch.setattr(api.s, 'public_catalog', Mock(side_effect=api.s.ServiceError('service_unavailable')))
+    with pytest.raises(api.s.ServiceError, match='service_unavailable'):
+        api.c.prepare(api.root)
+    assert api.s.info(api.root)['prepared_ticket'] is None
+    assert Path(first['ticket']).is_file()
+
+
+@pytest.mark.parametrize('change', ['source', 'entry', 'patch', 'no_patch', 'corrupt', 'local_changed'])
+def test_recheck_requires_same_source_descriptors_and_usable_local_files(api, domestic, change):
+    first = api.c.prepare(api.root)
+    if change == 'source':
+        api.s.configure(api.root, api.s.COMMUNITY_ORIGIN, download_source='cos')
+    elif change == 'entry':
+        domestic.catalog['base']['url'] = '/v1/public/downloads/another'
+    elif change == 'patch':
+        domestic.catalog['patches']['0.8.0']['url'] = '/v1/public/patches/another/download'
+    elif change == 'no_patch':
+        domestic.catalog['patches'] = {}
+    elif change == 'corrupt':
+        archive = Path(first['ticket']).with_name('base-patch.zip')
+        archive.write_bytes(b'x' * archive.stat().st_size)
+    else:
+        # The manifest is unchanged but one file reused by this patch no longer matches.
+        (api.root / 'maauma-suite.json').write_bytes(b'{}')
+    second = api.c.prepare(api.root)
+    assert second['ticket'] != first['ticket'] and not second.get('reused')
+    assert domestic.seen[-1] == (domestic.full if change in ('no_patch','local_changed') else domestic.patch)
+    assert api.s.info(api.root)['prepared_ticket'] == second['ticket']
 
 
 def test_prepared_helper_rebuilt_only_when_abandoned(api,monkeypatch):

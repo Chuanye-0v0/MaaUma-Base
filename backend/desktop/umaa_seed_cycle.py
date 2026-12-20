@@ -16,12 +16,17 @@ _logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1]
 SETTINGS = ROOT / 'runs/seed-cycle-settings.json'
 DEFAULTS = dict(max_cycles=1, targets=[], total_tp_budget=0, total_jewel_budget=0, resume=False, adopt_existing=False, integrated=False)
-REASONS = dict(operator_stop='已手动停止，进度已保存', seed_total_tp_budget_exhausted='本次TP总预算已用尽，未再次开种', seed_factor_result_incomplete='因子结果尚未完整核实，保留现场与进度', seed_crop_missing_not_a_completed_cycle='没有找到原育成，不计入已完成轮数', seed_current_account_changed='当前账号已改变，停止操作', seed_training_wait_timeout='等待成熟超过6小时，停止并保留进度', seed_uncertain_input_or_account_pause='存在未确认操作或账号暂停，需要先核实')
+REASONS = dict(operator_stop='已手动停止，进度已保存', seed_total_tp_budget_exhausted='本次TP总预算已用尽，未再次开种', seed_factor_result_incomplete='因子结果尚未完整核实，保留现场与进度', seed_crop_missing_not_a_completed_cycle='没有找到原育成，不计入已完成轮数', seed_current_account_changed='当前账号已改变，停止操作', seed_uncertain_input_or_account_pause='存在未确认操作或账号暂停，需要先核实')
 REASONS['seed_scenario_observation_unverified'] = '上次剧本导航尚未核实；保留原进度，请确认游戏页面后继续上次连续育成'
 REASONS['seed_new_start_previous_transaction_unverified'] = '上次操作尚未核实；请继续上次连续育成。若仅为未提交的开种准备，可回游戏主页后使用「放弃未完成准备」；未知消耗不得直接新开。'
 REASONS['seed_previous_navigation_home_required'] = '上次开种准备尚未完成。可继续原设置，或手动回主页后放弃旧准备再开始。'
 REASONS['operator_abandon_preparation'] = '已放弃未提交的开种准备，原记录和累计消耗保留'
 REASONS['seed_resume_target_changed'] = '已选连续育成批次缺失或已变化，请核对设备并重新选择「继续上次连续育成」。未新开种。'
+REASONS['seed_training_wait_timeout'] = '等待成熟超过 6 小时，进度已保存。点「继续上次连续育成」可重新检查成熟状态。'
+REASONS['seed_account_requires_user'] = '账号连接冲突。请先恢复原账号，若在收菜入口中断，可回主页后在开种设置点「核实收菜账号冲突」。'
+REASONS['account_connection_conflict'] = REASONS['seed_account_requires_user']
+REASONS['seed_harvest_conflict_reviewed'] = '已核实收菜入口中断，原批仍暂停，可继续上次连续育成。'
+WAIT_LIMIT = 6 * 3600
 
 _ABANDON_MESSAGES = {
     'seed_previous_setup_abandoned': '已归档上次未提交的开种准备，原回执和累计消耗保留；未执行游戏操作。确认游戏状态后可另点开始。',
@@ -113,12 +118,14 @@ def _can_count_unrecognized_factors(config, result, factors):
     )
 
 def editor_request(value):
-    if not isinstance(value, dict) or value.get('action') not in {'load', 'save', 'preflight_start', 'abandon_setup'}:
+    if not isinstance(value, dict) or value.get('action') not in {'load', 'save', 'preflight_start', 'abandon_setup', 'review_harvest_conflict'}:
         raise ValueError('seed_editor_request_invalid')
     if value['action'] == 'preflight_start':
         return _public_preflight_start(value)
     if value['action'] == 'abandon_setup':
         return _public_abandon_setup(value)
+    if value['action'] == 'review_harvest_conflict':
+        return _review_harvest_conflict(value)
     library = catalog()
     stored = json.loads(SETTINGS.read_text(encoding='utf8')) if SETTINGS.exists() else DEFAULTS
     draft = settings(value['settings'] if value['action'] == 'save' else stored, library, require_targets=value['action'] == 'save')
@@ -232,9 +239,28 @@ def _public_start_navigation_proven(source, prior, context, documents, endpoint)
                 return False
     return True
 
-def _scenario_child_readonly(source, result):
+def _reviewed_conflict_fields(value):
+    """Ignore just the acknowledged login interruption, never input or resource state."""
+    clean = dict(value)
+    if clean.get('reason') == 'account_connection_conflict':
+        clean.pop('reason')
+    for key in ('account_conflict', 'account_paused'):
+        if clean.get(key) is True:
+            clean.pop(key)
+    if clean.get('decision') == 'pause_account' and clean.get('execution_status') == 'not_executed':
+        clean.pop('decision')
+    if isinstance(clean.get('action_outcome'), dict):
+        clean['action_outcome'] = _reviewed_conflict_fields(clean['action_outcome'])
+    return clean
+
+
+def _scenario_child_readonly(source, result, *, reviewed_conflict=False):
     """A failed reconciliation read may keep its old owner, never hide inputs."""
     source = Path(source)
+    if reviewed_conflict:
+        result = _reviewed_conflict_fields(result)
+        if _public_start_consuming_evidence(result):
+            return False
     if result and (result.get('ok') is True or result.get('records') not in (None, [])
                    or any(result.get(key) for key in ('account_conflict', 'account_paused', 'passive_popup_receipts', 'tp_refill'))
                    or _public_start_input_evidence(result) or _public_start_unresolved(result)):
@@ -247,6 +273,10 @@ def _scenario_child_readonly(source, result):
         for path in (source / 'context.json', source / 'recovery/last-action.json'):
             if path.exists():
                 value = json.loads(path.read_text(encoding='utf8'))
+                if reviewed_conflict and isinstance(value, dict):
+                    value = _reviewed_conflict_fields(value)
+                    if _public_start_consuming_evidence(value):
+                        return False
                 if not isinstance(value, dict) or _public_start_input_evidence(value) or _public_start_unresolved(value):
                     return False
     except (OSError, ValueError, TypeError):
@@ -418,6 +448,78 @@ def _read_preparation_home(endpoint, adb_path, directory, stop=None):
         device.close()
 
 
+def _account_interrupted(prior):
+    return (prior.get('reason') == 'account_connection_conflict'
+            or prior.get('account_conflict') or prior.get('account_paused')
+            or (prior.get('action_outcome') or {}).get('decision') == 'pause_account')
+
+
+def _review_harvest_conflict(value):
+    """Acknowledge a login interruption before harvest input. Never start a task."""
+    from core.device_occupancy import hold, DeviceBusy
+    from desktop.umaa_public_context import bind, endpoint, lock_root
+
+    def reply(message, reviewed=False):
+        return dict(ok=True, results=[dict(reviewed=reviewed, message=message)])
+
+    changed = '记录或设备已变化，未处理。请重新核对原批次。'
+    if (set(value) != {'action', 'connection', 'resume_target', 'attempt_id', 'confirmed'}
+            or value['confirmed'] is not True):
+        raise ValueError('请先确认已经回到原账号，尚未手动收菜。')
+    bind(value['connection'])
+    selected = endpoint()
+    target = _resume_target(value['resume_target'])
+    if selected != target['endpoint']:
+        return reply(changed)
+    phase = 'load_batch'
+    try:
+        with hold(lock_root(), selected, 'umaa_seed_cycle'):
+            directory, state = _public_latest_state(selected)
+            if (not directory or directory.name != target['batch_id'] or state.get('endpoint') != selected
+                    or state.get('status') != 'paused'):
+                return reply(changed)
+            current = state['current']
+            attempt = current.get('attempt')
+            if current.get('phase') != 'harvest' or not attempt:
+                return reply('当前批次没有中断的收菜任务。')
+            source = Path(attempt['output']).resolve()
+            if (source.name != 'harvest' or source.parent.parent != directory / 'tasks'
+                    or not source.parent.name.isdigit() or source.parent.name != value['attempt_id']):
+                return reply(changed)
+            phase = 'check_harvest_receipt'
+            prior = json.loads((source / 'adapter_result.json').read_bytes())
+            if not _account_interrupted(prior):
+                return reply('本次收菜没有记录账号冲突，请按原提示处理。')
+            if (prior.get('ok') is not False or prior.get('current_account_only') is not True
+                    or Path(prior.get('output_dir') or source).resolve() != source
+                    or (prior.get('last_observation') or {}).get('endpoint', selected) != selected
+                    or attempt.get('resume_harvest_from') or prior.get('harvest_resume_from')
+                    or prior.get('harvest_output_dir') or current.get('factor_tp_accounted')
+                    or current.get('factor_jewel_accounted')
+                    or not _scenario_child_readonly(source, prior, reviewed_conflict=True)):
+                return reply('本次收菜已有操作或存在未确认的消耗，已保留原记录。请先核对游戏进度及消耗。')
+            phase = 'verify_home'
+            proof = _read_preparation_home(selected, value['connection']['adb_path'], directory)
+            if proof is None:
+                return reply('未确认游戏主页。请手动恢复原账号并回到主页后重试。')
+            phase = 'recheck_owner'
+            if _public_latest_state(selected) != (directory, state):
+                return reply(changed)
+            state.setdefault('reviewed_harvest_entries', []).append(dict(
+                number=current['number'], attempt_output=str(source), observed=proof, reviewed_at=time.time()))
+            current.pop('attempt')
+            state['reason'] = 'seed_harvest_conflict_reviewed'
+            phase = 'save_review'
+            _save(directory / 'state.json', state)
+            return reply('已归档收菜入口的账号中断，原批仍暂停。可继续上次连续育成，或另选日活。未执行游戏操作。', True)
+    except DeviceBusy:
+        return reply('设备仍有任务运行，请等任务结束后再核实。')
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        _logger.debug('seed_harvest_conflict_review failed phase=%s error=%s errno=%s',
+                      phase, type(exc).__name__, getattr(exc, 'errno', None))
+        return reply('无法核对原批次或画面，未处理原记录。请检查设备连接与任务记录。')
+
+
 def _public_abandon_setup(value):
     """Explicitly archive only a proven unsubmitted preparation; do not start."""
     from core.device_occupancy import hold, DeviceBusy
@@ -577,6 +679,10 @@ class SeedCycle:
         def progress(message):
             emit(dict(type='progress', phase='seed_cycle', message=f"种马 {state['current']['number']}/{cycle['max_cycles']}：{message}"))
         try:
+            # A manual continuation may recheck an expired wait once. A job
+            # still running at the deadline must stop as before.
+            recheck_expired = (resume and state['current']['phase'] == 'wait'
+                               and self.clock() > state['current']['wait_deadline'])
             state['status'] = 'running'
             save()
             while state['completed_cycles'] < cycle['max_cycles']:
@@ -594,7 +700,7 @@ class SeedCycle:
                             raise RuntimeError('operator_stop')
                         if stop.is_set():
                             raise RuntimeError('operator_stop')
-                    if self.clock() > current['wait_deadline']:
+                    if self.clock() > current['wait_deadline'] and not recheck_expired:
                         raise RuntimeError('seed_training_wait_timeout')
                 attempt = current.get('attempt')
                 if attempt:
@@ -650,7 +756,7 @@ class SeedCycle:
                         raise RuntimeError('已有育成已保留；请先收菜或在开种设置勾选等待已有自主育成完成后收菜并继续')
                     if adopting:
                         current['adopted_existing'] = True
-                    current.update(phase='wait', due_at=self.clock(), wait_deadline=self.clock() + 6 * 3600)
+                    current.update(phase='wait', due_at=self.clock(), wait_deadline=self.clock() + WAIT_LIMIT)
                     current.pop('attempt')
                     save()
                     continue
@@ -662,6 +768,9 @@ class SeedCycle:
                     seconds = result.get('remaining_seconds')
                     if type(seconds) is not int or seconds <= 0:
                         raise RuntimeError('seed_training_time_unverified')
+                    if recheck_expired or 'wait_deadline' not in current:
+                        current['wait_deadline'] = self.clock() + WAIT_LIMIT
+                    recheck_expired = False
                     current.update(phase='wait', due_at=self.clock() + min(seconds, 300))
                     current.pop('attempt')
                     save()
@@ -680,6 +789,7 @@ class SeedCycle:
                     hit = bool(cycle['targets'] and targets_met(retained['rows'], cycle['targets']))
                     state['history'].append(dict(number=current['number'], harvest_source=str(source), target_met=hit, factors=deepcopy(retained)))
                 state['completed_cycles'] += 1
+                recheck_expired = False
                 current.pop('attempt')
                 if hit or state['completed_cycles'] == cycle['max_cycles']:
                     state.update(status='completed', reason='target_factors_met' if hit else 'max_cycles_reached', target_met=hit)
@@ -772,7 +882,9 @@ class SeedCycle:
             if prior is None and receipts:
                 raise RuntimeError('seed_input_without_result_requires_review')
             if prior:
-                if prior.get('account_conflict') or prior.get('account_paused') or (prior.get('action_outcome', {}).get('decision') == 'pause_account') or (prior.get('reason') == 'account_connection_conflict'):
+                if _account_interrupted(prior):
+                    if task == 'harvest':
+                        raise RuntimeError('seed_account_requires_user')
                     raise RuntimeError('seed_uncertain_input_or_account_pause')
                 if prior.get('action_outcome', {}).get('execution_status') == 'uncertain':
                     from desktop.umaa_plant_setup_resume import uncertain_scenario_proven
@@ -784,6 +896,7 @@ class SeedCycle:
                     raise RuntimeError('seed_task_context_missing')
                 context = json.loads(context_path.read_text(encoding='utf8'))
                 if task == 'harvest':
+                    attempt['resume_harvest_from'] = str(source)
                     kwargs['resume_harvest_from'] = source
                     kwargs['verify_resume_owner'] = self._resume_operation_verifier(state, directory, task, source, prior, stop)
                 elif context.get('start_submitted'):

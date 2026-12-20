@@ -3,6 +3,7 @@ import hashlib
 import re
 import cv2
 import numpy as np
+from core.image_io import decode_screenshot
 from core.page_identity import PageIdentity
 from core.jjc.observer import read_tokens as read_page_tokens
 
@@ -172,7 +173,7 @@ def same_list(before, after):
 
 def observe(raw, tokens, *, daily=False):
     result = dict(page='unknown', actions={}, tokens=tokens, frame_sha256=hashlib.sha256(raw).hexdigest())
-    image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    image = decode_screenshot(raw)
     if image is None or image.shape[:2] != (1280, 720):
         return result
     good = [dict(t, text=t['text'].replace(' ', '')) for t in tokens if t['confidence'] >= 0.9]

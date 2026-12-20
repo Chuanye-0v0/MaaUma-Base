@@ -2,6 +2,7 @@
 import re
 import cv2
 import numpy as np
+from core.image_io import decode_screenshot
 from core.legend_selection.observer import observe as observe_selection, read_tokens as read_selection_tokens, radio_choice
 from core.legend_race.observer import selected_horse
 from core.jjc.formation import _control_state
@@ -157,7 +158,7 @@ def observe(raw, tokens):
     result = observe_selection(raw, tokens)
     if result['page'] in {'loading', 'blocked', 'connection_interrupted', 'connection_conflict'}:
         return result
-    image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    image = decode_screenshot(raw)
     if image is None or image.shape[:2] != (1280, 720):
         return result
     for field in ('surface', 'distance'):

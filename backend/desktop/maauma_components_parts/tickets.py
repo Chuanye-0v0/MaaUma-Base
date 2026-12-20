@@ -68,9 +68,14 @@ def _stamp(path):
                 mtime_ns=st.st_mtime_ns, ctime_ns=st.st_ctime_ns)
 
 
-def begin_preparation(root, manifest_name):
-    forget_prepared(root)
-    return _stamp(root / manifest_name)
+def begin_preparation(root, manifest_name, cfg):
+    # Retain exactly one candidate, in memory, for this catalog check only.
+    # A failed request must never make an old ticket selectable again.
+    try:
+        candidate = _prepared_candidate(root, cfg)
+    finally:
+        forget_prepared(root)
+    return _stamp(root / manifest_name), candidate
 
 
 def _prepared_record(root, stage, ticket, cfg):
@@ -121,7 +126,7 @@ def remember_prepared(root, stage, ticket, cfg, original_manifest):
         _logger.debug('Could not remember the prepared download (%s)', type(exc).__name__)
 
 
-def prepared_update(root, cfg):
+def _prepared_candidate(root, cfg):
     try:
         root = Path(root).resolve(strict=True)
         path = updates.contained(root, _PREPARED)
@@ -130,10 +135,18 @@ def prepared_update(root, cfg):
             ticket_path = updates.contained(root, 'updates/suite-staged/' + saved['stage'] + '/ticket.json')
             _, stage, ticket = _ticket(root, ticket_path)
             if saved == _prepared_record(root, stage, ticket, cfg):
-                return str(ticket_path), ticket['base_version']
+                return stage, ticket
     except (OSError, ValueError, TypeError, KeyError, AttributeError, updates.UpdateError) as exc:
         _logger.debug('Prepared download unavailable (%s)', type(exc).__name__)
-    return None, None
+    return None
+
+
+def prepared_update(root, cfg):
+    candidate = _prepared_candidate(root, cfg)
+    if not candidate:
+        return None, None
+    stage, ticket = candidate
+    return str(stage / 'ticket.json'), ticket['base_version']
 
 
 def last_update_result(root):

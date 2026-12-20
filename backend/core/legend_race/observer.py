@@ -1,7 +1,7 @@
 """Separate race allowlist; the selection-only feature remains non-consuming."""
 import re
 import cv2
-import numpy as np
+from core.image_io import decode_screenshot
 from core.legend_selection.observer import observe as observe_selection, read_tokens, grid_ready
 from core.legend_selection.runner import qualifies
 
@@ -19,7 +19,7 @@ def observe(raw, tokens, *, navigation=False, event=None, daily=False):
     if result['page'] in {'loading', 'blocked', 'connection_interrupted', 'connection_conflict'}:
         return result
     result['actions'] = dict(result['actions']) if navigation else {}
-    image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    image = decode_screenshot(raw)
     if image is None or image.shape[:2] != (1280, 720):
         return result
     result['horse'] = selected_horse(result)

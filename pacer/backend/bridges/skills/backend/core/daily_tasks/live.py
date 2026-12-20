@@ -2,8 +2,7 @@
 from desktop.umaa_public_context import endpoint as _public_endpoint
 import json
 import time
-import cv2
-import numpy as np
+from core.image_io import decode_screenshot
 from core.daily_tasks.observer import observe, observe_claim_fast, read_tokens, supplement_missing_fields
 from core.legend_race.observer import selected_horse
 from core.legend_selection.live import authorize_action as authorize_selection
@@ -125,7 +124,7 @@ class DailyDevice(SupportDevice):
         for _ in range(3):
             raw = self.command('-s', self.endpoint, 'exec-out', 'screencap', '-p')
             captured = time.monotonic()
-            image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR) if raw else None
+            image = decode_screenshot(raw) if raw else None
             if image is not None:
                 break
         if image is None:

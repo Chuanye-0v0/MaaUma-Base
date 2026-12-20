@@ -144,7 +144,7 @@ public static class UmaPublicRuntime
             || error?.Contains("seed_new_start_previous_journal_unverified",StringComparison.Ordinal)==true
             || error?.Contains("seed_journal_scope_invalid",StringComparison.Ordinal)==true
             || error?.Contains("上次",StringComparison.Ordinal)==true)
-            return "上次连续育成操作尚未核实，新任务未启动。请到开种设置点「继续上次连续育成」核实原批；若确定旧开种尚未提交且未消耗资源，可先在游戏中核对育成状态并回主页，再点「放弃未消耗的开种准备」。已有育成或未知消费不会被自动放弃。";
+            return "上次连续育成操作尚未核实，新任务未启动。请到开种设置点「继续上次连续育成」核实原批。若收菜时账号冲突，请先恢复原账号并回主页，再点「核实收菜账号冲突」。若开种尚未提交且未消耗资源，可回主页点「放弃未消耗的开种准备」。已有育成或未知消费不会被自动放弃。";
         return "启动前检查未通过，新任务未启动。请确认当前模拟器连接及旧育成状态；如需恢复，到开种设置点「继续上次连续育成」，不要手动修改任务记录。";
     }
     public static Task Prepare(List<MaaProcessor.NodeAndParam> nodes, string adbPath, string address, string instanceId = "default")

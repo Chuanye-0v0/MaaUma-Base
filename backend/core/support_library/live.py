@@ -12,13 +12,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 from core.page_identity import PageIdentity
+from core.image_io import decode_screenshot, share_capture_pixels
 
 from desktop.adb_probe import AdbProbe
 from core.support_library.card_inventory import read_card
 
 
 def observe(raw: bytes, tokens: list[dict]) -> dict:
-    image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    image = decode_screenshot(raw)
     result = dict(frame_sha256=hashlib.sha256(raw).hexdigest(), page='unknown', actions={}, tokens=tokens)
     if image is None or image.shape[:2] != (1280, 720):
         result['reason'] = 'portrait_720_required'
@@ -222,6 +223,7 @@ class SupportDevice:
         watch_device(self)
         from core.passive_popup_runtime import install_passive_popup_recovery
         install_passive_popup_recovery(self)
+        self.capture = share_capture_pixels(self.capture)
 
     def command(self, *args):
         if args == ('-s', self.endpoint, 'exec-out', 'screencap', '-p'):
@@ -243,7 +245,7 @@ class SupportDevice:
                 if (isinstance(raw, bytes) and raw.startswith(b'\x89PNG\r\n\x1a\n')
                         and raw.endswith(b'\x00\x00\x00\x00IEND\xaeB`\x82')):
                     try:
-                        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+                        image = decode_screenshot(raw, fresh=True)
                     except cv2.error:
                         image = None
                     if image is not None and image.size:
@@ -320,7 +322,7 @@ class SupportDevice:
 
     def capture(self):
         raw = self.command('-s', self.endpoint, 'exec-out', 'screencap', '-p')
-        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        image = decode_screenshot(raw)
         if image is None:
             raise RuntimeError('screenshot_invalid')
         rows, _ = self.ocr(image)

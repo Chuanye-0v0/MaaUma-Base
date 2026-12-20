@@ -130,7 +130,7 @@ class StandaloneHost(PacerHost):
             # A stopped service belongs to its original mode. Its old
             # counters/error must not become the other mode's live status.
             result['control']={'state':'idle','runtime':None,'tap_in_flight':False}
-        # Restarted history supplies diagnostics only, never a start/resume root.
+        # Historical diagnostics alone do not establish a current run.
         from scripts.larc_umaa_host import ACTIVE
         if (result.get('mode')=='career' and result.get('control',{}).get('state') not in ACTIVE
                 and isinstance(result.get('record'),dict) and not result['record']
@@ -194,6 +194,17 @@ class StandaloneHost(PacerHost):
                     result['realtime_luck']=self._realtime_luck.snapshot(idle_root,idle_rec,idle_mode,live=False)
             except Exception:
                 logger.debug("Could not read the historical luck snapshot", exc_info=True)
+        from scripts.career_workflow_host import cold_handoff, snapshot as workflow_snapshot
+        result['workflow']=workflow_snapshot(self)
+        if (self._center_enabled and self.service is None and self.run_root is None
+                and not selected_run_root and endpoint == self._connection_endpoint
+                and result['control']['state']=='idle'):
+            manual=cold_handoff(result,current,result['workflow'])
+            if manual:
+                # Display only. No controller ownership or acknowledgement on a read.
+                result.update(run_root=current['path'],manual_handoff=manual,cut=current.get('cut'))
+                result['record']['manual_handoff']=manual
+                result['workflow'].update(can_resume=False,resume_reason='请完成人工交接后确认继续本局。')
         result['current_record']=current
         result['can_continue_as_career']=bool(current and current.get('can_continue_as_career'))
         if current and current.get('career_handoff_reason'):result['career_handoff_reason']=current['career_handoff_reason']
@@ -211,8 +222,6 @@ class StandaloneHost(PacerHost):
             annotate(result,self.root)
         except Exception:
             logger.debug("Could not annotate the stop context", exc_info=True)
-        from scripts.career_workflow_host import snapshot as workflow_snapshot
-        result['workflow']=workflow_snapshot(self)
         return result
 
     def dispatch(self,request):
@@ -327,6 +336,18 @@ class StandaloneHost(PacerHost):
         if request.get('action') in {'start','resume','resume_manual_handoff'}:self._require_adb()
         if request.get('action') not in {'list','snapshot','start','resume','resume_manual_handoff','end_manual_handoff_task','update_manual_handoff_plan','pause','stop','close','continuation_schema','decision_preferences_schema','validate_decision_preferences','preview_decision_preferences'}:
             raise ValueError('独立刷切不支持此操作。')
+        if action in {'list','snapshot'}:
+            from scripts.larc_umaa_cut import panel_history_read
+            with panel_history_read():
+                result = super().dispatch(request)
+                if action == 'list':
+                    result['current_record'] = result['snapshot']['current_record']
+                    result['pacer_center'] = self._center_enabled
+                    if mode == 'career':
+                        result['career_presets'] = self._career_presets.payload(active_root=self._successful_career)
+                    else:
+                        result['cut_presets'] = self._panel_presets.payload(active_root=self._successful_batch)
+                return result
         replayed=request.get('request_id') in self.responses
         result=super().dispatch(request)
         if action in {'resume_manual_handoff','end_manual_handoff_task'} and result.get('mode') == 'cut':
@@ -336,7 +357,4 @@ class StandaloneHost(PacerHost):
             else:self._successful_batch=Path(result['run_root']).resolve()
         result['current_record']=self._current_record(mode)
         result['pacer_center']=self._center_enabled
-        if action=='list':
-            if mode=='career':result['career_presets']=self._career_presets.payload(active_root=self._successful_career)
-            else:result['cut_presets']=self._panel_presets.payload(active_root=self._successful_batch)
         return result

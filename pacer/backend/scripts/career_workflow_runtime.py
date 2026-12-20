@@ -173,12 +173,24 @@ def apply_policy(ctx, store, node):
 
 
 class WorkflowRuntime:
-    def __init__(self, ctx, store):
+    def __init__(self, ctx, store, *, inspect=None, notify=None):
         self.ctx, self.store, self.path = ctx, store, store.root / STATE
         self.state = store.data
+        self._direct_monitor = None
+        if store.document.get('template_id') == 'direct_career':
+            # Older runs saved an empty observe-only file over the real policy.
+            # The bound workflow still has the user-selected rules for this batch.
+            cfg = store.direct_continuation()
+            if cfg['enabled']:
+                from scripts.larc_continuation_runtime import ContinuationRuntime
+                self._direct_monitor = ContinuationRuntime(
+                    ctx, cfg, inspect=inspect or getattr(ctx, '_continuation_inspect', None),
+                    notify=notify or getattr(ctx, '_continuation_notify', None))
         self.sync_career_flow()
 
     def _cycle_continuation_runtime(self):
+        if self._direct_monitor is not None:
+            return self._direct_monitor
         if ss_sieve_node(self.store.document) is None and ace_cycle_node(self.store.document) is None:
             return None
         opt_path = Path(self.ctx.root) / 'session/larc_continuation_options.json'

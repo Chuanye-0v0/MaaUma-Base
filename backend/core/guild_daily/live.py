@@ -3,8 +3,7 @@ from desktop.umaa_public_context import endpoint as _public_endpoint
 import json
 from pathlib import Path
 import time
-import cv2
-import numpy as np
+from core.image_io import decode_screenshot
 from core.action_recovery import action_boundary, await_candidate, require_fresh_observation, ReobserveRequired
 from core.support_library.live import SupportDevice
 from core.guild_daily.observer import observe, refine_sender_names
@@ -51,7 +50,7 @@ class GuildDailyDevice(SupportDevice):
     def capture(self):
         raw = self.command('-s', self.endpoint, 'exec-out', 'screencap', '-p')
         captured = time.monotonic()
-        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        image = decode_screenshot(raw)
         if image is None:
             raise RuntimeError('screenshot_invalid')
         rows, _ = self.ocr(image)

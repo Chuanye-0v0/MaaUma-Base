@@ -159,6 +159,158 @@ def test_fresh_start_is_explicit_and_never_stores_resume_target(seed):
     seed.engine._attempt.assert_called_once()
 
 
+def _mature():
+    return dict(ok=True, reason='harvest_home_verified', last_observation=dict(page='home', endpoint=ENDPOINT),
+                factor_selection=dict(done=True, retained=dict(rows=[{'key':'blue:耐力','stars':2}],
+                                                               frame_sha256='a'*64)))
+
+
+def _running():
+    return dict(ok=True, skipped=True, reason='harvest_empty_home_verified', skip_reason='still_running',
+                remaining_seconds=120, last_observation=dict(page='home', endpoint=ENDPOINT))
+
+
+@pytest.mark.parametrize('mature', [False, True])
+def test_resume_after_overnight_pause_rechecks_same_crop_once(seed, backend, mature):
+    seed.state.update(reason='operator_stop', current=dict(number=1, phase='wait', due_at=300,
+                                                         wait_deadline=backend.WAIT_LIMIT))
+    _write(seed.batch/'state.json', seed.state)
+    clock = [7*3600]
+    seed.engine.clock = lambda: clock[0]
+    seed.engine.sleeper = lambda delay: clock.__setitem__(0, clock[0]+delay)
+    seed.engine._attempt.side_effect = [_mature()] if mature else [_running(), _mature()]
+    result = seed.engine.run(seed.request, lambda _:None, Event(), execute=True)
+    assert result['ok'] and result['completed_cycles']==1 and Path(result['output_dir'])==seed.batch
+    assert [call.args[2] for call in seed.engine._attempt.call_args_list] == ['harvest'] * (1 if mature else 2)
+    assert clock[0]==7*3600+(0 if mature else 120)
+    assert result['tp_spent']==7 and result['jewel_spent']==5
+
+
+def test_active_wait_still_times_out_and_operator_stop_wins(seed, backend):
+    seed.state.update(current=dict(number=1, phase='wait', due_at=7, wait_deadline=6))
+    _write(seed.batch/'state.json', seed.state)
+    clock=[0]
+    seed.engine.clock=lambda: clock[0]
+    seed.engine.sleeper=lambda delay: clock.__setitem__(0, clock[0]+delay)
+    first = seed.engine.run(seed.request, lambda _:None, Event(), execute=True)
+    assert first['reason']=='seed_training_wait_timeout'
+    stop=Event()
+    stop.set()
+    second = seed.engine.run(seed.request, lambda _:None, stop, execute=True)
+    assert second['reason']=='operator_stop'
+    seed.engine._attempt.assert_not_called()
+
+
+@pytest.fixture
+def conflict(seed, backend, monkeypatch):
+    # The passive popup guard can interrupt the very first capture. In this case
+    # _attempt saves the failure before a harvest context or receipt exists.
+    monkeypatch.setattr(backend, '_public_latest_state', lambda _: backend._latest_state(seed.scope))
+    monkeypatch.setattr(backend, '_read_preparation_home', Mock(return_value=dict(page='home',frame_sha256='a'*64)))
+    source=seed.batch/'tasks'/'456'/'harvest'
+    seed.source=source
+    seed.prior=dict(ok=False,reason='account_connection_conflict',current_account_only=True,
+                    device_action_count_complete=False,output_dir=str(source))
+    seed.state.update(reason=seed.prior['reason'],current=dict(number=1,phase='harvest',
+        plant_cost_accounted=True,attempt=dict(output=str(source), options=seed.state['config']['harvest'])))
+    _write(seed.batch/'state.json',seed.state)
+    for file in ['adapter_result.json','backend_result.json']:
+        _write(source/file,seed.prior)
+    connection=dict(endpoint=ENDPOINT,adb_path=str(Path(__file__).resolve()))
+    seed.preflight=dict(action='preflight_start',connection=connection)
+    seed.review=dict(action='review_harvest_conflict', connection=connection,confirmed=True,
+                     resume_target=seed.request['resume_target'],attempt_id='456')
+    with patch.dict(os.environ):
+        yield seed
+
+
+def test_early_capture_conflict_real_attempt_can_be_reviewed(conflict, backend):
+    seed=conflict
+    seed.state['current']=dict(number=1,phase='wait',due_at=0,wait_deadline=1000)
+    _write(seed.batch/'state.json',seed.state)
+    seed.engine.clock=lambda: 100
+    seed.engine._attempt=backend.SeedCycle._attempt.__get__(seed.engine)
+    seed.engine.executor=Mock(side_effect=RuntimeError('account_connection_conflict'))
+    result=seed.engine.run(seed.request,lambda _:None,Event(),execute=True)
+    assert result['reason']=='account_connection_conflict'
+    paused=json.loads((seed.batch/'state.json').read_bytes())
+    output=Path(paused['current']['attempt']['output'])
+    assert output.name=='harvest' and output!=seed.source and not (output/'context.json').exists()
+    request=dict(seed.review,attempt_id=output.parent.name)
+    assert backend.editor_request(request)['results'][0]['reviewed']
+    assert backend.editor_request(seed.preflight)['results'][0]['ready']
+    seed.engine.executor.assert_called_once()
+
+
+def test_harvest_conflict_requires_manual_confirmation_before_recheck(conflict, backend):
+    seed=conflict
+    receipts=_files(seed.source)
+    with pytest.raises(RuntimeError, match='previous_transaction_unverified'):
+        backend.editor_request(seed.preflight)
+    with pytest.raises(ValueError):
+        backend.editor_request(dict(seed.review,confirmed=False))
+    backend._read_preparation_home.assert_not_called()
+    # Clicking continue alone never discards the original login interruption.
+    seed.engine._attempt=backend.SeedCycle._attempt.__get__(seed.engine)
+    first=seed.engine.run(seed.request,lambda _:None,Event(),execute=True)
+    assert first['reason']=='seed_account_requires_user'
+    seed.engine._attempt=Mock(return_value=_mature())
+    assert backend.editor_request(seed.review)['results'][0]['reviewed']
+    backend._read_preparation_home.assert_called_once_with(ENDPOINT, seed.review['connection']['adb_path'],seed.batch)
+    assert _files(seed.source)==receipts
+    stored=json.loads((seed.batch/'state.json').read_bytes())
+    assert stored['status']=='paused' and stored['current']['phase']=='harvest'
+    assert stored['reviewed_harvest_entries'][0]['attempt_output']==str(seed.source)
+    assert stored['current']['plant_cost_accounted'] and 'attempt' not in stored['current']
+    assert not backend.editor_request(seed.review)['results'][0]['reviewed']
+    assert backend.editor_request(seed.preflight)['results'][0]['ready']
+    seed.engine._attempt.assert_not_called()
+    result=seed.engine.run(seed.request,lambda _:None,Event(),execute=True)
+    assert result['ok'] and result['completed_cycles']==1
+    assert seed.engine._attempt.call_args.args[1:3]==(seed.batch,'harvest')
+    assert result['tp_spent']==7 and result['jewel_spent']==5
+
+
+def test_harvest_review_logs_stage_without_account_details(conflict, backend, caplog):
+    before = _files(conflict.scope)
+    backend._read_preparation_home.side_effect = OSError(5, 'private-test-detail')
+    with caplog.at_level('DEBUG', logger=backend.__name__):
+        assert not backend.editor_request(conflict.review)['results'][0]['reviewed']
+    assert 'seed_harvest_conflict_review failed phase=verify_home error=OSError errno=5' in caplog.text
+    assert 'private-test-detail' not in caplog.text
+    assert _files(conflict.scope) == before
+
+
+@pytest.mark.parametrize('problem', ['different_batch','different_attempt','wrong_endpoint','receipt',
+                                     'pending','submitted','uncertain','other_failure','not_home'])
+def test_harvest_review_retains_unverified_attempt(conflict, backend, problem):
+    seed=conflict
+    request=deepcopy(seed.review)
+    if problem=='different_batch':
+        request['resume_target']['batch_id']='321'
+    if problem=='different_attempt':
+        request['attempt_id']='789'
+    if problem=='wrong_endpoint':
+        request['connection']['endpoint']='127.0.0.1:5555'
+    if problem=='receipt':
+        _write(seed.source/'10-receipt.json',dict(action_id='confirm_factor_choice', performed=True))
+    if problem=='pending':
+        _write(seed.source/'context.json',dict(factor_selection=dict(pending=True)))
+    if problem=='submitted':
+        _write(seed.source/'context.json',dict(finish_submitted=True))
+    if problem=='uncertain':
+        _write(seed.source/'recovery/last-action.json',dict(execution_status='uncertain',input_attempts=1))
+    if problem=='other_failure':
+        _write(seed.source/'adapter_result.json',dict(seed.prior,reason='training_page_unknown'))
+    if problem=='not_home':
+        backend._read_preparation_home.return_value=None
+    before=_files(seed.scope)
+    assert not backend.editor_request(request)['results'][0]['reviewed']
+    assert _files(seed.scope)==before
+    assert backend._read_preparation_home.call_count==int(problem=='not_home')
+    seed.engine._attempt.assert_not_called()
+
+
 @pytest.mark.parametrize('swap', [False, True])
 def test_public_worker_keeps_selected_identity_through_json(seed, backend, tmp_path, monkeypatch, swap):
     from desktop import umaa_screenshot_retention

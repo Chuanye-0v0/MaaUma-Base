@@ -137,6 +137,45 @@ def snapshot(host):
     return result
 
 
+def cold_handoff(snapshot, current, workflow):
+    """Offer explicit confirmation only for the endpoint's current, bound attempt."""
+    if not (current and current.get('can_resume') and current.get('path')
+            and workflow and workflow.get('can_resume')
+            and workflow.get('execution_mode') == snapshot['mode']):
+        return None
+    state = workflow['state']
+    endpoint = snapshot['endpoint']
+    if state.get('endpoint') != endpoint or not state.get('attempt_root'):
+        return None
+    attempt = Path(state['attempt_root'])
+    if state.get('run_id') != attempt.name:
+        return None
+    if snapshot['mode'] == 'cut':
+        cut = current.get('cut') or {}
+        if (workflow['document'].get('template_id') not in {'ss_sieve_cycle', 'ace_career_cycle'}
+                or current['path'] != workflow['root'] or cut.get('current_attempt_root') != str(attempt)
+                or attempt.parent != Path(workflow['root']) / 'attempts'):
+            return None
+        from core.auto_trainer.larc_manual_handoff import PAUSE_STATE, STATE as LEGACY, snapshot as manual_snapshot
+        if not ((attempt / PAUSE_STATE).is_file() or (attempt / LEGACY).is_file()):
+            return None
+        manual = manual_snapshot(attempt)
+    else:
+        if current['path'] != str(attempt):
+            return None
+        manual = current.get('manual_handoff') or {}
+    if (manual.get('status') != 'waiting' or manual.get('stage') not in {'first_arc', 'date'}
+            or not manual.get('can_resume') or manual.get('device') != endpoint
+            or manual.get('run_session_id') != attempt.name):
+        return None
+    from scripts.career_workflow_runtime import CONTEXT
+    binding = read(attempt / CONTEXT)
+    if (binding.get('device') != endpoint or binding.get('run_id') != attempt.name
+            or binding.get('state_root') != workflow['root']):
+        return None
+    return manual
+
+
 def _start_sieve(host, payload, document):
     from scripts.larc_umaa_host import PacerHost
 

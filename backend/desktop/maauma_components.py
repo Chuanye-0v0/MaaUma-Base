@@ -86,6 +86,30 @@ from .maauma_components_parts.tickets import (
 )
 
 
+def _verify_prepared_base(root, stage, ticket, patch, progress):
+    """Check the original archive and all local inputs against today's offer."""
+    from desktop import maauma_file_patches as patches
+    row, = ticket['entries']
+    if (row.get('delivery') != ('file_patch' if patch else None)
+            or row.get('patch_entry') != patch or (stage/'helper').exists()):
+        return False
+    if progress is not None:
+        # No network bytes for this item. Verification still reports its own sizes.
+        progress.transfer('base', 'file_patch' if patch else 'full', None)
+    if patch:
+        plan = patches.patch_plan(root, stage, row, verify=None, materialize=False, progress=progress)
+    else:
+        plan = patches.full_plan(updates.contained(stage, row['file']), row['entry'], kind='base', progress=progress)
+    try:
+        if plan['manifest_name'] != ticket['base_manifest']:
+            return False
+        updates.require_community_target(plan['manifest'])
+        patches.validate_reuse(root, plan['sources'], progress=progress)
+        return True
+    finally:
+        patches.close([plan])
+
+
 def prepare(root,*,mode=None,progress=None):
     updates.require_primary_update()
     community=updates.community_installation(root)
@@ -95,9 +119,10 @@ def prepare(root,*,mode=None,progress=None):
     if mode not in {'pacer','update'}:_error('invalid_update_mode')
     root,name,installed=updates.installation(root)
     if installed['product_id']!='umaa-public':_error('wrong_product')
+    candidate = None
     if community:
-        original_manifest = begin_preparation(root, name)
         source_config = service.config(root)
+        original_manifest, candidate = begin_preparation(root, name, source_config)
     cleanup_staged_updates(root)
     current={'components':{}} if community else state(root)
     has_pacer='pacer' in current['components']
@@ -136,18 +161,42 @@ def prepare(root,*,mode=None,progress=None):
     if progress is not None:
         progress.set_items(([('base',base_entry.get('size_bytes'))] if base_entry else [])+
                            ([('authorized_extension',None)] if component_entry else []))
+    from desktop import maauma_file_patches as patches
+    selection = None
+    if candidate and base_entry:
+        old_stage, old_ticket = candidate
+        if (old_ticket['from_version'] == installed['version'] and old_ticket['base_manifest'] == name
+                and old_ticket['entries'][0]['entry'] == base_entry):
+            # Resolve the live descriptor even on a cache hit. Catalog errors must
+            # propagate, and an unusable cache must not trigger a second lookup.
+            selection = patches.select_transfer(root, kind='base', full=base_entry, community=True,
+                                                source_version=installed['version'],
+                                                community_patches=catalog.get('patches'))
+            try:
+                reusable = _verify_prepared_base(root, old_stage, old_ticket, selection[0], progress)
+            except patches.LocalMismatch:
+                selection = (None, 'local_state_mismatch')
+            except (updates.UpdateError, OSError, BadZipFile, ValueError, KeyError, TypeError) as exc:
+                _logger.debug('Redownloading unusable community archive (%s)', type(exc).__name__)
+            else:
+                if reusable:
+                    remember_prepared(root, old_stage, old_ticket, source_config, original_manifest)
+                    if progress is not None:
+                        progress.complete_item()
+                        progress.stage('preparing')
+                    return {'ok':True, 'status':'prepared', 'ticket':str(old_stage/'ticket.json'),
+                            'version':target_version, 'components':[], 'requires_exit':True, 'reused':True, **context}
     stage=root/'updates/suite-staged'/uuid.uuid4().hex;stage.mkdir(parents=True)
     updates.write_json(stage/'download.json',{'schema_version':'maauma.suite_download.v1',
         'stage_id':stage.name,'owner_pid':os.getpid()})
     ticket={'schema_version':'maauma.prepared_suite.v1','from_version':installed['version'],'base_version':target_version,
             'base_manifest':name,'trace_id':auth['distribution_receipt']['trace_id'] if component_entry else None,'entries':[]}
-    from desktop import maauma_file_patches as patches
     plans=[];prepared=False
     try:
         if base_entry:
             row,plan=patches.prepare_transfer(root,stage,kind='base',full=base_entry,
                 source_version=installed['version'],trace_id=None,public=not private_required,progress=progress,
-                community_patches=catalog.get('patches') if community else None)
+                community_patches=catalog.get('patches') if community else None,selection=selection)
             ticket['entries'].append(row);plans.append(plan)
             if plan['manifest_name']!=name:_error('manifest_name_changed')
             if progress is not None:progress.complete_item()

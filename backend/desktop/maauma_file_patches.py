@@ -332,11 +332,9 @@ def close(plans):
         for archive in plan.get('archives', []):archive.close()
 
 
-def prepare_transfer(root, stage, *, kind, full, source_version, trace_id, public,
-                     progress=None, force_full=False, fallback_reason=None, community_patches=None):
-    from desktop import maauma_components as components
-    item = 'base' if kind == 'base' else 'authorized_extension'
-    community = kind == 'base' and public and updates.community_installation(root)
+def select_transfer(root, *, kind, full, source_version, community, force_full=False,
+                    fallback_reason=None, community_patches=None):
+    """Resolve one fresh catalog offer for both cache validation and download."""
     entry = None
     reason = fallback_reason
     if not force_full and source_version is not None:
@@ -373,6 +371,20 @@ def prepare_transfer(root, stage, *, kind, full, source_version, trace_id, publi
                     if community:raise
                     entry=None;reason='patch_unusable'
     elif reason is None:reason='no_patch'
+    return entry, reason
+
+
+def prepare_transfer(root, stage, *, kind, full, source_version, trace_id, public,
+                     progress=None, force_full=False, fallback_reason=None, community_patches=None,
+                     selection=None):
+    from desktop import maauma_components as components
+    item = 'base' if kind == 'base' else 'authorized_extension'
+    community = kind == 'base' and public and updates.community_installation(root)
+    if selection is None:
+        selection = select_transfer(root, kind=kind, full=full, source_version=source_version,
+                                    community=community, force_full=force_full,
+                                    fallback_reason=fallback_reason, community_patches=community_patches)
+    entry, reason = selection
     if entry is not None:
         if progress is not None:progress.transfer(item,'file_patch',entry['size_bytes'] if kind=='base' else None)
         path=Path(stage)/(kind+'-patch.zip')

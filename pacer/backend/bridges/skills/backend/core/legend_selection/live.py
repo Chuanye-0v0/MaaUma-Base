@@ -1,8 +1,7 @@
 """Fresh-frame allowlist. Selection confirmation is intentionally unsupported."""
 import json
 import time
-import cv2
-import numpy as np
+from core.image_io import decode_screenshot
 from core.legend_selection.observer import remember_roster, reuse_roster
 from core.legend_selection.observer import observe, read_tokens, same_list, grid_ready
 from core.legend_selection.runner import SelectionFilterError
@@ -36,7 +35,7 @@ class LegendSelectionDevice(SupportDevice):
     def capture(self):
         raw = self.command('-s', self.endpoint, 'exec-out', 'screencap', '-p')
         captured = time.monotonic()
-        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        image = decode_screenshot(raw)
         if image is None:
             raise RuntimeError('screenshot_invalid')
         observed = reuse_roster(self, image, lambda tokens: observe(raw, tokens))

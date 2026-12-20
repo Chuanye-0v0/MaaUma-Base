@@ -62,7 +62,7 @@ def acknowledge_pending(root):
 def load_runtime(ctx, *, inspect=None, notify=None):
     if (Path(ctx.root) / 'session/career_workflow_context.json').is_file():
         from scripts.career_workflow_runtime import load_for_run, WorkflowRuntime
-        return WorkflowRuntime(ctx, load_for_run(ctx.root))
+        return WorkflowRuntime(ctx, load_for_run(ctx.root), inspect=inspect, notify=notify)
     saved = read(Path(ctx.root) / OPTIONS)
     if not saved:
         return None

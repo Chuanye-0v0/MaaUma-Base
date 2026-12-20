@@ -1,6 +1,9 @@
 """UMAA dashboard adapter for the existing independent cut controller."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from datetime import datetime
+from functools import wraps
 import json
 from pathlib import Path
 import re
@@ -143,6 +146,33 @@ def cut_snapshot(path, data, config):
         stop=data.get('stop'), stop_reason=(data.get('stop') or {}).get('reason'))
 
 
+_history = ContextVar('panel_history', default=None)
+
+
+@contextmanager
+def panel_history_read():
+    """Share read-only lists within one synchronous panel refresh, never between requests."""
+    token = _history.set({})
+    try:
+        yield
+    finally:
+        _history.reset(token)
+
+
+def panel_record_list(load):
+    @wraps(load)
+    def read(root, endpoint):
+        history = _history.get()
+        if history is None:
+            return load(root, endpoint)
+        key = (load, Path(root), endpoint)
+        if key not in history:
+            history[key] = load(root, endpoint)
+        return history[key]
+    return read
+
+
+@panel_record_list
 def batch_records(root, endpoint):
     runs = Path(root) / 'runs'
     # Native batches, the standalone window, and the existing CLI batch layout.

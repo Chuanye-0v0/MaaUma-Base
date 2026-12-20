@@ -9,6 +9,7 @@ from core.cut_panel_presets import editable_slot, prepare_slot_save, slot_id, sl
 from scripts.larc_panel_setup import (DEFAULT_TARGETS,parse_targets,parse_strategy_options,
     parse_mei_breaks,parse_early_skill_allowlist,parse_arc_skill_policy)
 from scripts.larc_ordinary_setup import parse_ordinary_setup
+from scripts.larc_umaa_cut import panel_record_list
 
 SCHEMA='uma.career_panel_presets.v1'
 RUN_SCHEMA='uma.pacer_center_run.v1'
@@ -305,6 +306,7 @@ def record_for_path(value,*,root,endpoint,include_settings=True,review_only=Fals
         'modified':(path/'progress.json').stat().st_mtime}
 
 
+@panel_record_list
 def records(root,endpoint):
     rows=[]
     paths=set((Path(root)/'runs').glob('larc_panel_*'))

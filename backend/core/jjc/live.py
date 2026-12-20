@@ -1,8 +1,7 @@
 """Fresh-frame JJC executor. Only observer action IDs are accepted."""
 import json
 import time
-import cv2
-import numpy as np
+from core.image_io import decode_screenshot
 from core.jjc.observer import observe, observe_skip, observe_results_fast, observe_ready_fast, observe_summary_fast, observe_loading_fast, read_tokens
 from core.support_library.live import SupportDevice
 from core.observation_timing import observation_is_stale
@@ -50,7 +49,7 @@ class JjcDevice(SupportDevice):
     def capture(self):
         raw = self.command('-s', self.endpoint, 'exec-out', 'screencap', '-p')
         captured = time.monotonic()
-        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        image = decode_screenshot(raw)
         if image is None:
             raise RuntimeError('screenshot_invalid')
         observed = observe_loading_fast(raw, image, self.ocr)

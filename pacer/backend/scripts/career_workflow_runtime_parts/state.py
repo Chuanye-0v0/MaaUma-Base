@@ -53,6 +53,13 @@ class WorkflowState:
     def node(self):
         return self.nodes[self.data['active_node']]
 
+    def direct_continuation(self):
+        """Use the frozen grow policy, including when binding a later career in the batch."""
+        from core.auto_trainer.larc_continuation import enforce_pause_only
+        grow = next(node for node in self.nodes.values() if node['kind'] == 'career')
+        policy = self.document['policies'][grow.get('policy', 'default')]
+        return enforce_pause_only(policy.get('career_options', {}).get('continuation'))
+
     def save(self):
         if self.readonly:
             return
@@ -91,6 +98,9 @@ class WorkflowState:
         if ss_sieve_node(self.document) is not None or ace_cycle_node(self.document) is not None:
             return
         from scripts.larc_continuation_runtime import save_options
+        if self.document.get('template_id') == 'direct_career':
+            save_options(run_root, self.direct_continuation())
+            return
         from core.auto_trainer.larc_continuation import defaults
         config = defaults(); config['enabled'] = True
         config['junior']['mode'] = config['inheritance']['mode'] = 'observe'

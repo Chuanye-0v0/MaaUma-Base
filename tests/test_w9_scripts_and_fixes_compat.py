@@ -67,8 +67,8 @@ SIGNATURES = {
         prepare_checkpoint_restart (session, run_root, report)
         checkpoint_restart_started (session, run_root)
         checkpoint_restart_finished (session, run_root, route)
-        WorkflowState (root, document=None, *, endpoint=None)
-        WorkflowState.__init__ (self, root, document=None, *, endpoint=None)
+        WorkflowState (root, document=None, *, endpoint=None, readonly=False)
+        WorkflowState.__init__ (self, root, document=None, *, endpoint=None, readonly=False)
         WorkflowState.node (self)
         WorkflowState.save (self)
         WorkflowState.advance_controls (self)
@@ -81,8 +81,8 @@ SIGNATURES = {
         _facts (ctx, provider)
         checkpoint_due (timing, provider, data)
         apply_policy (ctx, store, node)
-        WorkflowRuntime (ctx, store)
-        WorkflowRuntime.__init__ (self, ctx, store)
+        WorkflowRuntime (ctx, store, *, inspect=None, notify=None)
+        WorkflowRuntime.__init__ (self, ctx, store, *, inspect=None, notify=None)
         WorkflowRuntime._cycle_continuation_runtime (self)
         WorkflowRuntime.sieve_checkpoint_due (self, checkpoint)
         WorkflowRuntime.before_ss_sieve (self, checkpoint, evidence)
@@ -311,7 +311,8 @@ def test_host_starts_and_serves_snapshot_after_optional_failures(tmp_path, monke
         snapshot = host.snapshot("127.0.0.1:16384")
         assert snapshot["control"] == {"state": "idle"}
         assert snapshot["allowed_modes"] == ["cut"]
-        assert "Could not flush queued feedback" in caplog.text
+        # Since the community bundle (0.8.0), opening the view must not flush feedback.
+        recognition_failure_archive.installed_application_root.assert_not_called()
         assert "AI status display is unavailable" in caplog.text
         with pytest.raises(ValueError, match="adb.exe"):
             host.dispatch({"action": "probe_device"})

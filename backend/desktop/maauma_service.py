@@ -566,12 +566,20 @@ def _pacer_storage_cleanup(root,components,*,force=False):
     """Optional installed-component housekeeping; never import game runners."""
     empty={'removed':0,'budget_exhausted':False}
     try:
-        if 'pacer'not in components.state(root)['components']:
+        relative = 'pacer/backend/core/auto_trainer/pacer_storage.py'
+        if community_installation(root):
+            # Community bundles Pacer in the base. A migrated modules record is
+            # intentionally empty, and cannot vouch for an old overlay either.
+            _, name, manifest = installation(root)
+            if (name != 'public-package-manifest.json' or manifest.get('edition') != 'community'
+                    or manifest['product_id'] != 'umaa-public' or relative not in manifest['files']):
+                return {**empty,'skipped':'not_installed'}
+        elif 'pacer' not in components.state(root)['components']:
             return {**empty,'skipped':'not_installed'}
         import stat
         from importlib import util
         root=Path(root).resolve(strict=True)
-        path=root/'pacer/backend/core/auto_trainer/pacer_storage.py'
+        path=root/relative
         if not path.is_file():return {**empty,'skipped':'module_unavailable','errors':1}
         for part in (path,*path.parents):
             info=part.lstat()

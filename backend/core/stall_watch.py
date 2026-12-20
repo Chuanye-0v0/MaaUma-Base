@@ -27,8 +27,7 @@ def same_screen(first, second):
 def install_screen_identity(device):
     """Bind decoded pixels to this capture's original PNG, for every device owner."""
     import hashlib
-    import cv2
-    import numpy as np
+    from core.image_io import decode_screenshot
     capture, command = device.capture, device.command
     latest, last_pixels, since = None, None, None
 
@@ -38,7 +37,7 @@ def install_screen_identity(device):
         raw = command(*args, **kwargs)
         if args == ('-s', device.endpoint, 'exec-out', 'screencap', '-p'):
             latest = None
-            image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+            image = decode_screenshot(raw)
             if image is not None:
                 digest = hashlib.sha256(str(image.shape).encode('ascii') + b'\0')
                 digest.update(memoryview(image))

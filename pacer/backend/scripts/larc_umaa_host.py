@@ -525,14 +525,28 @@ class PacerHost:
             raise ValueError('请等待原后台完成暂停或停止。')
         if state.get('tap_in_flight') is not False:
             raise ValueError('请等待后台确认停止且没有输入在途。')
-        busy = self.snapshot(endpoint)
+        busy = self.snapshot(endpoint, 'cut' if sieve is not None else 'career')
         if busy['device_owner'] or busy['daily_pending'] or request.get('daily_running') is True:
             raise ValueError('同设备仍被其他任务占用，请先等待原任务停止。')
+        cold = self.service is None and self.run_root is None and getattr(self, '_center_enabled', False)
+        if cold:
+            # Recheck the current pointer and attempt on the user's request, never
+            # acknowledge a stale confirmation from before another career started.
+            waiting = busy.get('manual_handoff') or {}
+            if (busy.get('run_root') != str(sieve[1] if sieve else path)
+                    or waiting.get('run_session_id') != path.name or waiting.get('status') != 'waiting'
+                    or waiting.get('pause_id') != request.get('pause_id')):
+                raise ValueError('当前交接记录已改变，请刷新后确认原局。')
         acknowledge(path, endpoint, explicit=True, pause_id=request.get('pause_id'))
         if sieve is not None:
             from scripts.career_workflow_host import _start_sieve
             return _start_sieve(self, {'action': 'start', 'mode': 'cut', 'endpoint': endpoint,
                 'run_root': str(sieve[1]), 'request_id': request['request_id']}, sieve[2])
+        if cold:
+            # Keep the ordinary multi-career runner and its frozen workflow.
+            from scripts.career_workflow_host import dispatch
+            return dispatch(self, {'action': 'start_workflow', 'workflow_root': busy['workflow']['root'],
+                'request_id': request['request_id']}, endpoint=endpoint)
         return self.start({**request, 'action': 'start', 'mode': 'career',
                            'run_root': str(path), 'options': self.settings(path)})
 
@@ -547,6 +561,11 @@ class PacerHost:
             can_resume, reason = resume_status(path, data, config)
             if not can_resume:
                 raise ValueError('这批刷切不能续跑：' + str(reason))
+            if sieve_document is not None:
+                from core.auto_trainer.larc_manual_handoff import snapshot as manual_snapshot
+                manual = manual_snapshot(Path(data['attempts'][-1]['run_root']))
+                if manual['terminal'] or manual['status'] == 'waiting':
+                    raise ValueError('本局已交还用户，普通继续不会确认人工交接。')
             # Resuming uses the saved batch configuration, never edits its
             # resource budgets, character or target while reusing old progress.
             template = read_json(path / 'cut_panel_options.json').get('template_root')

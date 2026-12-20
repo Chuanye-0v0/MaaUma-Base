@@ -13,8 +13,7 @@ import hashlib
 import json
 from pathlib import Path
 import time
-import cv2
-import numpy as np
+from core.image_io import decode_screenshot
 from core.passive_popup import detect, detect_factor_research, detect_date_change
 from core.passive_skip import detect as detect_skip
 from core.passive_tutorial import detect as detect_tutorial, pager_identity
@@ -98,7 +97,7 @@ def install_passive_popup_recovery(device):
         raw = latest.get('raw')
         if not raw or observed.get('endpoint') != session.endpoint or observed.get('frame_sha256') != hashlib.sha256(raw).hexdigest():
             return None
-        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        image = decode_screenshot(raw)
         if image is None or image.shape[:2] != (1280, 720):
             return None
         if page == 'autonomous_tutorial' and 'continue_autonomous_tutorial' in observed.get('actions', {}) or (page == 'skill_tutorial' and 'continue_skill_tutorial' in observed.get('actions', {})):

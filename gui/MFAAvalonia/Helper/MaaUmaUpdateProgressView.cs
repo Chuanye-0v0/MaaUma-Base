@@ -274,6 +274,7 @@ public sealed class MaaUmaUpdateProgressView : Border
         HasFailed=(bool?)result["ok"]!=true||partial;
         stage.Text=HasFailed?partial?"部分内容未准备完成，请查看本次结果。":"更新准备未完成，可以重新尝试。":
             (string?)result["status"] is "current" or "no_update"?"检查完成，当前无需下载更新。":
+            (string?)result["status"]=="prepared" && result.Bool("reused")==true?"已复用本机更新包并重新校验。":
             (string?)result["status"]=="prepared"||result.Obj("component").Str("status")=="prepared"?"更新文件下载及校验完成。":"本次操作已完成，请查看结果。";
         if(HasFailed&&MaaUmaUpdateConnectivity.FailureText(result) is { Length:>0 } networkFailure)stage.Text=networkFailure;
         if(items.Count==0){overall.IsVisible=false;overallBytes.IsVisible=false;counts.IsVisible=false;}

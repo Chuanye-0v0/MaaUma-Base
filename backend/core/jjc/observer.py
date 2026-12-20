@@ -5,6 +5,7 @@ from pathlib import Path
 from functools import lru_cache
 import cv2
 import numpy as np
+from core.image_io import decode_screenshot
 from core.page_identity import PageIdentity
 from core.ocr_regions import read_regions
 from core.jjc.formation import _control_state
@@ -272,7 +273,7 @@ def read_tokens(image, ocr):
 
 def observe(raw, tokens, *, settlement=False):
     result = dict(page='unknown', actions={}, navigation_actions={}, rp=None, tokens=tokens, frame_sha256=hashlib.sha256(raw).hexdigest())
-    image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    image = decode_screenshot(raw)
     if image is None or image.shape[:2] != (1280, 720):
         return result
     good = [dict(t, text=t['text'].replace(' ', '')) for t in tokens if t['confidence'] >= 0.9]
