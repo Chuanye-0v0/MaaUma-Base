@@ -532,7 +532,11 @@ class CutRestartRoute:
             sha=hashlib.sha256(source.read_bytes()).hexdigest()
             # After cooldown the exact same empty friend list can reappear.
             # Re-observe it under the support search budget, never replay blindly.
-            if sha==last_action_sha and not navigation_pending and not abandon_pending and last_action_state not in {'inspect_trainee','minimize_tp_refill','select_one_tp_refill','support_refresh'} and not (phase=='opening' and ordinary_verified) and not (support_preparation and support_preparation.pending_action) and not (parent_picker and parent_picker.pending_action):
+            # An unchanged frame after an ordinary trainee swipe is a list
+            # boundary. Its bounded selector needs to see that frame to turn around.
+            trainee_swipe_pending = (phase == 'setup' and self.on_submitted is not None
+                                     and last_action_state == 'scroll_trainees')
+            if sha==last_action_sha and not trainee_swipe_pending and not navigation_pending and not abandon_pending and last_action_state not in {'inspect_trainee','minimize_tp_refill','select_one_tp_refill','support_refresh'} and not (phase=='opening' and ordinary_verified) and not (support_preparation and support_preparation.pending_action) and not (parent_picker and parent_picker.pending_action):
                 if waiting_until and self.clock()<waiting_until:self.sleep(.25);continue
                 # Pending abandon is re-observed below. Here only the global
                 # home entry can retry; unchanged purchase/Start inputs stop.

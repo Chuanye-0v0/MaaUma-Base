@@ -8,8 +8,8 @@ from core.action_recovery import failure_details, ReobserveRequired, ReobserveBu
 from core.location_navigation import wait_for_transition, NavigationFailure
 from core.champions_race.policy import admission_resource
 from core.champions_race.task_restart import round_phase
-OWNED_PAGES = {'champions_hub', 'champions_active_hub', 'champions_entry_confirm', 'champions_lineup', 'champions_auto_confirm', 'champions_team_confirm', 'champions_promotion', 'champions_board', 'champions_matching', 'champions_preview', 'champions_outcome', 'champions_standings', 'champions_match_result', 'champions_round_reward', 'champions_claim_receipt'}
-TRANSITION_BACKDROPS = {'champions_entry_confirm': {'champions_hub'}, 'champions_auto_confirm': {'champions_lineup'}, 'champions_team_confirm': {'champions_lineup'}, 'champions_round_reward': {'champions_board'}, 'champions_claim_receipt': {'champions_board'}}
+OWNED_PAGES = {'champions_hub', 'champions_active_hub', 'champions_entry_confirm', 'champions_lineup', 'champions_auto_confirm', 'champions_team_confirm', 'champions_promotion', 'champions_board', 'champions_matching', 'champions_preview', 'champions_outcome', 'champions_standings', 'champions_match_result', 'champions_round_reward', 'champions_claim_receipt', 'champions_missions'}
+TRANSITION_BACKDROPS = {'champions_entry_confirm': {'champions_hub'}, 'champions_auto_confirm': {'champions_lineup'}, 'champions_team_confirm': {'champions_lineup'}, 'champions_round_reward': {'champions_board'}, 'champions_claim_receipt': {'champions_board', 'champions_missions'}, 'champions_missions': {'champions_hub'}}
 
 class ChampionsRaceRunner:
 
@@ -264,8 +264,95 @@ class ChampionsRaceRunner:
         (self.device.output_dir / 'adopted.json').write_text(json.dumps(dict(read_only=True, endpoint=self.device.endpoint, source=self.current, resource=active['resource']), ensure_ascii=False, indent=2), encoding='utf8')
         self._persist()
 
+    def _maybe_claim_hub_missions(self):
+        if self.book.get('mission_ticket_pending'):
+            return
+        if self.current.get('page') != 'champions_hub' or int(self.book.get('mission_checks', 0)) >= 2:
+            return
+        if (len(self.book.get('rounds', [])) >= 1 and not self.book.get('daily_missions_checked')
+                and not self.current.get('missions_red_dot')
+                and self.current.get('hub_entry_cost') not in {'ticket', 'free', 'jewels'}):
+            if self.stop.wait(0.35):
+                raise RuntimeError('operator_stop')
+            self._capture()
+        if 'open_champions_missions' not in self.current.get('actions', {}):
+            return
+        should_open = self.current.get('missions_red_dot') is True or (
+            not self.book.get('daily_missions_checked')
+            and self.current.get('hub_entry_cost') == 'jewels'
+            and self.current.get('hub_entries_remaining') != 0)
+        if should_open:
+            self._claim_hub_missions()
+
+    @staticmethod
+    def _missions_settled(state):
+        return (state.get('page') == 'champions_missions'
+                and state.get('missions_settled') is True
+                and state.get('claim_enabled') is False
+                and 'close_champions_missions' in state.get('actions', {}))
+
+    def _wait_mission_claim(self):
+        # A tap can return the old, still enabled list before the reward dialog.
+        # Wait for a receipt or a settled list. Never repeat the claim on that frame.
+        self._wait({'champions_claim_receipt', 'champions_missions'}, 'champions_missions_not_settled',
+                   condition=lambda state: state.get('page') == 'champions_claim_receipt'
+                   or self._missions_settled(state))
+        if self.current['page'] == 'champions_claim_receipt':
+            self._act('close_claim')
+            self._wait({'champions_missions'}, 'champions_missions_not_settled',
+                       condition=self._missions_settled)
+
+    def _claim_hub_missions(self):
+        pending = bool(self.book.get('mission_ticket_pending'))
+        check_num = int(self.book.get('mission_checks', 0))
+        if not pending or not check_num:
+            check_num += 1
+            self.book['mission_checks'] = check_num
+            self._persist()
+        mission_dir = self.output / f'missions-{check_num:02d}'
+        mission_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.device.output_dir = mission_dir
+            if self.current.get('page') == 'champions_hub':
+                self._act('open_champions_missions')
+                self._wait({'champions_missions'}, 'champions_missions_not_observed')
+            if pending or self.current.get('page') == 'champions_claim_receipt':
+                self.book['mission_ticket_pending'] = True
+                self._wait_mission_claim()
+            else:
+                self._wait({'champions_missions'}, 'champions_missions_not_observed',
+                           condition=lambda state: 'claim_champions_missions' in state.get('actions', {})
+                           or self._missions_settled(state))
+                if 'claim_champions_missions' in self.current.get('actions', {}):
+                    # Persist the protection with the claim intent, before any input.
+                    self.book['mission_ticket_pending'] = True
+                    if not (mission_dir / 'claim_champions_missions-submitted.json').exists():
+                        self._act('claim_champions_missions')
+                    self._wait_mission_claim()
+            self.book['daily_missions_checked'] = True
+            if self.book.get('mission_ticket_pending'):
+                self.book['daily_missions_claimed'] = True
+            self._act('close_champions_missions')
+            self._wait({'champions_hub'}, 'champions_missions_close_unverified')
+        finally:
+            self._scope()
+            self._persist()
+        if self.book.get('mission_ticket_pending'):
+            for _ in range(15):
+                if self.current.get('hub_entry_cost') in {'ticket', 'free'} or (
+                        self.current.get('hub_ticket_held') is True and self.current.get('hub_entry_cost') != 'jewels'):
+                    return
+                if self.stop.wait(0.3):
+                    raise RuntimeError('operator_stop')
+                self._capture()
+            if self.current.get('hub_entry_cost') == 'jewels':
+                raise RuntimeError('champions_mission_tickets_not_arrived')
+            # An unclear hub may still lead to a verified ticket quote. The
+            # admission policy retains the payment block through the final tap.
+
     def _enter(self):
         if self.current['page'] == 'champions_hub':
+            self._maybe_claim_hub_missions()
             self._act('open_entry')
             self._wait({'champions_entry_confirm'}, 'champions_entry_confirmation_missing')
         quote = admission_resource(self.current, self.book, max_rounds=self.max_rounds, allow_final_jewels=self.allow_final_jewels, allow_jewels=self.allow_jewels)
@@ -273,6 +360,8 @@ class ChampionsRaceRunner:
         self.book.update(started=True, pending_matches=5, active_round=active)
         self._scope()
         self._act('confirm_entry')
+        if quote['kind'] == 'ticket':
+            self.book.pop('mission_ticket_pending', None)
         key = {'free': 'free', 'ticket': 'tickets', 'jewels': 'jewels'}[quote['kind']]
         self.book['resources_used'][key] += 1 if key != 'jewels' else quote['cost']
         self._persist()
@@ -473,10 +562,18 @@ class ChampionsRaceRunner:
                 self._navigate()
             if self.current.get('page') == 'champions_choose':
                 raise RuntimeError('大赛尚未报名，请在大赛选项中选择中级或高级')
+            if not self.book.get('started') and self.current.get('page') in {'champions_missions', 'champions_claim_receipt'}:
+                self._claim_hub_missions()
             while not current_round_only and self._completed_rounds() < self.max_rounds:
                 try:
                     self._enter()
                 except RuntimeError as error:
+                    if str(error) == 'champions_mission_tickets_not_arrived':
+                        if (self.current.get('page') == 'champions_entry_confirm'
+                                and 'cancel_entry' in self.current.get('actions', {})):
+                            self._act('cancel_entry')
+                            self._wait({'champions_hub'}, 'champions_cancel_unverified')
+                        raise
                     if str(error) not in {'champions_paid_entry_forbidden', 'champions_daily_entries_exhausted'}:
                         raise
                     self._act('cancel_entry')

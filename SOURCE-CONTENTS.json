@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.10",
+  "based_on_version": "0.8.11",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2698,6 +2698,7 @@
     "tests/test_bridge_sync_guard.py",
     "tests/test_build_paths.py",
     "tests/test_career_review_export_expectation_and_strategy.py",
+    "tests/test_champions_hub_missions.py",
     "tests/test_champions_pending_reentry.py",
     "tests/test_champions_round_retention.py",
     "tests/test_checkpoint_stats_refresh.py",
@@ -2813,6 +2814,7 @@
     "tests/test_terminal_t0_reveal.py",
     "tests/test_tp_refill_rows.py",
     "tests/test_trainee_outfit_title.py",
+    "tests/test_trainee_portrait_fast_selection.py",
     "tests/test_training_failure_race_day_and_partial_arc.py",
     "tests/test_updater_bootstrap_allowlist.py",
     "tests/test_w6_pacer_split_compat.py",
@@ -2853,7 +2855,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.8.10",
+  "latest_ordinary_source_update": "0.8.11",
   "ordinary_updates": [
     {
       "version": "0.4.10",
@@ -6346,7 +6348,7 @@
   "latest_ordinary_source_revision": "preview",
   "edition": "community",
   "local_preparation_only": false,
-  "source_tag": "v0.8.10",
+  "source_tag": "v0.8.11",
   "source_repository": "https://github.com/Chuanye-0v0/MaaUma-Base",
-  "parent_source_commit": "29d814246b6bda739a0d6bc7e7be17f0a1bc8618"
+  "parent_source_commit": "ea276b10e67b93a7a850d57c3b50fd14966329ad"
 }

@@ -6,14 +6,57 @@ import cv2
 import numpy as np
 REQUIRED_TRAINEE = '樱花进王'
 ASSET_DIR = Path(__file__).with_name('assets')
+PORTRAIT_FAST_THRESHOLD = .58
+PORTRAIT_FAST_MARGIN = .15
+PORTRAIT_FAST_TOP_K = 2
 
-def _read_image(path):
+def _read_image(path, flags=cv2.IMREAD_COLOR):
     """Decode bundled artwork without Windows narrow-path imread failures."""
     try:
         raw = Path(path).read_bytes()
-        return cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR) if raw else None
+        return cv2.imdecode(np.frombuffer(raw, np.uint8), flags) if raw else None
     except (OSError, cv2.error):
         return None
+
+
+def _normalize_portrait_card(raw):
+    """Map the visible card to a 240 px square before taking the face crop."""
+    bgr = raw[:, :, :3] if raw.ndim == 3 else cv2.cvtColor(raw, cv2.COLOR_GRAY2BGR)
+    h, w = bgr.shape[:2]
+    card = bgr[max(0, h - w):]
+    if raw.ndim == 3 and raw.shape[2] == 4:
+        alpha = raw[:, :, 3]
+        if int(alpha[:6, :6].max()) < 32 and int(alpha[-4:, -4:].max()) < 32:
+            # On transparent portraits, the ears rise above the square border.
+            mx = round(w * 10 / 256)
+            inner = bgr[round(h * 36 / 280):round(h * 272 / 280), mx:w - mx]
+            if inner.size:
+                card = inner
+    interpolation = cv2.INTER_AREA if card.shape[1] > 240 else cv2.INTER_CUBIC
+    return cv2.resize(card, (240, 240), interpolation=interpolation)
+
+
+def fast_portrait_keys(actions, candidates, inspected_keys=(), inspected_points=()):
+    """Prioritize likely portraits on this page. Only the selected title can confirm identity."""
+    def score(key):
+        return actions[key].get('portrait_score', 0.)
+
+    best = max(map(score, candidates), default=0.)
+    if best < PORTRAIT_FAST_THRESHOLD:
+        return []
+    floor = max(PORTRAIT_FAST_THRESHOLD, best - PORTRAIT_FAST_MARGIN)
+    ordered = sorted((k for k in candidates if score(k) >= floor), key=score, reverse=True)
+    hints = []
+    for rank, key in enumerate(ordered):
+        if rank >= PORTRAIT_FAST_TOP_K and score(key) < .80:
+            break
+        if key in inspected_keys:
+            continue
+        point = actions[key].get('point')
+        if point and any(abs(point[0] - x) < 35 and abs(point[1] - y) < 45 for x, y in inspected_points):
+            continue
+        hints.append(key)
+    return hints
 
 
 @lru_cache(maxsize=160)
@@ -30,12 +73,13 @@ def portrait_templates(key):
             portrait_path = next((base / relative for base in root.parents if (base / relative).is_file()), packaged)
     else:
         portrait_path = root.parent / relative
-    portrait = _read_image(portrait_path)
+    portrait = _read_image(portrait_path, cv2.IMREAD_UNCHANGED)
     templates = []
     if portrait is not None:
-        portrait = cv2.resize(portrait, (256, 256))
-        face = portrait[65:185, 55:200]
-        templates.extend((cv2.resize(face, None, fx=s, fy=s) for s in (0.4, 0.45, 0.5, 0.55, 0.6)))
+        card = _normalize_portrait_card(portrait)
+        face = card[26:146, 38:202]
+        templates.extend(cv2.resize(face, None, fx=s, fy=s)
+                         for s in (.42, .45, .48, .51, .54, .58))
     for appearance in ('school', 'race'):
         path = ASSET_DIR / f'{key}_{appearance}_face.png'
         if path.exists():
@@ -188,14 +232,16 @@ def variant_observation(image, tokens, key):
             crop = image[max(640, y - 48):min(970, y + 48), x - 45:x + 45]
             if crop.size and float(np.mean(np.min(crop, axis=2) < 180)) > 0.2:
                 points.append([x, y])
-    scores = portrait_scores(image, key, points)
-    if record['initial_key']:
-        initial = initial_candidate(image, record['initial_key'])
-        if initial:
-            for index, (x, y) in enumerate(points):
-                if abs(x - initial['point'][0]) < 45 and abs(y - initial['point'][1]) < 65:
-                    scores[index] = max(scores[index], initial['confidence'])
-    return dict(selected_variant=key if matched else None, selected_header=header, selected_name=record['name'] if matched else None, selected_card_id=key if matched else None, selected_character_id=record['character_id'] if matched else None, selected_costume_id=record['costume_id'] if matched else None, identity_basis='selected_name_and_outfit' if matched else None, candidates=[dict(point=p, confidence=0.95, variant_key=key, portrait_score=s) for p, s in zip(points, scores)], signature=list_signature(image))
+    candidates = [dict(point=p, confidence=0.95, variant_key=key) for p in points]
+    initial = initial_candidate(image, record['initial_key']) if record['initial_key'] else None
+    has_template = bool(portrait_templates(key) or initial)
+    if has_template:
+        for candidate, score in zip(candidates, portrait_scores(image, key, points)):
+            x, y = candidate['point']
+            if initial and abs(x - initial['point'][0]) < 45 and abs(y - initial['point'][1]) < 65:
+                score = max(score, initial['confidence'])
+            candidate['portrait_score'] = score
+    return dict(selected_variant=key if matched else None, selected_header=header, selected_name=record['name'] if matched else None, selected_card_id=key if matched else None, selected_character_id=record['character_id'] if matched else None, selected_costume_id=record['costume_id'] if matched else None, identity_basis='selected_name_and_outfit' if matched else None, portrait_template_available=has_template, candidates=candidates, signature=list_signature(image))
 
 def initial_candidate(image, key):
     """Match either appearance of the five initial cards, never list ordinals."""

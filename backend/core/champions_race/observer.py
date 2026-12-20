@@ -16,6 +16,78 @@ def _control_enabled(image, token):
     white = (hsv[:, :, 1] < 65) & (hsv[:, :, 2] > 220)
     return bool(colored.mean() > 0.3 or white.mean() > 0.65)
 
+def _mission_button_enabled(image, token):
+    """Distinguish enabled bright-green 一键领取/领取 from disabled dark-green."""
+    if type(token.get('enabled')) is bool:
+        return token['enabled']
+    x, y, r, b = token['bbox']
+    caption = image[max(0, y):min(1280, b), max(0, x):min(720, r)]
+    area = image[max(0, y - 12):min(1280, b + 12), max(0, x - 30):min(720, r + 30)]
+    if caption.size == 0 or area.size == 0:
+        return False
+    cap_hsv = cv2.cvtColor(caption, cv2.COLOR_BGR2HSV)
+    area_hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
+    white_ink = ((cap_hsv[:, :, 1] < 65) & (cap_hsv[:, :, 2] > 220)).mean()
+    return bool(white_ink > 0.08 and float(np.percentile(area_hsv[:, :, 2], 90)) >= 195.0)
+
+
+def _hub_missions_and_cost(image, tokens):
+    """Read 限定任务 icon/red-dot badge and current hub admission cost signals."""
+    norm = [dict(t, text=re.sub(r'\s+', '', unicodedata.normalize('NFKC', t['text'])))
+            for t in tokens if t.get('confidence', 0) >= 0.85]
+
+    def in_box(t, box):
+        x, y, r, b = box
+        return x <= t['bbox'][0] < t['bbox'][2] <= r and y <= t['bbox'][1] < t['bbox'][3] <= b
+
+    ocr_icon = [t for t in norm if t['text'] == '限定任务' and in_box(t, (600, 790, 715, 910))]
+    if ocr_icon:
+        x, y, r, b = ocr_icon[0]['bbox']
+        missions_point = [(x + r) // 2, (y + b) // 2]
+    else:
+        missions_point = [656, 855]
+    rib_hsv = cv2.cvtColor(image[855:900, 610:705], cv2.COLOR_BGR2HSV)
+    blue_px = int(((rib_hsv[:, :, 0] >= 95) & (rib_hsv[:, :, 0] <= 125)
+                   & (rib_hsv[:, :, 1] >= 140) & (rib_hsv[:, :, 2] >= 120)).sum())
+    icon_present = bool(ocr_icon or blue_px >= 350)
+    dot_hsv = cv2.cvtColor(image[795:848, 660:712], cv2.COLOR_BGR2HSV)
+    dot_mask = (((dot_hsv[:, :, 0] >= 155) | (dot_hsv[:, :, 0] <= 10))
+                & (dot_hsv[:, :, 1] >= 130) & (dot_hsv[:, :, 2] >= 180))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(dot_mask.astype('uint8'))
+    max_cc_area = max((int(stats[i, cv2.CC_STAT_AREA]) for i in range(1, count)), default=0)
+    red_dot = bool(icon_present and max_cc_area >= 120)
+    remaining = None
+    for t in norm:
+        if in_box(t, (140, 935, 400, 985)):
+            m = re.search(r'(?:今?日?可?报名)?次数([0-3])/3', t['text'])
+            if m:
+                remaining = int(m.group(1))
+                break
+    has_consume = any(t['text'] == '消耗' and t.get('confidence', 0) >= 0.90
+                      and in_box(t, (430, 935, 520, 980)) for t in norm)
+    has_free = any('免费' in t['text'] and in_box(t, (420, 935, 600, 980)) for t in norm)
+    jewel_30 = bool(has_consume and any(
+        re.fullmatch(r'1?30', t['text']) and in_box(t, (495, 935, 585, 980)) for t in norm))
+    bar_hsv = cv2.cvtColor(image[8:42, 525:705], cv2.COLOR_BGR2HSV)
+    top_bar_white = float(((bar_hsv[:, :, 1] < 40) & (bar_hsv[:, :, 2] > 230)).mean()) > 0.45
+    cicon_hsv = cv2.cvtColor(image[940:975, 495:535], cv2.COLOR_BGR2HSV)
+    cost_purple = float(((cicon_hsv[:, :, 0] >= 125) & (cicon_hsv[:, :, 0] <= 160)
+                         & (cicon_hsv[:, :, 1] >= 80) & (cicon_hsv[:, :, 2] >= 120)).mean()) > 0.03
+    hub_ticket_held = bool(top_bar_white or (has_consume and not jewel_30 and cost_purple))
+    hub_entry_cost = ('jewels' if jewel_30
+                      else 'ticket' if (has_consume and (top_bar_white or cost_purple))
+                      else 'free' if has_free
+                      else 'unknown')
+    return dict(
+        missions_icon_present=icon_present,
+        missions_red_dot=red_dot,
+        missions_point=missions_point,
+        hub_entry_cost=hub_entry_cost,
+        hub_ticket_held=hub_ticket_held,
+        hub_entries_remaining=remaining,
+    )
+
+
 def observe(raw, image, tokens, *, outcome_expected=False):
     result = dict(page='unknown', actions={}, tokens=tokens, frame_sha256=hashlib.sha256(raw).hexdigest())
     if image is None or image.shape[:2] != (1280, 720):
@@ -132,12 +204,56 @@ def observe(raw, image, tokens, *, outcome_expected=False):
         return result
     if any(('正在进行匹配' in t['text'] for t in good)):
         return dict(result, page='champions_matching')
-    if exact('领取成功', modal_title) and exact('已获得以上奖励', (200, 660, 560, 760)):
-        result.update(page='champions_claim_receipt')
-        result['ticket_reward'] = has('报名券', (130, 490, 400, 590))
-        add('close_claim', exact('关闭', (200, 780, 510, 915)))
+    if (exact('限定任务', (230, 280, 500, 375))
+            and (has('领取期限', (20, 780, 240, 875)) or exact('一键领取', (380, 880, 660, 960))
+                 or exact('关闭', (80, 880, 350, 960)))):
+        if any(t.get('confidence', 0) >= 0.75
+               and 20 <= t['bbox'][0] < t['bbox'][2] <= 700 and 280 <= t['bbox'][1] < t['bbox'][3] <= 965
+               and any(word in re.sub(r'\s+', '', unicodedata.normalize('NFKC', t['text']))
+                       for word in ('宝石', '付费', '购买', '充值', '支付', '消耗', '放弃'))
+               for t in tokens):
+            return dict(result, page='unknown', actions={})
+        result.update(page='champions_missions', actions={})
+        claim_all = exact('一键领取', (380, 880, 660, 960))
+        row_claims = sorted([t for t in rows((530, 380, 680, 810))
+                             if t['text'] == '领取' and _mission_button_enabled(image, t)],
+                            key=lambda t: t['bbox'][1])
+        claimed_rows = sum(1 for t in rows((530, 380, 680, 810)) if t['text'] == '已领取')
+        claim_all_enabled = bool(claim_all and _mission_button_enabled(image, claim_all))
+        if claim_all_enabled:
+            add('claim_champions_missions', claim_all)
+        elif row_claims:
+            add('claim_champions_missions', row_claims[0])
+        close_tok = exact('关闭', (80, 880, 350, 960))
+        if close_tok is None:
+            parts = sorted(rows((80, 880, 350, 960)), key=lambda t: t['bbox'][0])
+            if len(parts) == 2 and [t['text'] for t in parts] == ['关', '闭']:
+                a, b = (t['bbox'] for t in parts)
+                close_tok = dict(text='关闭', bbox=[a[0], min(a[1], b[1]), b[2], max(a[3], b[3])])
+        if close_tok and _control_enabled(image, close_tok):
+            add('close_champions_missions', close_tok)
+        claim_enabled = bool(claim_all_enabled or row_claims)
+        result.update(claim_enabled=claim_enabled,
+                      claimable_rows=len(row_claims),
+                      claimed_rows=claimed_rows,
+                      missions_settled=bool(not claim_enabled and (claim_all is not None or claimed_rows > 0)))
         return result
-    if has('轮次奖励', (120, 0, 600, 180)):
+    if exact('领取成功', modal_title) and exact('已获得以上奖励', (180, 640, 560, 770)):
+        result.update(page='champions_claim_receipt')
+        result['ticket_reward'] = has('报名券', (130, 480, 460, 600)) or has('参赛券', (130, 480, 460, 600))
+        add('close_claim', exact('关闭', (200, 770, 520, 920)))
+        return result
+    if (exact('领取成功', (220, 20, 530, 100))
+            and (exact('已获得以上奖励', (200, 1060, 540, 1145)) or exact('关闭', (220, 1130, 500, 1240)))):
+        result.update(page='champions_claim_receipt')
+        result['ticket_reward'] = has('报名券', (130, 100, 520, 1060)) or has('参赛券', (130, 100, 520, 1060))
+        add('close_claim', exact('关闭', (220, 1130, 500, 1240)))
+        return result
+    reward_title = has('轮次奖励',(120,0,600,180)) or any(
+        '轮次奖励' in re.sub(r'\s+','',unicodedata.normalize('NFKC',t['text']))
+        and t.get('confidence',0)>=.75 and 120<=t['bbox'][0]<t['bbox'][2]<=600 and 0<=t['bbox'][1]<t['bbox'][3]<=180
+        for t in tokens)
+    if reward_title:
         result.update(page='champions_round_reward')
         continuing = exact('继续', (200, 1120, 530, 1240))
         if continuing:
@@ -218,5 +334,9 @@ def observe(raw, image, tokens, *, outcome_expected=False):
         add('open_entry', exact('报名参赛', (210, 875, 470, 960)))
         add('return_home', exact('主页', (290, 1200, 430, 1280)))
         result['event_period'] = common.get('event_period')
+        meta = _hub_missions_and_cost(image, tokens)
+        result.update(meta)
+        if meta['missions_icon_present'] and (meta['missions_red_dot'] or meta['hub_entry_cost'] == 'jewels'):
+            result['actions']['open_champions_missions'] = dict(point=meta['missions_point'])
         return result
     return result

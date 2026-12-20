@@ -18,12 +18,19 @@ def _read_outfit_line(crop):
 
 
 class OrdinaryTraineeSelection:
+    # Each pass owns its counters. Even two fully exhausted passes leave room
+    # for the next setup screens under the route's 512-step outer bound.
+    MAX_SWIPES = 32
+    MAX_INSPECTIONS = 180
+
     def __init__(self, variant, d1_root, *, observer=None):
         self.variant, self.d1_root=variant,Path(d1_root)
         self.observer=observer or self.observe
         self.inspected=set()
         self.scans=0
-        self.actions=0
+        self.inspections=0
+        self.fast_scan_complete=False
+        self.full_from_top=False
         self.scroll_before=None
         self.reverse=False
         self.confirmed=False
@@ -31,14 +38,21 @@ class OrdinaryTraineeSelection:
     def submitted(self, observed):
         if not observed.get('trainee_action'):
             return
-        self.actions+=1
         if observed['state']=='continue_trainee':
             self.confirmed=True
         elif observed['state']=='inspect_trainee':
+            self.inspections+=1
             self.inspected.add(tuple(observed['candidate_point']))
         elif observed['state']=='scroll_trainees':
             self.scans+=1
             self.scroll_before=observed['trainee_observation'].get('signature')
+
+    def _begin_full_scan(self, *, from_top):
+        self.fast_scan_complete=True
+        self.full_from_top=from_top
+        self.scans=self.inspections=0
+        self.reverse=False
+        self.inspected.clear()
 
     def observe(self, source, tokens):
         token_file=Path(source).with_suffix('.trainee-tokens.json')
@@ -57,7 +71,7 @@ class OrdinaryTraineeSelection:
         if not any(label in text for label in ('育成优俊少女选择','选择育成优俊少女',
                                                '养成优俊少女选择','选择养成优俊少女')):
             return None
-        from core.autonomous_training.trainee import same_trainee_list, trainee_swipe, with_outfit_title
+        from core.autonomous_training.trainee import fast_portrait_keys, same_trainee_list, trainee_swipe, with_outfit_title
         if self.observer == self.observe and image is not None:
             from core.auto_trainer.cut_condition_probe import ocr_tokens
             # Supplement before the isolated worker so a missing label never
@@ -71,31 +85,40 @@ class OrdinaryTraineeSelection:
                 return {**common,'state':'wait','reason':'trainee_select_content_loading'}
             return {**common,'state':'continue_trainee','reason':'exact_ordinary_trainee_selected',
                 'center':[round(value*scale) for value in point]}
+        exhausted = {**common,'state':'unknown','reason':'ordinary_trainee_not_found_after_bounded_scan'}
         signature=observed.get('signature')
         if self.scroll_before is not None and signature:
             unchanged = same_trainee_list(self.scroll_before, signature)
             self.scroll_before=None
             if unchanged:
+                if self.fast_scan_complete and (self.reverse or self.full_from_top):
+                    return exhausted
                 if self.reverse:
-                    return {**common,'state':'unknown','reason':'ordinary_trainee_not_found_after_bounded_scan'}
-                self.reverse=True
+                    self._begin_full_scan(from_top=True)
+                else:
+                    self.reverse=True
             else:
                 self.inspected.clear()
-        if self.actions>=180:
-            return {**common,'state':'unknown','reason':'ordinary_trainee_not_found_after_bounded_scan'}
-        # Face scores only prioritize inspection. Like UMAA, also inspect the
-        # other visible card-shaped candidates; only an exact outfit header
-        # may authorize Continue, never the face hint alone.
-        candidates=[item for item in observed.get('candidates',[])
-            if item.get('confidence',0)>=.90 and tuple(item['point']) not in self.inspected]
-        if candidates:
-            candidate=max(candidates,key=lambda item:item['portrait_score'])
+        cards=[item for item in observed.get('candidates',[]) if item.get('confidence',0)>=.90]
+        if not self.fast_scan_complete and (
+                self.scans >= self.MAX_SWIPES or self.inspections >= self.MAX_INSPECTIONS
+                or (cards and not any('portrait_score' in item for item in cards))):
+            self._begin_full_scan(from_top=False)
+        if self.inspections >= self.MAX_INSPECTIONS:
+            return exhausted
+        if self.fast_scan_complete:
+            candidate=next((item for item in cards if tuple(item['point']) not in self.inspected), None)
+        else:
+            hints=fast_portrait_keys(cards, range(len(cards)), inspected_points=self.inspected)
+            candidate=cards[hints[0]] if hints else None
+        if candidate is not None:
             return {**common,'state':'inspect_trainee','reason':'inspect_ordinary_trainee_hint',
                 'candidate_point':candidate['point'],
                 'center':[round(value*scale) for value in candidate['point']]}
-        if self.scans>=12:
-            return {**common,'state':'unknown','reason':'ordinary_trainee_not_found_after_bounded_scan'}
-        if self.scans>=6:self.reverse=True
+        if self.scans>=self.MAX_SWIPES:
+            return exhausted
+        if not self.fast_scan_complete and self.scans>=self.MAX_SWIPES//2:
+            self.reverse=True
         swipe = trainee_swipe(self.reverse)
         return {**common,'state':'scroll_trainees','reason':'search_ordinary_trainee',
             'gesture':[round(value*scale) for point in (swipe['point'],swipe['end']) for value in point], 'duration_ms':400}

@@ -5,7 +5,7 @@ from core.action_recovery import ReobserveRequired, ReobserveBudget, failure_det
 import json
 import hashlib
 from pathlib import Path
-from core.autonomous_training.trainee import same_trainee_list
+from core.autonomous_training.trainee import fast_portrait_keys, same_trainee_list
 
 def load_unsubmitted_setup(path, endpoint):
     """Resume a stale pre-start setup using the original selected-trainee receipt."""
@@ -164,8 +164,9 @@ def choose_action(mode, observed, context):
                 index = context.get('variant_card_index', 0)
                 scroll = 'scroll_trainees_up' if context.get('variant_scan_up') else 'scroll_trainees'
                 if any(('portrait_score' in actions[k] for k in candidates)) and (not context.get('variant_fast_scan_complete')):
-                    hints = [k for k in candidates if actions[k].get('portrait_score', 0) >= 0.8 and k not in context.get('variant_fast_inspected', [])]
-                    action = max(hints, key=lambda k: actions[k]['portrait_score']) if hints else scroll
+                    hints = fast_portrait_keys(actions, candidates, context.get('variant_fast_inspected', ()),
+                                               context.get('variant_fast_inspected_points', ()))
+                    action = hints[0] if hints else scroll
                 else:
                     action = candidates[index] if index < len(candidates) else scroll
         elif observed.get('selected_trainee_name') == context['required_trainee']:
@@ -354,11 +355,18 @@ class AutonomousRunner:
                         context['plan_empty_reported'] = True
                 if context.get('required_variant'):
                     if action.startswith('inspect_trainee_'):
-                        context['variant_card_index'] = context.get('variant_card_index', 0) + 1
-                        context.setdefault('variant_fast_inspected', []).append(action)
+                        candidate = observed['actions'][action]
+                        if context.get('variant_fast_scan_complete') or 'portrait_score' not in candidate:
+                            context['variant_fast_scan_complete'] = True
+                            context['variant_card_index'] = context.get('variant_card_index', 0) + 1
+                        else:
+                            context.setdefault('variant_fast_inspected', []).append(action)
+                            if candidate.get('point'):
+                                context.setdefault('variant_fast_inspected_points', []).append(list(candidate['point']))
                     if action in ('scroll_trainees', 'scroll_trainees_up'):
                         context['variant_card_index'] = 0
                         context['variant_fast_inspected'] = []
+                        context['variant_fast_inspected_points'] = []
                         before = observed.get('trainee_list_signature', [])
                         after = receipt['observation'].get('trainee_list_signature', [])
                         if same_trainee_list(before, after):
@@ -366,6 +374,10 @@ class AutonomousRunner:
                                 if not context.get('variant_fast_scan_complete'):
                                     context['variant_fast_scan_complete'] = True
                                     context['variant_scan_up'] = False
+                                    # Keep the setup-wide cap, restart just the trainee search budget.
+                                    for key in list(counts):
+                                        if key.startswith('inspect_trainee_') or key in ('scroll_trainees', 'scroll_trainees_up'):
+                                            counts.pop(key)
                                 else:
                                     raise RuntimeError('requested_trainee_or_outfit_not_found')
                             else:

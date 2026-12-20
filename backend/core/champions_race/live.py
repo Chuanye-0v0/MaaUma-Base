@@ -11,12 +11,12 @@ from core.champions_race.policy import admission_resource
 from core.champions_race.task_restart import round_phase
 PREVIEW_RETRY_ACTIONS = {f'retry_view_match_result_{attempt}' for attempt in range(1, 4)}
 MATCH_ACTIONS = {'launch_match', 'resume_match', 'continue_standings', 'resume_continue_standings', 'continue_match_result', 'resume_continue_match_result', 'view_match_result', 'continue_viewed_standings', 'dismiss_match_outcome', 'dismiss_group_promotion', 'retry_continue_match_result'} | PREVIEW_RETRY_ACTIONS
-ACTION_PAGES = {'open_races': 'home', 'open_events': 'races', 'open_champions': 'events', 'open_current_round': 'champions_active_hub', 'open_entry': 'champions_hub', 'cancel_entry': 'champions_entry_confirm', 'confirm_entry': 'champions_entry_confirm', 'auto_lineup': 'champions_lineup', 'confirm_auto_lineup': 'champions_auto_confirm', 'confirm_lineup': 'champions_lineup', 'confirm_team': 'champions_team_confirm', 'match_round': 'champions_board', 'resume_matching': 'champions_board', 'launch_match': 'champions_board', 'resume_match': 'champions_board', 'continue_standings': 'champions_standings', 'continue_match_result': 'champions_match_result', 'resume_continue_standings': 'champions_standings', 'resume_continue_match_result': 'champions_match_result', 'retry_continue_match_result': 'champions_match_result', 'view_match_result': 'champions_preview', 'continue_viewed_standings': 'champions_standings', 'dismiss_match_outcome': 'champions_outcome', 'dismiss_group_promotion': 'champions_promotion', 'claim_round': 'champions_board', 'advance_round_reward': 'champions_round_reward', 'continue_round_reward': 'champions_round_reward', 'close_claim': 'champions_claim_receipt', 'return_home': 'champions_hub'}
+ACTION_PAGES = {'open_races': 'home', 'open_events': 'races', 'open_champions': 'events', 'open_current_round': 'champions_active_hub', 'open_entry': 'champions_hub', 'open_champions_missions': 'champions_hub', 'claim_champions_missions': 'champions_missions', 'close_champions_missions': 'champions_missions', 'cancel_entry': 'champions_entry_confirm', 'confirm_entry': 'champions_entry_confirm', 'auto_lineup': 'champions_lineup', 'confirm_auto_lineup': 'champions_auto_confirm', 'confirm_lineup': 'champions_lineup', 'confirm_team': 'champions_team_confirm', 'match_round': 'champions_board', 'resume_matching': 'champions_board', 'launch_match': 'champions_board', 'resume_match': 'champions_board', 'continue_standings': 'champions_standings', 'continue_match_result': 'champions_match_result', 'resume_continue_standings': 'champions_standings', 'resume_continue_match_result': 'champions_match_result', 'retry_continue_match_result': 'champions_match_result', 'view_match_result': 'champions_preview', 'continue_viewed_standings': 'champions_standings', 'dismiss_match_outcome': 'champions_outcome', 'dismiss_group_promotion': 'champions_promotion', 'claim_round': 'champions_board', 'advance_round_reward': 'champions_round_reward', 'continue_round_reward': 'champions_round_reward', 'close_claim': 'champions_claim_receipt', 'return_home': 'champions_hub'}
 ACTION_PAGES.update({role: 'champions_preview' for role in PREVIEW_RETRY_ACTIONS})
 
 class ChampionsRaceDevice(LegendRaceDevice):
     loading_stall_seconds = 90
-    navigation_actions = {'open_races', 'open_events', 'open_champions', 'open_entry', 'open_current_round', 'cancel_entry', 'return_home'}
+    navigation_actions = {'open_races', 'open_events', 'open_champions', 'open_entry', 'open_current_round', 'cancel_entry', 'return_home', 'open_champions_missions', 'close_champions_missions'}
     candidate_replacements = {'advance_round_reward': ('continue_round_reward',)}
 
     def __init__(self, endpoint, adb_path, output_dir, division=None):
@@ -56,6 +56,15 @@ class ChampionsRaceDevice(LegendRaceDevice):
         stage = re.fullmatch('(?:view_match_result|retry_view_match_result_[1-3]|dismiss_match_outcome)_([1-5])', str(book.get('stage', '')))
         outcome_expected = bool(not modal and book.get('started') is True and stage and (int(stage.group(1)) == match == active.get('match_index')) and active.get('number') and (self.output_dir.resolve() == Path(book['run']).resolve() / f"round-{active['number']:03d}") and (self.output_dir / f'view_match_result_{match}-submitted.json').exists())
         result = observe(raw, image, tokens, outcome_expected=outcome_expected)
+        if result.get('page') == 'champions_missions' and 'close_champions_missions' not in result.get('actions', {}):
+            footer_tokens = read_regions(image, self.ocr, [(70, 875, 665, 960)])
+            for token in footer_tokens:
+                same = [t for t in tokens if t['text'].replace(' ', '') == token['text'].replace(' ', '') and abs(t['bbox'][1] - token['bbox'][1]) < 20]
+                if same and max((t['confidence'] for t in same)) >= token['confidence']:
+                    continue
+                tokens = [t for t in tokens if t not in same]
+                tokens.append(token)
+            result = observe(raw, image, tokens, outcome_expected=outcome_expected)
         if result.get('page') == 'champions_preview' and 'view_match_result' in result['actions']:
             for role in PREVIEW_RETRY_ACTIONS:
                 result['actions'][role] = dict(result['actions']['view_match_result'])
@@ -109,7 +118,7 @@ class ChampionsRaceDevice(LegendRaceDevice):
         previous['claim_round'] = ('continue_match_result_5', 'launch_match_5') if not self.adopted else ()
         previous['advance_round_reward'] = ('claim_round',)
         previous['continue_round_reward'] = ('claim_round',)
-        previous['close_claim'] = ('continue_round_reward', 'claim_round', 'advance_round_reward')
+        previous['close_claim'] = ('continue_round_reward', 'claim_round', 'advance_round_reward', 'claim_champions_missions')
         self.additional_predecessors = previous
 
     def _verify_round_reward_claim(self):
@@ -208,6 +217,8 @@ class ChampionsRaceDevice(LegendRaceDevice):
             raise RuntimeError('champions_race_owner_changed')
         if role == 'open_current_round' and any((o.get('round_registered') is not True for o in (current, expected))):
             raise RuntimeError('champions_current_round_not_registered')
+        if role == 'claim_champions_missions' and any((o.get('claim_enabled') is not True for o in (current, expected))):
+            raise RuntimeError('champions_missions_claim_not_enabled')
         if role in {'match_round', 'resume_matching'} and (not self.book.get('started') or self.output_dir.resolve() != Path(self.book.get('run', '')).resolve() / f"round-{active.get('number', 0):03d}" or any((o.get('table_verified') is not True or o.get('unmatched') is not True or o.get('completed_matches') != 0 for o in (current, expected)))):
             raise RuntimeError('champions_matching_scope_unverified')
         if role == 'confirm_entry':
