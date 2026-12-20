@@ -388,6 +388,7 @@ _PRUNE_NORMAL_OUTCOMES = frozenset({
     'abandoned',
     'mei_unlock_failed',
     'training_failed',
+    'classic_arc_lost',
 })
 _PRUNE_JSON_RE = re.compile(r'^(?:frame|ocr)_.*\.json$')
 

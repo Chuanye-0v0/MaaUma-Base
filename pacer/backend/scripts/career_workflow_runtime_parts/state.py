@@ -14,6 +14,7 @@ SS_SIEVE_FAILURE = 'ss_sieve_confirmed_failure'
 CONTINUATION_GATE_FAILURE = 'continuation_gate_failed'
 MEI_UNLOCK_FAILURE = 'mei_unlock_failed'
 TRAINING_FAILURE_RESTART = 'training_failure_restart'
+CLASSIC_ARC_LOSS_RESTART = 'classic_arc_loss_restart'
 
 
 def read(path):

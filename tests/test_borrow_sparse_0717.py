@@ -88,6 +88,28 @@ def test_late_target_must_match_id_level_and_breaks(api, card):
 
 
 @pytest.mark.parametrize("root", ["backend", "pacer/backend/bridges/skills/backend"])
+def test_explicit_empty_list_finishes_loading_even_during_refresh_cooldown(root, monkeypatch):
+    from pathlib import Path
+    from _backend_isolation import backend_imports
+
+    monkeypatch.setenv("UMA_PUBLIC_ENDPOINT", "127.0.0.1:65535")
+    with backend_imports(Path(__file__).resolve().parents[1] / root):
+        from core.autonomous_training import live, plant_support
+
+        loading = read_list(plant_support, 0, tokens=[HEADER])
+        ready = read_list(plant_support, 0)
+        cooling = read_list(plant_support, 0, ready=False)
+        for action in ("support_open_friend", "support_filter_apply", "support_refresh"):
+            before = {"page": plant_support.ACTION_PAGES[action]}
+            assert live.transition_pending(action, before, loading)
+            assert not live.transition_pending(action, before, ready)
+            assert not live.transition_pending(action, before, cooling)
+        assert plant_support.choose(ready, context()) == "support_refresh"
+        with pytest.raises(RuntimeError, match="support_refresh_not_ready"):
+            plant_support.choose(cooling, context())
+
+
+@pytest.mark.parametrize("root", ["backend", "pacer/backend/bridges/skills/backend"])
 def test_autonomous_runner_reaches_the_sparse_budget(root, tmp_path, monkeypatch):
     from pathlib import Path
     from unittest.mock import Mock

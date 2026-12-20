@@ -19,6 +19,7 @@ class LimitedLegendRunner(DailyLegendRunner):
         self.manual_reconciliation = None
         self.skip_when_unavailable = skip_when_unavailable
         self.unavailable_skipped = False
+        self.unavailable_observation = None
 
     def _read_tickets(self):
         if getattr(self, '_checking_manual_completion', False):
@@ -115,18 +116,40 @@ class LimitedLegendRunner(DailyLegendRunner):
             return LegendRaceRunner._navigate(self)
         for _ in range(3):
             page = self.current.get('page')
-            if page == 'events' and (not self.pending) and (not self.races) and (not getattr(self, 'resume_from', None)) and unavailable(self.current, 'legend', self.device.endpoint):
-                confirmed = True
-                for _ in range(2):
-                    if self.stop.wait(0.25):
-                        raise RuntimeError('operator_stop')
-                    self._capture()
-                    if not unavailable(self.current, 'legend', self.device.endpoint):
-                        confirmed = False
-                        break
-                if confirmed:
-                    self.unavailable_skipped = True
-                    return
+            if (self.skip_when_unavailable and page == 'events' and (not self.pending) and (not self.races)
+                    and (not getattr(self, 'resume_from', None)) and 'open_legend' not in self.current.get('actions', {})):
+
+                def _is_absent(obs):
+                    if unavailable(obs, 'legend', self.device.endpoint):
+                        return True
+                    return (obs.get('page') == 'events'
+                            and obs.get('endpoint') == self.device.endpoint
+                            and obs.get('menu_content_verified') is True
+                            and not obs.get('legend_token_present')
+                            and 'open_legend' not in obs.get('actions', {}))
+
+                if _is_absent(self.current):
+                    confirmed = True
+                    for _ in range(2):
+                        if self.stop.wait(0.25):
+                            raise RuntimeError('operator_stop')
+                        self._capture()
+                        if not _is_absent(self.current):
+                            confirmed = False
+                            break
+                    if confirmed:
+                        if not unavailable(self.current, 'legend', self.device.endpoint):
+                            self.current.update(
+                                legend_available=False,
+                                legend_availability_basis='menu_absent_verified',
+                                availability_basis='menu_absent_verified',
+                            )
+                        self.unavailable_observation = dict(self.current)
+                        self.unavailable_skipped = True
+                        if 'return_home' in self.current.get('actions', {}):
+                            self._act('return_home')
+                            self._wait({'home'}, 'home_not_observed')
+                        return
             route = {'home': ('open_races', 'races'), 'races': ('open_events', 'events'), 'events': ('open_legend', 'legend')}.get(self.current.get('page'))
             if route is None:
                 break
@@ -309,6 +332,8 @@ class LimitedLegendRunner(DailyLegendRunner):
             result.update(complete=False, activity_completed=False)
         if result['ok'] and self.unavailable_skipped:
             result.update(skipped=True, skip_reason='event_unavailable', activity_completed=False, complete=False)
+            if self.unavailable_observation is not None:
+                result['unavailable_observation'] = self.unavailable_observation
             if self.owns_journal:
                 (self.output / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf8')
         if self.manual_reconciliation is not None:

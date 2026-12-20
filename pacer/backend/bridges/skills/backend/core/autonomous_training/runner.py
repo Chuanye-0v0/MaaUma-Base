@@ -5,6 +5,7 @@ from core.action_recovery import ReobserveRequired, ReobserveBudget, failure_det
 import json
 import hashlib
 from pathlib import Path
+from core.autonomous_training.trainee import same_trainee_list
 
 def load_unsubmitted_setup(path, endpoint):
     """Resume a stale pre-start setup using the original selected-trainee receipt."""
@@ -360,7 +361,7 @@ class AutonomousRunner:
                         context['variant_fast_inspected'] = []
                         before = observed.get('trainee_list_signature', [])
                         after = receipt['observation'].get('trainee_list_signature', [])
-                        if before and len(before) == len(after) and (sum((abs(a - b) for a, b in zip(before, after))) / len(before) < 2):
+                        if same_trainee_list(before, after):
                             if context.get('variant_scan_up'):
                                 if not context.get('variant_fast_scan_complete'):
                                     context['variant_fast_scan_complete'] = True
@@ -372,7 +373,7 @@ class AutonomousRunner:
                 elif context.get('required_trainee') and action in ('scroll_trainees', 'scroll_trainees_up'):
                     before = observed.get('trainee_list_signature', [])
                     after = receipt['observation'].get('trainee_list_signature', [])
-                    if before and len(before) == len(after) and (sum((abs(a - b) for a, b in zip(before, after))) / len(before) < 2):
+                    if same_trainee_list(before, after):
                         if action == 'scroll_trainees_up':
                             context['trainee_rewind_count'] = 6
                         else:

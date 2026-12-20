@@ -1,4 +1,4 @@
-"""Exact Sakura Bakushin O selection for the guild-unlock route."""
+"""Shared trainee identity, title recognition and list navigation."""
 from pathlib import Path
 from functools import lru_cache
 from difflib import SequenceMatcher
@@ -20,7 +20,17 @@ def _read_image(path):
 def portrait_templates(key):
     """Face-only hints; exact outfit identity is still checked after selection."""
     root = Path(__file__).resolve().parents[2]
-    portrait = _read_image(root.parent / f'resource/portraits/{key}.png')
+    # Standalone Pacer can ship its own art. In a combined distribution
+    # the same roster portraits live in the application resource directory.
+    relative = Path('resource') / 'portraits' / f'{key}.png'
+    if root.parts[-3:] == ('bridges', 'skills', 'backend'):
+        packaged = root / 'integrations' / 'mfa' / relative
+        portrait_path = packaged
+        if not portrait_path.is_file():
+            portrait_path = next((base / relative for base in root.parents if (base / relative).is_file()), packaged)
+    else:
+        portrait_path = root.parent / relative
+    portrait = _read_image(portrait_path)
     templates = []
     if portrait is not None:
         portrait = cv2.resize(portrait, (256, 256))
@@ -47,6 +57,84 @@ def portrait_scores(image, key, points):
                 best = max(best, score)
         scores.append(round(best, 4))
     return scores
+
+def read_outfit_text(image, read_line):
+    """Read only the text between the white brackets on the selected trainee's banner."""
+    # At 720x1280 the title sits above the name. A bracket is narrower and
+    # taller than a normal glyph. Its position varies with the title length.
+    x0, y0, x1, y1 = 35, 390, 315, 416
+    strip = image[y0:y1, x0:x1]
+    ink = cv2.inRange(strip, (175, 175, 175), (255, 255, 255))
+    stats = cv2.connectedComponentsWithStats(ink)[2][1:]
+    tall = sorted((int(x), int(w)) for x, _, w, h, _ in stats if h >= 14)
+    if len(tall) < 2:
+        return None
+    (left, lw), (right, rw) = tall[0], tall[-1]
+    if not (3 <= lw <= 8 and 3 <= rw <= 8):
+        return None
+    start, end = left + lw + 1, right - 1
+    if end - start < 12:
+        return None
+    crop = cv2.resize(strip[:, start:end], None, fx=3, fy=3)
+    text, confidence = read_line(crop)
+    if str(text).strip() and float(confidence) >= 0.9:
+        return dict(text=text, confidence=float(confidence), bbox=[x0 + start, y0, x0 + end, y1],
+                    source='selected_outfit_text')
+    return None
+
+
+def with_outfit_title(image, tokens, read_line, *, read_strip=None):
+    """Supplement a missing/uncertain title once, before deciding which card to inspect.
+
+    Both OCR engines can read a single line. The Pacer reader also has a
+    detection pass for the wider strip, which it uses for difficult layouts.
+    """
+    if image.shape[:2] != (1280, 720):
+        return tokens
+    for token in tokens:
+        x, y, _, bottom = token['bbox']
+        if (token.get('confidence', 1.) >= 0.9 and 0 <= x < 400 and 375 <= y < 416
+                and (bottom <= 420 or token['text'].startswith(('[', '［', '【')))):
+            return tokens
+
+    title = read_outfit_text(image, read_line)
+    if title:
+        return [title, *tokens]
+    if read_strip is not None:
+        strip = image[382:422, 30:380]
+        if float(strip.std()) < 5.0:
+            return tokens
+        extra = []
+        for row in read_strip(cv2.resize(strip, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)):
+            x0, y0, x1, y1 = row['bbox']
+            extra.append({**row, 'bbox': [30 + x0 / 2, 382 + y0 / 2, 30 + x1 / 2, 382 + y1 / 2]})
+        return [*extra, *tokens] if extra else tokens
+
+    # Continuous training previously read the whole title band without detection.
+    text, confidence = read_line(cv2.resize(image[387:417, 35:325], None, fx=3, fy=3))
+    if str(text).strip() and float(confidence) >= 0.9:
+        return [dict(text=text, confidence=float(confidence), bbox=[35, 387, 325, 417],
+                     source='selected_outfit_title'), *tokens]
+    return tokens
+
+
+def list_signature(image):
+    """Compare the card grid only, excluding the animated header and controls."""
+    gray = cv2.cvtColor(image[640:970], cv2.COLOR_BGR2GRAY)
+    return cv2.resize(gray, (24, 12)).flatten().tolist()
+
+
+def same_trainee_list(before, after):
+    return bool(before and after and len(before) == len(after)
+                and sum(abs(a - b) for a, b in zip(before, after)) / len(before) < 2)
+
+
+def trainee_swipe(reverse=False):
+    start, end = [360, 920], [360, 690]
+    if reverse:
+        start, end = end, start
+    return dict(gesture='swipe', point=start, end=end)
+
 
 def variant_observation(image, tokens, key):
     """Read selected name/outfit, and expose only visible card-shaped candidates."""
@@ -107,7 +195,7 @@ def variant_observation(image, tokens, key):
             for index, (x, y) in enumerate(points):
                 if abs(x - initial['point'][0]) < 45 and abs(y - initial['point'][1]) < 65:
                     scores[index] = max(scores[index], initial['confidence'])
-    return dict(selected_variant=key if matched else None, selected_header=header, selected_name=record['name'] if matched else None, selected_card_id=key if matched else None, selected_character_id=record['character_id'] if matched else None, selected_costume_id=record['costume_id'] if matched else None, identity_basis='selected_name_and_outfit' if matched else None, candidates=[dict(point=p, confidence=0.95, variant_key=key, portrait_score=s) for p, s in zip(points, scores)], signature=cv2.resize(cv2.cvtColor(image[640:970], cv2.COLOR_BGR2GRAY), (24, 12)).flatten().tolist())
+    return dict(selected_variant=key if matched else None, selected_header=header, selected_name=record['name'] if matched else None, selected_card_id=key if matched else None, selected_character_id=record['character_id'] if matched else None, selected_costume_id=record['costume_id'] if matched else None, identity_basis='selected_name_and_outfit' if matched else None, candidates=[dict(point=p, confidence=0.95, variant_key=key, portrait_score=s) for p, s in zip(points, scores)], signature=list_signature(image))
 
 def initial_candidate(image, key):
     """Match either appearance of the five initial cards, never list ordinals."""

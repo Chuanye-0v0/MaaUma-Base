@@ -16,7 +16,10 @@ PREVIEW_ONLY = 'preview_only_missing_revisions'
 
 
 def normalize_ss_sieve(value):
-    if not isinstance(value, dict) or set(value) != {'pre_debut', 'year1_min', 'allow_ready_five'}:
+    allowed = {'pre_debut', 'year1_min', 'allow_ready_five', 'abandon_on_classic_arc_loss'}
+    if (not isinstance(value, dict)
+            or not {'pre_debut', 'year1_min', 'allow_ready_five'} <= set(value)
+            or set(value) - allowed):
         raise ValueError('SS筛局需要出道开关、1～24次五人SS门槛及允许满五的开关。')
     raw_min = value['year1_min']
     if isinstance(raw_min, str) and raw_min.strip().isdigit():
@@ -28,11 +31,17 @@ def normalize_ss_sieve(value):
     if (type(value['pre_debut']) is not bool or type(value['allow_ready_five']) is not bool
             or year1_min is None or not 1 <= year1_min <= 24):
         raise ValueError('SS筛局需要出道开关、1～24次五人SS门槛及允许满五的开关。')
-    return {
+    result = {
         'pre_debut': value['pre_debut'],
         'year1_min': year1_min,
         'allow_ready_five': value['allow_ready_five'],
     }
+    if 'abandon_on_classic_arc_loss' in value:
+        if type(value['abandon_on_classic_arc_loss']) is not bool:
+            raise ValueError('首凯未胜弃养开关必须是布尔值。')
+        if value['abandon_on_classic_arc_loss']:
+            result['abandon_on_classic_arc_loss'] = True
+    return result
 
 
 def ss_sieve_node(document):

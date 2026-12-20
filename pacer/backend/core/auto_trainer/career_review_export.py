@@ -324,7 +324,7 @@ def _review_status(run, attempt, *, mode='cut'):
     labels={'abandoned':'已弃养','abandoned_and_restarted':'已弃养','stopped':'已停止',
         'found':'发现切','found_kept':'有切保留','found_for_validation':'发现切（测试）',
         'no_cut_at_cutoff':'截止未出切','no_cut_after_character_event':'小切事件未出切',
-        'mei_unlock_failed':'黄帽解锁失败','training_failed':'训练失败待重开','benchmark_cutoff':'测试截止',
+        'mei_unlock_failed':'黄帽解锁失败','training_failed':'训练失败待重开','classic_arc_lost':'首凯未胜弃养','classic_arc_loss_restart':'首凯未胜弃养','benchmark_cutoff':'测试截止',
         'supporter_deadline_missed':'期限积分不足待重开'}
     if mode!='cut':labels={'stopped':'已停止','paused':'已暂停','career_complete':'育成结束'}
     if isinstance(status,str) and status in labels:return labels[status]

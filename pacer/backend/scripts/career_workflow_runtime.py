@@ -10,11 +10,12 @@ from core.career_workflow import normalize, evaluate, ss_sieve_node, ace_cycle_n
 
 from scripts.career_workflow_runtime_parts.state import (
     DOCUMENT, STATE, CONTEXT, SS_SIEVE_FAILURE, CONTINUATION_GATE_FAILURE, MEI_UNLOCK_FAILURE,
-    TRAINING_FAILURE_RESTART, read, WorkflowState, load_for_run, attach_attempt,
+    TRAINING_FAILURE_RESTART, CLASSIC_ARC_LOSS_RESTART, read, WorkflowState, load_for_run, attach_attempt,
 )
 from scripts.career_workflow_runtime_parts.checkpoints import (
     sieve_source_matches, authorized_sieve_failure, authorized_continuation_restart,
     authorized_mei_unlock_restart, authorized_training_failure_restart,
+    authorized_classic_arc_loss_restart,
     screening_node, screening_due, screening_terminal, checkpoint_restart_record,
     screening_signature, _file_sha256, _checkpoint_signatures, _matches_checkpoint_signatures,
     checkpoint_restart_permission, prepare_checkpoint_restart, checkpoint_restart_started,

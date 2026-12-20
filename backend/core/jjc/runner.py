@@ -107,6 +107,15 @@ class JjcRunner:
                     if observed['rp'] == 0:
                         report.update(ok=True, reason='rp_exhausted', last_observation=observed)
                         return report
+                if page == 'opponents' and (not observed['actions']):
+                    for _ in range(3):
+                        if self.stop.wait(0.5):
+                            raise RuntimeError('operator_stop')
+                        observed = self.device.capture()
+                        report['last_observation'] = observed
+                        page = observed['page']
+                        if observed['actions'] or page != 'opponents':
+                            break
                 actions = observed['actions']
                 if len(actions) != 1:
                     raise RuntimeError('no_safe_action:' + page)

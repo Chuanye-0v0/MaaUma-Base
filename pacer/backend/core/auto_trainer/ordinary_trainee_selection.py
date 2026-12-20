@@ -8,6 +8,15 @@ from core.auto_trainer.cut_restart_route import button_boxes, visible_control
 from scripts.ug_parent_one_turn_pipeline import _atomic_write_json
 
 
+def _read_outfit_line(crop):
+    from core.auto_trainer.cut_condition_probe import _default_ocr_reader
+    from core.auto_trainer.frame_safety import RapidOCRTextReaderError
+    try:
+        return _default_ocr_reader().read_line(crop)
+    except RapidOCRTextReaderError:
+        return '', 0.
+
+
 class OrdinaryTraineeSelection:
     def __init__(self, variant, d1_root, *, observer=None):
         self.variant, self.d1_root=variant,Path(d1_root)
@@ -48,26 +57,13 @@ class OrdinaryTraineeSelection:
         if not any(label in text for label in ('育成优俊少女选择','选择育成优俊少女',
                                                '养成优俊少女选择','选择养成优俊少女')):
             return None
-        observed=self.observer(source,tokens)
-        if (observed.get('selected_variant') != self.variant
-                and self.observer == self.observe
-                and image is not None and image.shape[:2] == (1280, 720)
-                and not any(0 <= t['bbox'][0] < 380 and 375 <= t['bbox'][1] < 415
-                            and ('[' in t['text'] or '［' in t['text'] or '【' in t['text']) for t in tokens)):
-            import cv2
+        from core.autonomous_training.trainee import same_trainee_list, trainee_swipe, with_outfit_title
+        if self.observer == self.observe and image is not None:
             from core.auto_trainer.cut_condition_probe import ocr_tokens
-            strip = image[382:422, 30:380]
-            if strip.size and float(strip.std()) >= 5.0:
-                strip_2x = cv2.resize(strip, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
-                strip_tokens = [
-                    {**token, 'bbox': [
-                        30.0 + token['bbox'][0] / 2.0, 382.0 + token['bbox'][1] / 2.0,
-                        30.0 + token['bbox'][2] / 2.0, 382.0 + token['bbox'][3] / 2.0,
-                    ]}
-                    for token in ocr_tokens(strip_2x)
-                ]
-                if strip_tokens:
-                    observed = self.observer(source, [*strip_tokens, *tokens])
+            # Supplement before the isolated worker so a missing label never
+            # needs a second subprocess and portrait search on the same frame.
+            tokens = with_outfit_title(image, tokens, _read_outfit_line, read_strip=ocr_tokens)
+        observed = self.observer(source, tokens)
         common={'next_phase':'setup','trainee_action':True,'trainee_observation':observed}
         if observed.get('selected_variant')==self.variant:
             point=visible_control(tokens,button_boxes(image),{'继续','下一步'})
@@ -77,8 +73,7 @@ class OrdinaryTraineeSelection:
                 'center':[round(value*scale) for value in point]}
         signature=observed.get('signature')
         if self.scroll_before is not None and signature:
-            unchanged=(len(signature)==len(self.scroll_before) and
-                sum(abs(a-b) for a,b in zip(signature,self.scroll_before))/len(signature)<2)
+            unchanged = same_trainee_list(self.scroll_before, signature)
             self.scroll_before=None
             if unchanged:
                 if self.reverse:
@@ -101,6 +96,6 @@ class OrdinaryTraineeSelection:
         if self.scans>=12:
             return {**common,'state':'unknown','reason':'ordinary_trainee_not_found_after_bounded_scan'}
         if self.scans>=6:self.reverse=True
-        start,end=((360,690),(360,920)) if self.reverse else ((360,920),(360,690))
+        swipe = trainee_swipe(self.reverse)
         return {**common,'state':'scroll_trainees','reason':'search_ordinary_trainee',
-            'gesture':[round(value*scale) for point in (start,end) for value in point], 'duration_ms':400}
+            'gesture':[round(value*scale) for point in (swipe['point'],swipe['end']) for value in point], 'duration_ms':400}

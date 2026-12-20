@@ -588,6 +588,50 @@ def _training_failure_restart(ctx, provider, turn, summary, save_summary):
             return reason
 
 
+def _classic_arc_loss_restart(ctx, provider, turn, summary, save_summary):
+    binding_path = ctx.root / 'session/ace_cycle_binding.json'
+    binding_cfg = _read(binding_path) if binding_path.is_file() else None
+    if (not isinstance(binding_cfg, dict)
+            or binding_cfg.get('run_session_id') != ctx.run_id
+            or binding_cfg.get('abandon_on_classic_arc_loss') is not True):
+        return None
+    current_period = (provider.get('larc_period') or {}).get('value') or {}
+    year, month = current_period.get('year_index'), current_period.get('month')
+    if not (type(year) is int and type(month) is int
+            and ((year == 2 and month >= 10) or (year == 3 and month == 1))):
+        return None
+    from core.auto_trainer.larc_classic_arc_result import extract_classic_arc_result, load_classic_arc_result
+    arc_res = load_classic_arc_result(ctx.root, ctx.run_id)
+    if arc_res is None:
+        for collection in ('race_reports', 'route_reports'):
+            for rec in reversed(summary.get(collection) or []):
+                rec_path = rec.get('path') if isinstance(rec, dict) else None
+                if rec_path and Path(rec_path).is_file():
+                    cand = extract_classic_arc_result(_read(rec_path), read_roi=True, context_period=current_period)
+                    if isinstance(cand, dict) and cand.get('race_id') == 'classic_arc':
+                        arc_res = cand
+                        break
+            if arc_res is not None:
+                break
+    if isinstance(arc_res, dict) and arc_res.get('race_id') == 'classic_arc' and arc_res.get('won') is False:
+        _atomic_write_json(ctx.root / 'session/ace_classic_arc_loss.json', {
+            'schema_version': 'larc.ace_classic_arc_loss.v1',
+            'run_id': ctx.run_id,
+            'endpoint': ctx.progress.get('device'),
+            'turn': turn,
+            'period': current_period,
+            'classic_arc_result': arc_res,
+        })
+        summary.update(
+            status='classic_arc_loss_restart',
+            stop_reason='classic_arc_loss_restart',
+            classic_arc_loss=arc_res,
+        )
+        save_summary()
+        return 'classic_arc_loss_restart'
+    return None
+
+
 def main(argv=None):
     summary, code = run(parse_args(argv))
     print(json.dumps(summary, ensure_ascii=False))

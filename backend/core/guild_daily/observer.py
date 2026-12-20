@@ -163,9 +163,12 @@ def observe(raw, image, tokens):
         close()
         return result
     request_confirm_title = find('请求确认', (100, 20, 650, 470))
-    if not request_confirm_title and any_text(('8小时内无法', '小时后可再次请求', '下次请求时间', '正在请求道具')):
+    cooldown_notice = find('道具捐赠请求', (80, 320, 650, 470)) and any_text(('距离上次请求未满8小时',)) and any_text(('无法发送请求',))
+    if not request_confirm_title and (cooldown_notice or any_text(('8小时内无法', '小时后可再次请求', '下次请求时间', '正在请求道具'))):
         result.update(page='guild_request_active', request_active=True, item=item_in(good))
         close()
+        if 'close' not in result['actions']:
+            offer('close', find('确定', (180, 700, 540, 1000)))
         return result
     request_title = request_confirm_title or find(('请求道具', '道具请求'), (100, 20, 650, 470))
     if request_title and item_in(good) is not None and find(('确定', '请求'), (350, 700, 700, 1250)):
@@ -289,6 +292,8 @@ def observe(raw, image, tokens):
             result['chat_filter'] = filter_token['text']
         if chat_hub:
             scan_donations(650, 990)
+            ended_cards = [t for t in good if 20 <= t['bbox'][0] < 700 and 650 <= t['bbox'][1] < 990 and ('捐赠请求已结束' in t['text'] or t['text'] == '请求已结束')]
+            result['ended_requests'] = len(ended_cards)
             chat = image[650:985, 25:695]
             result['list_signature'] = cv2.resize(cv2.cvtColor(chat, cv2.COLOR_BGR2GRAY), (16, 24)).tolist()
             result['chat_empty'] = int((np.min(chat, axis=2) < 210).sum()) < 20

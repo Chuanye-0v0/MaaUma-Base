@@ -105,7 +105,7 @@ def release_retryable_attempt(root, endpoint, *, request_task=None, request_opti
             return True
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
-TASK_OPTIONS = {'story_event': {}, 'daily_rewards': {}, 'cleanup': {}, 'plant': {'trainee': 'scarlet'}, 'harvest': {'learn_skills': True, 'update_team': True, 'return_home': False, 'refine_skills': False, 'skill_recheck_min_pt': 60}, 'jjc': {'prefer_rematch': True, 'prefer_gift': False}, 'activities': {'races': True}, 'daily_legend': {'opponent_number': 0}, 'limited_legend': {}, 'champions_registration': {'division': None}, 'champions_race': {'rounds': 4, 'normal_only': False, 'allow_final_jewels': False, 'allow_jewels': False, 'division': None}, 'racing_carnival': {'opponent_mode': 'cycle_1234', 'prioritize_challenge': True, 'max_races': 10, 'allow_existing_jelly': True, 'max_jellies': 10}}
+TASK_OPTIONS = {'story_event': {}, 'daily_rewards': {}, 'cleanup': {}, 'plant': {'trainee': 'scarlet'}, 'harvest': {'learn_skills': True, 'update_team': True, 'return_home': False, 'refine_skills': False, 'skill_recheck_min_pt': 60}, 'jjc': {'prefer_rematch': True, 'prefer_gift': False}, 'activities': {'races': True}, 'daily_legend': {'opponent_number': 0}, 'limited_legend': {'skip_when_unavailable': True}, 'champions_registration': {'division': None}, 'champions_race': {'rounds': 4, 'normal_only': False, 'allow_final_jewels': False, 'allow_jewels': False, 'division': None}, 'racing_carnival': {'opponent_mode': 'cycle_1234', 'prioritize_challenge': True, 'max_races': 10, 'allow_existing_jelly': True, 'max_jellies': 10}}
 
 def resolve_daily_legend_options(options, account_number=None):
     number = options.get('opponent_number', 0)
@@ -503,7 +503,7 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
         from core.limited_legend.runner import LimitedLegendRunner
         device = LimitedLegendDevice(endpoint, adb_path, output)
         device.connect()
-        result = LimitedLegendRunner(device, emit, stop, verify_resume_account=verify_limited_account, skip_when_unavailable=False, prepare_entry=lambda: prepare_task_entry(device, stop, emit)).run(resume_from=resume_limited_from)
+        result = LimitedLegendRunner(device, emit, stop, verify_resume_account=verify_limited_account, skip_when_unavailable=bool(options.get('skip_when_unavailable', True)), prepare_entry=lambda: prepare_task_entry(device, stop, emit)).run(resume_from=resume_limited_from)
     elif task == 'daily_legend':
         from core.daily_legend.live import DailyLegendDevice
         from core.daily_legend.runner import DailyLegendRunner
@@ -677,7 +677,7 @@ class CurrentAccountBackend:
                 from core.event_menu import skipped_result_verified
                 accepted_skip = skipped_result_verified(result, task, self.endpoint)
                 if task == 'limited_legend':
-                    accepted_skip = accepted_skip and False
+                    accepted_skip = accepted_skip and bool(options.get('skip_when_unavailable', True))
             result = {**base, **result, 'ok': bool(complete or accepted_skip), 'game_task_complete': bool(complete), 'skip_verified': bool(accepted_skip), 'output_dir': str(output)}
             if stop.is_set():
                 result['reason'] = 'operator_stop'

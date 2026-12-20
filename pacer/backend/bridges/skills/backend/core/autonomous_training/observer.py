@@ -21,13 +21,22 @@ def skill_available_badge(image):
     pixels = int(((badge[:, :, 0] >= 155) & (badge[:, :, 0] <= 179) & (badge[:, :, 1] > 140) & (badge[:, :, 2] > 190)).sum())
     return True if pixels >= 180 else False if pixels <= 3 else None
 
+def _tokens_from(rows, offset=(0, 0), scale=1):
+    """Convert full-frame and upscaled crop OCR boxes to native coordinates."""
+    result = []
+    for box, text, confidence in rows or ():
+        xs, ys = zip(*((point[0], point[1]) for point in box))
+        result.append(dict(text=text, confidence=float(confidence), bbox=[
+            int(min(xs) / scale + offset[0]), int(min(ys) / scale + offset[1]),
+            int(max(xs) / scale + offset[0]), int(max(ys) / scale + offset[1])]))
+    return result
+
+
 def read_tokens(image, ocr):
     """Read OCR tokens in native 720x1280 coordinates."""
     rows, _ = ocr(image, use_cls=False)
 
-    def tokens_from(rows, offset=(0, 0), scale=1):
-        return [dict(text=text, confidence=float(confidence), bbox=[int(min((point[0] for point in box)) / scale + offset[0]), int(min((point[1] for point in box)) / scale + offset[1]), int(max((point[0] for point in box)) / scale + offset[0]), int(max((point[1] for point in box)) / scale + offset[1])]) for box, text, confidence in rows or []]
-    tokens = tokens_from(rows)
+    tokens = _tokens_from(rows)
     if any((t['text'].replace(' ', '') == '我的参赛计划' and t['bbox'][1] < 120 for t in tokens)):
         for label in list(tokens):
             if label['text'].replace(' ', '') == '预约数' and 400 < label['bbox'][1] < 1080:
@@ -39,11 +48,14 @@ def read_tokens(image, ocr):
     finished = any((token['confidence'] >= 0.9 and token['text'].replace(' ', '') == '养成结束确认' for token in tokens))
     if not finished and image.shape[:2] == (1280, 720):
         labels = {token['text'].replace(' ', '') for token in tokens if token['confidence'] >= 0.9}
-        if '选择养成优俊少女' in labels and (not any((t['confidence'] >= 0.9 and 0 <= t['bbox'][0] < 400 and (375 <= t['bbox'][1] < 416) and (t['bbox'][3] <= 420) for t in tokens))):
-            crop = cv2.resize(image[387:417, 35:325], None, fx=3, fy=3)
-            direct, _ = ocr(crop, use_det=False, use_cls=False)
-            if direct and len(direct) == 1 and (float(direct[0][1]) >= 0.9) and str(direct[0][0]).strip():
-                tokens.insert(0, dict(text=direct[0][0], confidence=float(direct[0][1]), bbox=[35, 387, 325, 417], source='selected_outfit_title'))
+        if '选择养成优俊少女' in labels:
+            from core.autonomous_training.trainee import with_outfit_title
+
+            def read_line(crop):
+                lines, _ = ocr(crop, use_det=False, use_cls=False)
+                return lines[0] if lines and len(lines) == 1 else ('', 0.)
+
+            tokens = with_outfit_title(image, tokens, read_line)
         if {'战绩', '合计获得道具'} <= labels:
             box = carrot_quantity_box(image)
             if box is not None:
@@ -66,7 +78,7 @@ def read_tokens(image, ocr):
         if {'最终确认', '是否消耗金币、训练值开始养成？'} <= labels:
             crop = cv2.resize(image[1080:1135, 325:505], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
             local_rows, _ = ocr(crop, use_cls=False)
-            local = tokens_from(local_rows, (325, 1080), 2)
+            local = _tokens_from(local_rows, (325, 1080), 2)
             if len(local) == 2 and all((t['confidence'] >= 0.95 and t['text'].isdigit() for t in local)):
                 tokens.extend(({**t, 'source': 'final_tp_pair'} for t in local))
         number_seen = any((re.fullmatch('\\d+', token['text']) and 510 <= token['bbox'][0] and (390 <= token['bbox'][1]) and (token['bbox'][2] <= 690) and (token['bbox'][3] <= 455) for token in tokens))
@@ -77,7 +89,7 @@ def read_tokens(image, ocr):
                 tokens.append(dict(text=direct[0][0], confidence=float(direct[0][1]), bbox=[520, 390, 690, 450]))
             else:
                 local_rows, _ = ocr(crop)
-                local = tokens_from(local_rows, (520, 390), 3)
+                local = _tokens_from(local_rows, (520, 390), 3)
                 if len(local) == 1 and local[0]['confidence'] >= 0.95 and re.fullmatch('\\d{1,5}', local[0]['text']):
                     tokens.extend(local)
     if not finished or image.shape[:2] != (1280, 720):
@@ -94,7 +106,7 @@ def read_tokens(image, ocr):
                 return tokens
             crop = cv2.resize(image[735:795, 400:505], None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
             local_rows, _ = ocr(crop)
-            local = tokens_from(local_rows, (400, 735), 4)
+            local = _tokens_from(local_rows, (400, 735), 4)
             if len(local) == 1 and local[0]['confidence'] >= 0.95 and re.fullmatch('\\d{1,5}', local[0]['text']):
                 tokens.extend(local)
         return tokens
@@ -111,7 +123,7 @@ def read_tokens(image, ocr):
             local_tokens = [dict(text=direct[0][0], confidence=float(direct[0][1]), bbox=[x0, y0, x1, y1])]
         else:
             local_rows, _ = ocr(enlarged)
-            local_tokens = tokens_from(local_rows, (x0, y0), 4)
+            local_tokens = _tokens_from(local_rows, (x0, y0), 4)
             if field == 'points':
                 local_tokens = [local for local in local_tokens if re.fullmatch('\\d{1,5}', local['text'])]
         for local in local_tokens:
@@ -130,7 +142,7 @@ def read_start_notice_tokens(image, ocr):
         return read_tokens(image, ocr)
     x0, y0, x1, y1 = (100, 360, 700, 915)
     rows, _ = ocr(image[y0:y1, x0:x1], use_cls=False)
-    return [dict(text=text, confidence=float(confidence), bbox=[int(min((point[0] for point in box)) + x0), int(min((point[1] for point in box)) + y0), int(max((point[0] for point in box)) + x0), int(max((point[1] for point in box)) + y0)]) for box, text, confidence in rows or []]
+    return _tokens_from(rows, (x0, y0))
 
 def read_skill_scroll_tokens(image, ocr):
     """Read only page anchors for read-only skill scrolling, never purchase rows."""
@@ -427,9 +439,9 @@ def observe(raw, tokens, required_variant=None, *, image=None, evolution_policy=
                 next_step = next((token for token in good if '开始养成' in token['text'] and within(token, (180, 900, 700, 1160))), None)
             action('continue_support', next_step)
     elif has('选择养成优俊少女'):
+        from core.autonomous_training.trainee import initial_candidate, list_signature, trainee_swipe, variant_observation
         result['page'] = 'trainee'
         if not required_variant:
-            from core.autonomous_training.trainee import REQUIRED_TRAINEE, bakushin_candidate, scarlet_candidate, initial_candidate
             from core.autonomous_training.plant_catalog import TRAINEES
             names = [name for name in TRAINEES.values() if find(name, (20, 375, 400, 450))]
             if not names and any(find(alias, (20, 375, 400, 450)) for alias in ('春乌拉拉', '乌拉拉')):
@@ -443,30 +455,22 @@ def observe(raw, tokens, required_variant=None, *, image=None, evolution_policy=
                 corners = [mask[max(640, y + a):min(1000, y + b), max(10, x + c):min(710, x + d)] for a, b in [(-65, -25), (65, 100)] for c, d in [(-70, -35), (45, 90)]]
                 if all((cv2.countNonZero(corner) >= 35 for corner in corners)):
                     result['selected_trainee_name'] = TRAINEES['urara']
-            selected = result['selected_trainee_name'] == REQUIRED_TRAINEE
-            candidate = bakushin_candidate(image)
-            if candidate and (not selected):
-                result['actions']['select_bakushin'] = candidate
-            elif not selected:
-                result['actions']['scroll_trainees'] = dict(gesture='swipe', point=[360, 920], end=[360, 690])
-            scarlet = scarlet_candidate(image)
-            if scarlet and result['selected_trainee_name'] != '大和赤骥':
-                result['actions']['select_scarlet'] = scarlet
-            for key in ('gold_ship', 'vodka', 'urara'):
+            for key, name in TRAINEES.items():
+                if name == result['selected_trainee_name']:
+                    continue
                 candidate = urara if key == 'urara' else initial_candidate(image, key)
-                if candidate and result['selected_trainee_name'] != TRAINEES[key]:
+                if candidate:
                     result['actions']['select_' + key] = candidate
-        result['actions']['scroll_trainees'] = dict(gesture='swipe', point=[360, 920], end=[360, 690])
-        result['actions']['scroll_trainees_up'] = dict(gesture='swipe', point=[360, 690], end=[360, 920])
+        result['actions']['scroll_trainees'] = trainee_swipe()
+        result['actions']['scroll_trainees_up'] = trainee_swipe(reverse=True)
         action('continue_trainee', find('继续', (180, 950, 550, 1160)))
         if required_variant:
-            from core.autonomous_training.trainee import variant_observation
             variant = variant_observation(image, tokens, required_variant)
             result.update(selected_variant=variant['selected_variant'], selected_card_id=variant.get('selected_card_id'), selected_character_id=variant.get('selected_character_id'), selected_costume_id=variant.get('selected_costume_id'), trainee_identity_basis=variant.get('identity_basis'), selected_trainee_header=variant['selected_header'], selected_trainee_name=variant['selected_name'], trainee_list_signature=variant['signature'])
             for index, candidate in enumerate(variant['candidates']):
                 result['actions']['inspect_trainee_' + str(index)] = candidate
         else:
-            result['trainee_list_signature'] = cv2.resize(cv2.cvtColor(image[640:970], cv2.COLOR_BGR2GRAY), (24, 12)).flatten().tolist()
+            result['trainee_list_signature'] = list_signature(image)
     elif has('最终确认'):
         starts = [token for token in good if within(token, (350, 1100, 700, 1240)) and re.fullmatch('(?:自主训练养成开始|开始养成)[！!]?', token['text'])]
         start = starts[0] if len(starts) == 1 else None

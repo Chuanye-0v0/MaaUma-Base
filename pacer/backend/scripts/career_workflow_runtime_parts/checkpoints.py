@@ -7,8 +7,8 @@ import time
 
 from core.career_workflow import ss_sieve_node, ace_cycle_node, cycle_sieve_config
 from .state import (
-    CONTINUATION_GATE_FAILURE, DOCUMENT, MEI_UNLOCK_FAILURE, SS_SIEVE_FAILURE,
-    TRAINING_FAILURE_RESTART, load_for_run, read,
+    CLASSIC_ARC_LOSS_RESTART, CONTINUATION_GATE_FAILURE, DOCUMENT, MEI_UNLOCK_FAILURE,
+    SS_SIEVE_FAILURE, TRAINING_FAILURE_RESTART, load_for_run, read,
 )
 
 
@@ -106,6 +106,29 @@ def authorized_training_failure_restart(store, run_root, report):
                 stop_at_senior_expedition=bool(tf_cfg.get('stop_at_senior_expedition', True)),
                 period=packet.get('period'),
             ))
+
+
+def authorized_classic_arc_loss_restart(store, run_root, report):
+    run_root = Path(run_root).resolve()
+    progress = read(run_root / 'progress.json')
+    if (report.get('stop_reason') != CLASSIC_ARC_LOSS_RESTART
+            or report.get('run_session_id') != run_root.name
+            or (ss_sieve_node(store.document) is None and ace_cycle_node(store.document) is None)
+            or store.data.get('run_id') != run_root.name or store.data.get('attempt_root') != str(run_root)
+            or progress.get('run_session_id') != run_root.name or progress.get('device') != store.data.get('endpoint')
+            or read(run_root / DOCUMENT) != store.document):
+        return False
+    packet = read(run_root / 'session/ace_classic_arc_loss.json')
+    if (not isinstance(packet, dict) or packet.get('run_id') != run_root.name
+            or packet.get('endpoint') != progress.get('device')):
+        return False
+    binding = read(run_root / 'session/ace_cycle_binding.json')
+    if not isinstance(binding, dict) or binding.get('abandon_on_classic_arc_loss') is not True:
+        return False
+    arc_res = packet.get('classic_arc_result')
+    return (isinstance(arc_res, dict)
+            and arc_res.get('race_id') == 'classic_arc'
+            and arc_res.get('won') is False)
 
 
 def screening_node(store):

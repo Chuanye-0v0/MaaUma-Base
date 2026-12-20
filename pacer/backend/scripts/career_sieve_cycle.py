@@ -13,10 +13,10 @@ from core.auto_trainer.ace_graduation import (
 from core.auto_trainer.config import load_goal_config
 from core.auto_trainer.cut_farming import CutFarmingConfig, CutSession, atomic_json
 from core.auto_trainer.runtime_control import RunStopped, bind, current_page_resume
-from core.career_workflow import ace_cycle_node, ss_sieve_node, validate_start_document
+from core.career_workflow import ace_cycle_node, cycle_sieve_config, ss_sieve_node, validate_start_document
 from scripts.career_workflow_runtime import (DOCUMENT, SS_SIEVE_FAILURE, WorkflowState,
-    authorized_continuation_restart, authorized_mei_unlock_restart, authorized_sieve_failure,
-    authorized_training_failure_restart, load_for_run, read)
+    authorized_classic_arc_loss_restart, authorized_continuation_restart, authorized_mei_unlock_restart,
+    authorized_sieve_failure, authorized_training_failure_restart, load_for_run, read)
 
 CYCLE = 'ss_sieve_cycle'
 _ACTIVE_CAREER_TAKEOVER_STATES = frozenset({
@@ -150,20 +150,29 @@ def _ordinary_attempt(session, endpoint):
     if options.get('continuation') is not None:
         from scripts.larc_continuation_runtime import save_options
         save_options(root, options['continuation'])
+    wf_state = WorkflowState(session.root, endpoint=endpoint)
+    sieve_cfg = cycle_sieve_config(wf_state.document) or {}
     ace_config = cycle.get('ace_config') or {}
     tf_restart = {
         'enabled': bool(ace_config.get('restart_after_training_failure', False)),
         'ignore_wisdom': bool(ace_config.get('training_failure_ignore_wisdom', True)),
         'stop_at_senior_expedition': bool(ace_config.get('training_failure_stop_at_senior_expedition', True)),
     }
+    abandon_classic_arc = bool(
+        ace_config.get('abandon_on_classic_arc_loss', False)
+        or sieve_cfg.get('abandon_on_classic_arc_loss', False)
+        or options.get('abandon_on_classic_arc_loss', False)
+        or (options.get('larc_policy') or {}).get('abandon_on_classic_arc_loss', False)
+    )
     atomic_json(root / 'session/ace_cycle_binding.json', {
         'run_session_id': root.name,
         'endpoint': endpoint,
         'batch_root': str(session.root),
         'allow_continuation_restart': True,
         'training_failure_restart': tf_restart,
+        'abandon_on_classic_arc_loss': abandon_classic_arc,
     })
-    WorkflowState(session.root, endpoint=endpoint).bind(root)
+    wf_state.bind(root)
     return root
 
 
@@ -594,15 +603,19 @@ class SieveCycle:
                     self.session.finish_attempt(reason)
                     mei_restart = authorized_mei_unlock_restart(store, root, report)
                     tf_restart = authorized_training_failure_restart(store, root, report)
+                    arc_loss_restart = authorized_classic_arc_loss_restart(store, root, report)
                     if (not data.get('pending_action') and not data.get('tp_refill_pending')
                             and (authorized_sieve_failure(store, root, report)
                                  or authorized_continuation_restart(store, root, report)
                                  or mei_restart
-                                 or tf_restart)):
+                                 or tf_restart
+                                 or arc_loss_restart)):
                         if mei_restart and report.get('mei_unlock_failure') is not None:
                             attempt['mei_unlock_failure'] = report.get('mei_unlock_failure')
                         if tf_restart and report.get('training_failure_event') is not None:
                             attempt['training_failure_event'] = report.get('training_failure_event')
+                        if arc_loss_restart and report.get('classic_arc_loss') is not None:
+                            attempt['classic_arc_loss'] = report.get('classic_arc_loss')
                         if len(data['attempts']) >= self.session.config.max_attempts:
                             attempt.update(status='last_attempt_preserved', ss_sieve_outcome='completed')
                             self.cycle['phase'] = 'completed'
@@ -618,6 +631,10 @@ class SieveCycle:
                             attempt['status'] = 'training_failed'
                             self.session.save()
                             prune_outcome = 'training_failed'
+                        elif arc_loss_restart:
+                            attempt['status'] = 'classic_arc_lost'
+                            self.session.save()
+                            prune_outcome = 'classic_arc_lost'
                         else:
                             prune_outcome = 'screened_out'
                         self._prune_attempt(root, prune_outcome)

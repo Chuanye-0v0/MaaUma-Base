@@ -937,12 +937,18 @@ class HarvestRunner:
                 if action == 'forward_harvest' and receipt.get('reason') == 'history_load_timeout':
                     raise RuntimeError('history_load_timeout')
                 if action == 'confirm_factor_choice':
+                    factor_confirm_retries = 0
                     for _ in range(12):
-                        if after.get('page') not in {'factor_result', 'unknown', 'loading'}:
+                        if after.get('page') == 'factor_confirm':
+                            if factor_confirm_retries >= 4:
+                                break
+                            factor_confirm_retries += 1
+                        elif after.get('page') not in {'factor_result', 'unknown', 'loading'}:
                             break
                         if self.stop.wait(0.5):
                             raise RuntimeError('operator_stop')
                         after = self.device.capture()
+                        report['last_observation'] = after
                 if after.get('page') not in NEXT_PAGES[action]:
                     raise RuntimeError('unexpected_transition:' + action + '->' + str(after.get('page')))
                 self.emit(dict(type='progress', phase='harvest', action_id=action, receipt_path=receipt.get('receipt_path'), message='收菜: ' + action))

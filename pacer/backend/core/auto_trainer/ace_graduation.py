@@ -47,21 +47,24 @@ def normalize_ace_cycle(value=None):
             'restart_after_training_failure': False,
             'training_failure_ignore_wisdom': True,
             'training_failure_stop_at_senior_expedition': True,
+            'abandon_on_classic_arc_loss': False,
         }
     allowed_keys = {
         'target_graduates', 'graduation', 'ss_sieve',
         'restart_after_training_failure',
         'training_failure_ignore_wisdom',
         'training_failure_stop_at_senior_expedition',
+        'abandon_on_classic_arc_loss',
     }
     if not isinstance(value, dict) or set(value) - allowed_keys:
         raise ValueError('成品马循环配置包含未知参数。')
     tf_restart = value.get('restart_after_training_failure', False)
     tf_ignore_wisdom = value.get('training_failure_ignore_wisdom', True)
     tf_stop_senior = value.get('training_failure_stop_at_senior_expedition', True)
+    abandon_classic_arc = value.get('abandon_on_classic_arc_loss', False)
     if (type(tf_restart) is not bool or type(tf_ignore_wisdom) is not bool
-            or type(tf_stop_senior) is not bool):
-        raise ValueError('训练失败自动重开开关必须是布尔值。')
+            or type(tf_stop_senior) is not bool or type(abandon_classic_arc) is not bool):
+        raise ValueError('训练失败自动重开/首凯未胜弃养开关必须是布尔值。')
     target_graduates = _coerce_int_opt(value.get('target_graduates', 1))
     if target_graduates is None or not 1 <= target_graduates <= MAX_TARGET_GRADUATES:
         raise ValueError(f'目标成品数量请填 1～{MAX_TARGET_GRADUATES} 的整数。')
@@ -123,6 +126,7 @@ def normalize_ace_cycle(value=None):
         'restart_after_training_failure': tf_restart,
         'training_failure_ignore_wisdom': tf_ignore_wisdom,
         'training_failure_stop_at_senior_expedition': tf_stop_senior,
+        'abandon_on_classic_arc_loss': abandon_classic_arc,
     }
 
 

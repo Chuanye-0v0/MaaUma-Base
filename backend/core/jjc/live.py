@@ -141,9 +141,14 @@ class JjcDevice(SupportDevice):
         if stop_event.is_set() or (action_id not in FAST_NAVIGATION and stop_event.wait(1)):
             raise RuntimeError('operator_stop')
         after = self.capture()
+        navigation_retry_at = time.monotonic() + 3
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             if not transition_pending(action_id, before, after):
+                break
+            if (action_id in {'choose_top', 'choose_gift', 'continue_matchup'}
+                    and after['page'] == before['page']
+                    and time.monotonic() >= navigation_retry_at):
                 break
             if stop_event.wait(0.3 if action_id in FAST_NAVIGATION else 0.5):
                 raise RuntimeError('operator_stop')

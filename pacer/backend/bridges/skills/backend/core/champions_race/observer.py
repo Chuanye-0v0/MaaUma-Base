@@ -66,9 +66,9 @@ def observe(raw, image, tokens, *, outcome_expected=False):
     phase = next((int(m.group(1)) for t in rows((150, 20, 600, 650)) if (m := re.fullmatch('第([1-9])轮', t['text']))), None)
     if phase:
         result['event_phase'] = phase
-    promoted = [t for t in rows((70, 560, 650, 740)) if t['text'] == '决赛轮晋级成功!']
+    promoted = [t for t in rows((70, 560, 650, 740)) if t['text'] in {'决赛轮晋级成功!', '决赛轮晋级成功！', '决赛轮晋级!', '决赛轮晋级！', '决赛轮晋级', '晋级成功!', '晋级成功！'}]
     tier = [t for t in rows((200, 300, 530, 620)) if t['text'] in {'A', 'B'} and t['bbox'][2] - t['bbox'][0] > 90 and (t['bbox'][3] - t['bbox'][1] > 90)]
-    if len(promoted) == len(tier) == 1 and has('分级联赛', (180, 180, 560, 350)) and exact('组', (250, 430, 500, 640)) and (_green(image[200:365, 10:710]).mean() > 0.05) and (_green(image[710:850, 10:710]).mean() > 0.05) and (not any((any((word in t['text'] for word in ('消耗', '购买', '兑换', '放弃', '报名确认'))) for t in good))):
+    if len(promoted) == len(tier) == 1 and (has('分级联赛', (180, 180, 560, 350)) or has('公开联赛', (180, 180, 560, 350))) and exact('组', (250, 430, 500, 640)) and (_green(image[200:365, 10:710]).mean() > 0.05) and (_green(image[710:850, 10:710]).mean() > 0.05) and (not any((any((word in t['text'] for word in ('消耗', '购买', '兑换', '放弃', '报名确认'))) for t in good))):
         result.update(page='champions_promotion', promotion_group=tier[0]['text'])
         add('dismiss_group_promotion', promoted[0])
         return result
@@ -199,7 +199,12 @@ def observe(raw, image, tokens, *, outcome_expected=False):
                 control('match_round', (240, 1050, 470, 1145), True)
         elif result['next_match'] is not None:
             add('launch_match', exact('参加赛事', (200, 1000, 540, 1160)) or exact('赛事', (200, 1000, 540, 1160)))
-        elif result['completed_matches'] == 5:
+        elif result['completed_matches'] == 5 or (
+            not active and '参赛前' not in statuses
+            and (claim_btn := exact('获得奖励', (200, 1030, 540, 1170))) is not None
+            and _control_enabled(image, claim_btn)
+        ):
+            result['completed_matches'] = 5
             add('claim_round', exact('获得奖励', (200, 1030, 540, 1170)), True)
             if 'claim_round' not in result['actions']:
                 control('claim_round', (230, 1030, 500, 1155))

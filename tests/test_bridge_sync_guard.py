@@ -22,7 +22,6 @@ INTENTIONAL_BRIDGE_DIVERGENCE = {
     "core/autonomous_training/observer.py": "Forwards the evolution policy and scroll focus and widens the terminal betweener label crop.",
     "core/autonomous_training/return_after_learning.py": "Binds the verified skill balance to the actual return input's source frame.",
     "core/autonomous_training/success_close.py": "Binds the success-close receipt to frames captured around the input.",
-    "core/autonomous_training/trainee.py": "Resolves portrait art from Pacer's packaged resource layouts.",
     "core/champions_race/observer.py": "Recognizes a blinking result banner when the current match has an owned submission.",
     "core/coordinates.py": "Uses Pacer's coordinate configuration and verification root.",
     "core/skill_acquisition_parser.py": "Discovers bundled Chinese Tesseract data and removes evolution-badge OCR noise.",

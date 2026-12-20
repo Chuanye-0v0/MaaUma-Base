@@ -253,7 +253,7 @@ class DailyLegendDevice(LegendRaceDevice):
             if not candidate:
                 raise RuntimeError('daily_legend_back_not_visible')
             return candidate
-        if action == 'return_home' and current.get('page') in ('daily_legend_list', 'daily_legend_complete'):
+        if action == 'return_home' and current.get('page') in ('daily_legend_list', 'daily_legend_complete', 'events'):
             if expected.get('page') != current['page'] or action not in current['actions']:
                 raise RuntimeError('daily_legend_empty_not_bound')
             return current['actions'][action]

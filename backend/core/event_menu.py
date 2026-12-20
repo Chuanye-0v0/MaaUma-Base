@@ -68,6 +68,26 @@ def menu_entries(image, tokens):
             result['actions']['open_' + kind] = dict(point=card['point'])
     result['event_cards'] = cards
     result['availability_basis'] = result['legend_availability_basis']
+    has_sibling_content = bool(cards) or any(
+        t['text'] in {'大师挑战赛', '日常传奇赛事'}
+        and 40 <= t['bbox'][0] < t['bbox'][2] <= 680
+        and top < t['bbox'][1] < t['bbox'][3] <= 1170
+        for t in good
+    )
+    legend_token_present = any(
+        ('传奇赛事' in norm_txt or '限时传奇赛' in norm_txt)
+        for t in tokens
+        if t.get('confidence', 0) >= 0.65
+        for norm_txt in (re.sub(r'\s+', '', unicodedata.normalize('NFKC', t.get('text', ''))),)
+    )
+    result['menu_content_verified'] = bool(has_sibling_content)
+    result['legend_token_present'] = bool(legend_token_present)
+    home_btns = [t for t in good if t['text'] == '主页'
+                 and 250 <= t['bbox'][0] < t['bbox'][2] <= 470
+                 and 1180 <= t['bbox'][1] < t['bbox'][3] <= 1280]
+    if len(home_btns) == 1:
+        x0, y0, x1, y1 = home_btns[0]['bbox']
+        result['actions']['return_home'] = dict(point=[(x0 + x1) // 2, (y0 + y1) // 2])
     if top + 100 < 1120:
         result['navigation_actions'] = {
             'event_scroll_down': dict(start=[360, 1090], end=[360, max(top+35, 760)], duration_ms=450),
@@ -82,7 +102,7 @@ def menu_entries(image, tokens):
 def unavailable(observed, kind, endpoint):
     basis = observed.get(kind+'_availability_basis') or (
         observed.get('availability_basis') if kind == 'legend' else None)
-    bases = {'named_card_closed'}
+    bases = {'named_card_closed', 'menu_absent_verified'}
     return (observed.get('page') == 'events' and observed.get('endpoint') == endpoint
             and observed.get(kind+'_available') is False and basis in bases
             and 'open_'+kind not in observed.get('actions', {}))
@@ -114,8 +134,13 @@ def skipped_result_verified(result, task, endpoint):
             or result.get('pending') is not False or result.get('resumed_from')
             or result.get('account_conflict') or result.get('conflict_check_error')
             or result.get('device_action_count_complete') is False
-            or result.get('action_outcome', {}).get('execution_status') == 'uncertain'
-            or not unavailable(result.get('last_observation') or {}, kind, endpoint)):
+            or result.get('action_outcome', {}).get('execution_status') == 'uncertain'):
+        return False
+    final = result.get('last_observation') or {}
+    unavail_obs = result.get('unavailable_observation') or {}
+    if not (unavailable(final, kind, endpoint)
+            or (final.get('page') == 'home' and final.get('endpoint') == endpoint
+                and unavailable(unavail_obs, kind, endpoint))):
         return False
     if kind == 'legend':
         return (type(result.get('completed_races')) is int and result.get('completed_races') == 0 and result.get('races') == []

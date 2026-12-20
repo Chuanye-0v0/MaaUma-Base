@@ -86,6 +86,7 @@ class GuildDailyRunner:
         scrolls = 0
         last_scroll = None
         chat_seen = None
+        ended_only_streak = 0
         filter_steps = 0
         pending_request_inspected = False
         top_verified = False
@@ -212,8 +213,17 @@ class GuildDailyRunner:
                                 if action is None:
                                     if observed.get('unresolved_requests'):
                                         raise RuntimeError('guild_donation_identity_unverified')
+                                    ended_count = int(observed.get('ended_requests') or 0)
+                                    if not observed.get('requests') and ended_count > 0:
+                                        ended_only_streak += 1
+                                    else:
+                                        ended_only_streak = 0
                                     signature = observed.get('list_signature')
-                                    if same_view(signature, chat_seen):
+                                    if ended_count >= 2 and (not observed.get('requests')):
+                                        state.update(donation_done=True, donation_status='historical_ended_requests_truncated')
+                                    elif ended_only_streak >= 2:
+                                        state.update(donation_done=True, donation_status='historical_ended_requests_truncated')
+                                    elif same_view(signature, chat_seen):
                                         state.update(donation_done=True, donation_status='visible_requests_checked')
                                     elif observed.get('chat_empty'):
                                         chat_seen = signature
@@ -221,12 +231,14 @@ class GuildDailyRunner:
                                             raise RuntimeError('operator_stop')
                                         observed = self.device.capture()
                                         continue
-                                    elif scrolls < 12:
+                                    elif scrolls < 24:
                                         chat_seen = signature
                                         scrolls += 1
                                         action = 'scroll_chat'
                                     else:
                                         raise RuntimeError('guild_chat_end_unverified')
+                                else:
+                                    ended_only_streak = 0
                         if action is None and state['donation_done']:
                             if state['request_done'] and state.get('claims_checked'):
                                 original = state.get('original_chat_filter')
@@ -287,7 +299,7 @@ class GuildDailyRunner:
                             at_end = observed.get('list_bottom') is True or (observed.get('list_bottom') is None and same_view(signature, last_scroll))
                             if observed.get('donation_exhausted') or at_end:
                                 state['donation_done'] = True
-                            elif 'scroll_requests' in observed['actions'] and scrolls < 12:
+                            elif 'scroll_requests' in observed['actions'] and scrolls < 24:
                                 last_scroll = signature
                                 scrolls += 1
                                 action = 'scroll_requests'

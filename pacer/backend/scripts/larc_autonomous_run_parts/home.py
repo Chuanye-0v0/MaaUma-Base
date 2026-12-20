@@ -131,6 +131,12 @@ def screen_home(career, turn_state):
         if failure is not None:
             career.reason = failure
             return TurnFlow.STOP
+        arc_loss_fn = getattr(hooks, '_classic_arc_loss_restart', None)
+        if arc_loss_fn is not None:
+            arc_loss = arc_loss_fn(ctx, provider, turn, summary, save_summary)
+            if arc_loss is not None:
+                career.reason = arc_loss
+                return TurnFlow.STOP
     continuation = getattr(ctx, 'continuation_runtime', None)
     if continuation is not None:
         ctx.continuation_return_menu = lambda folder: hooks._route_to_menu(ctx, folder, summary, save_summary)

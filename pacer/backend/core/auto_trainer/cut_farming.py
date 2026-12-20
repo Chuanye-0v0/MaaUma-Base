@@ -77,6 +77,7 @@ class CutFarmingConfig:
     benchmark_until_cutoff: bool = False
     restart_after_character_cut_miss: bool = False
     restart_after_training_failure: bool = False
+    abandon_on_classic_arc_loss: bool = False
     retain_screenshots: bool = True
     support_deck: int = 0
     borrow_card_id: int = 0
@@ -127,6 +128,8 @@ class CutFarmingConfig:
             raise ValueError('角色专属切事件后重开开关应为true或false。')
         if type(config.restart_after_training_failure) is not bool:
             raise ValueError('训练失败后重开开关应为true或false。')
+        if type(config.abandon_on_classic_arc_loss) is not bool:
+            raise ValueError('首凯未胜弃养开关应为true或false。')
         if type(config.retain_screenshots) is not bool:
             raise ValueError('保留截图开关应为true或false。')
         if type(config.discard_found_for_validation) is not bool or (config.discard_found_for_validation and not config.validation_mode):

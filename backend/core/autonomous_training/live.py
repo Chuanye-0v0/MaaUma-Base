@@ -78,7 +78,8 @@ def transition_pending(action, before, after):
     if action in plant_support.ACTION_PAGES:
         if after['page'] in ('unknown', 'loading'):
             return True
-        if after['page'] == 'support_friend' and (not after.get('support_rows')):
+        # An explicit no-results notice is settled; choose() handles refresh cooldown.
+        if after['page'] == 'support_friend' and not (after.get('support_rows') or after.get('support_list_empty')):
             return True
         if action in ('support_prev', 'support_next') and after['page'] == 'support_deck':
             expected = (before['support_deck_index'] - 1 + (1 if action == 'support_next' else -1)) % 10 + 1
@@ -104,6 +105,8 @@ def transition_pending(action, before, after):
     if action in FAST_NAVIGATION and after['page'] == before['page']:
         return True
     if action in ('open_skills', 'return_harvest_skills', 'formation_home', 'close_completed_training') and after['page'] == before['page']:
+        return True
+    if action == 'confirm_factor_choice' and after['page'] == 'factor_confirm' and (not after['actions']):
         return True
     if after['page'] in NEXT_PAGES.get(action, ()) and (after['page'] in RESULT_ACTIONS or after['page'] in {'team_rank_reward', 'factor_confirm'}) and (not after['actions']):
         return True
@@ -162,17 +165,10 @@ def authorize_action(action, observed, context):
     if action == 'continue_trainee' and context.get('required_variant'):
         if observed.get('selected_variant') != context['required_variant']:
             raise RuntimeError('required_variant_not_selected')
-    if action in ('select_gold_ship', 'select_vodka', 'select_urara'):
-        from core.autonomous_training.plant_catalog import trainee_name
-        name = trainee_name(action.removeprefix('select_'))
-        if context.get('required_trainee') != name or observed.get('actions', {}).get(action, {}).get('trainee_name') != name:
-            raise RuntimeError('required_trainee_not_bound')
-    if action == 'select_scarlet':
-        if context.get('required_trainee') != '大和赤骥' or observed.get('actions', {}).get(action, {}).get('trainee_name') != '大和赤骥':
-            raise RuntimeError('required_trainee_not_bound')
-    if action == 'select_bakushin':
-        from core.autonomous_training.trainee import REQUIRED_TRAINEE
-        if context.get('required_trainee') != REQUIRED_TRAINEE or observed.get('actions', {}).get(action, {}).get('trainee_name') != REQUIRED_TRAINEE:
+    if action.startswith('select_'):
+        from core.autonomous_training.plant_catalog import TRAINEES
+        name = TRAINEES.get(action.removeprefix('select_'))
+        if name is not None and (context.get('required_trainee') != name or observed.get('actions', {}).get(action, {}).get('trainee_name') != name):
             raise RuntimeError('required_trainee_not_bound')
     if action == 'continue_trainee' and context.get('required_trainee'):
         if observed.get('selected_trainee_name') != context['required_trainee']:
