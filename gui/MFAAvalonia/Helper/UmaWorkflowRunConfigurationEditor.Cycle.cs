@@ -21,25 +21,23 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
     {
         var start=dirtyFieldDots.Count;
         var baseline=(BaselineFor(options) as JObject)?["manual_handoff"] as JObject;
-        var body=new StackPanel{Spacing=8};var current=options["manual_handoff"] as JObject;
-        var first=new CheckBox{Name=prefix+"ManualFirstArc",Content="首次凯旋门前停下，手动学技能",IsChecked=(bool?)current?["first_arc"]==true};
-        var final=new CheckBox{Name=prefix+"ManualFinalArc",Content="末次凯旋门前交还操作",IsChecked=(bool?)current?["final_arc"]==true};
-        first.IsCheckedChanged+=(_,_)=>{Object(options,"manual_handoff")["first_arc"]=first.IsChecked==true;Emit();};
-        final.IsCheckedChanged+=(_,_)=>{Object(options,"manual_handoff")["final_arc"]=final.IsChecked==true;Emit();};
-        body.Children.Add(WithDirtyDot(first,BoolDirty((bool?)baseline?["first_arc"]==true,first)));
-        body.Children.Add(WithDirtyDot(final,BoolDirty((bool?)baseline?["final_arc"]==true,final)));
-        var dates=new UmaCareerPauseDates{Name=prefix+"ManualPauseDates"};var status=Note("");
-        try{dates.Load(current?["dates"] as JArray);}catch(FormatException error){dates.IsEnabled=false;status.Text=error.Message+" 原日期设置保留；本页仍可调整两个凯旋门停点。";}
-        var projection=dates.IsEnabled?dates.Read():new JArray();var dirty=false;
-        polishPendingReaders.Add(()=>dirty?new[]{"manual_handoff.dates"}:Array.Empty<string>());
-        bool CommitDates(){
-            if(!dirty)return true;
-            JArray next;try{next=dates.Read();}catch(FormatException error){status.Text=error.Message;return false;}
-            if(!JToken.DeepEquals(projection,next)){Object(options,"manual_handoff")["dates"]=next.DeepClone();projection=next;Emit();}
-            dirty=false;status.Text="日期停点已修改到当前配置草稿，请保存配置。";return true;
+        var body=new StackPanel{Spacing=6};var current=options["manual_handoff"] as JObject;
+        void Legacy(string key,string name,bool terminal)
+        {
+            if ((bool?)current?[key]!=true) return;
+            var check=new CheckBox {Name=prefix+name};
+            UmaCareerPauseDates.LoadLegacy(check, true, terminal);
+            check.IsCheckedChanged+=(_,_)=>{Object(options,"manual_handoff")[key]=check.IsChecked==true;Emit();};
+            body.Children.Add(WithDirtyDot(check,BoolDirty((bool?)baseline?[key]==true,check)));
         }
-        dates.Changed+=()=>{dirty=true;PendingChanged?.Invoke();CommitDates();};handoffCommits.Add(CommitDates);
-        // Date IDs and implicit enabled=true are projected exactly as the date editor displays them.
+        Legacy("first_arc","ManualFirstArc",false);
+        Legacy("final_arc","ManualFinalArc",true);
+        var dates=new UmaCareerPauseDates{Name=prefix+"ManualPauseDates"};
+        var status=Note("");status.IsVisible=false;
+        try{dates.Load(current?["dates"] as JArray);}
+        catch(FormatException error){dates.IsEnabled=false;status.Text=error.Message+" 原日期已保留。";status.IsVisible=true;}
+        var projection=dates.IsEnabled?dates.Read():new JArray();var dirty=false;
+        // Restore the original JSON when an edit is undone, including omitted enabled=true.
         var savedDates=new JArray();
         foreach(var date in (baseline?["dates"] as JArray??new JArray()).OfType<JObject>()){
             var projected=new JObject{["year_index"]=date["year_index"]?.DeepClone(),["month"]=date["month"]?.DeepClone(),
@@ -47,14 +45,32 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             if(!string.IsNullOrWhiteSpace((string?)date["id"]))projected["id"]=date["id"]!.DeepClone();
             savedDates.Add(projected);
         }
-        var datesDirty=TokenDirty(savedDates,()=>dates.IsEnabled?projection:savedDates);
-        if(dates.Content is StackPanel datesPanel&&datesPanel.Children.FirstOrDefault() is TextBlock dateLabel){
-            datesPanel.Children.RemoveAt(0);
-            datesPanel.Children.Insert(0,WithDirtyDot(dateLabel,datesDirty));
+        polishPendingReaders.Add(()=>dirty?new[]{"manual_handoff.dates"}:Array.Empty<string>());
+        bool CommitDates(){
+            if(!dirty)return true;
+            JArray next;try{next=dates.Read();}catch(FormatException error){status.Text=error.Message;status.IsVisible=true;return false;}
+            dirty=false;status.IsVisible=false;
+            if(!JToken.DeepEquals(projection,next))
+            {
+                var handoff=Object(options,"manual_handoff");
+                if(next.Count==0 && baseline?["dates"]==null)
+                {
+                    handoff.Remove("dates");
+                    if(!handoff.HasValues && baseline==null)options.Remove("manual_handoff");
+                }
+                else handoff["dates"]=JToken.DeepEquals(savedDates,next) && baseline?["dates"] is JArray saved
+                    ? saved.DeepClone() : next.DeepClone();
+                projection=next;
+                Emit();
+            }
+            else PendingChanged?.Invoke();
+            return true;
         }
-        body.Children.Add(dates);body.Children.Add(status);
-        ToolTip.SetTip(body,"首次停点由你处理后继续；末次交还后不自动恢复。正在运行的局请在运行总览→本局暂停计划修改，已确认的停点不会因配置编辑而重置。");
-        return CommonGroup(prefix+"ManualHandoff","人工交接",()=>HandoffSummary(options),body,"到指定回合暂停，交给你手动操作",DirtyCountSince(start));
+        dates.Changed+=()=>{dirty=true;PendingChanged?.Invoke();CommitDates();};handoffCommits.Add(CommitDates);
+        var datesDirty=TokenDirty(savedDates,()=>dates.IsEnabled?projection:savedDates);
+        body.Children.Add(WithDirtyDot(dates,datesDirty));body.Children.Add(status);
+        return CommonGroup(prefix+"ManualHandoff","人工交接",()=>HandoffSummary(options),body,
+            "到指定日期暂停，等你确认后继续",DirtyCountSince(start));
     }
     private static void StyleSsPreset(Button button,TextBox minimum,CheckBox ready,int count,bool allowReady)
     {
@@ -397,11 +413,36 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
     }
     private static string HandoffSummary(JObject options)
     {
-        if(options["manual_handoff"] is not JObject handoff)return "未设置停点";
-        string Flag(string key)=>handoff[key]?.Type==JTokenType.Boolean?((bool)handoff[key]! ?"开":"关"):"沿用";
-        var dates=(handoff["dates"] as JArray)?.Count??0;
-        return "首次凯旋门 "+Flag("first_arc")+" · 末次凯旋门 "+Flag("final_arc")+" · 日期 "+dates+" 条";
+        if(options["manual_handoff"] is not JObject handoff)return "未设置";
+        var labels=new List<string>();
+        if((bool?)handoff["first_arc"]==true)labels.Add("旧首凯停点");
+        if((bool?)handoff["final_arc"]==true)labels.Add("旧末凯交接");
+        var dates=(handoff["dates"] as JArray??new JArray()).OfType<JObject>().Where(x=>(bool?)x["enabled"]!=false).ToList();
+        if(dates.Count>0)labels.Add(dates.Count==1?UmaCareerPauseDates.Describe(dates[0]):$"{dates.Count} 个日期");
+        return labels.Count==0?"未设置":string.Join(" · ",labels);
     }
+    private Control ParentFactorSettings(JObject options,string prefix)
+    {
+        var automatic=(bool?)options["terminal_skills"];
+        var plan=options["factor_plan"]?.DeepClone() as JObject;
+        // Display the effective old permission. Never infer paid approval from
+        // a legacy plan without an explicit automatic-finish flag.
+        if(automatic!=true && plan!=null)FactorPlanPicker.ClearSpend(plan);
+        var factors=new FactorPlanPicker(prefix,plan);
+        factors.SetFinish(automatic!=false);
+        factors.Changed+=next=>
+        {
+            if(next==null)options.Remove("factor_plan");
+            else
+            {
+                options["factor_plan"]=next.DeepClone();
+                options["terminal_skills"]=true;
+            }
+            Emit();
+        };
+        return SettingsCard(prefix+"FactorSettingCard",factors);
+    }
+
     private void BuildRunEditors(StackPanel body,JObject options,JObject settings,string kind,string prefix,bool aceCycle=false)
     {
         var cut=kind=="cut";var run=cut?settings:options;
@@ -443,80 +484,69 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         var skillProjection=midSkills.ReadDraft();var allowlist=midSkills.SkillValues;
         void OnMidSkillsChanged() {
             var next=midSkills.ReadDraft();var nextAllowlist=midSkills.SkillValues;
-            WriteProjection(options,"mid_skill_learning",skillProjection,next);skillProjection=next;
+            // The editor clones the original settings, including legacy fields. An explicit
+            // reset removes per-date keys, which a merge-only projection would resurrect.
+            if(!JToken.DeepEquals(skillProjection,next))options["mid_skill_learning"]=next.DeepClone();
+            skillProjection=next;
             if(!JToken.DeepEquals(allowlist,nextAllowlist)){options["early_skill_allowlist"]=nextAllowlist.DeepClone();allowlist=(JArray)nextAllowlist.DeepClone();}
             Emit();
         }
         midSkills.Changed+=OnMidSkillsChanged;
+        midSkills.BindShared(options,Emit);
+        polishPendingReaders.Add(()=>midSkills.HasPendingDate?new[]{"mid_skill_learning.dates"}:Array.Empty<string>());
+        handoffCommits.Add(()=>{midSkills.Read();return true;});
 
         UmaArcSkillPolicyEditor CreateArcPolicy()
         {
             var editor=new UmaArcSkillPolicyEditor{Name=prefix+"ArcSkillPolicy"};
-            var original=options["arc_policy"]?.DeepClone();
-            editor.Load(original);
-            // An absent or partial policy renders with defaults. Browsing the page
-            // must not turn those defaults into an explicit policy.
-            var initial=editor.ReadDraft();
-            void Apply(JObject value)
+            void RefreshTrainee() => editor.SetEvolutionCharacter((string?)settings["character_id"], (string?)document["scenario_id"]);
+            RefreshTrainee();
+            refreshSummaries.Add(RefreshTrainee);
+            editor.CourseHasOwnPage = section == "mid_skills" &&
+                !(document["run_graph"]?["nodes"] as JArray ?? new JArray()).OfType<JObject>()
+                    .Any(n => (string?)n["kind"] is "cut" or "restart");
+            editor.LoadOptions(options);
+            editor.TerminalControl.Name=prefix+"terminal_skills";
+            var automatic=editor.TerminalSkills;
+            void WriteSkills(bool validate)
             {
-                var next=JToken.DeepEquals(initial,value)?original:value;
-                if(JToken.DeepEquals(options["arc_policy"],next))return;
-                if(next==null)options.Remove("arc_policy");
-                else options["arc_policy"]=next.DeepClone();
-                Emit();
+                var changed=editor.WriteOptions(options,validate);
+                if(automatic!=editor.TerminalSkills)
+                {
+                    automatic=editor.TerminalSkills;
+                    if(options["factor_plan"] is JObject existing)FactorPlanPicker.ClearSpend(existing);
+                    changed=true;
+                }
+                if(changed)Emit();
             }
-            editor.Changed+=()=>Apply(editor.ReadDraft());
-            handoffCommits.Add(()=>{Apply(editor.Read());return true;});
+            editor.Changed+=()=>WriteSkills(false);
+            editor.BindShared(options,Emit);
+            handoffCommits.Add(()=>{WriteSkills(true);return true;});
             return editor;
         }
 
         if(section=="mid_skills") {
             var timingStack=new StackPanel {Spacing=12};
-            timingStack.Children.Add(Heading("学习时机"));
-
-            if(!cut) {
-                var terminalToggle=new ToggleSwitch {
-                    Name=prefix+"terminal_skills",
-                    OnContent="",
-                    OffContent="",
-                    IsChecked=(bool?)options["terminal_skills"]==true,
-                    VerticalAlignment=VerticalAlignment.Center
-                };
-                terminalToggle.IsCheckedChanged+=(_,_)=> {
-                    options["terminal_skills"]=terminalToggle.IsChecked==true;
-                    Emit();
-                };
-                var termTitle=PacerPolishTheme.TextBlock("结束前学完技能",15);
-                termTitle.FontWeight=FontWeight.SemiBold;
-                var termDesc=PacerPolishTheme.TextBlock("育成结束前自动打开技能页学完可用技能",PacerPolishTheme.HintSize,PacerPolishTheme.Sub);
-                var termRow=new Grid {ColumnDefinitions=new("*,Auto"),ColumnSpacing=16};
-                termRow.Children.Add(new StackPanel {Spacing=3,VerticalAlignment=VerticalAlignment.Center,Children={termTitle,termDesc}});
-                Grid.SetColumn(terminalToggle,1);
-                termRow.Children.Add(terminalToggle);
-                timingStack.Children.Add(termRow);
-
-                var div1=new Border {Height=1};
-                PacerPolishTheme.Bind(div1,Border.BackgroundProperty,PacerPolishTheme.Line);
-                timingStack.Children.Add(div1);
-
-                var arcPolicy=CreateArcPolicy();
-                timingStack.Children.Add(arcPolicy);
-
-                var div2=new Border {Height=1};
-                PacerPolishTheme.Bind(div2,Border.BackgroundProperty,PacerPolishTheme.Line);
-                timingStack.Children.Add(div2);
-            }
-
+            var openLists=new Button { Name=prefix+"ManageSharedSkillLists",Content="管理技能清单 ›" };
+            PacerPolishTheme.Secondary(openLists);
+            openLists.Click+=(_,_)=>openLists.FindLogicalAncestorOfType<PacerCenterLayout>()?.OpenSkillLibrary(null);
+            var heading=new DockPanel();
+            DockPanel.SetDock(openLists,Dock.Right);
+            heading.Children.Add(openLists);heading.Children.Add(Heading("学技计划"));
+            timingStack.Children.Add(heading);
+            timingStack.Children.Add(PacerPolishTheme.TextBlock("仅买清单内符合条件的技能，数量不足不补买；同日有人工交接时优先停下。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
             midSkills.Name=prefix+"MidSkills";
             timingStack.Children.Add(midSkills);
+            if(!cut) {
+                var line=new Border {Height=1};
+                PacerPolishTheme.Bind(line,Border.BackgroundProperty,PacerPolishTheme.Line);
+                timingStack.Children.Add(line);
+                timingStack.Children.Add(CreateArcPolicy());
+            }
             body.Children.Add(SettingsCard(prefix+"SkillTimingCard",timingStack));
         } else {
-            if(!cut) {
-                body.Children.Add(Check(options,"terminal_skills","结束前学习技能",prefix));
-                var arcPolicy=CreateArcPolicy();
-                body.Children.Add(Section(prefix+"ArcCmSkillPolicy","凯旋门与终盘 · CM 大赛目标自动选技",arcPolicy));
-            }
             body.Children.Add(Section(prefix+"MidSkills","育成中学习 · 名单、时间与预算",midSkills));
+            if(!cut)body.Children.Add(Section(prefix+"ArcCmSkillPolicy","育成结束时",CreateArcPolicy()));
         }
         }
 
@@ -572,9 +602,10 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         });
         var comparison=TokenDirty(savedProjection,()=>continuationProjection);
         return CommonGroup(prefix+"ContinuationSection",ordinary?
-            (allowRestart?(aceCycle?"多节点杀马线与条件筛选":"刷切筛选与续养"):"多节点条件监控"):
-            "当前配置 · 多节点条件筛选",
-            ()=>continuation.EnabledForRun?"已启用":"未启用",continuation,
+            (allowRestart?(aceCycle?"分阶段筛选":"刷切筛选与续养"):"育成检查点"):
+            "当前方案 · 育成检查点",
+            ()=>continuation.Summary,continuation,
+            description:allowRestart?"设置检查日期、达标要求和未达标处理。":"按日期记录育成进度，也可设置未达标时暂停。",
             dirtyCount:()=>comparison.IsDirty()?1:0,expanded:!ordinary&&section!=null&&section!="ordinary",exactCount:false);
     }
 

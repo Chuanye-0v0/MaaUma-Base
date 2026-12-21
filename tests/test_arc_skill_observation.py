@@ -61,7 +61,8 @@ def harness(monkeypatch,tmp_path):
             return 'safe_return'
         nav.return_race_day=return_day
         return nav
-    monkeypatch.setattr(arc,'load_goal_config',lambda _:NS(skill_timing=NS(arc_policy={'enabled':True})))
+    monkeypatch.setattr(arc,'load_goal_config',lambda _:NS(skill_timing=NS(
+        arc_policy={'enabled':True, 'classic_allowlist':['直线巧者']})))
     monkeypatch.setattr(arc,'resolve_configured_running_style',lambda *a,**kw:('front',None))
     monkeypatch.setattr(arc,'is_larc_race_day',lambda *a:True)
     monkeypatch.setattr(arc,'_CALENDAR_REGION_READER',NS(read_line=lambda _:('技能',.99)))

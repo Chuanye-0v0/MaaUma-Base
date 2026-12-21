@@ -67,10 +67,18 @@ def cycle_sieve_config(document):
 
 
 def validate_start_document(document):
+    from core.career_execution_guard import require_document
     if isinstance(document, dict) and PREVIEW_ONLY in document:
         return {'ok': False, 'errors': ['当前文档仅供预览，请先安装缺失的策略包或选择可用版本。'], 'warnings': []}
     try:
         doc = normalize(document)
+        require_document(doc)
+        # Applies to new starts only. Restoring a running batch uses its own
+        # frozen document and transaction receipts.
+        if doc.get('purpose_id', doc.get('id')) != 'parent_career' and any(
+                (policy.get('career_options') or {}).get('factor_plan')
+                for policy in doc['policies'].values()):
+            raise ValueError("因子重抽仅适用于历战种马，请切换方案。")
     except ValueError as error:
         return {'ok': False, 'errors': [str(error)], 'warnings': []}
     errors = []
@@ -350,6 +358,22 @@ def normalize(document):
             raise ValueError('策略需要career_options和cut_options参数对象。')
         for phase,options in (('career',policy.get('career_options', {})),('cut',policy.get('cut_options', {}))):
             from scripts.larc_panel_setup import parse_targets, parse_strategy_options
+            if phase == 'career' and 'factor_plan' in options:
+                from core.larc_factor_plan import copy_factor_plan
+                copy_factor_plan(options, options)
+            if 'shared_skill_lists' in options:
+                from core.shared_skill_list import normalize_bindings
+                options['shared_skill_lists'] = normalize_bindings(options['shared_skill_lists'])
+            if options.get('mid_skill_learning') is not None:
+                from core.auto_trainer.larc_support_skill_startup import normalize_mid_skill_learning
+                normalize_mid_skill_learning(options['mid_skill_learning'])
+            if 'event_skill_hints' in options:
+                hints = options['event_skill_hints']
+                if not isinstance(hints, dict) or hints.get('mode') not in ('auto', 'list', 'custom'):
+                    raise ValueError('请选择有效的事件技能提示模式。')
+                if hints.get('list') is not None:
+                    from core.shared_skill_list import normalize_skill_list
+                    hints['list'] = normalize_skill_list(hints['list'])
             setup = options.get('setup' if phase == 'career' else 'cut') or {}
             if isinstance(setup, dict) and setup.get('parent_selection'):
                 from core.auto_trainer.parent_identity import normalize_parent_selection
@@ -534,9 +558,10 @@ def evaluate(node, facts):
 
 
 def schema():
+    from core.career_workflow_library_v2 import builtin_templates
     from core.auto_trainer.larc_baseline import normalize_larc_policy
     from core.career_batch import MAX_CAREERS
-    return {'available': True, 'schema_version': VERSION, 'templates': templates(),
+    return {'available': True, 'schema_version': VERSION, 'templates': list(builtin_templates().values()),
         # This describes new runs with no inherited/template policy, not the
         # effective policy of an arbitrary saved goal or an earlier workflow step.
         'new_larc_policy_defaults': {mode: normalize_larc_policy(None, mode)

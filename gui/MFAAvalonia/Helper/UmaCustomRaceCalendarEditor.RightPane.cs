@@ -27,7 +27,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
         if (rightBodyHost == null) return;
 
         if (rightTabSelectedBtn != null)
-            rightTabSelectedBtn.Content = $"已排场次 ({selectedRaceIds.Count})";
+            rightTabSelectedBtn.Content = $"自选加赛 ({selectedRaceIds.Count})";
 
         var tabs = new[]
         {

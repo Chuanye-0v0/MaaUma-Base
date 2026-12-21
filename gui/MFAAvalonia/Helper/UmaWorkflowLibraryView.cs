@@ -172,23 +172,32 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
                 Children = { cap, input }
             };
         }
-        profiles.Width = 176; profiles.MinWidth = 176; profiles.Height = 32; profiles.MinHeight = 0;
-        modes.Width = 198; modes.MinWidth = 198; modes.Height = 32; modes.MinHeight = 0;
-        leftPicks.Children.Add(CompactField("资料账号",new UmaPacerProfileButton()));
-        leftPicks.Children.Add(CompactField("模式", modes));
-        // Only the dot disappears. Reserve its width so "管理配置" stays put while typing.
+        profiles.Width = 254; profiles.MinWidth = 156; profiles.MaxDropDownHeight=420; profiles.Height = 32; profiles.MinHeight = 0;
+        modes.Width = 119; modes.MinWidth = 119; modes.Height = 32; modes.MinHeight = 0;
+        leftPicks.Children.Add(CompactField("资料档案",new UmaPacerProfileButton { BeforeSwitch=ConfirmSelectionChangeAsync }));
+        leftPicks.Children.Add(CompactField("剧本", scenarios));
+        legacyModeField=CompactField("旧模式",modes);
+        legacyModeField.IsVisible=false;
+        leftPicks.Children.Add(legacyModeField);
+        scenarios.SelectionChanged += async (_,_) =>
+        {
+            if(loading||busy||polishSwitching||!isV2||scenarios.SelectedItem is not LibraryChoice c)return;
+            if(c.Id == ScenarioId || !await ConfirmSelectionChangeAsync())return;
+            SwitchScenario(c.Id);
+        };
+        // Only the dot disappears. Reserve its width so "管理方案" stays put while typing.
         var dirtySlot = new Border { Width=8, Height=8, VerticalAlignment=VerticalAlignment.Center,
             Margin=new Thickness(-8,0,6,0), Child=polishDirtyDot };
-        var configPick = new StackPanel { Orientation=Orientation.Horizontal, Spacing=5, VerticalAlignment=VerticalAlignment.Center, Children={CompactField("配置",profiles), dirtySlot} };
+        var configPick = new StackPanel { Orientation=Orientation.Horizontal, Spacing=5, VerticalAlignment=VerticalAlignment.Center, Children={CompactField("方案",profiles), dirtySlot} };
         leftPicks.Children.Add(configPick);
-        var manageBtn = ActionButton("WorkflowManageConfigurations", "管理配置…", () => { _ = OpenProfileManagerModalAsync(); });
+        var manageBtn = ActionButton("WorkflowManageConfigurations", "管理方案…", () => { _ = OpenProfileManagerModalAsync(); });
         manageBtn.Height = 32; manageBtn.Padding = new Thickness(11, 0); manageBtn.Margin = new Thickness(0, 2, 6, 2);
         leftPicks.Children.Add(manageBtn);
 
         saveStateBadge.Child = saveStateBadgeText;
         saveStateBadge.Margin = new Thickness(0, 2, 6, 2);
         purityBadge.Margin = new Thickness(0, 2, 6, 2);
-        save = ActionButton("WorkflowSaveConfiguration", "保存 (Ctrl+S)", SaveFromPolishBarAsync);
+        save = ActionButton("WorkflowSaveConfiguration", "保存（Ctrl+S）", SaveFromPolishBarAsync);
         save.Height = 32; save.Padding = new Thickness(12, 0); save.Margin = new Thickness(0, 2, 0, 2);
         discardChanges = ActionButton("WorkflowDiscardChanges", "放弃修改", DiscardPolishChanges);
         discardChanges.Height = 32; discardChanges.Padding = new Thickness(10, 0); discardChanges.Margin = new Thickness(0, 2, 6, 2);
@@ -215,9 +224,11 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
         {
             var w = topRowGrid.Bounds.Width;
             if (w <= 0) return;
-            var narrow = PacerLayoutGuard.NextNarrow(w, 920, lastTopNarrow, 28);
+            profiles.Width=Math.Clamp(w-(w<976?488:700),158,268);
+            var narrow = PacerLayoutGuard.NextNarrow(w, 940, lastTopNarrow, 28);
             if (lastTopNarrow == narrow) return;
             lastTopNarrow = narrow;
+            purityBadge.IsVisible=!narrow;
             topRowGrid.ColumnDefinitions = new(narrow ? "*" : "*,Auto");
             topRowGrid.RowDefinitions = new(narrow ? "Auto,Auto" : "Auto");
             Grid.SetColumn(rightPicks, narrow ? 0 : 1);
@@ -234,13 +245,13 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
 
         var barStack = new StackPanel
         {
-            Spacing = 6,
+            Spacing = 4,
             Children = { topRowGrid, bottomRowGrid }
         };
         SelectorBar = new GlassCard
         {
             Name = "WorkflowLibrarySelectorBar",
-            Padding = new Thickness(14, 10),
+            Padding = new Thickness(14, 7),
             CornerRadius = new CornerRadius(12),
             IsAnimated = false,
             IsOpaque = true,
@@ -256,7 +267,9 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
         showEquipmentButton=ActionButton("WorkflowShowEquipment","常用设置",()=>ShowPage("equipment"));
         tabs.Children.Add(showEquipmentButton);
         tabs.Children.Add(ActionButton("WorkflowShowStrategy","分段策略",OpenStrategy));
-        tabs.Children.Add(ActionButton("WorkflowShowAdvancedFlow","高级流程编辑",()=>ShowPage("advanced")));
+        advancedFlowButton=ActionButton("WorkflowShowAdvancedFlow","高级流程编辑",()=>ShowPage("advanced"));
+        advancedFlowButton.IsVisible=false;
+        tabs.Children.Add(advancedFlowButton);
         Children.Add(tabs);
         var advancedModeTools=new WrapPanel();
         advancedModeTools.Children.Add(ActionButton("WorkflowApplyCurrentMode","应用到当前模式（待保存）",SaveMode));
@@ -333,13 +346,15 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
         Children.Add(page);status.Name="WorkflowLibraryStatus";Children.Add(status);Children.Add(polishSaveBar);
         modes.SelectionChanged+=async(_,_)=> {
             if(loading||busy||polishSwitching||modes.SelectedItem is not LibraryChoice c)return;
-            if(c.Id==modeId)return;
+            if(c.Id==modeId && !needsPurpose)return;
             if(!await ConfirmSelectionChangeAsync())return;
+            needsPurpose=false;
             modeId=c.Id;
             library["selected_mode_id"]=modeId;
             if(isV2) {
                 if(!UmaWorkflowLibraryModel.IsBuiltinMode(modeId))
                     profileId=(string?)Mode()?["selected_profile_id"]??(string?)(Mode()?["profiles"] as JArray)?.OfType<JObject>().FirstOrDefault()?["id"];
+                else profileId=buildId;
             } else {
                 profileId=(string?)Mode()?["selected_profile_id"];
             }
@@ -347,12 +362,11 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
         };
         profiles.SelectionChanged+=async(_,_)=> {
             if(loading||busy||polishSwitching||profiles.SelectedItem is not LibraryChoice c)return;
-            if(v2BuiltinMode) {
-                if(c.Id==buildId)return;
+            if(isV2) {
+                if(c.Id==buildId && v2BuiltinMode && !needsPurpose)return;
+                if(!ConfirmPlanIsVisible(c.Id))return;
                 if(!await ConfirmSelectionChangeAsync())return;
-                buildId=c.Id;
-                library["selected_build_id"]=buildId;
-                LoadSelection();
+                ChoosePlan(c.Id);
                 return;
             }
             if(c.Id==profileId)return;

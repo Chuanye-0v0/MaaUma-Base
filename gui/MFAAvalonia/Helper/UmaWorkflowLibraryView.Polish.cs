@@ -42,7 +42,7 @@ public sealed partial class UmaWorkflowLibraryView
             // Comparing the raw saved recipe with its migrated/compiled draft would
             // report unrelated default SS and phase-horizon fields as edits.
             var displayLibrary=new JObject { ["builds"]=new JArray { saved.DeepClone() } };
-            UmaWorkflowLibraryModel.MigrateLegacySsSieveIntoAce(displayLibrary);
+            if(saved["purpose_id"]==null)UmaWorkflowLibraryModel.MigrateLegacySsSieveIntoAce(displayLibrary);
             return UmaWorkflowLibraryModel.CompileV2((JObject)displayLibrary["builds"]![0]!,modeId,builtinTemplates);
         }
         var sm=((isV2?savedLibrary["custom_modes"]:savedLibrary["modes"]) as JArray??new()).OfType<JObject>().FirstOrDefault(x=>(string?)x["id"]==modeId);
@@ -57,7 +57,7 @@ public sealed partial class UmaWorkflowLibraryView
         PacerPolishTheme.Bind(polishSaveBar,Border.BorderBrushProperty,PacerPolishTheme.Warn);
         PacerPolishTheme.Bind(polishSaveDescription,TextBlock.ForegroundProperty,PacerPolishTheme.Warn);
         PacerPolishTheme.Bind(polishSaveFields,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
-        polishSaveAs=ActionButton("WorkflowSaveAsFromUnifiedBar","另存为新配置…",OpenPolishSaveAsAsync);
+        polishSaveAs=ActionButton("WorkflowSaveAsFromUnifiedBar","另存为新方案…",OpenPolishSaveAsAsync);
         save.Margin=discardChanges.Margin=polishSaveAs.Margin=new Thickness(0);
         PacerPolishTheme.Primary(save);
         PacerPolishTheme.Secondary(discardChanges);
@@ -90,15 +90,20 @@ public sealed partial class UmaWorkflowLibraryView
     {
         var p=path.ToLowerInvariant();
         if(p.Split('.').Contains("parent_selection"))return new("种马",0,false);
+        if(p.Split('.').Contains("event_skill_hints"))return new("事件提示来源与档位",3,false);
         if(p.Contains("event_preferences"))
         {
-            if(p.Contains("target_skills"))return new("优先学习技能",4,false);
-            if(p.Contains("ignored_skills"))return new("不学习的技能",4,false);
+            if(p.Contains("target_skills"))return new("事件提示 · 优先获取",3,false);
+            if(p.Contains("ignored_skills"))return new("事件提示 · 本次不需要",3,false);
             var name=p.Contains("manual_choices")?"事件指定":p.Contains("acupuncture")?"庸医扎针":p.Contains("mei_unlock")||p.Contains("mei_gamble")||p.Contains("mei_threshold")?"黄帽解锁":p.Contains("with_priority")||p.Contains("with_target")?"同行角色":"事件自动取舍";
             return new(name,3,true);
         }
-        if(p.Split('.').Contains("arc_policy"))return new("终盘自动选技",4,false);
-        if(p.Contains("terminal_skills"))return new("结束前学完技能",4,false);
+        if(p.Split('.').Contains("shared_skill_lists"))return new("技能清单与学习档位",4,false);
+        if(p.Split('.').Contains("factor_plan"))return new("因子与重抽",2,false);
+        if(p.Contains("arc_policy.final_target")||p.Contains("arc_policy.preset_id"))return new("目标赛道",1,false);
+        if(p.Contains("arc_policy.evolution_policy"))return new("技能进化",4,false);
+        if(p.Split('.').Contains("arc_policy"))return new("收尾与方案内清单",4,false);
+        if(p.Contains("terminal_skills"))return new("终局收尾",4,false);
         if(p.Contains("custom_races")||p.Contains("race_calendar")||p.Contains("race_plan")||p.Contains("races")||
            p.Contains("race_style")||p.Split('.').Any(key=>key is "running_style" or "race_running_styles"))
             return new("赛程与跑法",5,false);
@@ -235,21 +240,22 @@ public sealed partial class UmaWorkflowLibraryView
     private async Task OpenPolishSaveAsAsync()
     {
         if(PolishBusy||TopLevel.GetTopLevel(SelectorBar) is not Window owner)return;
-        var prompt=new Window {Title="另存为新配置",Width=460,SizeToContent=SizeToContent.Height,MinHeight=180,CanResize=false,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        var prompt=new Window {Title="另存为新方案",Width=460,SizeToContent=SizeToContent.Height,MinHeight=180,CanResize=false,WindowStartupLocation=WindowStartupLocation.CenterOwner};
         PacerPolishTheme.Install(prompt);
         PacerPolishTheme.Bind(prompt,TemplatedControl.BackgroundProperty,PacerPolishTheme.Bg);
         PacerPolishTheme.Bind(prompt,TemplatedControl.ForegroundProperty,PacerPolishTheme.Text);
         var name=new TextBox {Name="PolishSaveAsName",Watermark="留空自动生成副本名",Text=saveAsName.Text};
+        var type=TypePicker("PolishSaveAsType");
         var purify=new CheckBox {Content=saveAsPurify.Content,IsChecked=saveAsPurify.IsChecked};
-        var note=PacerPolishTheme.TextBlock("使用当前编辑内容建立独立配置，原配置保持不变。",13,PacerPolishTheme.Sub);note.TextWrapping=TextWrapping.Wrap;
+        var note=PacerPolishTheme.TextBlock("复制当前编辑内容，原方案不变。新方案的重抽、补给授权不沿用。",13,PacerPolishTheme.Sub);note.TextWrapping=TextWrapping.Wrap;
         var accept=new Button {Content="另存为"};PacerPolishTheme.Primary(accept);
         var cancel=new Button {Content="取消"};PacerPolishTheme.Secondary(cancel);
         accept.Click+=(_,_)=>prompt.Close(true);cancel.Click+=(_,_)=>prompt.Close(false);
-        prompt.Content=new StackPanel {Spacing=10,Margin=new Thickness(20),Children={note,name,purify,new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Spacing=8,Children={cancel,accept}}}};
+        prompt.Content=new StackPanel {Spacing=10,Margin=new Thickness(20),Children={note,type,name,purify,new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Spacing=8,Children={cancel,accept}}}};
         if(await prompt.ShowDialog<bool>(owner))
         {
             saveAsName.Text=name.Text;saveAsPurify.IsChecked=purify.IsChecked;saveAsPurifyTouched=true;
-            await SaveAsAsync();RefreshPolishSaveBar();
+            await SaveAsCoreAsync(false,PickedType(type));RefreshPolishSaveBar();
         }
     }
 
@@ -273,19 +279,49 @@ public sealed partial class UmaWorkflowLibraryView
         RefreshPolishSaveBar();
     }
 
-    private async Task<string?> PromptPolishChanges(Window owner,bool closing)
+    private (string Label,Action Open)? OtherDraft()
     {
-        var prompt=new Window {Title=closing?"关闭前保存修改":"切换前保存修改",Width=490,SizeToContent=SizeToContent.Height,MinHeight=180,CanResize=false,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        foreach(var id in dirtyBuilds){
+            if(ActiveBuild(id) is not JObject b || !IsVisiblePlan(b))continue;
+            var label=(ScenarioOf(b)=="uaf"?"UAF":"凯旋门")+" · "+TaggedName(b);
+            return (label,()=>{
+                needsPurpose=false;
+                profileId=buildId=id;modeId=PurposeOf(b);
+                LoadSelection();OpenConfiguration();
+            });
+        }
+        foreach(var key in dirty){
+            var parts=key.Split('/',2);
+            if(parts.Length!=2)continue;
+            var mode=Modes.FirstOrDefault(m=>m.Str("id")==parts[0]);
+            var profile=mode.Arr("profiles")?.OfType<JObject>().FirstOrDefault(p=>p.Str("id")==parts[1]);
+            if(profile==null)continue;
+            return ($"{mode.Str("name")} · {profile.Str("name")}",()=>{
+                modeId=parts[0];profileId=parts[1];library["selected_mode_id"]=modeId;
+                LoadSelection();OpenConfiguration();
+            });
+        }
+        return null;
+    }
+
+    private async Task<string?> PromptPolishChanges(Window owner,bool closing,bool starting=false)
+    {
+        var prompt=new Window {Title=starting?"启动前确认方案":closing?"关闭前保存修改":"切换前保存修改",Width=540,SizeToContent=SizeToContent.Height,MinHeight=180,CanResize=false,WindowStartupLocation=WindowStartupLocation.CenterOwner};
         PacerPolishTheme.Install(prompt);
         PacerPolishTheme.Bind(prompt,TemplatedControl.BackgroundProperty,PacerPolishTheme.Bg);
         PacerPolishTheme.Bind(prompt,TemplatedControl.ForegroundProperty,PacerPolishTheme.Text);
-        var title=PacerPolishTheme.TextBlock(closing?"还有未保存修改":"当前配置尚未保存",18);title.FontWeight=FontWeight.SemiBold;
-        var info=PacerPolishTheme.TextBlock(HasPolishUnsavedChanges?polishSaveDescription.Text+"："+polishSaveFields.Text:"其他配置还有未保存草稿。",15);info.TextWrapping=TextWrapping.Wrap;
-        var details=PacerPolishTheme.TextBlock(closing?"放弃修改会还原尚未保存的草稿；不会影响已保存配置。":"可先保存当前修改、放弃它们，或取消切换以继续编辑。",13,PacerPolishTheme.Sub);details.TextWrapping=TextWrapping.Wrap;
-        var saveBtn=new Button { Content="保存" ,IsEnabled=HasPolishUnsavedChanges};PacerPolishTheme.Primary(saveBtn);
-        var discardBtn=new Button {Content="放弃修改"};PacerPolishTheme.Secondary(discardBtn);
+        var title=PacerPolishTheme.TextBlock(starting?"当前方案有未保存修改":closing?"还有未保存修改":"当前配置尚未保存",18);title.FontWeight=FontWeight.SemiBold;
+        var other=closing&&!HasPolishUnsavedChanges?OtherDraft():null;
+        var info=PacerPolishTheme.TextBlock(HasPolishUnsavedChanges?polishSaveDescription.Text+" · "+polishSaveFields.Text:
+            other.HasValue?$"当前方案已保存。「{other.Value.Label}」还有未保存的草稿。":"仍有未保存的草稿。",15);
+        info.Name="PendingPlanDescription";info.TextWrapping=TextWrapping.Wrap;
+        var details=PacerPolishTheme.TextBlock(starting?"选择本轮要使用的版本。取消可返回编辑，正在运行的任务不会改变。":closing?"放弃修改会还原尚未保存的草稿；不会影响已保存配置。":"可先保存当前修改、放弃它们，或取消切换以继续编辑。",13,PacerPolishTheme.Sub);details.TextWrapping=TextWrapping.Wrap;
+        var saveBtn=new Button { Name="PendingPlanAction",Content=other.HasValue?"查看草稿":starting?"保存并启动":closing?"保存":"保存并切换",
+            IsEnabled=HasPolishUnsavedChanges||other.HasValue};PacerPolishTheme.Primary(saveBtn);
+        var discardBtn=new Button {Content=starting?"放弃修改并启动":closing?"放弃修改":"放弃修改并切换"};PacerPolishTheme.Secondary(discardBtn);
         var cancelBtn=new Button {Content="取消"};PacerPolishTheme.Secondary(cancelBtn);
-        saveBtn.Click+=(_,_)=>prompt.Close("save");discardBtn.Click+=(_,_)=>prompt.Close("discard");cancelBtn.Click+=(_,_)=>prompt.Close("cancel");
+        if(closing && dirtyBuilds.Count+dirty.Count>1)discardBtn.Content="放弃全部草稿";
+        saveBtn.Click+=(_,_)=>prompt.Close(other.HasValue?"review":"save");discardBtn.Click+=(_,_)=>prompt.Close("discard");cancelBtn.Click+=(_,_)=>prompt.Close("cancel");
         prompt.Content=new StackPanel {Margin=new Thickness(20),Spacing=12,Children={title,info,details,new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Spacing=8,Children={cancelBtn,discardBtn,saveBtn}}}};
         return await prompt.ShowDialog<string?>(owner);
     }
@@ -302,7 +338,7 @@ public sealed partial class UmaWorkflowLibraryView
             {
                 var owner=polishProfileManager??TopLevel.GetTopLevel(SelectorBar) as Window;
                 if(owner==null)return false;
-                modes.IsEnabled=profiles.IsEnabled=false;
+                scenarios.IsEnabled=modes.IsEnabled=profiles.IsEnabled=false;
                 var answer=await PromptPolishChanges(owner,false);
                 if(answer=="save") {await SaveFromPolishBarAsync();if(HasPolishUnsavedChanges)return false;}
                 else if(answer=="discard")DiscardPolishChanges();
@@ -312,7 +348,7 @@ public sealed partial class UmaWorkflowLibraryView
             CaptureEditor();return true;
         }
         catch(Exception ex){status.Text=ex.Message;return false;}
-        finally {polishSwitching=false;modes.IsEnabled=profiles.IsEnabled=!busy;}
+        finally {polishSwitching=false;scenarios.IsEnabled=isV2&&!busy;modes.IsEnabled=profiles.IsEnabled=!busy;}
     }
 
     public async Task<bool> ConfirmPolishCloseAsync(Window owner)
@@ -320,6 +356,7 @@ public sealed partial class UmaWorkflowLibraryView
         if(PolishBusy)return false;
         if(!HasAnyPolishUnsavedChanges)return true;
         var answer=await PromptPolishChanges(owner,true);
+        if(answer=="review"){OtherDraft()?.Open();return false;}
         if(answer=="discard") {DiscardAllPolishChanges();return !HasAnyPolishUnsavedChanges;}
         if(answer!="save")return false;
         try

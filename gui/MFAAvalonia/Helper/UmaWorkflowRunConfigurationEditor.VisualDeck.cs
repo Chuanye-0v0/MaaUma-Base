@@ -100,6 +100,15 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
     {
         var inventory=DeckInventory.Load();
         var stack=new StackPanel{Name=prefix+"DeckCard",Spacing=12};
+        if ((string?)document["scenario_id"]=="uaf")
+        {
+            toolboxButtons.IsVisible=false;
+            if (characters.Length==0 || supports.Length<2)
+            {
+                Children.Add(Note("UAF 预览名册尚未就绪，请更新本地资料。已保存选择保持不变。"));
+                return;
+            }
+        }
         if(reuse)
         {
             var banner=PacerPolishTheme.Card(Note("出切后沿用前期的角色、种马和卡组。请在「前期培养」调整。"),12);
@@ -156,6 +165,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         summary.Margin=new Thickness(0,0,10,0);
         head.Children.Add(summary);
         var events=new Button{Name=prefix+"DeckEvents",Content="事件偏好  ›",VerticalAlignment=VerticalAlignment.Center};
+        events.IsVisible=(string?)document["scenario_id"]!="uaf";
         PacerPolishTheme.Primary(events);
         events.Height=events.MinHeight=32;events.FontSize=13;events.Padding=new Thickness(10,3);
         events.Click+=(_,_)=>DeckEventsRequested?.Invoke();

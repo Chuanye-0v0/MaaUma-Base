@@ -210,7 +210,7 @@ SIGNATURES = {
 CLI_FLAGS = {
     "larc_autonomous_run": """
         --adb-port --allow-adaptations --allow-fixed-races --allow-incomplete-first-arc-turn
-        --confirm-token --d1-skill-root --d1-startup-only --execute --expected-main-menu-state-json
+        --confirm-token --d1-skill-root --d1-startup-only --no-terminal-skills --execute --expected-main-menu-state-json
         --external-skill-db-path --help --max-actions --ordinary-career-opening
         --resume-recorded-ss --run-root --same-account-reconnect --startup-skill-catalog-dir
         --stop-after-year --training-records

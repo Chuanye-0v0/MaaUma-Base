@@ -128,7 +128,31 @@ def run(command, log, env):
         raise RuntimeError('build_failed:' + str(log))
 
 
-def build(work, dotnet, offline=False):
+def stage_gui_inputs(source, skill_assets=None):
+    """Keep external artwork out of the public source, even when building offline."""
+    for name in ('pacer/backend/core/auto_trainer/larc_open/catalog.json',
+                 'knowledge-tools/engine/vendor/kachi-uma-tools/uma-skill-tools/data/course_data.json'):
+        target = source / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(member(ROOT, name), target)
+    folder = Path('gui/MFAAvalonia/Assets/SkillLibrary')
+    assets = (skill_assets or ROOT / folder).resolve()
+    catalog = member(assets, 'catalog.json')
+    if not catalog.is_file():
+        raise ValueError('missing_skill_catalog: supply --skill-assets with catalog.json and its PNGs')
+    rows = read(catalog)
+    if not isinstance(rows, list) or not rows:
+        raise ValueError('empty_skill_catalog')
+    icons = {row.get('icon') for row in rows if row.get('icon') is not None}
+    if not all(isinstance(icon, str) and re.fullmatch('[0-9]+', icon) for icon in icons):
+        raise ValueError('invalid_skill_icon_id')
+    destination = source / folder
+    destination.mkdir(parents=True, exist_ok=True)
+    for file in ['catalog.json', *(icon + '.png' for icon in sorted(icons))]:
+        shutil.copy2(member(assets, file), destination / file)
+
+
+def build(work, dotnet, offline=False, skill_assets=None):
     check()
     work = work.resolve()
     if work.exists():
@@ -140,9 +164,7 @@ def build(work, dotnet, offline=False):
     source = work / 'source'; source.mkdir()
     for name in ('gui', 'tools'):
         shutil.copytree(ROOT / name, source / name, ignore=shutil.ignore_patterns(*SKIP))
-    catalog = Path('pacer/backend/core/auto_trainer/larc_open/catalog.json')
-    (source / catalog).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / catalog, source / catalog)
+    stage_gui_inputs(source, skill_assets)
     shutil.copy2(ROOT / 'global.json', source / 'global.json')
     shutil.copy2(ROOT / 'NuGet.Config', source / 'NuGet.Config')
     icon = source / 'gui/MFAAvalonia/Assets/logo.ico'
@@ -255,6 +277,7 @@ def main():
     sub.add_parser('check')
     compiler = sub.add_parser('build')
     compiler.add_argument('--dotnet', default='dotnet')
+    compiler.add_argument('--skill-assets', type=Path, help='Directory with catalog.json and referenced skill icons.')
     compiler.add_argument('--work', type=Path, default=ROOT/'.build')
     compiler.add_argument('--offline', action='store_true', help='Use only the existing NuGet cache.')
     app = sub.add_parser('assemble')
@@ -262,7 +285,7 @@ def main():
     app.add_argument('--runtime-base', type=Path, required=True)
     app.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    result = check() if args.action == 'check' else build(args.work, args.dotnet, args.offline) if args.action == 'build' else assemble(args.work, args.runtime_base, args.output)
+    result = check() if args.action == 'check' else build(args.work, args.dotnet, args.offline, args.skill_assets) if args.action == 'build' else assemble(args.work, args.runtime_base, args.output)
     print(json.dumps(result, ensure_ascii=False))
 
 

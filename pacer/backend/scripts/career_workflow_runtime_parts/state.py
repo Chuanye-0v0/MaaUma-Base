@@ -133,6 +133,8 @@ def load_for_run(run_root):
     if (state_root not in allowed or binding.get('run_id') != run_root.name
             or binding.get('device') != progress.get('device')):
         raise ValueError('工作流不能复用其他局或外部目录。')
+    from core.career_execution_guard import require_run
+    require_run(state_root)
     store = WorkflowState(state_root, endpoint=progress['device'])
     if store.data.get('run_id') != run_root.name:
         raise ValueError('工作流当前attempt不匹配。')

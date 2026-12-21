@@ -26,12 +26,17 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
     internal static string? DisplayOutfit(string? id) =>
         string.IsNullOrEmpty(id) ? null : TraineeDisplay.Value[id]?["outfit"]?.ToString();
 
-    private static IEnumerable<(int Index,int Percent)> GrowthBonuses(string id)
+    private static string? BaseGrades(UmaTraineeChoice? choice) =>
+        choice?.Aptitude ?? (choice==null ? null : TraineeDisplay.Value[choice.CardId]?["apt"]?.ToString());
+
+    private static IEnumerable<(int Index,int Percent)> GrowthBonuses(UmaTraineeChoice? choice)
     {
-        if(TraineeDisplay.Value[id]?["growth"] is not JArray bonuses)yield break;
+        if (choice==null) yield break;
+        var bonuses=choice.StatBonus ?? (TraineeDisplay.Value[choice.CardId]?["growth"] as JArray)?.Values<int>().ToArray();
+        if(bonuses==null)yield break;
         for(int i=0;i<Math.Min(5,bonuses.Count);i++)
         {
-            var percent=bonuses[i]?.Value<int>()??0;
+            var percent=bonuses[i];
             if(percent>0)yield return (i,percent);
         }
     }
@@ -163,7 +168,10 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         art??=ReadTraineeArt(choice?.IconPath??"");
         if(art==null)
         {
-            box.Children.Add(new TextBlock{Text="选择衣装",IsHitTestVisible=false,HorizontalAlignment=HorizontalAlignment.Center,
+            var caption = choice!=null && !choice.Manual && choice.CardId!="current"
+                ? choice.CharacterName+"\n"+choice.OutfitName : "选择衣装";
+            box.Children.Add(new TextBlock{Text=caption,TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center,
+                Margin=new Thickness(10),IsHitTestVisible=false,HorizontalAlignment=HorizontalAlignment.Center,
                 VerticalAlignment=VerticalAlignment.Center,Foreground=Brushes.Gray});
             return box;
         }
@@ -271,6 +279,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             figure.Content=TraineeFigure(choice,info,OpenPicker);
             alternate.Children.Clear();growth.Children.Clear();
             var indicators=new WrapPanel{VerticalAlignment=VerticalAlignment.Center};
+            if(choice?.PendingCn==true)indicators.Children.Add(DeckText(UmaUafPreviewCatalog.PendingLabel+"  ",12,PacerPolishTheme.Warn,true));
             if(inventory.Horses.TryGetValue(id,out var own))
             {
                 indicators.Children.Add(DeckText(new string('★',own.Stars)+" ",15,PacerPolishTheme.Warn,true));
@@ -279,13 +288,17 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             else indicators.Children.Add(DeckText(inventory.Horses.Count>0?"库存未收录":"未录入资料 · 可选全部衣装",12,PacerPolishTheme.Mute));
             ownership.Content=indicators;
             ToolTip.SetTip(ownership,inventory.Label==null?null:"资料来源 · "+inventory.Label);
-            var same=choices.Where(c=>c.CharacterName==choice?.CharacterName&&!string.IsNullOrEmpty(c.CharacterName)).ToArray();
+            var same=choices.Where(c=>!string.IsNullOrEmpty(choice?.CharacterId)
+                ? c.CharacterId==choice.CharacterId
+                : c.CharacterName==choice?.CharacterName&&!string.IsNullOrEmpty(c.CharacterName)).ToArray();
             if(same.Length>1)
             foreach(var sibling in same)
             {
+                var image=ReadTraineeArt(sibling.IconPath);
                 var b=new Button{Name=prefix+"Outfit"+sibling.CardId,Width=31,Height=31,MinWidth=0,MinHeight=0,
                     BorderThickness=new Thickness(sibling.CardId==id?2:1),CornerRadius=new CornerRadius(6),
-                    Padding=new Thickness(1),Content=new Image{Source=ReadTraineeArt(sibling.IconPath),Stretch=Stretch.Uniform}};
+                    Padding=new Thickness(1),Content=image!=null ? new Image{Source=image,Stretch=Stretch.Uniform}
+                        : DeckText(sibling.CardId[^2..],12,PacerPolishTheme.Sub,true)};
                 PacerPolishTheme.Bind(b,Button.BorderBrushProperty,sibling.CardId==id?PacerPolishTheme.Accent:PacerPolishTheme.Line);
                 PacerPolishTheme.Bind(b,Button.BackgroundProperty,PacerPolishTheme.Panel2);
                 ToolTip.SetTip(b,sibling.OutfitName??sibling.Label);
@@ -293,7 +306,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
                 alternate.Children.Add(b);
             }
             var stats=new[]{"速度","耐力","力量","毅力","智力"};
-            foreach(var (index,percent) in GrowthBonuses(id))
+            foreach(var (index,percent) in GrowthBonuses(choice))
             {
                 bool first=growth.Children.Count==0;
                 growth.Children.Add(TraineeBadge(stats[index]+" +"+percent+"%",
@@ -302,8 +315,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             }
             growth.IsVisible=growth.Children.Count>0;
             ToolTip.SetTip(growth,"衣装成长率参考值，沿用现有资料。");
-            aptitude.SetOutfit(info?["apt"]?.ToString());
-            profileLine.IsVisible=info!=null;
+            aptitude.SetOutfit(BaseGrades(choice));
+            profileLine.IsVisible=info!=null || choice?.Aptitude!=null || choice?.PendingCn==true;
         }
         button.Click+=(_,_)=>OpenPicker();
         change.Click+=(_,_)=>OpenPicker();

@@ -47,6 +47,7 @@ def _context(*, year=3, terminal=False, senior=CAP, budget=None, count=15):
         policy["trigger_budget"] = budget
     return {"larc_year": year, "terminal_build": terminal, "policy": policy,
             "arc_policy": {"enabled": True, "mode": "tiered_ladder",
+                           "ladder": {"tiers": [{"id": "T0", "skills": ["直线巧者"]}]},
                            "stage_policy": {"senior_arc": deepcopy(senior)}}}
 
 
@@ -252,6 +253,7 @@ def test_worker_checks_budget_before_any_selection(modules, monkeypatch, tmp_pat
     policy = _context(senior={**CAP, "mode": mode})["arc_policy"]
     policy["final_target"] = {"style": "leader"}
     fake_target = SimpleNamespace(policy_from_run=lambda *_: policy,
+                                  list_only_policy=worker._target_policy().list_only_policy,
                                   target_context=lambda context, p: {**context, "arc_policy": p},
                                   read_current_stats=lambda *_a, **_kw: {}, validate_target_plan=Mock())
     monkeypatch.setattr(worker, "_target_policy", lambda: fake_target)

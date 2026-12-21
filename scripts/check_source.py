@@ -14,11 +14,20 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 SKIP = {'.git', '.build', 'bin', 'obj', '__pycache__', '.venv', '.pytest_cache'}
 FORBIDDEN_NAMES = {
+    'device-key.dpapi', 'issuer-key.dpapi',
     'admin.json', 'worker-secrets.json', 'private-service-auth.json',
     'distribution-receipt.json', 'mfa-accounts.json', 'credentials.json',
     'authorization.json', 'control_token.json', 'device-key-v1.bin',
 }
 FORBIDDEN_PATHS = (
+    'config/career_extension/', 'tools/career_extension_issuer.py',
+    'pacer/backend/scripts/cut_farming_parts/', 'pacer/backend/scripts/cut_farming.py',
+    'pacer/backend/scripts/career_sieve_cycle.py',
+    'pacer/backend/core/auto_trainer/cut_benchmark.py',
+    'pacer/backend/core/auto_trainer/cut_character_event.py',
+    'pacer/backend/core/auto_trainer/cut_race_freeze_recovery.py',
+    'pacer/backend/core/auto_trainer/cut_screenshot_lifecycle.py',
+    'pacer/backend/core/auto_trainer/larc_ss_sieve.py',
     'pacer/runtime/', 'pacer/ocr/', 'pacer/backend/data/', 'pacer/backend/assets/',
     'pacer/backend/bridges/', 'pacer/backend/runs/', 'pacer/backend/logs/',
     'pacer/backend/.cache/', 'pacer/strategy_packs/',
@@ -154,6 +163,9 @@ def check(root=ROOT, *, strict_legacy=False):
             continue
         name = relative.as_posix()
         count += 1
+        if path.suffix.lower() in {'.maacareer', '.uafmodel', '.dpapi'}:
+            issues.append({'path': name, 'kind': 'private_extension_or_device_data'})
+            continue
         is_legacy = name in LEGACY_PREEXISTING_059_PATHS
 
         pinned_public = False

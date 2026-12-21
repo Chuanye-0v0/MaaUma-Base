@@ -1,11 +1,25 @@
 """Local preset/schema/AI setup actions, independent of emulator binding."""
 LOCAL_ACTIONS=frozenset({'configuration_snapshot','cut_presets','career_presets',
+    'career_extension_status','career_extension_request','career_extension_install',
     'save_cut_preset','save_career_preset','select_cut_preset','select_career_preset',
     'decision_preferences_schema','validate_decision_preferences','preview_decision_preferences','continuation_schema',
     'ai_schema','ai_status','ai_test','ai_configure','ai_clear'})
 
 
 def handle(host,request,*,root,center_enabled):
+    if request.get('action') in {'career_extension_status','career_extension_request','career_extension_install'}:
+        from pathlib import Path
+        from core import career_access
+        if request['action']=='career_extension_status':
+            return career_access.status()
+        if host.service and host.service.snapshot()['state'] in ('starting','running','paused','stopping','unresponsive'):
+            raise ValueError('请在任务结束后管理扩展。')
+        if request['action']=='career_extension_request':
+            return career_access.device_request()
+        source = Path(request.get('path') or '')
+        if not source.is_absolute() or source.suffix.lower() != '.maacareer':
+            raise ValueError('请选择已签发的 .maacareer 扩展包。')
+        return career_access.install_extension(source)
     if request.get('action')=='preview_decision_preferences':
         from desktop.scoring_preview import preview
         return preview(request)

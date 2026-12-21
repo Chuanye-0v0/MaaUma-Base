@@ -158,6 +158,56 @@ def _load_api(d1_root, *, endpoint=None):
     return api
 
 
+def _factor_api():
+    # Called only in the clean D1 interpreter, after _load_api bound the endpoint.
+    from core import harvest_factors, harvest_presets, factor_designation
+    from core.autonomous_training.live import AutonomousDevice
+    from types import SimpleNamespace
+    return SimpleNamespace(policy=harvest_factors, designation=factor_designation, validate=harvest_presets.validate_snapshot,
+                           roll_limit=harvest_presets.effective_rerolls,
+                           step=AutonomousDevice.step)
+
+
+def _factor_choice(factors, observed, context, report):
+    """Plan on a copy. A no-input re-observation must not consume a decision."""
+    if context.get("factors_requested") or context.get("factor_choice_submitted"):
+        return None, None
+    previous = report.get("factor_selection") or {}
+    controls = observed.get("actions") or {}
+    is_prompt = observed["page"] == "factor_reroll_confirm"
+    if is_prompt != bool(previous.get("pending")):
+        return None, None  # Wait for the exact prompt; never adopt another cart.
+    comparison = {"select_original_factors", "select_new_factors"}
+    if previous.get("needs_comparison") and not comparison.issubset(controls):
+        return None, None
+    if comparison.intersection(controls) and not previous:
+        return None, None
+    trial = {"harvest_preset": context["harvest_preset"]}
+    if previous:
+        trial["factor_selection"] = deepcopy(previous)
+    action = factors.policy.next_factor_action(observed, trial)
+    decision = trial["factor_selection"]
+    if action is None and decision.get("done"):
+        report["factor_selection"] = decision
+        return "confirm_factors", None
+    return action, decision
+
+
+def _factor_summary(plan, state):
+    profile = plan["factor_profile"]
+    retained = state.get("retained") or {}
+    has_requirements = bool(profile.get("requirements"))
+    verified = state.get("done") and retained.get("score") is not None
+    return {
+        "name": profile["name"], "rolls": state.get("rolls", 0),
+        "tp_spent": state.get("tp_spent", 0), "jewel_spent": state.get("jewel_spent", 0),
+        "score": retained.get("score") if verified else None,
+        "has_requirements": has_requirements,
+        "target_met": bool(state.get("target_met")) if has_requirements and verified else None,
+        "limit_reason": state.get("limit_reason"),
+    }
+
+
 def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
     report = {"schema_version": "larc_terminal_settlement.v1", "ok": False,
         "reason": "dry_run_no_device_actions", "endpoint": endpoint, "records": []}
@@ -167,6 +217,8 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
     readonly_postcondition = False
     def save():
         if destination is not None:
+            if report.get("factor_plan") and report.get("factor_selection"):
+                report["factor_summary"] = _factor_summary(report["factor_plan"], report["factor_selection"])
             _write(destination, report)
     try:
         root, output, d1 = (Path(p).resolve() for p in (run_root, output_dir, d1_root))
@@ -194,6 +246,12 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
                 raise ValueError("settlement_report_context_mismatch")
             if state.get("status") == "complete" and saved.get("ok") is True and saved.get("final_page") == "home":
                 return saved
+            if saved.get("factor_plan") != finish.get("factor_plan"):
+                raise ValueError("settlement_factor_plan_changed")
+            if saved.get("factor_plan") and not saved.get("factor_selection") and any(
+                    row.get("action_id") in {"factor_reroll", "confirm_factor_reroll"}
+                    and row.get("status") == "completed" for row in saved.get("records", [])):
+                raise ValueError("settlement_factor_receipt_missing")
             boundary_path = original.parent/'capture/recovery/last-action.json'
             boundary = _read(boundary_path) if boundary_path.is_file() else {}
             for row in saved.get('records', []):
@@ -222,6 +280,8 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
                 "original_report":str(backup),"completed_actions_replayed":False})
         else:
             output.mkdir(parents=True, exist_ok=False)
+            if finish.get("factor_plan"):
+                report["factor_plan"] = deepcopy(finish["factor_plan"])
         destination = output / "report.json"
         report.update(run_session_id=root.name, turn_index=progress["next_turn"], reason="in_progress")
         save()
@@ -229,6 +289,11 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
             "status": "pending", "report_path": str(destination)}
         _write(state_path, state)
         api = _load_api(d1, endpoint=endpoint)
+        # No profile on the verified finish receipt means normal settlement,
+        # even if a daily preset or a newer panel configuration now exists.
+        plan = report.get("factor_plan")
+        factors = _factor_api() if plan else None
+        preset = factors.validate({**plan, "version": 1, "skill_list": None}) if factors else None
         wait_policy = _transition_policy()
         api.bind_transport(endpoint)
         class ResultOnlyDevice(api.Device):
@@ -258,6 +323,10 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
                             'actions':{'confirm_title_notice':{'point':list(point)}}}
                 return observed
             def step(self, action, stop_event=None):
+                if factors and (action in factors.policy.FACTOR_ACTIONS or action in factors.designation.PAGES):
+                    # D1's normal dispatch path re-observes the source, validates
+                    # owner/cost/budget and marks intent before the device input.
+                    return factors.step(self, action, stop_event)
                 if action not in SETTLEMENT_ACTIONS:
                     raise ValueError("settlement_action_forbidden:" + action)
                 return super().step(action, stop_event)
@@ -265,6 +334,10 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
         device.connect()
         device.context.update(mode="harvest", harvest_active=True,
             completion_submitted=True, harvest_update_team=False)
+        if preset:
+            device.context["harvest_preset"] = preset
+            if report.get("factor_selection"):
+                device.context["factor_selection"] = deepcopy(report["factor_selection"])
         goal_path = root / "goal.json"
         if goal_path.is_file():
             try:
@@ -277,12 +350,16 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
         prior_actions = {row["action_id"] for row in report["records"]
                          if row.get('status') != 'not_performed_reobserve'}
         if "confirm_factors" in prior_actions: device.context["factors_requested"] = True
+        for rec in report["records"]:
+            if rec["status"]=="completed" and rec["action_id"].endswith("_designation"):
+                device.context["designation_action"] = rec["action_id"]
         if "confirm_factor_choice" in prior_actions: device.context["factor_choice_submitted"] = True
         if "close_completed_training" in prior_actions:
             device.context.update(completion_home_submitted=True, harvest_home_submitted=True)
         wait_budget = wait_policy.TransitionBudget(clock=lambda: time.monotonic())
         last_source = None
-        while len(report["records"]) < 40:
+        # A paid roll has at most one intent, one confirmation and one choice.
+        while len(report["records"]) < 40 + 3 * (factors.roll_limit(preset) if preset else 0):
             observed = device.capture()
             if observed.get("endpoint") != endpoint:
                 raise ValueError("settlement_capture_device_mismatch")
@@ -291,6 +368,15 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
             controls = page, tuple(sorted(observed.get("actions", {})))
             wait_budget.observe(key=controls, phase=_settlement_wait_phase(wait_policy, observed))
             action = _settlement_action(observed, api.result_actions)
+            if page in {"designation_offer","designation_pass","designation_choices"}:
+                # An ordinary settlement without a plan may only take the
+                # explicit "finish without designation" action.
+                if factors is None:
+                    factors = _factor_api()
+                action = factors.designation.choose(observed, device.context)
+            factor_decision = None
+            if preset and not readonly_postcondition and page in {"factor_result", "factor_reroll_confirm"}:
+                action, factor_decision = _factor_choice(factors, observed, device.context, report)
             if readonly_postcondition and _confirmed_close_destination(
                     report["records"][-1], observed, action):
                 # The old dispatch is observed, never repeated. A recognized
@@ -332,6 +418,15 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
                 continue
             record = {"action_id": action, "source_frame": observed.get("screenshot_path"),
                 "source_page": page, "status": "pending"}
+            if action.endswith("_designation"):
+                record["designation_target"] = observed.get("designation_target")
+            if factor_decision is not None:
+                device.context["factor_selection"] = factor_decision
+                record["factor_roll"] = factor_decision["rolls"]
+                if action in {"factor_reroll", "confirm_factor_reroll", "cancel_factor_reroll"}:
+                    record["observed_cost"] = observed.get("factor_reroll_cost")
+                elif action in {"select_original_factors", "select_new_factors"}:
+                    record["comparison"] = deepcopy(factor_decision.get("comparison_decision"))
             report["records"].append(record)
             save()
             try:
@@ -362,6 +457,11 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
                         save()
                         continue
                 raise
+            if factor_decision is not None:
+                # Commit the charge and its receipt atomically. Until then the
+                # pending record prevents any retry after an interrupted dispatch.
+                factors.policy.record_factor_receipt(action, receipt, device.context)
+                report["factor_selection"] = deepcopy(device.context["factor_selection"])
             record.update(status="completed" if receipt.get("performed") is True else "unconfirmed",
                 receipt=receipt)
             save()

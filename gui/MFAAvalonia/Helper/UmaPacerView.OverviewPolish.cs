@@ -138,7 +138,21 @@ public sealed partial class UmaPacerView
             Grid.SetColumn(buttons,narrow?0:1);Grid.SetRow(buttons,narrow?1:0);
             buttons.HorizontalAlignment=narrow?HorizontalAlignment.Left:HorizontalAlignment.Right;
         };
-        var card=PacerPolishTheme.Card(new StackPanel{Spacing=3,Children={panel,BuildOverviewPreflightDisclosure()}},12);
+        var manual=SharedSkillWorkspace.Button("手动工具 · 单次学技…");
+        manual.Name="PacerOverviewSkillOnce";
+        manual.VerticalAlignment=VerticalAlignment.Top;
+        manual.MinHeight=30;
+        manual.Padding=new Thickness(10,4);
+        manual.FontSize=13;
+        ToolTip.SetTip(manual,"在技能获取页或育成结束确认页按清单购买一批。不会结束育成。");
+        manual.Click+=async (_,_)=>{
+            if(TopLevel.GetTopLevel(this) is Window window)await SharedSkillOnceView.ShowAsync(window);
+        };
+        var tools=new DockPanel { Margin=new Thickness(0,4,0,0) };
+        DockPanel.SetDock(manual,Dock.Right);
+        tools.Children.Add(manual);
+        tools.Children.Add(BuildOverviewPreflightDisclosure());
+        var card=PacerPolishTheme.Card(new StackPanel{Spacing=3,Children={panel,tools}},12);
         card.Name="PacerOverviewStatusCard";card.Margin=new Thickness(0,0,0,10);
         return card;
     }
@@ -301,7 +315,7 @@ public sealed partial class UmaPacerView
 
         var connectionReason=(bridge as MaaUmaSharedConnectionBridge)?.ConnectionMessage
             ?? "尚未选择可用的模拟器，请先选择 ADB 设备。";
-        string reason=start.IsEnabled?"":!endpointValid?connectionReason:
+        string reason=start.IsEnabled?"":!active&&workflowLibrary?.StartBlockReason is string blocked?blocked:!endpointValid?connectionReason:
             busy?"设备正在被其他任务使用，请等待任务结束。":
             pending?"日活记录待核实，请先检查该设备上一项任务的结果。":
             current.DailyRunning&&!active?"正在执行日活，请等待任务结束。":

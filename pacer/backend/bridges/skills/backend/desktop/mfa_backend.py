@@ -318,7 +318,18 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
             if prior_harvest.get('action_outcome', {}).get('execution_status') == 'uncertain':
                 factor_handoff = inspect_factor_handoff(source, endpoint)
             parts = source.parts
-            if len(parts) < 5 or source.name != 'harvest' or (not source.parent.name.isdigit()) or (source.parent.parent.name != 'tasks') or (not owner.is_relative_to(source.parents[3])) or (owner.name != 'harvest') or (source == Path(output).resolve()) or (prior_harvest.get('ok') is not False) or (prior_harvest.get('current_account_only') is not True) or (context.get('mode') != 'harvest') or (prior_harvest.get('last_observation', {}).get('endpoint') != endpoint) or (prior_harvest.get('action_outcome', {}).get('execution_status') == 'uncertain' and factor_handoff is None and True) or any((context.get(key) is not None and context[key] != options[value] for key, value in (('harvest_learn_skills', 'learn_skills'), ('harvest_update_team', 'update_team')))):
+            from core.harvest_presets import harvest_learning_request
+            requested = harvest_learning_request(context, prior_harvest)
+            if (len(parts) < 5 or source.name != 'harvest' or not source.parent.name.isdigit()
+                    or source.parent.parent.name != 'tasks' or not owner.is_relative_to(source.parents[3])
+                    or owner.name != 'harvest' or source == Path(output).resolve()
+                    or prior_harvest.get('ok') is not False or prior_harvest.get('current_account_only') is not True
+                    or context.get('mode') != 'harvest' or prior_harvest.get('last_observation', {}).get('endpoint') != endpoint
+                    or (prior_harvest.get('action_outcome', {}).get('execution_status') == 'uncertain' and factor_handoff is None)
+                    or (requested is not None and requested != options['learn_skills'])
+                    or (context.get('harvest_update_team') is not None and context['harvest_update_team'] != options['update_team'])
+                    or (requested is True and context.get('harvest_learn_skills') is False
+                        and context.get('harvest_preset') != options.get('preset'))):
                 raise RuntimeError('harvest_resume_owner_unverified')
             for path in owner.rglob('last-action.json'):
                 if json.loads(path.read_text(encoding='utf8')).get('execution_status') == 'uncertain':

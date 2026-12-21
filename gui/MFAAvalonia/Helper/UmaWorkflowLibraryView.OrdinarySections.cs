@@ -196,6 +196,8 @@ public sealed partial class UmaWorkflowLibraryView
                     var draftBuild=EnsureBuildDraft(capturedBuildId);
                     if(fromMode is "cut_preserve" or "cut_then_career")
                         UmaWorkflowLibraryModel.SyncCutSettingsBetweenModes(draftBuild,fromMode,toMode);
+                    draftBuild["purpose_id"]=toMode;
+                    if(fromMode!=null)draftBuild.Obj("mode_settings")?.Remove(fromMode);
                     modeId=toMode;
                     library["selected_mode_id"]=toMode;
                     LoadSelection();
@@ -231,12 +233,25 @@ public sealed partial class UmaWorkflowLibraryView
     }
     private static void PatchOrdinaryOptions(JObject target,JObject previous,JObject next)
     {
-        foreach(var property in previous.Properties().Where(p=>next.Property(p.Name)==null).ToArray())target.Remove(property.Name);
+        foreach(var property in previous.Properties().Where(p=>next.Property(p.Name)==null).ToArray())
+        {
+            if(property.Name=="arc_policy" && target[property.Name] is JObject live && property.Value is JObject old){
+                // Reverting a course edit must leave any rules added by the skills page.
+                foreach(var prior in old.Properties())
+                    if(JToken.DeepEquals(live[prior.Name],prior.Value))live.Remove(prior.Name);
+                if(live.HasValues)continue;
+            }
+            target.Remove(property.Name);
+        }
         foreach(var property in next.Properties()) {
             var before=previous[property.Name];if(JToken.DeepEquals(before,property.Value))continue;
-            if(before is JObject prior&&property.Value is JObject value&&target[property.Name] is JObject original)PatchOrdinaryOptions(original,prior,value);
+            if(property.Name=="arc_policy" && property.Value is JObject policy && target[property.Name] is JObject latest)
+                PatchOrdinaryOptions(latest,before as JObject??new JObject(),policy);
+            else if(property.Name!="factor_plan" && before is JObject prior&&property.Value is JObject value&&target[property.Name] is JObject original)PatchOrdinaryOptions(original,prior,value);
             else target[property.Name]=property.Value.DeepClone();
         }
+        if((bool?)target["terminal_skills"]==false && target["factor_plan"] is JObject inactive)
+            FactorPlanPicker.ClearSpend(inactive);
     }
     private static JObject OrdinaryObject(JObject parent,string key)
     {
@@ -274,7 +289,7 @@ public sealed partial class UmaWorkflowLibraryView
                 if(!commit())return false;
             return true;
         }
-        catch(Exception error){status.Text=error.Message;return false;}
+        catch(Exception error){status.Text=error.Message;ToastRequested?.Invoke(error.Message,false,"warn");return false;}
         finally{committingOrdinary=false;}
     }
 
@@ -354,7 +369,7 @@ public sealed partial class UmaWorkflowLibraryView
             careerBatchSection.IsVisible=careerBatchLimits!=null&&(supported||CareerCount(draft)>1);
             careerBatchField.IsVisible=supported;
             resetCareerBatch.IsVisible=!supported;
-            careerBatchHint.Text=supported?"当前局计作第 1 局。后续开局需要在下面选定具体马娘。"
+            careerBatchHint.Text=supported?"包含当前局。连续育成请在「马娘与卡组」指定马娘。"
                 :"当前流程只支持单局。恢复单局后可以继续保存流程。";
             ToolTip.SetTip(careerBatchField,careerBatchHint.Text+" 此模式下后续各局沿用当前勾选配置的基本设置。");
             ToolTip.SetTip(resetCareerBatch,careerBatchHint.Text);

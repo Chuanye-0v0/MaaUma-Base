@@ -12,24 +12,26 @@ namespace MFAAvalonia.Helper;
 public sealed partial class UmaPacerView
 {
     private readonly UmaCareerPauseDates presetDates=new();
-    private readonly UmaCareerPauseDates planDates=new();
-    private readonly CheckBox planFirstArc=new(){Content="首次凯旋门前手动学技能"};
-    private readonly CheckBox planFinalArc=new(){Content="末次凯旋门前交还操作"};
-    private readonly Button applyPlan=new(){Name="PacerApplyCurrentPausePlan",Content="应用本局暂停计划"};
-    private readonly Button reloadPlan=new(){Name="PacerReloadCurrentPausePlan",Content="重新读取本局计划"};
+    private readonly UmaCareerPauseDates planDates=new(){Name="PacerCurrentPauseDates"};
+    private readonly CheckBox planFirstArc=new(){Name="PacerPlanFirstArc",IsVisible=false};
+    private readonly CheckBox planFinalArc=new(){Name="PacerPlanFinalArc",IsVisible=false};
+    private readonly Button applyPlan=new(){Name="PacerApplyCurrentPausePlan",Content="应用到本局"};
+    private readonly Button reloadPlan=new(){Name="PacerReloadCurrentPausePlan",Content="重新读取"};
     private readonly TextBlock planStatus=new(){Name="PacerCurrentPausePlanStatus",TextWrapping=Avalonia.Media.TextWrapping.Wrap};
     private readonly TextBlock planRules=new(){TextWrapping=Avalonia.Media.TextWrapping.Wrap};
-    private readonly Expander currentPlan=new(){Name="PacerCurrentPausePlan",Header="本局暂停计划",HorizontalAlignment=HorizontalAlignment.Stretch,IsVisible=false};
+    private readonly Expander currentPlan=new(){Name="PacerCurrentPausePlan",Header="本局交接日期",HorizontalAlignment=HorizontalAlignment.Stretch,IsVisible=false};
     private string? planRun,planEndpoint;
     private long? planRevision;
     private bool planDirty,planBusy,loadingPlan,planStale;
 
     private Control BuildCurrentPausePlan()
     {
+        UmaCutPanel.PacerPolishTheme.Primary(applyPlan);
+        UmaCutPanel.PacerPolishTheme.Secondary(reloadPlan);
+        applyPlan.Margin=new Avalonia.Thickness(0,0,8,0);
         var actions=new WrapPanel {Children={applyPlan,reloadPlan}};
-        currentPlan.Content=new StackPanel {Spacing=9,Children={
-            new TextBlock {Text="只修改本局的暂停安排；不更换角色、策略或卡组。删除停点不会继续已暂停的局。",TextWrapping=Avalonia.Media.TextWrapping.Wrap},
-            planFirstArc,planFinalArc,planDates,actions,planStatus,planRules}};
+        currentPlan.Content=new StackPanel {Spacing=6,Children={
+            planRules,planFirstArc,planFinalArc,planDates,actions,planStatus}};
         void Dirty(){if(!loadingPlan){planDirty=true;planStatus.Text="本局计划有未应用修改。";if(snapshot!=null)RenderManualPlan(context());}}
         planFirstArc.IsCheckedChanged+=(_,_)=>Dirty();planFinalArc.IsCheckedChanged+=(_,_)=>Dirty();planDates.Changed+=Dirty;
         presetDates.Changed+=()=>{if(!applying)savePreset.Content="保存配置";};
@@ -37,13 +39,7 @@ public sealed partial class UmaPacerView
         reloadPlan.Click+=async(_,_)=>{if(planBusy)return;await Refresh();if(snapshot!=null)LoadCurrentPausePlan(true);};
         return currentPlan;
     }
-    private static string DisplayDate(JToken? date)
-    {
-        if(date is not JObject)return "未核验";
-        var year=(int?)date?["year_index"];var month=(int?)date?["month"];var half=(string?)date?["half"];
-        if(year is not (1 or 2 or 3)||month is <1 or >12||month==null||half is not ("first" or "second"))return "未核验";
-        return new[]{"初级","经典","高级"}[year.Value-1]+$" {month}月"+(half=="first"?"上半月":"下半月");
-    }
+    private static string DisplayDate(JToken? date)=>UmaCareerPauseDates.Describe(date);
     private void LoadCurrentPausePlan(bool force=false)
     {
         var manual=snapshot?["manual_handoff"] as JObject;var plan=manual?["plan"] as JObject;
@@ -53,7 +49,9 @@ public sealed partial class UmaPacerView
         if(!force&&!changed&&planDirty)return;
         var config=plan["config"] as JObject??manual?["config"] as JObject??new JObject();
         loadingPlan=true;
-        try {planFirstArc.IsChecked=(bool?)config["first_arc"]==true;planFinalArc.IsChecked=(bool?)config["final_arc"]==true;
+        try {
+            UmaCareerPauseDates.LoadLegacy(planFirstArc,(bool?)config["first_arc"]==true,false);
+            UmaCareerPauseDates.LoadLegacy(planFinalArc,(bool?)config["final_arc"]==true,true);
             planDates.Load(config["dates"] as JArray);planRun=run;planEndpoint=endpoint;planRevision=(long?)plan["revision"];
             planDirty=false;planStale=false;}
         finally {loadingPlan=false;}
@@ -68,18 +66,19 @@ public sealed partial class UmaPacerView
             LoadCurrentPausePlan();return;
         }
         planStale=planDirty&&(long?)plan?["revision"]!=planRevision;
-        applyPlan.IsEnabled=!planBusy&&!planStale&&planRevision!=null&&planEndpoint==current.Endpoint;
+        applyPlan.IsEnabled=planDirty&&!planBusy&&!planStale&&planRevision!=null&&planEndpoint==current.Endpoint;
         reloadPlan.IsEnabled=!planBusy;
         planDates.IsEnabled=planFirstArc.IsEnabled=planFinalArc.IsEnabled=!planBusy;
         if(planStale)planStatus.Text="后台计划已更新；当前修改尚未应用，请重新读取后编辑。";
-        else if(!planDirty&&!planBusy)planStatus.Text=$"本局计划版本 {planRevision}；在后续安全检查点生效。";
+        else if(!planDirty&&!planBusy)planStatus.Text="仅本局生效。到指定日期暂停，修改日期不会自动恢复已暂停的育成。";
         var date=DisplayDate(plan?["observed_date"]);
-        var dateText=(string?)plan?["date_status"]=="verified"?"已核验日期："+date:"当前日期未核验；上次已核验日期："+date;
-        var states=new System.Collections.Generic.Dictionary<string,string>{{"disabled","未启用"},{"pending","待到达"},
-            {"waiting","等待人工继续"},{"acknowledged","已确认"},{"missed","已错过，不补停"},{"date_unknown","日期未核验"}};
-        var rules=(plan?["rules"] as JArray??new()).OfType<JObject>().Select((rule,index)=>
-            (DisplayDate(rule) is var label&&label!="未核验"?label:$"停点 {index+1}")+"："+states.GetValueOrDefault((string?)rule["status"]??"","状态待确认"));
-        planRules.Text=dateText+"\n"+string.Join("\n",rules);
+        var dateText=(string?)plan?["date_status"]=="verified"?"当前日期 · "+date:
+            date=="未核验"?"当前日期尚未确认":"当前日期尚未确认，上次为 "+date;
+        var states=new Dictionary<string,string>{{"waiting","等待人工继续"},{"acknowledged","已确认"},{"missed","已错过，不补停"}};
+        var rules=(plan?["rules"] as JArray??new()).OfType<JObject>()
+            .Where(rule=>states.ContainsKey((string?)rule["status"]??""))
+            .Select(rule=>DisplayDate(rule)+" "+states[(string)rule["status"]!]);
+        planRules.Text=string.Join("   ·   ",new[]{dateText}.Concat(rules));
     }
     private async Task ApplyCurrentPausePlan()
     {
@@ -98,7 +97,7 @@ public sealed partial class UmaPacerView
             if((bool?)receipt?["accepted"]!=true||(string?)receipt?["request_id"]!=id||(bool?)receipt?["pause_unchanged"]!=true)
                 throw new IOException("本局计划保存尚未确认；不会自动重试，当前暂停状态未由界面更改。");
             snapshot=result;planDirty=false;LoadCurrentPausePlan(true);
-            planStatus.Text="本局暂停计划已应用；在后续安全检查点生效。当前人工暂停不会自动解除。";
+            planStatus.Text="已更新本局交接日期。当前暂停状态不变。";
             hint.Text=planStatus.Text;
         }catch(Exception error){planStatus.Text="计划未应用："+error.Message;}
         finally {planBusy=false;RenderManualPlan(context());}

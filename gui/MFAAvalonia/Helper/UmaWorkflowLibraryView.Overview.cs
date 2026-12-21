@@ -30,7 +30,7 @@ public sealed partial class UmaWorkflowLibraryView
         var tObj=optObj?["targets"] as JObject;
         int T(string k,int def)=>(int?)tObj?[k]??def;
         var targetsStr=$"{T("speed",1550)} / {T("stamina",1200)} / {T("power",1200)} / {T("guts",1000)} / {T("wisdom",1200)}";
-        return ($"{SelectedModeLabel} · {SelectedConfigurationLabel}", eq, state, badgeText, targetsStr);
+        return ($"{ScenarioName} · {SelectedModeLabel} · {SelectedConfigurationLabel}", eq, state, badgeText, targetsStr);
     }
     private void UpdateSummary()
     {
@@ -91,7 +91,7 @@ public sealed partial class UmaWorkflowLibraryView
             finally{loading=priorLoading;}
         }
         summary.Text=node==null?"下次开局 · 请选择运行配置"
-            :v2BuiltinMode?$"下次开局 · 方案「{SelectedConfigurationLabel}」· 模式「{SelectedModeLabel}」· "+EquipmentText(settings)
+            :v2BuiltinMode?$"{ScenarioName} · {SelectedModeLabel} · {SelectedConfigurationLabel} · "+EquipmentText(settings)
             :"下次开局 · "+EquipmentText(settings);
         if(cut&&settings?["max_attempts"] is JValue attempts)summary.Text+=$" · 最多 {attempts} 局";
         if(careerBatchLimits!=null&&CanRepeatCareer(doc))summary.Text+=$" · 连续 {CareerCount(doc)} 局";
@@ -105,6 +105,9 @@ public sealed partial class UmaWorkflowLibraryView
             summary.Text+=$" · 目标 {T("speed",1550)}/{T("stamina",1200)}/{T("power",1200)}/{T("guts",1200)}/{T("wisdom",1200)}";
         }
         if(MissingStrategy!=null)summary.Text=$"策略 {MissingStrategy} 不可用，可复制并改用 2.3。原配置保留。  "+summary.Text;
+        if(modeId=="parent_career")summary.Text=ParentPlanSummary(settings,doc);
+        if(StartBlockReason is string block)summary.Text=block;
+        ShowReviewPanel(onSetupPage);
         ToolTip.SetTip(summary,summary.Text);
         var isDirty=v2BuiltinMode?(buildId!=null&&dirtyBuilds.Contains(buildId)):dirty.Contains(Key);
         save.Content="保存（Ctrl+S）";
@@ -117,7 +120,7 @@ public sealed partial class UmaWorkflowLibraryView
         saveOnConfigurationPage.Content=isDirty?"保存当前配置 · 有修改":"保存当前配置";
         discardChanges.IsVisible=isDirty;
         RefreshPolishSaveBar();
-        deleteProfile.IsEnabled=!busy&&(v2BuiltinMode?Builds.Count()>1:((Mode()?["profiles"] as JArray)?.Count??0)>1);
+        deleteProfile.IsEnabled=!busy&&(v2BuiltinMode?ScenarioBuilds.Count()>1:((Mode()?["profiles"] as JArray)?.Count??0)>1);
     }
     internal static string EquipmentText(JObject? settings,IReadOnlyList<UmaTraineeChoice>? choices=null)
     {
@@ -171,11 +174,28 @@ public sealed partial class UmaWorkflowLibraryView
     }
     public async Task StartSelectedAsync()
     {
+        if(StartBlockReason is string block)throw new InvalidOperationException(block);
         if (!CommitOrdinary())
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(status.Text)
                 ? "当前育成配置存在未通过校验的输入，请切到「育成配置」检查并保存后再启动。"
                 : status.Text);
-        var document = ReadSelectedDocument();
+        if(HasPolishUnsavedChanges)
+        {
+            if(TopLevel.GetTopLevel(SelectorBar) is not Window window)
+                throw new InvalidOperationException("请先保存或放弃当前草稿，再开始育成。");
+            var choice=await PromptPolishChanges(window,false,starting:true);
+            if(choice=="save")
+            {
+                await SaveFromPolishBarAsync();
+                if(HasPolishUnsavedChanges)throw new InvalidOperationException("方案未保存，已取消启动。");
+            }
+            else if(choice=="discard")DiscardPolishChanges();
+            else return;
+        }
+        var savedStart=SavedVisualDocument();
+        if(v2BuiltinMode && SavedBuild()==null)
+            throw new InvalidOperationException("请先保存新方案，再开始育成。");
+        var document = SharedSkillUse.RefreshForStartWithDefaults(savedStart??ReadSelectedDocument(),polishEventEditor?.ReadPortablePreferences());
         if(unavailableRevisions.Count!=0 && UnavailablePolicies(document).FirstOrDefault().Str("revision") is string missing)
             throw new InvalidOperationException($"策略 {missing} 不可用，请切换方案或点击「复制并改用 2.3」。");
         var primary = PrimaryOptions((JObject)document.DeepClone());
@@ -211,8 +231,9 @@ public sealed partial class UmaWorkflowLibraryView
         retryInitButton.IsEnabled=!value;
         if(initialized)retryInitButton.IsVisible=false;
         modes.IsEnabled=profiles.IsEnabled=profileName.IsEnabled=saveAsName.IsEnabled=saveAsPurify.IsEnabled=configurationEditor.IsEnabled=careerBatchCount.IsEnabled=!value;
-        deleteProfile.IsEnabled=!value&&(v2BuiltinMode?Builds.Count()>1:((Mode()?["profiles"] as JArray)?.Count??0)>1);
+        deleteProfile.IsEnabled=!value&&(v2BuiltinMode?ScenarioBuilds.Count()>1:((Mode()?["profiles"] as JArray)?.Count??0)>1);
         strategySteps.IsEnabled=!value&&strategySteps.ItemCount>1;
+        scenarios.IsEnabled=isV2&&!value;
         RefreshPolishSaveBar();
     }
 }

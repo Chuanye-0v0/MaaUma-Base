@@ -170,7 +170,12 @@ def confirm(run):
 @pytest.mark.parametrize("template,second", [("direct_career", False), ("direct_career", True),
                                              ("ace_career_cycle", False), ("ss_sieve_cycle", False)])
 @pytest.mark.parametrize("stage", ["first_arc", "date"])
-def test_cold_handoff_returns_only_for_confirmation(tmp_path, template, second, stage):
+def test_cold_handoff_returns_only_for_confirmation(tmp_path, template, second, stage, monkeypatch):
+    if template in ('ace_career_cycle', 'ss_sieve_cycle'):
+        # These four cases exercise a center with the optional executors loaded.
+        from core import career_access
+        monkeypatch.setattr(career_access, 'advanced_available', lambda: True)
+        monkeypatch.setattr(career_access, 'advanced_mounted', lambda: True)
     from core.auto_trainer import larc_manual_handoff as handoff
     from scripts.career_workflow_runtime import run_career
 

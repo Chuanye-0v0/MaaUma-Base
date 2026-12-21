@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import sys
 from typing import Any, Callable
+from core.career_execution_guard import PUBLIC_PURPOSES, ADVANCED_PURPOSES
 
 
 class StrategyExtensionProvider:
@@ -315,13 +316,7 @@ class StrategyExtensionProvider:
         return False
 
 
-BUILTIN_WORKFLOW_MODE_IDS: tuple[str, ...] = (
-    "direct_career",
-    "cut_preserve",
-    "cut_then_career",
-    "ss_sieve_cycle",
-    "ace_career_cycle",
-)
+BUILTIN_WORKFLOW_MODE_IDS = PUBLIC_PURPOSES + ADVANCED_PURPOSES
 
 
 class StrategyExtensionRegistry:
@@ -339,13 +334,20 @@ class StrategyExtensionRegistry:
         self.head_bonuses: dict[str, dict[str, float]] = {}
         self.exports: dict[str, Any] = {}
         self.default_current_revision: str | None = None
-        self.unlocked_workflow_modes: list[str] = list(BUILTIN_WORKFLOW_MODE_IDS)
-        self.allow_custom_workflows: bool = True
         self.weight_presets: list[dict[str, Any]] = []
         self.skill_ladder_presets: list[dict[str, Any]] = []
         self.build_presets: list[dict[str, Any]] = []
         self.loaded_packs: list[dict[str, Any]] = []
         self.load_errors: list[dict[str, str]] = []
+
+    @property
+    def allow_custom_workflows(self) -> bool:
+        from core.career_access import advanced_mounted
+        return advanced_mounted()
+
+    @property
+    def unlocked_workflow_modes(self) -> list[str]:
+        return list(BUILTIN_WORKFLOW_MODE_IDS if self.allow_custom_workflows else PUBLIC_PURPOSES)
 
     def register_workflow_modes(
         self,
@@ -354,18 +356,8 @@ class StrategyExtensionRegistry:
         allow_custom: bool = False,
         unlock_all: bool = False,
     ) -> None:
-        unlocked = set(self.unlocked_workflow_modes) | {"direct_career"}
-        if unlock_all:
-            unlocked.update(BUILTIN_WORKFLOW_MODE_IDS)
-            self.allow_custom_workflows = True
-        if allow_custom:
-            self.allow_custom_workflows = True
-        if modes is not None:
-            for item in modes:
-                mid = str(item).strip()
-                if mid in BUILTIN_WORKFLOW_MODE_IDS:
-                    unlocked.add(mid)
-        self.unlocked_workflow_modes = [mid for mid in BUILTIN_WORKFLOW_MODE_IDS if mid in unlocked]
+        """Legacy strategy manifests are data, never a source of execution permissions."""
+        return None
 
     def register_weight_preset(self, preset: dict[str, Any]) -> None:
         pid = str(preset.get("id") or "").strip()

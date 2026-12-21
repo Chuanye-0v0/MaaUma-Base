@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 
 
-TARGET_FIELDS = frozenset({"distance_type", "style", "surface", "distance_m",
+TARGET_FIELDS = frozenset({"course_id", "distance_type", "style", "surface", "distance_m",
     "track_id", "ground_condition", "season", "weather", "rotation", "field_size"})
 
 
@@ -72,7 +72,11 @@ def normalize_arc_policy(value=None):
     raw_target = value.get("final_target")
     if raw_target is not None and not isinstance(raw_target, dict):
         raise ValueError("arc_policy_final_target_invalid")
-    target = {**(ladder_preset.get("final_target") or {}), **(raw_target or {})} if ladder_preset else (raw_target or {})
+    # Editing the race is independent of choosing a skill ladder. A null
+    # preset with an explicit target replaces (or clears) its old defaults.
+    inherit_course = ladder_preset and not (raw_target is not None and
+        ("course_id" in raw_target or ("preset_id" in value and value["preset_id"] is None)))
+    target = {**(ladder_preset.get("final_target") or {}), **(raw_target or {})} if inherit_course else (raw_target or {})
     if set(target) - TARGET_FIELDS:
         raise ValueError("arc_policy_final_target_invalid")
     target = {k: v for k, v in target.items() if v not in (None, "", "any", "unknown")}
@@ -86,13 +90,17 @@ def normalize_arc_policy(value=None):
     for key in TARGET_FIELDS - {"distance_type", "style", "surface", "field_size"}:
         if key in target and (type(target[key]) is not int or target[key] <= 0):
             raise ValueError("arc_policy_final_target_" + key + "_invalid")
-    if "distance_m" in target and "distance_type" in target:
+    if "course_id" in target:
+        target, _ = _compiler().resolve_cm_target(target)
+    elif "distance_m" in target and "distance_type" in target:
         if target["distance_type"] != _compiler().distance_type_for(target["distance_m"]):
             raise ValueError("arc_policy_distance_conflict")
     entries = value.get("classic_allowlist", [])
     if not isinstance(entries, list) or any(not isinstance(v, str) or not v.strip() for v in entries):
         raise ValueError("arc_policy_classic_allowlist_invalid")
-    preset_id = value.get("preset_id") or (ladder_preset.get("preset_id") if ladder_preset else None)
+    preset_id = value.get("preset_id") or (ladder_preset.get("preset_id") if inherit_course else None)
+    if "course_id" in target:
+        preset_id = None
     if preset_id is not None:
         if not isinstance(preset_id, str) or preset_id not in _compiler().CM_TRACK_PRESETS:
             raise ValueError("arc_policy_preset_id_invalid")
@@ -100,6 +108,8 @@ def normalize_arc_policy(value=None):
     auto_cm = value.get("auto_cm", True)
     if type(auto_cm) is not bool:
         raise ValueError("arc_policy_auto_cm_invalid")
+    if type(value.get("classic_only", False)) is not bool:
+        raise ValueError("arc_policy_classic_only_invalid")
     mid_reserve_pt = value.get("mid_reserve_pt", 360)
     min_mid_discount = value.get("min_mid_discount_percent", 20)
     if type(mid_reserve_pt) is not int or not 0 <= mid_reserve_pt <= 2000:
@@ -115,6 +125,8 @@ def normalize_arc_policy(value=None):
             "mode": mode}
     if ladder_preset_id is not None:
         result["ladder_preset_id"] = ladder_preset_id
+    if value.get("classic_only"):
+        result["classic_only"] = True
     if mode == "tiered_ladder" or value.get("ladder") is not None:
         raw_ladder = value.get("ladder")
         if raw_ladder is not None and not isinstance(raw_ladder, dict):
@@ -136,14 +148,131 @@ def normalize_arc_policy(value=None):
     return result
 
 
+@lru_cache(maxsize=1)
+def _shared_lists():
+    # The skill worker runs under the D1 "core", so it must locate the
+    # Pacer adapter by filename like the tiered planner above.
+    path = Path(__file__).resolve().parents[1] / "shared_skill_list.py"
+    spec = importlib.util.spec_from_file_location("_pacer_shared_skill_list", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def policy_from_timing(timing):
+    result = normalize_arc_policy(timing.get("arc_policy"))
+    if timing.get("shared_skill_lists"):
+        result["shared_skill_lists"] = _shared_lists().normalize_bindings(timing["shared_skill_lists"])
+    return result
+
+
+def _apply_stage_list(result, stage, snapshot):
+    """Materialize only the requested prefix. Keep race settings and the player's bans."""
+    selected = _shared_lists().selected_skills(snapshot)
+    compiler = _tiered_compiler()
+    if "stage_policy" not in result:
+        result["stage_policy"] = compiler.normalize_stage_policy({}, mode="auto_cm")
+    cfg = result["stage_policy"][stage]
+    if stage == "senior_arc" and cfg["mode"] == "t0_only":
+        # Explicit "only the first group" is tighter than the common cutoff.
+        selected["tiers"] = selected["tiers"][:1]
+    allowed = [tier["id"] for tier in selected["tiers"]]
+    old = result.get("ladder", {})
+    ladder = {
+        "tiers": selected["tiers"],
+        "within_tier_order": "strict_order",
+        "avoid": list(dict.fromkeys(old.get("avoid", []) + selected["avoid"])),
+        "allow_lower_fallback": False,
+        "unlisted_policy": "skip",
+    }
+    # Preserve existing constraints and explicit preferences, but a combo
+    # referring to a tier outside the selected range must not reintroduce it.
+    for key in ("groundwork_gate", "accel_group_caps", "mutex_groups", "green_skill_quota", "stamina_gap_boost"):
+        if key in old:
+            ladder[key] = old[key]
+    ladder["combo_promotions"] = [row for row in old.get("combo_promotions", []) if row["target_tier"] in allowed]
+    result["ladder"] = compiler.normalize_ladder_policy(ladder)
+    if stage != "terminal":
+        cfg["allowed_tiers"] = allowed
+        cfg.pop("skill_allowlist", None)
+    result["mode"] = "tiered_ladder"
+    result.pop("classic_only", None)
+    result.pop("ladder_preset_id", None)
+
+
+def list_only_policy(policy, *, year=None, terminal=False):
+    """Resolve a single purchase stage without editing the user's stored policy.
+
+    A course or a skill recommendation is never a purchase list. Legacy explicit
+    classic names stay local to that race, even if a later stage has a ladder.
+    """
+    if not terminal and year not in (2, 3):
+        raise ValueError("arc_skill_year_invalid")
+    result = normalize_arc_policy(policy)
+    result["list_only"] = True
+    result["auto_cm"] = False
+
+    def skip(reason):
+        result.update(enabled=False, skip_reason=reason)
+        return result
+
+    if not result["enabled"]:
+        return skip("arc_skills_disabled")
+    classic = not terminal and year == 2
+    stage = "terminal" if terminal else "classic_arc" if classic else "senior_arc"
+    cfg = result.get("stage_policy", {}).get(stage, {})
+    if cfg.get("mode") == "skip":
+        return skip("skipped_by_stage_policy")
+    shared = policy.get("shared_skill_lists") or {}
+    if stage in shared:
+        _apply_stage_list(result, stage, shared[stage])
+        cfg = result["stage_policy"][stage]
+
+    legacy = result["mode"] == "auto_cm"
+    if legacy and not classic:
+        return skip("skill_list_empty")
+    ladder = result.get("ladder", {})
+    if classic and (legacy or result.get("classic_only")):
+        names = result["classic_allowlist"]
+        if not names:
+            return skip("skill_list_empty" if legacy else "classic_allowlist_empty")
+        # The old classic list was independent of all later tier and stage edits.
+        ladder = _tiered_compiler().normalize_ladder_policy({
+            "tiers": [{"id": "T0", "skills": names}],
+            "avoid": ladder.get("avoid", []),
+        })
+        if legacy:
+            cfg = dict(mode="allowlist", reserve_pt=result["mid_reserve_pt"],
+                       min_discount_percent=result["min_mid_discount_percent"])
+            result["stage_policy"] = _tiered_compiler().normalize_stage_policy(
+                {"classic_arc": cfg}, mode="tiered_ladder")
+    avoid = set(ladder.get("avoid", []))
+    populated = {tier["id"] for tier in ladder.get("tiers", []) if any(s not in avoid for s in tier["skills"])}
+    if not populated:
+        return skip("skill_list_empty")
+    if classic or (stage == "senior_arc" and cfg.get("mode") in {"t0_only", "speed_only"}):
+        if populated.isdisjoint(cfg.get("allowed_tiers", ["T0"])) or cfg.get("skill_allowlist") == []:
+            return skip("stage_list_empty")
+    # An already expanded preset must not be re-merged into the restricted scope.
+    result.pop("ladder_preset_id", None)
+    result.pop("classic_only", None)
+    result["mode"] = "tiered_ladder"
+    ladder.update(unlisted_policy="skip", allow_lower_fallback=False)
+    result["ladder"] = ladder
+    return result
+
+
 def policy_from_run(run_root):
     path = Path(run_root) / "goal.json"
     goal = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
-    return normalize_arc_policy(goal.get("skill_timing", {}).get("arc_policy"))
+    return policy_from_timing(goal.get("skill_timing", {}))
 
 
 def target_context(context, policy):
+    list_only = policy.get("list_only") is True if isinstance(policy, dict) else False
     policy = normalize_arc_policy(policy)
+    if list_only:
+        policy["list_only"] = True
     result = deepcopy(context)
     if not policy["enabled"]:
         return result
@@ -216,38 +345,31 @@ def load_knowledge(planner_catalog):
 
 
 def stage_skill_preference(profile, inventory, catalog, *, context, year, knowledge=None):
-    policy = normalize_arc_policy(context.get("arc_policy"))
+    configured = context.get("arc_policy") or {}
+    policy = list_only_policy(configured, year=year, terminal=bool(context.get("terminal_build")))
     if not policy["enabled"]:
-        return deepcopy(profile), {"enabled": False}
+        blocked = deepcopy(profile)
+        ids = dict.fromkeys(inventory.get("allowed_action_ids", []))
+        ids.update(dict.fromkeys(row["skill_id"] for row in inventory.get("candidates", []) if row.get("skill_id")))
+        blocked["rules"] = [{"selector": {"kind": "skill_id", "value": sid}, "mode": "avoid",
+                             "priority": 100, "weight": 0.} for sid in ids]
+        return blocked, {"enabled": True, "list_only": True, "eligible_skill_ids": [],
+                         "listed_skill_ids": [], "skip_reason": policy["skip_reason"]}
     if knowledge is None:
         knowledge = load_knowledge(context.get("planner_catalog"))
-    if policy["mode"] == "tiered_ladder":
-        return _tiered_compiler().compile_tiered_skill_profile(
-            profile,
-            inventory,
-            catalog,
-            policy=policy,
-            current_stats=context.get("current_stats"),
-            year=year,
-            terminal=context.get("terminal_build"),
-            current_race_profile=context.get("current_race_profile"),
-            planner_policy=context.get("policy"),
-            knowledge=knowledge,
-            cm_module=_compiler(),
-        )
-    return _compiler().compile_cm_skill_profile(profile, inventory, catalog,
-        final_target=policy["final_target"], preset_id=policy["preset_id"],
-        current_stats=context.get("current_stats"), year=year, terminal=context.get("terminal_build"),
-        classic_allowlist=policy["classic_allowlist"], auto_cm=policy["auto_cm"],
-        mid_reserve_pt=policy["mid_reserve_pt"], min_mid_discount_percent=policy["min_mid_discount_percent"],
+    return _tiered_compiler().compile_tiered_skill_profile(
+        profile, inventory, catalog, policy=policy, current_stats=context.get("current_stats"),
+        year=year, terminal=bool(context.get("terminal_build")),
         current_race_profile=context.get("current_race_profile"),
-        planner_policy=context.get("policy"), knowledge=knowledge)
+        planner_policy=context.get("policy"), knowledge=knowledge, cm_module=_compiler())
 
 
 def validate_target_plan(actions, diagnostic, *, remaining_skill_points=None):
     if not diagnostic.get("enabled"):
         return
     selected = set(actions)
+    if diagnostic.get("list_only") and not selected <= set(diagnostic["listed_skill_ids"]):
+        raise ValueError("arc_target_plan_outside_user_list")
     if not selected <= set(diagnostic["eligible_skill_ids"]):
         raise ValueError("arc_target_plan_outside_qualified_inventory")
     if (selected and remaining_skill_points is not None

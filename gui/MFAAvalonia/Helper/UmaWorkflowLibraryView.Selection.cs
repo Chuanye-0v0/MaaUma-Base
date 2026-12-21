@@ -48,28 +48,19 @@ public sealed partial class UmaWorkflowLibraryView
 
     private void InitSelectionFromLoadedLibrary()
     {
-        UmaWorkflowLibraryModel.MigrateLegacySsSieveIntoAce(library);
+        if(advancedAvailable && Builds.All(b=>b["purpose_id"]==null)) UmaWorkflowLibraryModel.MigrateLegacySsSieveIntoAce(library);
+        needsPurpose=false;
         isV2 = UmaWorkflowLibraryModel.IsV2(library);
         buildDrafts.Clear(); buildNames.Clear(); dirtyBuilds.Clear(); purityUndoBuilds.Clear();
         drafts.Clear(); profileNames.Clear(); dirty.Clear(); purityUndo.Clear();
         polishTransientDirtySelections.Clear();
         if (isV2)
         {
-            buildId = (string?)library["selected_build_id"] ?? (string?)Builds.FirstOrDefault()?["id"];
-            var savedModeId = (string?)library["selected_mode_id"];
-            var canUseSaved = !string.IsNullOrWhiteSpace(savedModeId) &&
-                (UmaWorkflowLibraryModel.IsBuiltinMode(savedModeId)
-                 || Modes.Any(m => string.Equals((string?)m["id"], savedModeId, StringComparison.Ordinal)));
-            modeId = canUseSaved ? savedModeId! : "direct_career";
-            library["selected_mode_id"] = modeId;
-            if (!UmaWorkflowLibraryModel.IsBuiltinMode(modeId))
-                profileId = (string?)Mode()?["selected_profile_id"] ?? (string?)(Mode()?["profiles"] as JArray)?.OfType<JObject>().FirstOrDefault()?["id"];
-            else
-                profileId = buildId;
+            InitTypedSelection();
         }
         else
         {
-            var visibleV1 = Modes.ToList();
+            var visibleV1 = Modes.Where(m=>CanPickPurpose((string?)m["id"])).ToList();
             var savedModeId = (string?)library["selected_mode_id"];
             var selectedMode = visibleV1.FirstOrDefault(m => string.Equals((string?)m["id"], savedModeId, StringComparison.Ordinal))
                 ?? visibleV1.FirstOrDefault(m => string.Equals((string?)m["id"], "direct_career", StringComparison.Ordinal))
@@ -108,6 +99,7 @@ public sealed partial class UmaWorkflowLibraryView
                 response=await request(payload);
             }
             library=ReadLibrary(response,"模式库未读完整，原配置未覆盖。");
+            advancedAvailable=(bool?)response["advanced_available"]==true;
             unavailableRevisions.Clear();
             if(response["unavailable_revisions"] is JArray missing)
                 unavailableRevisions.UnionWith(missing.Values<string>().OfType<string>());
@@ -135,12 +127,12 @@ public sealed partial class UmaWorkflowLibraryView
                 }
                 else
                 {
-                    status.Text=isV2?"培养方案保管马娘、配卡与策略，切育成模式只切换对应要求与预算；旧配置文件已保留。":"模式决定流程，配置保存战马、配卡与分段策略。旧配置文件保留。";
+                    status.Text=StartBlockReason??"每份方案独立保存。切换方案后请核对本轮安排。";
                 }
             }
             else
             {
-                status.Text=isV2?"培养方案保管马娘、配卡与策略，切育成模式只切换对应要求与预算；旧配置文件已保留。":"模式决定流程，配置保存战马、配卡与分段策略。旧配置文件保留。";
+                status.Text=StartBlockReason??"每份方案独立保存。切换方案后请核对本轮安排。";
             }
         }catch(Exception e){
             lastInitError = e.Message;
@@ -168,6 +160,7 @@ public sealed partial class UmaWorkflowLibraryView
     }
     private void ConfigureSchema(JObject schema)
     {
+        advancedAvailable=(bool?)schema["advanced_available"]==true;
         newPolicyDefaultsByMode=schema["new_larc_policy_defaults"] as JObject;
         if(schema["builtin_templates"] is JObject btpls)builtinTemplates=(JObject)btpls.DeepClone();
         careerBatchLimits=schema.Obj("career_batch").Bool("available")==true
@@ -180,27 +173,11 @@ public sealed partial class UmaWorkflowLibraryView
     {
         var previous=loading;loading=true;
         try {
+            RefreshScenarios();
             if(isV2) {
-                var visibleBuiltins = UmaWorkflowLibraryModel.VisibleModes().Select(m => new LibraryChoice(m.Id, m.Name));
-                var modeChoices = visibleBuiltins.Concat(Modes.Select(m =>
-                    new LibraryChoice((string)m["id"]!, (string?)m["name"] ?? "自定义流程"))).ToArray();
-                modes.ItemsSource=modeChoices;
-                modes.SelectedItem=modeChoices.FirstOrDefault(x=>x.Id==modeId) ?? modeChoices.FirstOrDefault();
-                if(v2BuiltinMode) {
-                    var bs=Builds.Select(b=>new LibraryChoice((string)b["id"]!,(string?)b["name"]??"方案")).ToArray();
-                    profiles.ItemsSource=bs;
-                    profiles.SelectedItem=bs.FirstOrDefault(x=>x.Id==buildId);
-                    profileName.Text=buildId!=null&&buildNames.TryGetValue(buildId,out var pendingBuild)?pendingBuild:(string?)ActiveBuild()?["name"];
-                    modeName.Text=UmaWorkflowLibraryModel.BuiltinModeName(modeId);
-                } else {
-                    var ps=(Mode()?["profiles"] as JArray??new()).OfType<JObject>().Select(p=>new LibraryChoice((string)p["id"]!,(string?)p["name"]??"配置")).ToArray();
-                    profiles.ItemsSource=ps;
-                    profiles.SelectedItem=ps.FirstOrDefault(x=>x.Id==profileId);
-                    profileName.Text=profileNames.TryGetValue(Key,out var pendingName)?pendingName:(string?)Profile()?["name"];
-                    modeName.Text=(string?)Mode()?["name"];
-                }
+                RefreshPlanPicker();
             } else {
-                var visibleV1 = Modes.ToList();
+                var visibleV1 = Modes.Where(m=>CanPickPurpose((string?)m["id"])).ToList();
                 var ms=visibleV1.Select(m=>new LibraryChoice((string)m["id"]!,(string?)m["name"]??"模式")).ToArray();modes.ItemsSource=ms;modes.SelectedItem=ms.FirstOrDefault(x=>x.Id==modeId)??ms.FirstOrDefault();
                 var ps=(Mode()?["profiles"] as JArray??new()).OfType<JObject>().Select(p=>new LibraryChoice((string)p["id"]!,(string?)p["name"]??"配置")).ToArray();profiles.ItemsSource=ps;profiles.SelectedItem=ps.FirstOrDefault(x=>x.Id==profileId);
                 profileName.Text=profileNames.TryGetValue(Key,out var pendingName)?pendingName:(string?)Profile()?["name"];
@@ -211,11 +188,15 @@ public sealed partial class UmaWorkflowLibraryView
     }
     private void LoadSelection()
     {
+        if(isV2 && UmaWorkflowLibraryModel.IsBuiltinMode(modeId) && ActiveBuild()!=null && !needsPurpose)
+            modeId=PurposeOf(ActiveBuild());
         if(v2BuiltinMode) {
-            if(ActiveBuild()==null)buildId=(string?)Builds.FirstOrDefault()?["id"];
+            if(ActiveBuild()==null)buildId=(string?)Builds.FirstOrDefault(b=>IsVisiblePlan(b))?["id"];
+            if(!needsPurpose)modeId=PurposeOf(ActiveBuild());
+            profileId=buildId;
             if(ActiveBuild()==null)return;
             library["selected_build_id"]=buildId;
-            library["selected_mode_id"]=modeId;
+            if(!needsPurpose)library["selected_mode_id"]=modeId;
         } else {
             var m=Mode();if(m==null)return;
             if(Profile()==null)profileId=(string?)(m["profiles"] as JArray)?.OfType<JObject>().FirstOrDefault()?["id"];

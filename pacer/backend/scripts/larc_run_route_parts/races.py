@@ -204,8 +204,12 @@ def handle_race_day(routing, page):
                 'exchange_race':exchange_hub},reason='important_race_preparation')
             if ai_check is not None and not ai_check.get('cached'):
                 summary.setdefault('ai_checkpoints',[]).append(ai_check);save_summary()
-        if (not exchange_hub and not hooks._cut_screening(ctx)
-                and hooks.load_goal_config(ctx.root / "goal.json").skill_timing.arc_policy.get("enabled")):
+        can_prepare = not exchange_hub and not hooks._cut_screening(ctx)
+        goal = hooks.load_goal_config(ctx.root / "goal.json") if can_prepare else None
+        timing = goal.skill_timing if goal is not None else None
+        mid = getattr(timing, "mid_skill_learning", None) or {}
+        schedule = mid.get("enabled") and (mid.get("before_race", {}).get("enabled") or mid.get("dates"))
+        if timing is not None and (timing.arc_policy.get("enabled") or schedule):
             row = (page.report.get("step_reports") or [{}])[-1]
             result = row.get("result", {})
             race_source = row.get("screenshot_path") or page.report.get("source_screenshot_path", "")
@@ -214,14 +218,27 @@ def handle_race_day(routing, page):
                 visible_text=result.get("decision", {}).get("evidence", {}).get("screen_text", {}).get("normalized_text", ""))
             from core.auto_trainer.larc_manual_handoff import snapshot as manual_handoff_snapshot
             from core.auto_trainer.larc_manual_handoff import checkpoint as manual_checkpoint
+            from core.auto_trainer.skill_schedule import date_skill_owner
             manual_checkpoint(ctx, skill_race_context)
             race_context = skill_race_context
             manual = manual_handoff_snapshot(ctx.root)
+            owner = date_skill_owner(mid, (race_context.get("period") or {}).get("value"), manual)
             # Future plan edits cannot rewrite an acknowledged handoff's purpose.
             manual_first_done = (manual.get('acknowledged_intents', {}).get('first_arc_manual_skills') is True
                 and skill_race_context.get('target_id') == 'larc_arc_participation')
-            skills = (None if manual_first_done else hooks.prepare_arc_skills(ctx, skill_race_context, race_source,
-                output / f"arc_skills_{page.index:02d}"))
+            if schedule and not manual_first_done and owner != "manual_handoff":
+                from scripts.larc_autonomy_support_skills import prepare_race_day_skills
+                visit=prepare_race_day_skills(ctx,goal,race_source,skill_race_context,
+                    output/f"race_day_skills_{page.index:02d}")
+                if visit is not None:
+                    summary.setdefault("support_skill_startup",[]).append({"turn_index":ctx.progress["next_turn"],**visit})
+                    save_summary()
+                    if visit.get("visited") or visit.get("confirmed_learning_recovery"):
+                        return REOBSERVE
+            # A skipped or completed dated visit never grants a second purchase
+            # through the legacy Arc policy on the next observation.
+            skills = (None if owner or manual_first_done or not timing.arc_policy.get("enabled") else
+                hooks.prepare_arc_skills(ctx, skill_race_context, race_source, output / f"arc_skills_{page.index:02d}"))
             if skills is not None:
                 summary.setdefault("prerace_skills", []).append(skills)
                 save_summary()

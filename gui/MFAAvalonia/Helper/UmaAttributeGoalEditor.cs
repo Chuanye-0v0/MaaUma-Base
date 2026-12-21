@@ -111,44 +111,8 @@ public sealed class UmaAttributeGoalEditor : StackPanel
                     Grid.SetRow(child,narrow?(i/2):0);
                 }
             };
-            var quickRow=new WrapPanel{Orientation=Orientation.Horizontal};
-            void ApplyQuickTargets(int spd,int sta,int pow,int gut,int wis,string msg)
-            {
-                var nextTargets=new JObject{["speed"]=spd,["stamina"]=sta,["power"]=pow,["guts"]=gut,["wisdom"]=wis};
-                try{applyRow(nextTargets,new JObject());RefreshContext();status.Text=msg;}
-                catch(Exception err){status.Text=err.Message;}
-            }
-            var qStd=Button(prefix+"QuickStdGoals","标准 1550/1150",()=>ApplyQuickTargets(1550,1150,1200,1000,1200,"已填入标准目标 1550/1150，请点底部「保存」。"));
-            var qHigh=Button(prefix+"QuickHighGoals","三速冲上限 1650/1200",()=>ApplyQuickTargets(1650,1200,1200,1000,1200,"已填入三速冲上限目标 1650/1200，请点底部「保存」。"));
-            var qReset=Button(prefix+"ResetAllTargets","恢复默认目标",()=>{
-                var clr=new JObject();
-                foreach(var a in Attributes)AddDelta(clr,a.Key,readTargets()?[a.Key],null);
-                try{if(clr.Count>0)applyRow(clr,new JObject());RefreshContext();status.Text="五维目标已恢复策略默认，请点底部「保存」。";}
-                catch(Exception err){status.Text=err.Message;}
-            });
-            foreach(var b in new[]{qStd,qHigh,qReset}){PacerPolishTheme.Secondary(b);b.FontSize=PacerPolishTheme.HintSize;b.Height=34;b.Padding=new Thickness(10,5);quickRow.Children.Add(b);}
-            var targetHeading=PacerPolishTheme.TextBlock("目标属性",PacerPolishTheme.SectionSize);
-            targetHeading.FontWeight=FontWeight.SemiBold;
-            var headLeft=new StackPanel{
-                Spacing=2,
-                Children={
-                    targetHeading,Note("本局期望达到的五维数值。")
-                }
-            };
-            var topGrid=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=12};
-            topGrid.Children.Add(headLeft);
-            Grid.SetColumn(quickRow,1);topGrid.Children.Add(quickRow);
-            bool? lastTopNarrow=null;
-            topGrid.SizeChanged+=(_,_)=>{
-                var w=topGrid.Bounds.Width;
-                if(w<=0)return;
-                var narrow=PacerLayoutGuard.NextNarrow(w,760,lastTopNarrow,24);
-                if(lastTopNarrow==narrow)return;
-                lastTopNarrow=narrow;
-                topGrid.ColumnDefinitions=new(narrow?"*":"*,Auto");
-                topGrid.RowDefinitions=new(narrow?"Auto,Auto":"Auto");
-                Grid.SetColumn(quickRow,narrow?0:1);Grid.SetRow(quickRow,narrow?1:0);
-            };
+            var topGrid=PacerPolishTheme.TextBlock("目标属性",PacerPolishTheme.SectionSize);
+            topGrid.FontWeight=FontWeight.SemiBold;
             Children.Add(topGrid);
             Children.Add(cardPanel);
             priority.Name=prefix+"AttributePriorityNotice";
@@ -162,7 +126,7 @@ public sealed class UmaAttributeGoalEditor : StackPanel
             };
             var advTitle=PacerPolishTheme.TextBlock("高级 · 属性偏好与达标后保留比例",PacerPolishTheme.BodySize);
             advTitle.FontWeight=FontWeight.SemiBold;
-            var advHint=Note("手动偏移五维基础偏好或调整达标后收益保留比例");
+            var advHint=Note("只改变训练取舍，保留上方五项目标");
             var advLeft=new StackPanel{Spacing=3,VerticalAlignment=VerticalAlignment.Center,Children={advTitle,advHint}};
             var advSummary=PacerPolishTheme.TextBlock("",PacerPolishTheme.HintSize,PacerPolishTheme.Sub);
             advSummary.Name=prefix+"AdvancedAttributeWeightsSummary";

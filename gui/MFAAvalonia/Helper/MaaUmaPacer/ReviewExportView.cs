@@ -23,9 +23,13 @@ internal sealed class ReviewExportView:UserControl
     private readonly IUmaPacerBridge bridge;
     private readonly bool continuationEnabled;
     private readonly Func<JObject>? decisionPreferences;
-    private readonly Button compare=new() {Name="CompareReviewPreferences",Content="对比当前取舍参数",IsEnabled=false,Margin=new Thickness(10,0,0,0)};
-    private readonly Button openComparison=new() {Name="OpenPreferencesComparison",Content="查看取舍对比",IsVisible=false,Margin=new Thickness(10,0,0,0)};
-    private string? comparisonPath;
+    private readonly Button compare=new() {Name="CompareReviewPreferences",Content="权重试算…",IsEnabled=false,Margin=new Thickness(10,0,0,0)};
+    private Func<JObject[]>? weightFiles;
+    internal void BindWeightFiles(Func<JObject[]> read)
+    {
+        weightFiles=read;
+        compare.IsVisible=true;
+    }
     private readonly Dictionary<string,UmaTraineeChoice> trainees;
     private readonly ListBox records=new() {Name="ReviewRuns",MinHeight=80,MaxHeight=360,HorizontalAlignment=HorizontalAlignment.Stretch};
     private readonly ComboBox scope=new() {Name="ReviewScope",Width=132,ItemsSource=new[]{"最近10局","今天","全部记录"},SelectedIndex=0};
@@ -59,7 +63,7 @@ internal sealed class ReviewExportView:UserControl
         PacerPolishTheme.Bind(output,TextBox.ForegroundProperty,PacerPolishTheme.Text);
         PacerPolishTheme.Bind(output,TextBox.BorderBrushProperty,PacerPolishTheme.Line);
         PacerPolishTheme.Primary(export);
-        foreach(var button in new[]{refresh,open,assessment,compare,openComparison})PacerPolishTheme.Secondary(button);
+        foreach(var button in new[]{refresh,open,assessment,compare})PacerPolishTheme.Secondary(button);
 
         var body=new Grid {RowDefinitions=new("Auto,*,Auto"),RowSpacing=12,Margin=new Thickness(20)};
         var header=new StackPanel {Spacing=5};
@@ -98,11 +102,11 @@ internal sealed class ReviewExportView:UserControl
         Grid.SetRow(recordCard,1);body.Children.Add(recordCard);
         var footer=new StackPanel {Spacing=12};
         var exportBody=new StackPanel {Spacing=10};
-        var exportHeading=PacerPolishTheme.TextBlock("复盘导出",PacerPolishTheme.SectionSize);
+        var exportHeading=PacerPolishTheme.TextBlock("复盘与试算",PacerPolishTheme.SectionSize);
         exportHeading.FontWeight=FontWeight.SemiBold;
         exportBody.Children.Add(exportHeading);
         var actions=new WrapPanel {Orientation=Orientation.Horizontal};
-        foreach(var button in new[]{export,open,assessment,compare,openComparison})
+        foreach(var button in new[]{export,open,assessment,compare})
         {
             button.Margin=new Thickness(0,0,8,6);
             actions.Children.Add(button);
@@ -130,8 +134,7 @@ internal sealed class ReviewExportView:UserControl
         Content=body;
         records.SelectionChanged+=(_,_)=>{
             assessment.IsEnabled=false;assessmentPath=null;
-            compare.IsEnabled=!busy && records.SelectedItem is RunChoice && decisionPreferences!=null;
-            openComparison.IsVisible=false;comparisonPath=null;
+            compare.IsEnabled=!busy && records.SelectedItem is RunChoice;
             export.IsEnabled=!busy && records.SelectedItem is RunChoice;
             if(!busy)status.Text=records.SelectedItem is RunChoice run ? "已选："+run.Title+" · "+run.Detail : "没有匹配的记录。";
         };
@@ -141,7 +144,6 @@ internal sealed class ReviewExportView:UserControl
         Loaded+=async(_,_)=>await Refresh();
         export.Click+=async(_,_)=>await Export();
         compare.Click+=async(_,_)=>await Compare();
-        openComparison.Click+=(_,_)=>{if(comparisonPath!=null && File.Exists(comparisonPath))Process.Start(new ProcessStartInfo(comparisonPath){UseShellExecute=true});};
         open.Click+=(_,_)=>{
             var folder=exported is null ? null : Path.GetDirectoryName(exported);
             if(folder!=null && Directory.Exists(folder))Process.Start(new ProcessStartInfo(folder) {UseShellExecute=true});
@@ -188,7 +190,7 @@ internal sealed class ReviewExportView:UserControl
     {
         busy=value;refresh.IsEnabled=scope.IsEnabled=query.IsEnabled=records.IsEnabled=!value;
         export.IsEnabled=!value && records.SelectedItem is RunChoice;
-        compare.IsEnabled=!value && records.SelectedItem is RunChoice && decisionPreferences!=null;
+        compare.IsEnabled=!value && records.SelectedItem is RunChoice;
     }
 
     private async Task Refresh()
@@ -208,16 +210,16 @@ internal sealed class ReviewExportView:UserControl
 
     private async Task Compare()
     {
-        if(busy || decisionPreferences==null || records.SelectedItem is not RunChoice run)return;
-        Busy(true);openComparison.IsVisible=false;
-        status.Text="正在用已保存现场对比本局原参数与运行面板当前参数……";
+        if(busy||records.SelectedItem is not RunChoice run||TopLevel.GetTopLevel(this) is not Window owner)return;
         try {
-            var result=await bridge.Request(new JObject {["action"]="compare_review_preferences",["run_id"]=run.Id,["preferences"]=decisionPreferences()});
-            comparisonPath=(string?)result["path"];
-            openComparison.IsVisible=comparisonPath!=null && File.Exists(comparisonPath);
-            status.Text=$"已比较 {result["compared"]} 份快照，{result["changed"]} 份会改选，{result["skipped"]} 份缺少完整记录。仅作单回合对比，不修改当前育成。";
-        } catch(Exception error){status.Text="无法对比："+error.Message;}
-        finally {Busy(false);}
+            var options=new List<JObject>();
+            if(decisionPreferences!=null)
+                options.Add(new JObject { ["title"]="当前配置的权重",["preferences"]=decisionPreferences().DeepClone() });
+            if(weightFiles!=null)options.AddRange(weightFiles());
+            if(options.Count==0){status.Text="请先在高级工具的评分权重页读取本地权重文件。";return;}
+            var window=new ScoringComparisonWindow(bridge,run.Id,run.Title,options);
+            await window.ShowDialog(owner);
+        } catch(Exception error){status.Text="无法打开权重试算。"+error.Message;}
     }
 
     private async Task Export()

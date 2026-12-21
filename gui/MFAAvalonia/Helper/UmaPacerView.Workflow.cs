@@ -67,6 +67,7 @@ public sealed partial class UmaPacerView
         if(workflowLibrary==null)return;
         workflowLibrary.AttachPacerRoot(editor.PacerRoot);
         workflowLibrary.AttachProvenance(provenanceStore);
+        editor.BindWorkflowSkillHints(workflowLibrary.ReadEventSkillHints,workflowLibrary.ApplyEventSkillHints);
         editor.BindWorkflowProfile(
             ()=>workflowLibrary.ReadPrimaryEventPreferences(),
             prefs=>workflowLibrary.ApplyPrimaryEventPreferences(prefs),
@@ -76,10 +77,10 @@ public sealed partial class UmaPacerView
         void SyncMeiContext()
         {
             if(workflowLibrary==null)return;
-            var supported=workflowLibrary.PrimarySupportsMeiGamble;
+            var supported=workflowLibrary.ShowAdvanced&&workflowLibrary.PrimarySupportsMeiGamble;
             editor.SetMeiGambleContext(
                 supported,
-                supported?null:"当前模式暂不支持失败重开，现将稳妥选1。");
+                supported?null:"当前用途不支持失败后重开。请关闭原方案的黄帽冒险设置并保存。");
         }
         workflowLibrary.SelectionChanged+=()=>{editor.ReloadFromBoundProfile();SyncMeiContext();};
         workflowLibrary.SavedEventPreferences+=prefs=>{

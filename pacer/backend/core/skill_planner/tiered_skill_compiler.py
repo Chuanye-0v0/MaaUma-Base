@@ -38,7 +38,7 @@ _WITHIN_ORDERS = frozenset({"discount_cost_first", "strict_order"})
 _UNLISTED_POLICIES = frozenset({"skip", "safe_cm_fallback"})
 _CLASSIC_MODES = frozenset({"stat_rescue", "skip", "allowlist"})
 _SENIOR_MODES = frozenset({"speed_only", "t0_only", "skip", "full"})
-_TERMINAL_MODES = frozenset({"full_ladder"})
+_TERMINAL_MODES = frozenset({"full_ladder", "skip"})
 _EVO_BRANCHES = frozenset({"original", "scenario", "skip", "branch_1", "branch_2"})
 
 _LADDER_KEYS = frozenset({
@@ -63,7 +63,7 @@ _SENIOR_KEYS = frozenset({
     "skill_allowlist", "max_spend_pt",
 })
 _TERMINAL_KEYS = frozenset({"mode"})
-_EVO_KEYS = frozenset({"enabled", "default_branch", "overrides"})
+_EVO_KEYS = frozenset({"enabled", "default_branch", "overrides", "by_card"})
 
 
 def _cm():
@@ -78,8 +78,8 @@ def _cm():
     return module
 
 
-def _dedupe_str_list(raw, err_prefix: str, *, max_items: int = 200) -> list[str]:
-    if not isinstance(raw, list) or len(raw) > max_items:
+def _dedupe_str_list(raw, err_prefix: str, *, max_items: int | None = 200) -> list[str]:
+    if not isinstance(raw, list) or (max_items is not None and len(raw) > max_items):
         raise ValueError(f"{err_prefix}_invalid")
     seen = set()
     out = []
@@ -148,7 +148,9 @@ def normalize_ladder_policy(value=None) -> dict:
         max_count = row.get("max_count")
         if max_count is not None:
             max_count = _require_int_range(max_count, 1, 48, "arc_policy_ladder_tier_max_count_invalid")
-        skills = _dedupe_str_list(row.get("skills", []), "arc_policy_ladder_tier_skills")
+        # A shared tier (or the deny list) may contain the whole catalog.
+        # The number of purchases is still limited independently at each stage.
+        skills = _dedupe_str_list(row.get("skills", []), "arc_policy_ladder_tier_skills", max_items=None)
         tiers.append({
             "id": tid,
             "label": label.strip(),
@@ -157,7 +159,7 @@ def normalize_ladder_policy(value=None) -> dict:
             "max_count": max_count,
         })
 
-    avoid = _dedupe_str_list(value.get("avoid", []), "arc_policy_ladder_avoid")
+    avoid = _dedupe_str_list(value.get("avoid", []), "arc_policy_ladder_avoid", max_items=None)
 
     gw_raw = value.get("groundwork_gate") or {}
     if not isinstance(gw_raw, dict) or set(gw_raw) - _GROUNDWORK_KEYS:
@@ -413,7 +415,8 @@ def normalize_evolution_policy(value=None) -> dict:
         value = {}
     if not isinstance(value, dict) or set(value) - _EVO_KEYS:
         raise ValueError("arc_policy_evolution_invalid")
-    enabled = _require_bool(value.get("enabled", False), "arc_policy_evolution_enabled_invalid")
+    # Omitted policies retain the old automatic selection. Explicit False means skip.
+    enabled = _require_bool(value.get("enabled", True), "arc_policy_evolution_enabled_invalid")
     branch = value.get("default_branch", "original")
     if branch not in _EVO_BRANCHES:
         raise ValueError("arc_policy_evolution_default_branch_invalid")
@@ -428,7 +431,20 @@ def normalize_evolution_policy(value=None) -> dict:
         if cleaned not in _EVO_BRANCHES and not (1 <= len(cleaned) <= 40):
             raise ValueError("arc_policy_evolution_override_entry_invalid")
         overrides[key.strip()] = cleaned
-    return {"enabled": enabled, "default_branch": branch, "overrides": overrides}
+    result = {"enabled": enabled, "default_branch": branch, "overrides": overrides}
+    cards = value.get("by_card", {})
+    if not isinstance(cards, dict):
+        raise ValueError("arc_policy_evolution_by_card_invalid")
+    for card, preferences in cards.items():
+        if not isinstance(card, str) or not re.fullmatch(r"[0-9]{6}", card) or not isinstance(preferences, dict):
+            raise ValueError("arc_policy_evolution_by_card_invalid")
+        for base, target in preferences.items():
+            if (not isinstance(base, str) or not base.isdecimal() or not isinstance(target, str)
+                    or target not in {"default", "skip"} and not target.isdecimal()):
+                raise ValueError("arc_policy_evolution_choice_invalid")
+    if cards:
+        result["by_card"] = deepcopy(cards)
+    return result
 
 
 def _resolve_ordered(entries, rows, masters, knowledge, cm):
@@ -536,7 +552,12 @@ class _TieredCompilation(_CandidatePasses, _PromotionPasses, _SelectionPasses):
         self.classic = (year == 2 and not terminal)
         self.senior_pre = (year == 3 and not terminal)
 
+        self.list_only = policy.get("list_only") is True
         self.ladder = normalize_ladder_policy(policy.get("ladder"))
+        if self.list_only:
+            # A saved ladder may still carry older automatic purchase options.
+            self.ladder["unlisted_policy"] = "skip"
+            self.ladder["allow_lower_fallback"] = False
         self.stage_policy = normalize_stage_policy(policy.get("stage_policy"), mode="tiered_ladder")
         self.target, self.geometry = self.cm.resolve_cm_target(policy.get("final_target") or {}, policy.get("preset_id"))
         self.inputs = self.cm._enrich_race_inputs(race_inputs(self.target), self.target, current_stats=current_stats)
@@ -558,14 +579,14 @@ class _TieredCompilation(_CandidatePasses, _PromotionPasses, _SelectionPasses):
             )
         elif self.senior_pre:
             s_cfg = self.stage_policy["senior_arc"]
-            if s_cfg["mode"] in {"t0_only", "speed_only"}:
+            if self.list_only or s_cfg["mode"] in {"t0_only", "speed_only"}:
                 self.result["reserve_skill_pt"] = max(self.result["reserve_skill_pt"], s_cfg["reserve_pt"])
                 self.result["max_batch_size"] = min(self.result["max_batch_size"], s_cfg["max_skills"])
                 self.batch_cap = min(self.batch_cap, s_cfg["max_skills"])
             self.result["filler_policy"] = "safe_useful_only"
         else:
             c_cfg = self.stage_policy["classic_arc"]
-            if c_cfg["mode"] == "stat_rescue":
+            if self.list_only or c_cfg["mode"] == "stat_rescue":
                 self.result["reserve_skill_pt"] = max(self.result["reserve_skill_pt"], c_cfg["reserve_pt"])
                 self.result["max_batch_size"] = min(self.result["max_batch_size"], c_cfg["max_skills"])
                 self.batch_cap = min(self.batch_cap, c_cfg["max_skills"])
@@ -672,7 +693,11 @@ def compile_tiered_skill_profile(
     knowledge=None,
     cm_module=None,
 ) -> tuple[dict, dict]:
-    """Compile a tiered ladder + stage policy + lightweight gap checks into a CM profile."""
+    """Compile the ladder into a CM profile.
+
+    With policy.list_only, only explicit positive tiers can nominate a purchase.
+    Prerequisites reported per target apply to that combined purchase only.
+    """
     compilation = _TieredCompilation(
         profile, inventory, policy=policy, current_stats=current_stats, year=year,
         terminal=terminal, planner_policy=planner_policy, knowledge=knowledge, cm_module=cm_module,

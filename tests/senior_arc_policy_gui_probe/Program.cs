@@ -2,6 +2,7 @@ using System.Reflection;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.LogicalTree;
 using MFAAvalonia.Helper;
 using Newtonsoft.Json.Linq;
 
@@ -116,8 +117,8 @@ Assert(maxPicker.Maximum == 10 && reservePicker.Minimum == 0, "old controls inhe
 
 Console.WriteLine("PASS: editor scope round trip, old preset isolation, speed-only defaults/explicit bounds and mode switches.");
 
-ComboBox Picker(string name) => (ComboBox)typeof(UmaArcSkillPolicyEditor)
-    .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(editor)!;
+ComboBox Picker(string name) => editor.GetLogicalDescendants().OfType<ComboBox>()
+    .Single(box=>box.Name=="ArcCourse"+name);
 
 void CheckTarget(string scenario, JObject expected, string? preset = null)
 {
@@ -143,7 +144,7 @@ editor.Load(custom);
 CheckTarget("custom course", target);
 editor.Load(editor.Read());
 editor.ReadDraft()["final_target"]!["distance_m"] = 1200;
-Picker("stylePicker").SelectedIndex = 1; // leader
+Picker("Style").SelectedIndex = 1; // leader
 target["style"] = "leader";
 CheckTarget("style only after reload", target);
 
@@ -154,18 +155,24 @@ target["season"] = 4;
 target["field_size"] = 12;
 editor.Load(new JObject { ["enabled"] = true, ["final_target"] = target.DeepClone() });
 CheckTarget("custom course without preset_id", target);
-Picker("distancePicker").SelectedIndex = 2; // mile
-CheckTarget("changed distance", new JObject { ["style"] = "leader", ["distance_type"] = "mile" });
-Picker("distancePicker").SelectedIndex = 0;
-CheckTarget("automatic distance", new JObject { ["style"] = "leader" });
+Picker("Venue").SelectedIndex = 0;
+Picker("Distance").SelectedIndex = 2; // mile
+target.Remove("track_id"); target.Remove("distance_m"); target.Remove("rotation");
+target["distance_type"] = "mile";
+CheckTarget("changed distance keeps the meet conditions",target);
+Picker("Distance").SelectedIndex = 0;
+target.Remove("distance_type");
+CheckTarget("automatic distance keeps the meet conditions",target);
 
 editor.Load(custom);
-Picker("presetPicker").SelectedIndex = 9; // same distance type, different course
-CheckTarget("changed to preset", new JObject { ["style"] = "front" }, "chukyo_1200_turf");
-var presetPolicy = editor.Read();
-presetPolicy["final_target"]!["distance_m"] = 1200;
+Picker("Venue").SelectedIndex = Picker("Venue").Items.OfType<string>().ToList().IndexOf("中京");
+Picker("Route").SelectedIndex = 1;
+CheckTarget("changed to exact course",new JObject {["style"]="front",["track_id"]=10007,["course_id"]=10701,
+    ["distance_m"]=1200,["surface"]="turf",["rotation"]=2,["distance_type"]="short"});
+var presetPolicy = new JObject {["enabled"]=true,["preset_id"]="chukyo_1200_turf",
+    ["final_target"]=new JObject {["distance_m"]=1200,["style"]="front"}};
 editor.Load(presetPolicy);
 CheckTarget("unchanged preset", (JObject)presetPolicy["final_target"]!, "chukyo_1200_turf");
-Picker("presetPicker").SelectedIndex = 0;
-CheckTarget("removed preset", new JObject { ["style"] = "front", ["distance_type"] = "short" });
+Picker("Venue").SelectedIndex = 0;
+CheckTarget("removed legacy route",new JObject {["style"]="front",["surface"]="turf",["season"]=2,["ground_condition"]=1,["field_size"]=9});
 Console.WriteLine("PASS: custom course draft/save, style edits, distance changes and preset switches.");

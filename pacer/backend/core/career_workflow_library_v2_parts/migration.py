@@ -13,7 +13,8 @@ from core.career_workflow import (
 )
 from core.auto_trainer import larc_strategy_versions as _strategy_versions
 from core.career_workflow_library import _normalize_library, _profile_document
-from .compiler import compile_v2_document
+from .compiler import _preview_document
+from .typed_plans import migrate_shared_builds, detach_recipe_plans, purpose_id
 from .recipes import (
     BUILTIN_MODE_IDS,
     BUILTIN_MODE_NAMES,
@@ -25,6 +26,7 @@ from .recipes import (
     default_mode_settings,
     extract_from_v1_document,
     same_builtin_topology,
+    scenario_id,
 )
 
 
@@ -175,6 +177,7 @@ def migrate_v1_to_v2(v1_library: dict) -> dict:
                     setting['ace_cycle'].pop('ss_sieve', None)
             entries.append({
                 'mode_id': mid,
+                'scenario_id': scenario_id(resolved_doc),
                 'profile_id': pid,
                 'name': pname,
                 'recipe': recipe,
@@ -191,7 +194,7 @@ def migrate_v1_to_v2(v1_library: dict) -> dict:
         src_key = f"{item['mode_id']}/{item['profile_id']}"
         matched = None
         for b in builds:
-            if b['base_name'] != item['name']:
+            if b['base_name'] != item['name'] or b['build']['scenario_id'] != item['scenario_id']:
                 continue
             has_mode = item['mode_id'] in b['filled_modes']
             if not has_mode and b['fp'] == item['fp']:
@@ -211,6 +214,7 @@ def migrate_v1_to_v2(v1_library: dict) -> dict:
         build_obj = {
             'id': bid,
             'name': item['name'],
+            'scenario_id': item['scenario_id'],
             'recipe': deepcopy(item['recipe']),
             'mode_settings': settings,
         }
@@ -249,6 +253,7 @@ def migrate_v1_to_v2(v1_library: dict) -> dict:
         result_builds = [{
             'id': 'default',
             'name': '默认配置',
+            'scenario_id': 'larc',
             'recipe': {'setup': {}, 'larc_policy': None},
             'mode_settings': default_mode_settings(),
         }]
@@ -281,14 +286,14 @@ def migrate_v1_to_v2(v1_library: dict) -> dict:
             'source_map': source_map,
         },
     }
-    return _validate_editable(result, normalize_library_v2)[0]
+    return _validate_editable(migrate_shared_builds(result), normalize_library_v2)[0]
 
 
 def normalize_library_v2(value: dict) -> dict:
     """Validate V2 library integrity, mode settings isolation, and compilability."""
     if not isinstance(value, dict) or value.get('schema_version') != SCHEMA_V2:
         raise ValueError('V2培养方案配置库版本不受支持。')
-    result = deepcopy(value)
+    result = deepcopy(migrate_shared_builds(value))
     try:
         json.dumps(result, ensure_ascii=False, allow_nan=False)
     except (ValueError, TypeError) as error:
@@ -306,6 +311,7 @@ def normalize_library_v2(value: dict) -> dict:
 
     def_settings = default_mode_settings()
     build_ids: set[str] = set()
+    names = set()
     for build in builds:
         if not isinstance(build, dict):
             raise ValueError('培养方案条目应为对象。')
@@ -318,6 +324,12 @@ def normalize_library_v2(value: dict) -> dict:
         if bid in build_ids:
             raise ValueError('培养方案标识重复：' + bid)
         build_ids.add(bid)
+        build['scenario_id'] = scenario_id(build)
+        purpose = purpose_id(build)
+        name_key = (build['scenario_id'], purpose, bname.strip().casefold())
+        if name_key in names:
+            raise ValueError('同一剧本、同一用途下已有同名培养方案，请修改名称。')
+        names.add(name_key)
 
         if build.get('recipe') is None:
             build['recipe'] = {'setup': {}}
@@ -367,11 +379,11 @@ def normalize_library_v2(value: dict) -> dict:
             ace['ace_cycle']['ss_sieve'] = deepcopy(old['ss_sieve'])
             if 'continuation' not in ace and isinstance(old.get('continuation'), dict):
                 ace['continuation'] = deepcopy(old['continuation'])
-        build['mode_settings'] = ms
-
-        # Verify every built-in mode compiles into a valid v1 workflow document.
-        for mid in BUILTIN_MODE_IDS:
-            compile_v2_document(build, mid)
+        build['mode_settings'] = {k: v for k, v in ms.items() if k == purpose or k not in BUILTIN_MODE_IDS}
+        detach_recipe_plans(build)
+        # Only this plan's own mode can run. Hidden records are still validated
+        # for storage and preview without granting permission to start them.
+        _preview_document(build, purpose)
 
     custom_modes = result.get('custom_modes')
     if custom_modes is None:
@@ -398,7 +410,8 @@ def normalize_library_v2(value: dict) -> dict:
         result['selected_build_id'] = builds[0]['id']
 
     sel_mode = result.get('selected_mode_id')
-    if sel_mode not in BUILTIN_MODE_NAMES and sel_mode not in custom_ids:
-        result['selected_mode_id'] = 'direct_career'
+    if sel_mode not in custom_ids:
+        selected = next(b for b in builds if b['id'] == result['selected_build_id'])
+        result['selected_mode_id'] = selected['purpose_id']
 
     return result

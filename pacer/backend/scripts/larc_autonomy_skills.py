@@ -81,8 +81,20 @@ def _finish_degraded_terminal_skills(
     return report, 0
 
 
+def _mark_terminal_skip(report, reason):
+    message = {
+        "arc_skills_disabled": "未启用技能清单，终局不购买技能，继续结算。",
+        "skipped_by_stage_policy": "已设置终局跳过学技，继续结算。",
+        "skill_list_empty": "终局没有可购买的清单项，不再学技，继续结算。",
+    }[reason]
+    report.update(status="skipped", skip_reason=reason, ready_reason=reason,
+                  message=message + "未用技能点会作废。", ready_to_finish=True, stop_reason="terminal_skills_ready")
+    # Skipping before the D1 scan gives us no new reading of the balance.
+    report.setdefault("remaining_skill_points", None)
+
+
 def run_larc_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path, adb_port):
-    root, output, d1 = (Path(path).resolve() for path in (run_root, output_dir, d1_root))
+    root, output = Path(run_root).resolve(), Path(output_dir).resolve()
     report = {"schema_version": "larc_terminal_skills.v1", "run_session_id": root.name,
               "device": f"127.0.0.1:{adb_port}", "ready_to_finish": False,
               "stop_reason": "terminal_skills_not_started", "batches": []}
@@ -139,14 +151,26 @@ def run_larc_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db
             else:output=original.parent
         if os.name=='nt' and len(str(output))>180 and pending_return is None and readonly_recovery is None:
             output=root/'s'
-        if output == root or not output.is_relative_to(root) or output.is_relative_to(d1):
+        d1 = Path(d1_root).resolve() if d1_root is not None else None
+        if output == root or not output.is_relative_to(root) or (d1 is not None and output.is_relative_to(d1)):
             raise ValueError("terminal_skill_output_outside_run")
-        catalogs = d1 / "data/skills/cn-20260916"
-        from core.auto_trainer.larc_target_skills import policy_from_run, summarize_run_skill_pt
-        arc_policy = policy_from_run(root)
-        cm_spenddown = arc_policy["enabled"] and (arc_policy["auto_cm"] or arc_policy.get("mode") == "tiered_ladder")
-        if arc_policy["enabled"]:
-            catalogs = Path(__file__).resolve().parents[1] / "data/skills/cn_larc_end"
+        from core.auto_trainer.larc_target_skills import list_only_policy, policy_from_run, summarize_run_skill_pt
+        arc_policy = list_only_policy(policy_from_run(root), terminal=True)
+        # Existing receipts take precedence. A pending return must be reconciled
+        # even when the corresponding legacy policy no longer permits purchases.
+        if not arc_policy["enabled"] and pending_return is None and readonly_recovery is None:
+            output.mkdir(parents=True, exist_ok=False)
+            destination = output / "report.json"
+            report["report_path"] = str(destination)
+            _mark_terminal_skip(report, arc_policy["skip_reason"])
+            _atomic_write_json(destination, report)
+            _atomic_write_json(state_path, dict(run_session_id=root.name, device=report["device"],
+                turn_index=report["turn_index"], status="ready", report_path=str(destination)))
+            return report, 0
+        if d1 is None:
+            raise ValueError("terminal_skill_root_missing")
+        catalogs = (Path(__file__).resolve().parents[1] / "data/skills/cn_larc_end" if arc_policy["enabled"]
+                    else d1 / "data/skills/cn-20260916")
         resolver, planner = (catalogs / name for name in (
             "cn_skill_resolver_catalog.json", "cn_skill_planner_catalog.json"))
         database = Path(external_skill_db_path).resolve(strict=True)
@@ -372,11 +396,13 @@ def run_larc_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db
                           final_worker_report_path=str(worker_path), after=worker["after"])
             pending_return = None
             small_remainder = after < 60
-            if no_purchase or after == 0 or small_remainder or "points_reading_did_not_decrease" in diagnostics:
+            if not arc_policy["enabled"] or no_purchase or small_remainder or "points_reading_did_not_decrease" in diagnostics:
                 report.update(ready_to_finish=True, stop_reason="terminal_skills_ready",
                               ready_reason=("no_purchase" if no_purchase else
                                   "zero_points" if after == 0 else "confirmed_learning_remainder_retained"
                                   if "points_reading_did_not_decrease" in diagnostics else "small_remainder_retained"))
+                if not arc_policy["enabled"]:
+                    _mark_terminal_skip(report, arc_policy["skip_reason"])
                 _atomic_write_json(destination, report)
                 report["skill_pt_ledger"] = summarize_run_skill_pt(root, current_pt=after)
                 _atomic_write_json(destination, report)

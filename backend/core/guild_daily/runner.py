@@ -331,7 +331,7 @@ class GuildDailyRunner:
                         action = 'confirm_request'
                     elif not state['selection_attempted']:
                         action = 'select_' + item
-                    elif observed.get('selected_item') is None and reads < 4:
+                    elif observed.get('selected_item') is None and reads < 6:
                         # A fading item label can change the OCR controls before
                         # the confirmation opens. Observe only; never reselect.
                         if self.stop.wait(0.25):
@@ -342,7 +342,10 @@ class GuildDailyRunner:
                     else:
                         raise RuntimeError('guild_request_selection_unverified')
                 elif page == 'guild_request_confirm':
-                    if state['selection_attempted'] and observed.get('item') == self.options['request_item'] and (not state['request_done']):
+                    if state['selection_attempted'] and not state['request_done']:
+                        # Never confirm another shoe or cycle through the picker after a mismatch.
+                        if observed.get('item') != self.options['request_item']:
+                            raise RuntimeError('guild_request_selection_unverified')
                         action = 'confirm_request'
                     else:
                         action = 'close'
@@ -352,7 +355,7 @@ class GuildDailyRunner:
                         state['history'].append(dict(action_id='incoming_claim_observed', item=observed.get('item'), quantity=observed.get('received_count'), source_frame_sha256=observed.get('frame_sha256')))
                     action = 'close'
                 elif page == 'guild_request_active':
-                    state.update(request_done=True, request_status='active')
+                    state.update(request_done=True, request_status='active', claims_checked=True)
                     action = 'close'
                 elif page == 'guild_donation_limit':
                     state['donation_done'] = True

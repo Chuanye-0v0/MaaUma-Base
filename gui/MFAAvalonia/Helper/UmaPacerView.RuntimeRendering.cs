@@ -185,6 +185,19 @@ public sealed partial class UmaPacerView
             ? ((string?)learning?["mode"]=="legacy_speed_startup"&&(string?)learning?["status"]!="disabled"
                 ? "中途学习（本局沿用旧速度专项）：" : "中途学习：")+learningMessage
             : "";
+        var arcMessage=(string?)(snapshot["record"] as JObject)?["arc_skill_status"]?["message"];
+        if(!string.IsNullOrWhiteSpace(arcMessage)) {
+            midSkillRuntimeStatus.Text+=(midSkillRuntimeStatus.IsVisible?Environment.NewLine:"")+arcMessage;
+            midSkillRuntimeStatus.IsVisible=true;
+        }
+        if(snapshot["record"]?["factor_summary"] is JObject factor)
+        {
+            var goal=(bool?)factor["target_met"] switch {true=>"已达标",false=>"未达标",_=> (bool?)factor["has_requirements"]==true?"达标情况未知":"只评分"};
+            var score=(double?)factor["score"] is double points?$"{points:0.##} 分":"分数未知";
+            midSkillRuntimeStatus.Text+=(midSkillRuntimeStatus.IsVisible?Environment.NewLine:"")+
+                $"因子 · {factor["name"]} · {goal} · {score} · 重抽 {factor["rolls"]} 次 · 消耗 {factor["tp_spent"]} TP / {factor["jewel_spent"]} 萝卜";
+            midSkillRuntimeStatus.IsVisible=true;
+        }
         workflowLibrary?.UpdateRuntime(snapshot);
         var flowSnapshot = snapshot["workflow"] as JObject;
         var sieveCounts=flowSnapshot?["ss_sieve_counts"] as JObject;
@@ -245,7 +258,7 @@ public sealed partial class UmaPacerView
         if(IsCut && !active && selectedBatch && selected!.Path!=(string?)snapshot["run_root"])cut=selected.Cut;
         var freshSelectedBatch=selectedBatch && selected!.Path==(string?)snapshot["run_root"];
         var canResume=(freshSelectedBatch ? (bool?)cut?["can_resume"] : null) ?? selected?.CanResume ?? true;
-        var ready=workflowLibrary!=null?(workflowLibrary.LibraryReady && workflowLibrary.MissingStrategy==null):(IsCut ? (standaloneCutProfiles ? CutCharacter!=null && (CutCharacter.Manual!=true || !string.IsNullOrWhiteSpace(cutName.Text)) : selectedBatch ? canResume : cutConfirmed.IsChecked==true)
+        var ready=workflowLibrary!=null?(workflowLibrary.LibraryReady && workflowLibrary.MissingStrategy==null && workflowLibrary.StartBlockReason==null):(IsCut ? (standaloneCutProfiles ? CutCharacter!=null && (CutCharacter.Manual!=true || !string.IsNullOrWhiteSpace(cutName.Text)) : selectedBatch ? canResume : cutConfirmed.IsChecked==true)
             : CareerCharacter?.Manual!=true || !string.IsNullOrWhiteSpace(careerCharacterName.Text));
         start.Content=state=="paused" ? (IsCut ? "继续识别" : "继续育成") : IsCut ? (selectedBatch ? "续跑本批次" : "开始刷切") : "开始育成";
         if(standaloneCutProfiles)start.Content=state=="paused" ? (IsCut?"继续本轮":"继续当前局") : IsCut?"开始新一轮":"按当前配置开始";

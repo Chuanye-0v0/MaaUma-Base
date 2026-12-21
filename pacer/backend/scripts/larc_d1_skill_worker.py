@@ -76,9 +76,6 @@ def _load_d1(root: Path, *, endpoint=None):
     compatibility.install_d1_skill_points_consensus()
     from core.autonomous_training.takeover import SkillTakeoverDevice
     from core.autonomous_training.finish import canonical_finish_evidence
-    from core.autonomous_training.harvest_skills import (
-        build_harvest_context, learn_harvest_skills, return_after_no_purchase_skills,
-    )
     compatibility.install_d1_skill_compatibility()
     from core.skill_ocr_performance import harvest_skill_ocr
     spec = importlib.util.spec_from_file_location("u1_skill_completion_frames",
@@ -87,9 +84,6 @@ def _load_d1(root: Path, *, endpoint=None):
     spec.loader.exec_module(frames)
     return SimpleNamespace(Device=frames.completion_device_class(SkillTakeoverDevice),
         canonical_finish_evidence=canonical_finish_evidence,
-        build_harvest_context=build_harvest_context,
-        learn_harvest_skills=learn_harvest_skills,
-        return_after_no_purchase_skills=return_after_no_purchase_skills,
         ocr_session=harvest_skill_ocr,
         bind_transport=_prerace_helper().bind_startup_transport)
 
@@ -195,7 +189,8 @@ def _learn_race_skills(api, device, output, context, preference, initial_points,
             or not 0 <= remaining <= initial_points
             or (not actions and remaining != initial_points) or (actions and remaining >= initial_points)):
         raise ValueError("race_skill_plan_points_or_count_invalid")
-    if context.get("arc_policy", {}).get("enabled") and not context.get("excluded_skill_ids"):
+    if context.get("arc_policy", {}).get("enabled"):
+        # A retry can narrow the captured inventory, never the list check.
         _prerace_helper()._target_policy().validate_target_plan(
             actions, prepared["target_diagnostic"], remaining_skill_points=remaining)
     if not actions:
@@ -651,6 +646,13 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
             raise ValueError("output_must_be_new_u1_run_subdirectory")
         if not isinstance(turn_id, str) or not turn_id.strip():
             raise ValueError("turn_id_required")
+        if not resume_confirmed_return:
+            target_helper = _prerace_helper()._target_policy()
+            arc_policy = target_helper.list_only_policy(target_helper.policy_from_run(root), terminal=True)
+            if not arc_policy["enabled"] and resume_readonly_prepare is None:
+                report.update(ok=True, stage="skipped", reason=arc_policy["skip_reason"],
+                              purchase_executed=False)
+                return report
         catalogs = {"resolver_catalog": resolver_catalog, "planner_catalog": planner_catalog,
                     "external_skill_db_path": external_skill_db_path}
         catalogs = {key: str(Path(value).resolve()) for key, value in catalogs.items()}
@@ -720,49 +722,29 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
             device, api, expected_endpoint=endpoint, prior_identity=prior_identity,
         )
         report.update(before=before, finish_identity=identity)
-        policy_dir = root / "skill_policy"
-        race_policy = policy_dir / "race_build_context.json"
-        target_helper = _prerace_helper()._target_policy()
-        arc_policy = target_helper.policy_from_run(root)
-        preference = None
-        if race_policy.is_file():
-            context = json.loads(race_policy.read_text(encoding="utf-8-sig"))
-            if (context.get("target_mode") != "race" or context.get("race_profile", {}).get("style")
-                    not in ({None, "any", "leader", "front", "betweener", "chaser"} if arc_policy["enabled"] else {"leader", "front", "betweener", "chaser"})):
-                raise ValueError("terminal_race_policy_invalid")
-            context["turn_id"] = turn_id
-            context.setdefault("policy", {})["max_purchase_count"] = 20
-            preference = policy_dir / ("speed_ge1200.preference.json"
-                if type(current_speed) is int and current_speed >= 1200 else "speed_lt1200.preference.json")
-            if not preference.is_file():
-                if not arc_policy["enabled"]:
-                    raise ValueError("terminal_race_preference_missing")
-                preference = None
-        else:
-            context = api.build_harvest_context(identity, turn_id)
-            if context.get("reason") or context.get("finish_identity") != identity:
-                raise ValueError("terminal_build_context_unverified")
-        if arc_policy["enabled"]:
-            context.setdefault("current_race_profile", {"distance_type": "middle",
-                "style": context.get("race_profile", {}).get("style", "any")})
-            context = target_helper.target_context(context, arc_policy)
-            context["larc_year"] = 3
-            context["terminal_build"] = True
-            context["policy"]["max_purchase_count"] = 20
-            if arc_policy["auto_cm"]:
-                context["policy"].pop("reserve_skill_pt", None)
-                context["policy"].pop("trigger_budget", None)
-            # A rank-only finish panel leaves values unknown. Saved race stats predate the rewards.
-            context["current_stats"] = target_helper.read_current_stats(root, progress,
-                {"speed": current_speed}, before.get("current_stats"), terminal=True)
-        elif type(current_speed) is int:
-            context["current_stats"] = {**(context.get("current_stats") or {}), "speed": current_speed}
-        use_race_policy = preference is not None or arc_policy["enabled"]
-        context.update(catalogs)
+        if not arc_policy["enabled"]:
+            # A read-only prepare from an older build may have left the skills
+            # page open. Its verified return is the whole recovery.
+            proof = output / "readonly_prepare_return.json"
+            _write_worker_report(proof, dict(after=before, purchase_executed=False,
+                                             prior_worker=str(resume_readonly_prepare)))
+            report.update(ok=True, stage="complete", reason="no_purchase_return_verified",
+                          after=before, purchase_executed=False, skip_reason=arc_policy["skip_reason"],
+                          return_proof_path=str(proof), return_proof_sha256=hashlib.sha256(proof.read_bytes()).hexdigest())
+            return report
+        # The user's list is the only source of terminal purchases. Old race
+        # preference files and the daily harvest planner are not purchase lists.
+        context = target_helper.target_context({
+            "turn_id": turn_id, "finish_identity": identity, "larc_year": 3, "terminal_build": True,
+            "policy": {"max_purchase_count": 20}, **catalogs,
+        }, arc_policy)
+        # A rank-only finish panel leaves values unknown. Saved race stats predate the rewards.
+        context["current_stats"] = target_helper.read_current_stats(root, progress,
+            {"speed": current_speed}, before.get("current_stats"), terminal=True)
         clean_excluded = list(dict.fromkeys(str(s) for s in (excluded_skill_ids or ()) if isinstance(s, str) and s))
         if clean_excluded:
             context["excluded_skill_ids"] = clean_excluded
-        report.update(context=context, preference_path=str(preference) if preference else None)
+        report.update(context=context, preference_path=None)
         device.context.update(mode="harvest", harvest_active=True, harvest_summary=identity)
         report.update(stage="open_skills_pending", input_may_have_occurred=True)
         save()
@@ -773,36 +755,14 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
             raise ValueError("skill_entry_not_verified")
         report["stage"] = "learning_pending"
         save()
-        learned = (_learn_race_skills(api, device, output / "transaction", context, preference,
-                                    before["current_skill_points"], expected_endpoint=endpoint,
-                                    report_sink=report) if use_race_policy else
-            api.learn_harvest_skills(device, output / "transaction", context,
-                execute=True, purchase_allowed=True, expected_endpoint=endpoint))
-        report["learning_result"] = learned
-        empty = learned.get("reason") in {"no_harvest_eligible_skills_return_required", "no_purchase_return_verified"}
-        if use_race_policy:
-            if learned.get("ok") is not True or learned.get("reason") not in {
-                    "no_purchase_return_verified", "race_skill_learning_verified"}:
-                raise ValueError("race_learning_failed:" + str(learned.get("reason")))
-            returned = learned
-            proof = learned.get("return_after_learning_report_path")
-        elif empty:
-            report["stage"] = "no_purchase_return_pending"
-            save()
-            returned = api.return_after_no_purchase_skills(device, output / "no_purchase_return",
-                learned["no_purchase_evidence_path"], learned["no_purchase_evidence_sha256"],
-                execute=True, expected_endpoint=endpoint)
-            report["no_purchase_return_result"] = returned
-            if (returned.get("ok") is not True or returned.get("return_performed") is not True
-                    or returned.get("reason") != "no_purchase_return_verified"):
-                raise ValueError("no_purchase_return_not_verified")
-            proof = returned.get("no_purchase_return_report_path")
-        else:
-            if learned.get("ok") is not True or learned.get("reason") != "harvest_skill_learning_verified":
-                raise ValueError("learning_failed:" + str(learned.get("reason")))
-            returned = learned
-            proof = learned.get("return_after_learning_report_path")
-        proof = Path(proof).resolve()
+        returned = _learn_race_skills(api, device, output / "transaction", context, None,
+                                      before["current_skill_points"], expected_endpoint=endpoint,
+                                      report_sink=report)
+        report["learning_result"] = returned
+        if returned.get("ok") is not True or returned.get("reason") not in {
+                "no_purchase_return_verified", "race_skill_learning_verified"}:
+            raise ValueError("race_learning_failed:" + str(returned.get("reason")))
+        proof = Path(returned["return_after_learning_report_path"]).resolve()
         if not proof.is_relative_to(output) or not proof.is_file():
             raise ValueError("return_proof_missing_or_outside_batch")
         report.update(return_proof_path=str(proof),
@@ -825,7 +785,7 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
         if device is not None:
             report["completion_frame_waits"] = getattr(device, "completion_frame_waits", [])
         ocr_stack.close()
-        if report.get("ok") is True and report.get("stage") == "complete":
+        if report.get("ok") is True and report.get("stage") == "complete" and not report.get("skip_reason"):
             try:
                 import importlib.util
                 cache_path = Path(__file__).resolve().parents[1] / "core/auto_trainer/larc_policy.py"

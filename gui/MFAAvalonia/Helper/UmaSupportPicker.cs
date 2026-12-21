@@ -22,6 +22,32 @@ public static class UmaSupportPicker
         ["speed"]="速度",["stamina"]="耐力",["power"]="力量",["guts"]="毅力",
         ["intelligence"]="智力",["friend"]="友人",["group"]="小组"
     };
+    public static IReadOnlyList<UmaSupportChoice> LoadUafPreview(string appDirectory,string? repoDirectory=null)
+    {
+        // In particular, R cards may not have any art in the existing gallery.
+        // The UAF roster decides membership; ordinal positions across catalogs never match.
+        var gallery = Load(appDirectory,repoDirectory);
+        var choices = new List<UmaSupportChoice> { gallery[0] };
+        var art = gallery.Where(c=>c.CardId>0).DistinctBy(c=>c.CardId).ToDictionary(c=>c.CardId);
+        foreach(var row in UmaUafPreviewCatalog.Entries(appDirectory,"supports.json"))
+        {
+            var id = (int)row["card_id"]!;
+            var type = row["type"]?.ToString() ?? "";
+            if(!Types.TryGetValue(type,out var labelType)) continue;
+            var name = UmaUafPreviewCatalog.First((string?)row["character_name"],(string?)row["name"],"#"+id);
+            var title = UmaUafPreviewCatalog.First((string?)row["outfit"],(string?)row["name_tw"]);
+            if(UmaUafPreviewCatalog.Pending(row)) title=UmaUafPreviewCatalog.PendingLabel+" · "+title;
+            var label = string.Join(" · ",row["rarity"]?.ToString(),labelType,name,title);
+            art.TryGetValue(id,out var saved);
+            var preview = Path.Combine(appDirectory,"resource","uaf-reference","support",id+".png");
+            var image = saved != null && File.Exists(saved.IconPath) ? saved.IconPath :
+                File.Exists(preview) ? preview : "";
+            choices.Add(new(id,label,image,"UAF 预览 · #"+id,
+                label+" "+UmaUafPreviewCatalog.Aliases(row)+" "+saved?.SearchText));
+        }
+        return choices;
+    }
+
     public static IReadOnlyList<UmaSupportChoice> Load(string appDirectory,string? repoDirectory=null)
     {
         var choices=new List<UmaSupportChoice> { new(0,"沿用首局借卡（需已有记录）","↻","未指定卡片时沿用原有借卡资料。","沿用 首局 当前") };

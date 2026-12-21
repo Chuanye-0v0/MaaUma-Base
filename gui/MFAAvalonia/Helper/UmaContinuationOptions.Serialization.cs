@@ -61,7 +61,7 @@ public sealed partial class UmaContinuationOptions
             }
             HasUnsubmittedDraft = true;
             PacerPolishTheme.Bind(validation, TextBlock.ForegroundProperty, PacerPolishTheme.Sub);
-            validation.Text = "未启用筛选：未完成的草稿仅保留在本窗口，不会提交；已保存的条件保留。";
+            validation.Text = "监控已关闭。未填完的内容仅保留在本窗口，已保存的条件不变。";
             var result = saved == null
                 ? new JObject { ["schema_version"] = "larc_continuation.v1" }
                 : (JObject)saved.DeepClone();
@@ -115,6 +115,21 @@ public sealed partial class UmaContinuationOptions
 
     public void Load(JObject? value)
     {
+        loading = true;
+        try
+        {
+            foreach (var point in checkpoints) point.Section.IsExpanded = false;
+            LoadFields(value);
+        }
+        finally
+        {
+            loading = false;
+            RefreshCheckpoints();
+        }
+    }
+
+    private void LoadFields(JObject? value)
+    {
         HasUnsubmittedDraft = false;
         PacerPolishTheme.Bind(validation, TextBlock.ForegroundProperty, PacerPolishTheme.Sub);
         validation.Text = "";
@@ -157,8 +172,9 @@ public sealed partial class UmaContinuationOptions
             inh2Rank.SelectedIndex = Math.Max(0, Array.IndexOf(new[] { "G", "F", "E", "D", "C", "B", "A", "S" }, pair2.Value.ToString()));
         }
 
+        dates.IsVisible = false;
+        foreach (var prior in customDateSections) timeline.Children.Remove(prior);
         customDateSections.Clear();
-        customDatesPanel.Children.Clear();
         foreach (var entry in value["custom_dates"]?.OfType<JObject>() ?? Enumerable.Empty<JObject>())
         {
             var y = ParseIntToken(entry["year"], 2, 1, 3);
@@ -175,6 +191,9 @@ public sealed partial class UmaContinuationOptions
         _allowRestart = allowRestart;
         _aceCycle = aceCycle;
         var restartLabel = aceCycle ? "放弃本局并重开下一把" : "结束本局后回刷切";
+        ApplyCheckChoices(inheritanceMode, allowRestart);
+        ApplyCheckChoices(classicArcMode, allowRestart);
+        ApplyCheckChoices(inh2Mode, allowRestart);
         ApplyFailureChoices(inheritanceFailure, allowRestart, restartLabel);
         ApplyFailureChoices(classicArcFailure, allowRestart, restartLabel);
         ApplyFailureChoices(inh2Failure, allowRestart, restartLabel);
@@ -182,12 +201,25 @@ public sealed partial class UmaContinuationOptions
         preExpeditionSection.SetMode(allowRestart, restartLabel);
         foreach (var section in customDateSections)
             section.SetMode(allowRestart, aceCycle);
+        RefreshCheckpoints();
+    }
+
+    private const string PauseLabel = "暂停育成，等待处理";
+
+    private static void ApplyCheckChoices(ComboBox box, bool allowRestart)
+    {
+        // Filter and observe retain their indices, including for imported dates.
+        string filter = allowRestart ? "检查条件" : "未达标时暂停";
+        if (Equals(box.Items[0], filter)) return;
+        int selected = box.SelectedIndex;
+        box.ItemsSource = new[] { filter, (string)box.Items[1]! };
+        box.SelectedIndex = selected;
     }
 
     private static void ApplyFailureChoices(ComboBox box, bool allowRestart, string restartLabel)
     {
         var idx = box.SelectedIndex;
-        box.ItemsSource = new[] { "暂停保留并通知", restartLabel };
+        box.ItemsSource = allowRestart ? new[] { PauseLabel, restartLabel } : new[] { PauseLabel };
         box.IsEnabled = allowRestart;
         box.SelectedIndex = allowRestart ? Math.Clamp(idx, 0, 1) : 0;
     }

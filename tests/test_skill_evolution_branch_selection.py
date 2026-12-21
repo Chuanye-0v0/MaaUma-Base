@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import importlib.util
+from copy import deepcopy
+import json
 import sys
 from pathlib import Path
 
@@ -16,6 +18,8 @@ if str(PACER_BE) not in sys.path:
     sys.path.insert(0, str(PACER_BE))
 
 from core.skill_planner.tiered_skill_compiler import normalize_evolution_policy  # noqa: E402
+from core.skill_planner import skill_evolution  # noqa: E402
+from core.shared_skill_list import bind_career_skills, bind_workflow_skills  # noqa: E402
 
 
 def _load_module(name: str, path: Path):
@@ -96,6 +100,64 @@ def test_normalize_evolution_policy_accepts_named_targets_and_branches():
 
     with pytest.raises(ValueError, match="arc_policy_evolution_override_entry_invalid"):
         normalize_evolution_policy({"enabled": True, "overrides": {"大胃王": ""}})
+
+
+@pytest.mark.parametrize("card,expected", [
+    ("100601", "饥饿的怪物"), ("100602", "大快朵颐式养生"), ("current", None), ("validation", None)
+])
+def test_outfit_specific_settings_freeze_before_d1_without_buying_gold(card, expected):
+    policy = {"enabled": True, "by_card": {
+        "100601": {"201351": "100601121", "200341": "skip"}, "100602": {"201351": "100602111"}}}
+    options = {"setup": {"character_id": card}, "arc_policy": {"enabled": False, "evolution_policy": policy}}
+    saved = deepcopy(options)
+    timing = {"arc_policy": deepcopy(options["arc_policy"])}
+    bind_career_skills(timing, options)
+    frozen = timing["arc_policy"]["evolution_policy"]
+    assert frozen["overrides"].get("大胃王") == expected
+    assert frozen["overrides"].get("曲线行家") == ("skip" if card == "100601" else None)
+    assert "by_card" not in frozen and not timing["arc_policy"]["enabled"]
+    assert "shared_skill_lists" not in timing
+    # The cut-to-career transition has no mid list or shared list.
+    workflow = {}
+    bind_workflow_skills(workflow, options, "career")
+    assert workflow == {"skill_timing": {"arc_policy": {"evolution_policy": frozen}}}
+    assert saved == options
+    if card == "100601":
+        raw, tokens = _make_dual_branch_evo_frame()
+        observation = _load_bridge_harvest_observer().observe_harvest(raw, tokens, evolution_policy=frozen)
+        assert observation["actions"]["select_skill_evolution"]["point"] == [64, 585]
+        policy["by_card"]["100601"]["201351"] = "skip"
+        assert frozen["overrides"]["大胃王"] == expected
+
+
+def test_card_specific_default_supersedes_legacy_override_only_for_that_card():
+    policy = {"enabled":True, "overrides":{"大胃王":"skip"}, "by_card":{"100601":{"201351":"default"}}}
+    assert skill_evolution.freeze_evolution(policy, "100601")["overrides"] == {}
+    assert skill_evolution.freeze_evolution(policy, "100602")["overrides"] == {"大胃王":"skip"}
+    policy["by_card"]["100601"]["201351"] = "100602111"
+    assert skill_evolution.freeze_evolution(policy, "100601")["overrides"] == {"大胃王":"skip"}
+    assert normalize_evolution_policy(None)["enabled"]
+    with pytest.raises(ValueError, match="evolution_choice"):
+        normalize_evolution_policy({"by_card":{"100601":{"201351":"饥饿的怪物"}}})
+
+
+def test_uaf_translations_cannot_replace_named_cn_branches_or_authorize_input(tmp_path):
+    import shutil
+    master = Path("skills/cn_larc_end/cn_skill_planner_catalog.json")
+    (tmp_path/master.parent).mkdir(parents=True)
+    shutil.copyfile(skill_evolution.DATA/master, tmp_path/master)
+    path = tmp_path/"cn_uaf_end/evolution.json"
+    path.parent.mkdir()
+    entry = dict(card_id="100601", from_skill_id="201351", from_name="大胃王", name="仅供参考", cn_verified=False)
+    path.write_text(json.dumps({"schema":1,"entries":[dict(entry, skill_id="100601121"),
+        dict(entry, skill_id="100601131"), dict(entry, skill_id="100601141", cn_verified=True, name="已确认追加分支")]}),
+        encoding="utf-8")
+    originals, branches = skill_evolution._catalog(tmp_path)
+    key = ("100601", "201351")
+    assert originals[key] == "大胃王"
+    assert branches[key, "100601121"] == "饥饿的怪物"
+    assert (key, "100601131") not in branches
+    assert branches[key, "100601141"] == "已确认追加分支"
 
 
 def test_dual_branch_evolution_selects_branch2_then_confirms():
@@ -241,11 +303,16 @@ def test_clipped_lower_group_scrolls_then_uses_the_original_group_name():
     assert rewind["point"][1] < rewind["end"][1]
 
 
-def test_disabled_policy_keeps_legacy_confirmation():
+def test_disabled_policy_explicitly_selects_no_evolution():
     ho = _load_bridge_harvest_observer()
-    raw, tokens = _make_dual_branch_evo_frame(selected="branch_1")
-    normal = ho.observe_harvest(raw, tokens)
-    assert ho.observe_harvest(raw, tokens, evolution_policy=dict(_numbered_policy(), enabled=False)) == normal
+    raw, tokens = _make_dual_branch_evo_frame(selected="branch_1", confirm_bright=True)
+    disabled = dict(_numbered_policy(), enabled=False)
+    result = ho.observe_harvest(raw, tokens, evolution_policy=disabled)
+    assert result["actions"]["select_skill_evolution"]["point"] == [64, 735]
+    assert "confirm_skill_evolution_selection" not in result["actions"]
+    raw, tokens = _make_dual_branch_evo_frame(selected="skip", confirm_bright=True)
+    result = ho.observe_harvest(raw, tokens, evolution_policy=disabled)
+    assert "confirm_skill_evolution_selection" in result["actions"]
 
 
 def test_confirm_disabled_below_complete_group_can_reveal_next_section():

@@ -8,7 +8,6 @@ def prepare_and_purchase(batch):
     report = batch.report
     device = batch.device
     output = batch.output
-    arc_policy = batch.arc_policy
     context = batch.context
     preference_path = batch.preference_path
     api = batch.api
@@ -54,7 +53,7 @@ def prepare_and_purchase(batch):
             required=batch.request.startup_required_count,extra_owned=batch.extra_owned,native_known=batch.native_known,options=batch.startup_settings,allowlist=batch.startup_allowlist,mode=batch.startup_mode)
         report["startup"]=prepared.get("startup_diagnostic",{})
         report["preference_preparation"]=prepared
-    elif preference_path is not None or batch.request.year == 2 or arc_policy["enabled"]:
+    else:
         prepared = hooks.apply_race_preference(api, prepared, output / "race_preference",
                                          context, preference_path)
         report["preference_preparation"] = prepared

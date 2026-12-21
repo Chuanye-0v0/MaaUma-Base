@@ -420,9 +420,15 @@ class TestPhaseAOuterLoopAndTieredSkills(unittest.TestCase):
                                "context": {"race_profile": {"distance_type": "middle", "style": "leader"}},
                                "before": empty, "selection": failed_selection, "selected_action_ids": ["s1", "s2"]}
                         (prior_path / "worker_report.json").write_text(json.dumps(old), encoding="utf-8")
-                    policy = SimpleNamespace(policy_from_run=lambda *_: {"enabled": False},
-                                             read_current_stats=lambda *_args, **_kwargs: {})
-                    with (patch.object(worker, "_target_policy", return_value=policy),
+                    (root / "goal.json").write_text(json.dumps({"skill_timing": {"arc_policy": {
+                        "enabled": True, "mode": "tiered_ladder", "final_target": {"style": "leader", "distance_type": "middle"},
+                        "ladder": {"tiers": [{"id": "T0", "skills": ["s1", "s2"]}]},
+                        "stage_policy": {"senior_arc": {"mode": "full"}},
+                    }}}), encoding="utf-8")
+                    def planned(_api, prepared, *_args):
+                        return {**prepared, "target_diagnostic": {"enabled": True, "list_only": True,
+                            "listed_skill_ids": ["s1", "s2"], "eligible_skill_ids": ["s1", "s2"]}}
+                    with (patch.object(worker, "apply_race_preference", side_effect=planned),
                           patch.object(worker, "_load_d1", return_value=api),
                           patch.object(worker, "bind_startup_transport"), patch.object(worker.time, "sleep")):
                         result = worker.run_skill_batch(d1_root=d1, run_root=root, output_dir=root / "out",
@@ -1008,6 +1014,7 @@ class TestPhaseAOuterLoopAndTieredSkills(unittest.TestCase):
             goal_y2["skill_timing"]["arc_policy"] = {
                 "enabled": True,
                 "mode": "tiered_ladder",
+                "ladder": {"tiers": [{"id": "T0", "skills": ["直线巧者"]}]},
                 "preset_id": "kawasaki_2100_dirt_loh",
                 "final_target": {"style": "front"},
                 "stage_policy": {
@@ -1134,13 +1141,16 @@ class TestPhaseAOuterLoopAndTieredSkills(unittest.TestCase):
                 )
             self.assertEqual(replan["target_diagnostic"]["mode"], "tiered_ladder")
 
-            # Verify run_larc_terminal_skills treats tiered_ladder as cm_spenddown & attaches skill_pt_ledger
+            # Verify a user-specified terminal ladder attaches the skill_pt_ledger.
             from scripts import larc_autonomy_skills as term_mod
 
             term_root = tmp / "run_term"
             (term_root / "session").mkdir(parents=True)
             (term_root / "d1/data/skills/cn-20260916").mkdir(parents=True)
-            (term_root / "goal.json").write_text(json.dumps(goal_y2), encoding="utf-8")
+            terminal_goal = json.loads(json.dumps(goal_y2))
+            terminal_goal["skill_timing"]["arc_policy"]["ladder"] = {
+                "tiers": [{"id": "T0", "skills": ["泥地弯道○"]}]}
+            (term_root / "goal.json").write_text(json.dumps(terminal_goal), encoding="utf-8")
             (term_root / "progress.json").write_text(
                 json.dumps({"run_session_id": "run_term", "device": endpoint, "next_turn": 72}), encoding="utf-8"
             )
@@ -1439,7 +1449,9 @@ class TestPhaseAOuterLoopAndTieredSkills(unittest.TestCase):
                     (out_dir / fn).write_bytes(zf.read(f"pacer/backend/data/skills/cn_larc_end/{fn}"))
             return out_dir
 
-        prev_pack_env = os.environ.get("MAAUMA_STRATEGY_PACK_DIR")
+        import hashlib
+        session_env = patch.dict(os.environ, MAAUMA_SESSION_CATALOG="", MAAUMA_SESSION_SHA256="")
+        session_env.start()
         try:
             with TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
@@ -1456,10 +1468,10 @@ class TestPhaseAOuterLoopAndTieredSkills(unittest.TestCase):
                     if r.get("name_zh_cn") and r.get("base_cost") and r.get("rarity") != "unique"
                 }
 
-                # 0. Public base alone must have 0 built-in skill ladder presets
-                os.environ["MAAUMA_STRATEGY_PACK_DIR"] = "__NONE__"
+                # Public examples are available for selection, never applied to a blank policy.
                 reload_extensions()
-                self.assertEqual(tlp.list_tiered_ladder_presets(), [])
+                self.assertTrue(all(row["pack_id"] == "larc_open" for row in tlp.list_tiered_ladder_presets()))
+                self.assertNotIn("ladder", normalize_arc_policy({"enabled": True}))
                 with self.assertRaises(ValueError):
                     tlp.resolve_tiered_ladder_preset("synth_combo_ladder")
 
@@ -1537,6 +1549,9 @@ class TestPhaseAOuterLoopAndTieredSkills(unittest.TestCase):
                         {
                             "schema_version": "maauma.strategy_pack.v1",
                             "pack_id": "synth_ladder_pack",
+                            "strategy_api": 1,
+                            "session_files": {name: hashlib.sha256((synth_pack / name).read_bytes()).hexdigest()
+                                              for name in ("pack.py", "skill_ladders/combo.json")},
                             "display_name": "Synthetic Tiered Ladder Pack",
                             "version": "1.0.0",
                             "entry": "pack.py",
@@ -1549,7 +1564,8 @@ class TestPhaseAOuterLoopAndTieredSkills(unittest.TestCase):
                     ),
                     encoding="utf-8",
                 )
-                os.environ["MAAUMA_STRATEGY_PACK_DIR"] = str(synth_pack)
+                os.environ["MAAUMA_SESSION_CATALOG"] = str(synth_pack.resolve())
+                os.environ["MAAUMA_SESSION_SHA256"] = hashlib.sha256((synth_pack / "manifest.json").read_bytes()).hexdigest()
                 reload_extensions()
 
                 # 1. Verify synthetic pack presets normalize idempotently & ZERO skills fail resolution in cn_larc_end
@@ -1890,10 +1906,7 @@ class TestPhaseAOuterLoopAndTieredSkills(unittest.TestCase):
                     act3, _pt3 = planner._skill_evolution_action(portrait_img, cnf_text)
                     self.assertEqual((act1, act2, act3), ("select", "confirm_selection", "confirm_dialog"))
         finally:
-            if prev_pack_env is None:
-                os.environ.pop("MAAUMA_STRATEGY_PACK_DIR", None)
-            else:
-                os.environ["MAAUMA_STRATEGY_PACK_DIR"] = prev_pack_env
+            session_env.stop()
             reload_extensions()
 
     def test_step6_mid_skill_mode_preservation_and_skill_pipeline_fixes(self) -> None:

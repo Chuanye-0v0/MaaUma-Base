@@ -232,6 +232,8 @@ def prepare_checkpoint_restart(session, run_root, report):
     """Release only this explicit decision to the existing batch restart owner."""
     if not (session.root / DOCUMENT).is_file():
         return None
+    from core.career_execution_guard import require_advanced
+    require_advanced()
     store = load_for_run(run_root)
     record = checkpoint_restart_record(store, run_root)
     if record is None:

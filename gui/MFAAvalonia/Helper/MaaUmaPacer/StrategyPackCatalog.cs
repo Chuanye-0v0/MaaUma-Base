@@ -370,7 +370,9 @@ public static class StrategyPackCatalog
             byRevision[b.Revision] = b;
 
         var packNames = new List<string>();
-        var unlockedModes = UmaWorkflowLibraryModel.BuiltinModes.Select(mode => mode.Id).ToHashSet(StringComparer.Ordinal);
+        // Strategy data alone cannot add executable workflows. The host returns
+        // the signed extension status separately to the active library view.
+        var unlockedModes = UmaWorkflowLibraryModel.PublicVisibleModes.Select(mode => mode.Id).ToHashSet(StringComparer.Ordinal);
         var weightPresets = new List<WeightPresetEntry>();
         var seenPresetIds = new HashSet<string>(StringComparer.Ordinal);
         var skillLadderPresets = new List<SkillLadderPresetEntry>();
@@ -562,7 +564,7 @@ public static class StrategyPackCatalog
             ? packDefaultRevision
             : BaselineDefaultRevision;
 
-        var orderedUnlockedModeIds = UmaWorkflowLibraryModel.BuiltinModes
+        var orderedUnlockedModeIds = UmaWorkflowLibraryModel.PublicVisibleModes
             .Select(m => m.Id)
             .ToArray();
         var summary = packNames.Count > 0 ? string.Join(" + ", packNames) : "";
@@ -575,7 +577,7 @@ public static class StrategyPackCatalog
             lookup,
             orderedUnlockedModeIds,
             unlockedModes,
-            true,
+            false,
             weightPresets.ToArray(),
             skillLadderPresets.ToArray(),
             screeningPresets.ToArray(),

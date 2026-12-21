@@ -100,33 +100,40 @@ public static class UmaSeedCycle
         var cycle=File.Exists(path) ? JObject.Parse(File.ReadAllText(path)) : new JObject { ["max_cycles"]=1,["targets"]=new JArray() };
         var count=ConfigureIntegratedCycle(cycle);
         OrderIntegratedSelection(nodes,count);
-        var harvest=new JObject { ["learn_skills"]=HarvestLearnsSkills(nodes),["update_team"]=false,["return_home"]=false };
-        var storePath=Path.Combine(UmaPublicRuntime.BackendRoot,"runs","harvest-presets.json");
-        if(File.Exists(storePath)) {
-            var store=JObject.Parse(File.ReadAllText(storePath));var selection=store.RequireObj("selection");
-            var skill=store.RequireArr("skills").OfType<JObject>().FirstOrDefault(r=>(string?)r["id"]==(string?)selection["skill_list_id"]);
-            var factor=store.RequireArr("factors").OfType<JObject>().FirstOrDefault(r=>(string?)r["id"]==(string?)selection["factor_profile_id"]);
-            harvest["preset"]=new JObject { ["version"]=1,["skill_list"]=skill?.DeepClone(),["factor_profile"]=factor?.DeepClone(),
-                ["rerolls"]=selection["rerolls"]!.DeepClone(),["tp_budget"]=selection["tp_budget"]!.DeepClone(),["jewel_budget"]=selection["jewel_budget"]!.DeepClone() };
+        var harvest=HarvestSettings(nodes);
+        if (harvest["preset"] == null) {
+            var storePath=Path.Combine(UmaPublicRuntime.BackendRoot,"runs","harvest-presets.json");
+            var preset=SharedSkillUse.HarvestSnapshot(File.Exists(storePath)?JObject.Parse(File.ReadAllText(storePath)):null);
+            if(preset!=null)harvest["preset"]=preset;
         }
+        harvest["update_team"]=false;
+        harvest["return_home"]=false;
         foreach(var node in plants) {
             ConvertPlantNode(node);
             Inject(node,"UmaSeedCycle",new JObject { ["cycle"]=cycle,["harvest"]=harvest });
         }
     }
-    // The selected standalone harvest's final option overrides also govern the
-    // integrated seed-cycle harvest. With no selected Harvest, keep the old default.
-    private static bool HarvestLearnsSkills(IEnumerable<MaaProcessor.NodeAndParam> nodes) {
-        bool learn=true;
-        foreach(var node in nodes.Where(n=>n.Entry=="UmaHarvest")) {
-            var value=JToken.Parse(node.Param ?? "[]");
-            IEnumerable<JToken> entries=value is JArray array ? array.Children() : new[]{value};
-            foreach(var entry in entries) {
-                var option=entry.Obj("UmaHarvest").Obj("custom_action_param").Val("learn_skills");
-                if(option?.Type==JTokenType.Boolean)learn=option.Value<bool>();
-            }
+    // Selected tasks already contain the exact frozen list, purchase mode and
+    // threshold. A plant-only queue reads its own instance's unchecked Harvest.
+    internal static JObject HarvestSettings(IEnumerable<MaaProcessor.NodeAndParam> nodes) {
+        var selected = nodes.LastOrDefault(n => n.Entry == "UmaHarvest");
+        if (selected == null) {
+            var owner = nodes.FirstOrDefault(n => n.Entry == "UmaPlant")?.SourceItem?.OwnerViewModel;
+            var task = owner?.TaskItemViewModels.FirstOrDefault(t => t.InterfaceItem?.Entry == "UmaHarvest");
+            if (task?.InterfaceItem?.Option is { } options &&
+                HarvestLearning.From(MaaProcessor.Interface, options) is { } settings)
+                return settings.Snapshot();
+            return new JObject { ["learn_skills"] = true };
         }
-        return learn;
+        var value = JToken.Parse(selected.Param ?? "[]");
+        IEnumerable<JToken> entries = value is JArray array ? array.Children() : new[]{value};
+        var result = new JObject { ["learn_skills"] = true };
+        foreach (var entry in entries) {
+            if (entry.Obj("UmaHarvest").Obj("custom_action_param") is not JObject options) continue;
+            foreach (var field in new[] { "learn_skills", "refine_skills", "skill_recheck_min_pt", "preset" })
+                if (options[field] is {} token) result[field] = token.DeepClone();
+        }
+        return result;
     }
     // Only the user's saved opt-in can adopt an existing autonomous career.
     // Continue uses its original snapshot instead of this fresh-start path.
@@ -328,7 +335,7 @@ public static class UmaSeedCycle
     }
     public static Control CreateGoalControls(Func<bool> running) {
         var root=new StackPanel { Spacing=6 };
-        var button=new Button { Content="连续育成的达标目标因子（可选）…",HorizontalAlignment=HorizontalAlignment.Stretch };
+        var button=new Button { Content="连续育成总目标（可选）…",HorizontalAlignment=HorizontalAlignment.Stretch };
         var status=new TextBlock { TextWrapping=TextWrapping.Wrap };
         root.Children.Add(button);root.Children.Add(status);
         button.Click+=async(_,_)=> {
@@ -339,11 +346,11 @@ public static class UmaSeedCycle
             var response=(await UmaPublicRuntime.Request(new JObject { ["action"]="load" },"desktop.umaa_seed_cycle")).FirstOrDefault();
             var settings=response.RequireObj("settings");var factors=response.RequireArr("factors");
             var draft=(JArray)settings.RequireArr("targets").DeepClone();
-            var window=new Window { Title="收菜 · 连续育成达标条件（全部满足）",Width=850,Height=680,WindowStartupLocation=WindowStartupLocation.CenterOwner };
+            var window=new Window { Title="连续育成总目标 · 全部满足后停止循环",Width=850,Height=680,WindowStartupLocation=WindowStartupLocation.CenterOwner };
             var layout=new DockPanel { Margin=new Thickness(18) };window.Content=layout;
             TextBlock Text(string value)=>new(){Text=value,TextWrapping=TextWrapping.Wrap};
             var footer=new StackPanel { Orientation=Orientation.Horizontal,Spacing=10 };
-            var save=new Button { Content="保存目标" };var cancel=new Button { Content="取消" };var clear=new Button { Content="不设置目标，仅按次数育成" };
+            var save=new Button { Content="保存目标" };var cancel=new Button { Content="取消" };var clear=new Button { Content="清除总目标，沿用因子方案" };
             footer.Children.Add(save);footer.Children.Add(clear);footer.Children.Add(cancel);DockPanel.SetDock(footer,Dock.Bottom);layout.Children.Add(footer);
             var saveStatus=Text("");DockPanel.SetDock(saveStatus,Dock.Bottom);layout.Children.Add(saveStatus);
             var grid=new Grid { ColumnDefinitions=new("*,*"),ColumnSpacing=16 };layout.Children.Add(grid);
@@ -400,10 +407,10 @@ public static class UmaSeedCycle
             || AbandonResultMessage(new JObject{["abandoned"]=false,["reason_code"]="unknown",["message"]="synthetic-private-path"}).Contains("synthetic-private-path"))
             throw new Exception("放弃旧准备结果提示错误。");
         var harvestOption=new MaaProcessor.NodeAndParam{Entry="UmaHarvest",Param="[{\"UmaHarvest\":{\"custom_action_param\":{\"learn_skills\":true}}},{\"UmaHarvest\":{\"custom_action_param\":{\"learn_skills\":false}}},{\"UmaHarvest\":{\"custom_action_param\":{\"update_team\":true}}}]"};
-        if(HarvestLearnsSkills(new[]{harvestOption}) || !HarvestLearnsSkills(Array.Empty<MaaProcessor.NodeAndParam>()))
+        if(HarvestSettings(new[]{harvestOption}).Bool("learn_skills") != false || HarvestSettings(Array.Empty<MaaProcessor.NodeAndParam>()).Bool("learn_skills") != true)
             throw new Exception("连续育成未保留收菜的技能学习选项。");
         harvestOption.Param="{\"UmaHarvest\":{\"custom_action_param\":{\"learn_skills\":true}}}";
-        if(!HarvestLearnsSkills(new[]{harvestOption}))throw new Exception("连续育成默认学习选项失效。");
+        if(HarvestSettings(new[]{harvestOption}).Bool("learn_skills") != true)throw new Exception("连续育成默认学习选项失效。");
         foreach(var count in new[]{1,2}) {
             var old=new JObject { ["max_cycles"]=count };
             if(ConfigureIntegratedCycle(old)!=count || (bool?)old["adopt_existing"]!=false || (bool?)old["resume"]!=false)

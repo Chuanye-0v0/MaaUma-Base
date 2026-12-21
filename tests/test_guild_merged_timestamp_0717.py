@@ -140,7 +140,8 @@ def test_split_donation_scrollbar(observe, thumb, top, bottom):
     assert [row['item'] for row in listing['requests']] == ['short']
 
 
-@pytest.mark.parametrize("phase", ["select_then_fade", "resume_confirm", "picker_stuck", "already_submitted"])
+@pytest.mark.parametrize("phase", ["select_then_fade", "long_ripple", "resume_confirm", "picker_stuck",
+                                   "already_submitted", "already_active", "wrong_item"])
 def test_request_after_fading_shoe_selection(observe, tmp_path, phase):
     from core.guild_daily.runner import GuildDailyRunner
 
@@ -173,10 +174,14 @@ def test_request_after_fading_shoe_selection(observe, tmp_path, phase):
 
         def capture(self):
             self.reads += 1
-            if phase in ('picker_stuck', 'select_then_fade'):
+            if phase == 'already_active':
+                return frame('guild_request_active', 'close', request_active=True)
+            if phase == 'wrong_item':
+                return frame('guild_request_confirm', 'close', 'confirm_request', item='mile')
+            if phase in ('picker_stuck', 'select_then_fade', 'long_ripple'):
                 if self.reads == 1:
                     return picker
-                if phase == 'picker_stuck' or self.reads == 2:
+                if phase == 'picker_stuck' or self.reads == 2 or (phase == 'long_ripple' and self.reads <= 6):
                     return fading
             return confirm
 
@@ -187,8 +192,8 @@ def test_request_after_fading_shoe_selection(observe, tmp_path, phase):
 
     device = Device()
     runner = GuildDailyRunner(device, lambda _: None, Stop(), options={'request_item':'short'})
-    runner.book.state.update(donated=list(range(6)), donation_done=True, claims_checked=True,
-                             selection_attempted=phase in ('resume_confirm', 'already_submitted'))
+    runner.book.state.update(donated=list(range(6)), donation_done=True, claims_checked=phase != 'already_active',
+                             selection_attempted=phase in ('resume_confirm', 'already_submitted', 'wrong_item'))
     if phase == 'already_submitted':
         runner.book.state['pending'] = dict(action_id='confirm_request', status='submitted', item='short')
     runner.book.save()
@@ -196,10 +201,16 @@ def test_request_after_fading_shoe_selection(observe, tmp_path, phase):
     assert device.guild_state['donated'] == list(range(6))
     if phase == 'already_submitted':
         assert not result['ok'] and not device.actions and device.guild_state['pending']
+    elif phase == 'already_active':
+        assert result['ok'] and result['request_status'] == 'active'
+        assert device.actions == ['close', 'return_home']
+    elif phase == 'wrong_item':
+        assert result['reason'] == 'guild_request_selection_unverified'
+        assert not device.actions and device.reads == 1
     elif phase == 'picker_stuck':
         assert result['reason'] == 'guild_request_selection_unverified'
-        assert device.reads == 5 and device.actions == ['select_short']
+        assert device.reads == 7 and device.actions == ['select_short']
     else:
         assert result['ok'] and result['request_status'] == 'requested', result['reason']
-        prefix = ['select_short'] if phase == 'select_then_fade' else []
+        prefix = ['select_short'] if phase in ('select_then_fade', 'long_ripple') else []
         assert device.actions == prefix + ['confirm_request','close','return_home']

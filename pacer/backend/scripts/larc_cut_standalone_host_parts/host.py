@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 
 from scripts.larc_umaa_host import PacerHost
+from core.career_execution_guard import current_sieve_attempt, require_advanced
 from .diagnostics import capture_probe, runtime_capture_info, runtime_race_error
 
 
@@ -48,7 +49,8 @@ class StandaloneHost(PacerHost):
             return self._career_presets.current_record(active_root=active)
         active=self.run_root if state in ACTIVE and self.mode=='cut' else self._successful_batch
         row=self._panel_presets.current_record(active_root=active)
-        if self._center_enabled and row:
+        from core.career_access import advanced_mounted
+        if self._center_enabled and row and advanced_mounted():
             row={**row,'can_continue_as_career':False}
             try:
                 if state in ACTIVE:raise ValueError('请等待本局停止后再继续养成。')
@@ -59,6 +61,7 @@ class StandaloneHost(PacerHost):
         return row
 
     def continue_cut_as_career(self,request):
+        require_advanced()
         endpoint = self._connection_endpoint
         from scripts.larc_umaa_host import ACTIVE
         if not self._center_enabled:raise ValueError('当前版本只提供刷切。')
@@ -82,6 +85,7 @@ class StandaloneHost(PacerHost):
         return result
 
     def start_cut(self,request,endpoint,options):
+        require_advanced()
         if request.get('run_root') or not request.get('new_cycle'):
             return super().start_cut(request,endpoint,options)
         if request.get('new_cycle') is not True or request.get('take_over_current') is not True:
@@ -106,6 +110,7 @@ class StandaloneHost(PacerHost):
                 transaction={'batch_root':previous['path'],'pending_action':pending,
                     'status':'unconfirmed_previous_transaction; never_replayed'}
         path=create_batch(self.root,config,template=template,
+            shared_skill_lists=options.get('shared_skill_lists'),
             decision_preferences=(options.get('cut') or {}).get('decision_preferences'),
             ai_options=(options.get('cut') or {}).get('ai_options'),larc_policy=requested_policy,support_profile=options.get('support_profile'),
             mid_skill_learning=options.get('mid_skill_learning'),
@@ -209,7 +214,8 @@ class StandaloneHost(PacerHost):
         result['can_continue_as_career']=bool(current and current.get('can_continue_as_career'))
         if current and current.get('career_handoff_reason'):result['career_handoff_reason']=current['career_handoff_reason']
         result['pacer_center']=self._center_enabled
-        result['allowed_modes']=['career','cut'] if self._center_enabled else ['cut']
+        from core.career_access import advanced_mounted
+        result['allowed_modes']=(['career'] if self._center_enabled else []) + (['cut'] if advanced_mounted() else [])
         result['runtime_capture']=runtime_capture_info(result,self.root)
         if error:=runtime_race_error(result,self.root):result['record']['error']=error
         try:
@@ -266,6 +272,7 @@ class StandaloneHost(PacerHost):
             from desktop.native_stop_diagnostics import export_for_host
             return export_for_host(self,request)
         if action=='continue_cut_as_career':
+            require_advanced()
             identifier=request.get('request_id')
             if not isinstance(identifier,str) or not 8<=len(identifier)<=128:raise ValueError('request_id_required')
             canonical=json.dumps(request,sort_keys=True,ensure_ascii=False)
@@ -274,7 +281,9 @@ class StandaloneHost(PacerHost):
                 if old!=canonical:raise ValueError('request_id_conflict')
                 return result
         state=self.service.snapshot()['state'] if self.service else 'idle'
-        mode=request.get('mode',self.mode if state in ACTIVE else 'cut')
+        mode=request.get('mode',self.mode if state in ACTIVE else self._view_mode)
+        if mode == 'cut' and action in {'start','resume','resume_manual_handoff'}:
+            require_advanced()
         if mode not in (('career','cut') if self._center_enabled else ('cut',)):raise ValueError('当前安装版本只提供刷切。')
         if action in {'list','snapshot'} and state in ACTIVE:
             # A newly opened view discovers the owned task; it cannot switch it.
@@ -284,7 +293,6 @@ class StandaloneHost(PacerHost):
                 and ((action == 'resume_manual_handoff' and mode == 'career' and state == 'paused')
                      or (action == 'end_manual_handoff_task' and state in {'paused','idle','stopped'}))
                 and request.get('endpoint') == endpoint == self.endpoint):
-            from scripts.career_sieve_cycle import current_sieve_attempt
             current = current_sieve_attempt(request['run_root'], root=self.root, endpoint=endpoint)
             if current is not None:
                 attempt, batch, _ = current

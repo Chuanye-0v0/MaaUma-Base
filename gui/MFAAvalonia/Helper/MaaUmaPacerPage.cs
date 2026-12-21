@@ -66,7 +66,8 @@ public sealed class MaaUmaPacerPage : UserControl
         var exchange = StrategyPackCatalog.IsSessionLaunch ? null : new ScoringExchangeView(() => RuntimeView.CurrentScoringProfile,
             (value, label) => TopLevel.GetTopLevel(this) is Window owner
                 ? RuntimeView.PreviewSharedWeights(owner, value, label) : Task.FromResult(false),
-            () => RuntimeView.CanApplySharedWeights, () => RuntimeView.CurrentPresetLabel, this.bridge);
+            () => RuntimeView.CanApplySharedWeights, () => RuntimeView.CurrentPresetLabel);
+        if (exchange!=null) reviews.BindWeightFiles(exchange.ImportedProfiles);
         var messages = new StackPanel { Spacing = 6, Children = {
             status, new TextBlock { Name = "MaaUmaPacerUpdateNotice", Text = UpdateNotice, TextWrapping = Avalonia.Media.TextWrapping.Wrap } } };
         // Portable hosts are already registered globally. Only an injected

@@ -61,7 +61,7 @@ public sealed partial class EventPreferenceEditor
             resolvingConflict=true;
             try {
                 if(ignored.RemoveMatching(raw,out _)) {
-                    priorityConflictText.Text=$"「{display}」已在「不学习的技能」中，已自动从「不学习的技能」移除并加入「优先学习」。";
+                    priorityConflictText.Text=$"已将「{display}」从「本次不需要」移至「优先获取」。";
                     priorityConflictBanner.IsVisible=true;
                 } else {
                     priorityConflictBanner.IsVisible=false;
@@ -75,7 +75,7 @@ public sealed partial class EventPreferenceEditor
             resolvingConflict=true;
             try {
                 if(targets.RemoveMatching(raw,out _)) {
-                    ignoredConflictText.Text=$"「{display}」已在「优先学习」中，已自动从「优先学习」移除并加入「不学习的技能」。";
+                    ignoredConflictText.Text=$"已将「{display}」从「优先获取」移至「本次不需要」。";
                     ignoredConflictBanner.IsVisible=true;
                 } else {
                     ignoredConflictBanner.IsVisible=false;
@@ -118,11 +118,11 @@ public sealed partial class EventPreferenceEditor
                 preserve.IsChecked=true;
                 ClearConflictNotices();
                 if(movedFromIgnored.Count>0) {
-                    priorityConflictText.Text=$"追加预设时已将 {string.Join("、",movedFromIgnored.Distinct())} 从「不学习的技能」移至「优先学习」。";
+                    priorityConflictText.Text=$"追加预设时已将 {string.Join("、",movedFromIgnored.Distinct())} 从「本次不需要」移至「优先获取」。";
                     priorityConflictBanner.IsVisible=true;
                 }
                 if(movedFromTargets.Count>0) {
-                    ignoredConflictText.Text=$"追加预设时已将 {string.Join("、",movedFromTargets.Distinct())} 从「优先学习」移至「不学习的技能」。";
+                    ignoredConflictText.Text=$"追加预设时已将 {string.Join("、",movedFromTargets.Distinct())} 从「优先获取」移至「本次不需要」。";
                     ignoredConflictBanner.IsVisible=true;
                 }
                 RefreshSkillCounts();
@@ -180,7 +180,7 @@ public sealed partial class EventPreferenceEditor
         var milePresetItem=new MenuItem {Name="PresetMenuItem_MileLoh",Header="英里 LOH 取向"};
         milePresetItem.Click+=async(_,_)=>await ApplySkillPresetWithConfirmAsync(
             "英里 LOH 取向",
-            "将套用：优先学习「斗志高昂」；不学习的技能「777」「准备突围」；并开启「事件里优先节约额外体力」与「优先保留目标技能路线」。",
+            "事件中优先获取「斗志高昂」提示，忽略「777」「准备突围」提示，并开启「事件里优先节约额外体力」与「优先保留目标技能路线」。不会修改购技清单。",
             new[]{"斗志高昂"},
             new[]{"777","准备突围"});
         preset.Flyout=new MenuFlyout {Items={milePresetItem}};

@@ -53,7 +53,7 @@ def ensure_batch(store, first_root):
     return batch
 
 
-def _store_for(run_root):
+def _store_for(run_root, *, readonly=False):
     from scripts.career_workflow_runtime import CONTEXT, WorkflowState
     root = Path(run_root).resolve()
     binding = _read(root / CONTEXT)
@@ -63,7 +63,7 @@ def _store_for(run_root):
     if not (state_root / 'session/career_workflow.json').is_file():
         return None
     try:
-        return WorkflowState(state_root, endpoint=binding.get('device'))
+        return WorkflowState(state_root, endpoint=binding.get('device'), readonly=readonly)
     except ValueError as err:
         if 'larc_policy_revision_unknown' not in str(err):
             raise
@@ -75,7 +75,7 @@ def _store_for(run_root):
 def current_run(run_root, endpoint):
     """Resolve this same batch's active career for the normal panel snapshot."""
     root = Path(run_root).resolve()
-    store = _store_for(root)
+    store = _store_for(root, readonly=True)
     if store is None or store.data.get('endpoint') != endpoint:
         return root
     if store.readonly and store.data.get('career_batch') is None:
@@ -120,6 +120,8 @@ def _create_next_run(store):
 
 def prepare_resume(store):
     """Recover a completed-career / next-record boundary without replaying it."""
+    from core.career_execution_guard import require_document
+    require_document(store.document)
     batch = ensure_batch(store, store.root)
     if batch is None or batch['completed'] == batch['max_careers']:
         return
@@ -181,19 +183,18 @@ def _adopt_run(args, root, store):
     from scripts.larc_control_window import build_argv
     options = _read(root / 'session/umaa_panel_options.json')
     argv = build_argv(root, options.get('max_actions', 72), device_port=args.adb_port,
-                      retain_training=options.get('retain_training') is True)
-    argv += ['--ordinary-career-opening', '--same-account-reconnect']
-    if '--d1-startup-only' in argv:
-        argv.remove('--d1-startup-only')
-    if options.get('terminal_skills', True) is not True:
-        argv.append('--d1-startup-only')
+                      retain_training=options.get('retain_training') is True, career_options=options)
     args.__dict__.update(vars(parse_args(argv)))
     args._keep_run_control = True
     args._player_live_takeover = False
 
 
 def run_careers(args, single_runner):
+    from core.career_execution_guard import require_run, require_document
+    require_run(args.run_root)
     store = _store_for(args.run_root)
+    if store is not None:
+        require_document(store.document)
     if store is None or normalize(store.document.get('career_batch'))['max_careers'] == 1:
         return single_runner(args)
     batch = ensure_batch(store, store.root)

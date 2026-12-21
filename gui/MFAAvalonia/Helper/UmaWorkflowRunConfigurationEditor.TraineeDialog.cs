@@ -238,7 +238,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             search.Focus();
         }
 
-        private static string? Aptitude(UmaTraineeChoice c)=>TraineeDisplay.Value[c.CardId]?["apt"]?.ToString();
+        private static string? Aptitude(UmaTraineeChoice c)=>BaseGrades(c);
 
         private void Refresh()
         {
@@ -287,9 +287,10 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             }
             var own=inventory.Horses.TryGetValue(entry.CardId,out var item);
             var level=own?$"★ {item.Stars}   觉醒 Lv.{item.Awakening}":inventory.Horses.Count>0?"库存未收录":"#"+entry.CardId;
+            if(entry.PendingCn)level=UmaUafPreviewCatalog.PendingLabel+" · "+level;
             var details=new StackPanel{Spacing=4,VerticalAlignment=VerticalAlignment.Center,
                 Children={caption,DeckText(entry.OutfitName??"",13),
-                    DeckText(level,12,own?PacerPolishTheme.Warn:PacerPolishTheme.Mute)}};
+                    DeckText(level,12,own||entry.PendingCn?PacerPolishTheme.Warn:PacerPolishTheme.Mute)}};
             var identity=new Grid{ColumnDefinitions=new("66,*"),ColumnSpacing=9,Children={portrait,details}};
             Grid.SetColumn(details,1);
             var grades=Aptitude(entry);
@@ -307,7 +308,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             }
             else badges.Children.Add(DeckText("暂无适性资料",12,PacerPolishTheme.Mute));
             var body=new StackPanel{Width=218,Spacing=5,Children={identity}};
-            var growth=string.Join("    ",GrowthBonuses(entry.CardId).Select(x=>$"{Stats[x.Index]} +{x.Percent}%"));
+            var growth=string.Join("    ",GrowthBonuses(entry).Select(x=>$"{Stats[x.Index]} +{x.Percent}%"));
             if(growth.Length>0)body.Children.Add(DeckText(growth,12,PacerPolishTheme.Ok,true));
             body.Children.Add(badges);
             tile.Content=body;

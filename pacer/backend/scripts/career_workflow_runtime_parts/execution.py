@@ -10,6 +10,9 @@ from .checkpoints import (
 
 
 def continue_after_cut_report(session, root, report, control, *, career_runner=None):
+    from core.career_execution_guard import require_advanced, require_run
+    require_advanced()
+    require_run(root)
     if not (session.root / DOCUMENT).is_file():
         return None
     store = WorkflowState(session.root, endpoint=f'127.0.0.1:{session.config.device_port}')
@@ -54,8 +57,8 @@ def continue_after_cut_report(session, root, report, control, *, career_runner=N
     from scripts.larc_control_window import build_argv
     from scripts import larc_autonomous_run as career
     options = PacerHost.settings(None, root)
-    args = career.parse_args(build_argv(root, options.get('max_actions', 72), device_port=session.config.device_port)
-        + ['--ordinary-career-opening', '--same-account-reconnect'])
+    args = career.parse_args(build_argv(root, options.get('max_actions', 72),
+        device_port=session.config.device_port, career_options=options))
     args._keep_run_control = True
     args._player_live_takeover = True
     final, code = (career_runner or career.run)(args)
@@ -141,6 +144,8 @@ def resume_checkpoint_restart(args, report):
     store = load_for_run(args.run_root)
     if checkpoint_restart_permission(store, args.run_root) is None:
         return None
+    from core.career_execution_guard import require_advanced
+    require_advanced()
     from core.auto_trainer.runtime_control import current
     control = getattr(args, '_run_control', None) or current()
     if control is None or control.stopping:

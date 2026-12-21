@@ -4,12 +4,16 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <CompiledGuiDir Condition="'$(CompiledGuiDir)' == ''">$(MSBuildThisFileDirectory)../../gui/MFAAvalonia/bin/Release/net10.0/win-x64</CompiledGuiDir>
   </PropertyGroup>
-  <ItemGroup>
+  <ItemGroup Condition="'$(CompiledGuiDir)' == ''">
+    <ProjectReference Include="../../gui/MFAAvalonia/MFAAvalonia.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CompiledGuiDir)' != ''">
     <Reference Include="MFAAvalonia.Core" HintPath="$(CompiledGuiDir)/MFAAvalonia.Core.dll" />
     <Reference Include="Newtonsoft.Json" HintPath="$(CompiledGuiDir)/Newtonsoft.Json.dll" />
     <Reference Include="SukiUI" HintPath="$(CompiledGuiDir)/SukiUI.dll" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Avalonia.Headless" Version="11.3.12" />
     <PackageReference Include="SkiaSharp" Version="3.119.1" />
     <PackageReference Include="Avalonia.Skia" Version="11.3.12" />

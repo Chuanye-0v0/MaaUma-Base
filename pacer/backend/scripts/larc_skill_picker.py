@@ -21,12 +21,13 @@ def edit_arc_skill_policy(parent, policy):
     dialog.geometry("840x640")
     dialog.transient(parent)
     enabled = tk.BooleanVar(value=original.get("enabled", False))
-    selected = {library().get(item)["skill_id"]: library().get(item)["name_zh_cn"]
-                for item in original.get("classic_allowlist", [])}
+    tiered = original.get("mode") == "tiered_ladder" or bool(original.get("ladder_preset_id"))
+    classic = original.get("classic_allowlist", []) if not tiered or original.get("classic_only") else []
+    selected = {library().get(item)["skill_id"]: library().get(item)["name_zh_cn"] for item in classic}
     frame = ttk.Frame(dialog, padding=14)
     frame.pack(fill="both", expand=True)
-    ttk.Checkbutton(frame, text="启用两次凯旋门赛前学习，并在赛后补学", variable=enabled).pack(anchor="w")
-    ttk.Label(frame, text="这里填写最后要参加的比赛用途；育成中的凯旋门不会替换这个目标。",
+    ttk.Checkbutton(frame, text="启用按清单学技", variable=enabled).pack(anchor="w")
+    ttk.Label(frame, text="赛道仅用于判断技能条件。没有清单时不购买，自动结算后剩余 Pt 作废。",
               wraplength=800).pack(anchor="w", pady=8)
     target_row = ttk.Frame(frame)
     target_row.pack(fill="x")
@@ -37,7 +38,7 @@ def edit_arc_skill_policy(parent, policy):
         variable = tk.StringVar(value=value)
         variables[key] = (variable, choices)
         ttk.Combobox(target_row, textvariable=variable, values=list(choices), state="readonly", width=10).pack(side="left", padx=(0, 18))
-    ttk.Label(frame, text="经典年：只学清单内已解锁、有折扣且符合用途的技能。第三年：按最终用途正常选择。",
+    ttk.Label(frame, text="下方名单仅供第一次凯旋门。共用清单和各阶段开关请在育成中心的技能路线中设置。",
               wraplength=800).pack(anchor="w", pady=10)
     query = tk.StringVar()
     row = ttk.Frame(frame)
@@ -96,8 +97,11 @@ def edit_arc_skill_policy(parent, policy):
 
     def save():
         try:
-            result.append(parse_arc_skill_policy({"enabled": enabled.get(), "final_target": final_target(),
-                                                  "classic_allowlist": list(selected)}))
+            updated = {**original, "enabled": enabled.get(), "auto_cm": False,
+                       "final_target": final_target(), "classic_allowlist": list(selected)}
+            if tiered and (selected or original.get("classic_only")):
+                updated["classic_only"] = True
+            result.append(parse_arc_skill_policy(updated))
         except ValueError as exc:
             messagebox.showerror("请检查技能设置", str(exc), parent=dialog)
             return

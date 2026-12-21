@@ -478,8 +478,12 @@ def apply_startup_preference(api,prepared,output,context,*,required,extra_owned=
     unknown=observation["unknown_owned"]
     native_known=native_known or observation["native_observation_covered"]
     merged_extra_owned=list(extra_owned)+list(observation.get("resolved_owned_ids",[]))
+    if context.get("mid_min_pt", 0) > (inventory.get("current_skill_points") or 0):
+        # The fixed-race header has no Pt counter. Use the verified skill page.
+        options={**(options or {}), "spend_fraction":0}
     profile,diagnostic=policy.startup_preference(inventory,catalog,required=required,
-        race_profile=context["race_profile"],extra_owned=merged_extra_owned,unknown_owned=unknown,native_known=native_known,options=options,allowlist=allowlist,mode=mode)
+        race_profile=context["race_profile"],extra_owned=merged_extra_owned,unknown_owned=unknown,native_known=native_known,
+        options=options,allowlist=allowlist,mode=mode,shared_avoid=context.get("shared_mid_avoid"))
     output.mkdir(parents=True,exist_ok=False)
     (output/'capture_manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
     profile_path=output/"startup_preference.json";profile_path.write_text(json.dumps(profile,ensure_ascii=False,indent=2),encoding="utf-8")

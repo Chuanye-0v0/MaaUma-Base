@@ -176,7 +176,7 @@ public sealed class EventSkillPicker : StackPanel
 
         emptyHint = PacerPolishTheme.TextBlock(
             mode == EventSkillPickerMode.PriorityList
-                ? "还没有指定技能，将按自动策略学习。在上方搜索添加。"
+                ? "尚未添加技能，可在上方搜索添加。"
                 : "没有排除任何技能。",
             PacerPolishTheme.HintSize,
             PacerPolishTheme.Mute);

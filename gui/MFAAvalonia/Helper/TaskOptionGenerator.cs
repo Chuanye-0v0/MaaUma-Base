@@ -42,7 +42,7 @@ public partial class TaskOptionGenerator(TaskQueueViewModel viewModel, Action sa
             return;
         }
 
-        if (entry == "UmaHarvest") panel.Children.Add(UmaHarvestPresets.CreateControls(() => viewModel.IsRunning));
+        var harvestSettings = AddHarvestSettings(panel, dragItem);
         if (entry == "UmaPlant") { panel.Children.Add(CreateSeedCycleControls()); panel.Children.Add(UmaPublicPlant.CreateControls(() => viewModel.IsRunning)); }
         if (entry != "UmaPlant" && entry != "UmaSeedCycle") AddRepeatOption(panel, dragItem);
 
@@ -50,6 +50,7 @@ public partial class TaskOptionGenerator(TaskQueueViewModel viewModel, Action sa
         {
             foreach (var option in dragItem.InterfaceItem.Option.ToList())
             {
+                if (harvestSettings && HarvestLearning.Owns(option.Name)) continue;
                 AddOption(panel, option, dragItem);
             }
         }
@@ -73,7 +74,7 @@ public partial class TaskOptionGenerator(TaskQueueViewModel viewModel, Action sa
             return;
         }
 
-        if (entry == "UmaHarvest") panel.Children.Add(UmaHarvestPresets.CreateControls(() => viewModel.IsRunning));
+        var harvestSettings = AddHarvestSettings(panel, dragItem);
         if (entry == "UmaPlant") { panel.Children.Add(CreateSeedCycleControls()); panel.Children.Add(UmaPublicPlant.CreateControls(() => viewModel.IsRunning)); }
         if (entry != "UmaPlant" && entry != "UmaSeedCycle") AddRepeatOption(panel, dragItem);
 
@@ -81,6 +82,7 @@ public partial class TaskOptionGenerator(TaskQueueViewModel viewModel, Action sa
         {
             foreach (var option in dragItem.InterfaceItem.Option.ToList())
             {
+                if (harvestSettings && HarvestLearning.Owns(option.Name)) continue;
                 AddOption(panel, option, dragItem);
             }
         }

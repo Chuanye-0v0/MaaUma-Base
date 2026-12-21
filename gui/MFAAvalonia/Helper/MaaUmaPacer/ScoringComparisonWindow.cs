@@ -20,52 +20,48 @@ namespace UmaCutPanel;
 internal sealed class ScoringComparisonWindow:Window
 {
     private readonly IUmaPacerBridge bridge;
-    private readonly JObject profile;
-    private readonly ComboBox runs=new() {Name="ExchangeCompareRuns",HorizontalAlignment=HorizontalAlignment.Stretch};
+    private readonly string runId;
+    private readonly ComboBox schemes=new() {Name="ReviewTrialSchemes",HorizontalAlignment=HorizontalAlignment.Stretch};
     private readonly Button calculate=new() {Name="ExchangeCompareRun",Content="开始试算",IsEnabled=false};
-    private readonly Button refresh=new() {Name="ExchangeCompareRefresh",Content="刷新记录"};
     private readonly Button open=new() {Name="ExchangeCompareOpen",Content="打开详细对比",IsVisible=false};
-    private readonly TextBlock status=Text("正在读取本机复盘……");
+    private readonly TextBlock status=Text("选择权重方案后，使用已保存的完整回合快照试算。");
     private readonly StackPanel results=new() {Name="ExchangeCompareResults",Spacing=12};
     private string? path;
     private bool busy;
 
-    internal ScoringComparisonWindow(IUmaPacerBridge bridge,JObject profile,string title)
+    internal ScoringComparisonWindow(IUmaPacerBridge bridge,string runId,string title,IReadOnlyList<JObject> options)
     {
-        this.bridge=bridge;this.profile=(JObject)profile.DeepClone();
-        Title="用我的复盘试算 · "+title;Width=900;Height=720;MinWidth=620;MinHeight=500;
+        this.bridge=bridge;this.runId=runId;
+        Title="权重试算 · "+title;Width=870;Height=670;MinWidth=540;MinHeight=410;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         var body=new Grid {Margin=new Thickness(22),RowDefinitions=new("Auto,Auto,Auto,*"),RowSpacing=12};
-        body.Children.Add(Text("只使用本机完整回合快照，比较本局原参数与选中方案。不会修改配置、上传复盘或操作游戏；不预测后续随机结果。"));
-        runs.ItemTemplate=new FuncDataTemplate<JObject>((row,_)=>Text($"{row?["started_at"]} · {row?["character_name"]??row?["character_id"]??"角色未知"} · {row?["status_label"]??row?["id"]}"));
-        var filters=new Grid {ColumnDefinitions=new("*,Auto,Auto"),ColumnSpacing=8};filters.Children.Add(runs);
-        Grid.SetColumn(refresh,1);filters.Children.Add(refresh);Grid.SetColumn(calculate,2);filters.Children.Add(calculate);Grid.SetRow(filters,1);body.Children.Add(filters);
+        body.Children.Add(Text("用「"+title+"」的已保存回合对比权重。仅在本机试算，不改配置或游戏。需要其他方案时，可在高级工具的评分权重页读取本地 JSON。"));
+        schemes.ItemTemplate=new FuncDataTemplate<JObject>((row,_)=>Text((string?)row?["title"]??"本地方案"));
+        var filters=new Grid {ColumnDefinitions=new("*,Auto"),ColumnSpacing=8};filters.Children.Add(schemes);
+        Grid.SetColumn(calculate,1);filters.Children.Add(calculate);Grid.SetRow(filters,1);body.Children.Add(filters);
         var notes=new StackPanel {Spacing=8};status.Name="ExchangeCompareStatus";notes.Children.Add(status);notes.Children.Add(open);Grid.SetRow(notes,2);body.Children.Add(notes);
         var scroll=new ScrollViewer {Content=results,HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled};Grid.SetRow(scroll,3);body.Children.Add(scroll);Content=body;
-        Opened+=async(_,_)=>await Refresh();refresh.Click+=async(_,_)=>await Refresh();
-        runs.SelectionChanged+=(_,_)=>calculate.IsEnabled=!busy&&runs.SelectedItem is JObject;
+        schemes.SelectionChanged+=(_,_)=>{
+            calculate.IsEnabled=!busy&&schemes.SelectedItem is JObject;
+            results.Children.Clear();open.IsVisible=false;path=null;
+            status.Text="点击「开始试算」比较所选权重和本局原决策。";
+        };
+        schemes.ItemsSource=options;
+        schemes.SelectedIndex=options.Count>0?0:-1;
         calculate.Click+=async(_,_)=>await Compare();
         open.Click+=(_,_)=>{if(path!=null&&File.Exists(path))Process.Start(new ProcessStartInfo(path){UseShellExecute=true});};
     }
     private static TextBlock Text(string text)=>new(){Text=text,TextWrapping=TextWrapping.Wrap,FontSize=14};
-    private void Busy(bool value){busy=value;runs.IsEnabled=refresh.IsEnabled=!value;calculate.IsEnabled=!value&&runs.SelectedItem is JObject;}
-    private async Task Refresh()
-    {
-        if(busy)return;Busy(true);
-        try {
-            var value=await bridge.Request(new JObject { ["action"]="list_reviews" });
-            var rows=(value["records"] as JArray??new()).OfType<JObject>().Where(r=>!string.IsNullOrEmpty((string?)r["id"]))
-                .OrderByDescending(r=>(string?)r["started_at"],StringComparer.Ordinal).ToArray();
-            runs.ItemsSource=rows;runs.SelectedIndex=rows.Length>0?0:-1;
-            status.Text=rows.Length>0?"选择一局，然后开始试算；进行中的局只使用已保存的完整快照。":"本机暂无复盘记录，已有育成记录后可在这里试算。";
-        }catch(Exception e){status.Text="无法读取复盘："+e.Message;}finally{Busy(false);}
-    }
+    private void Busy(bool value){busy=value;schemes.IsEnabled=!value;calculate.IsEnabled=!value&&schemes.SelectedItem is JObject;}
     private async Task Compare()
     {
-        if(busy||runs.SelectedItem is not JObject run)return;
+        if(busy||schemes.SelectedItem is not JObject choice)return;
         Busy(true);open.IsVisible=false;path=null;results.Children.Clear();status.Text="正在用同一份已保存现场试算……";
         try {
-            var value=await bridge.Request(new JObject { ["action"]="compare_review_preferences",["run_id"]=run["id"], ["profile"]=profile.DeepClone() });
+            var request=new JObject { ["action"]="compare_review_preferences",["run_id"]=runId };
+            var key=choice["profile"] is JObject ? "profile":"preferences";
+            request[key]=choice[key]!.DeepClone();
+            var value=await bridge.Request(request);
             path=(string?)value["path"];open.IsVisible=path!=null&&File.Exists(path);
             status.Text=$"已比较 {value["compared"]} 份快照，{value["changed"]} 份会改选，跳过 {value["skipped"]} 份。分差仅代表评分接近程度，不代表训练成功率或最终成品强度。";
             if(value["comparison"] is not JObject comparison){results.Children.Add(Text("当前后台未返回摘要，可打开详细对比；不会因此修改配置。"));return;}

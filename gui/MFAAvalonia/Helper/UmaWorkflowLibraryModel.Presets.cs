@@ -9,6 +9,10 @@ public static partial class UmaWorkflowLibraryModel
 {
     public static JObject DefaultModeSettings() => new()
     {
+        ["parent_career"] = new JObject
+        {
+            ["career_batch"] = new JObject { ["max_careers"] = 1 },
+        },
         ["direct_career"] = new JObject
         {
             ["career_batch"] = new JObject { ["max_careers"] = 1 },

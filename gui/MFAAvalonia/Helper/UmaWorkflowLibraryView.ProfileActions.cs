@@ -8,14 +8,14 @@ namespace MFAAvalonia.Helper;
 
 public sealed partial class UmaWorkflowLibraryView
 {
-    private static bool BuildNameExists(JObject libObj,string name,string? exceptId=null)=>
+    private bool BuildNameExists(JObject libObj,string name,string? exceptId=null,string? scenario=null,string? purpose=null)=>
         (libObj["builds"] as JArray??new()).OfType<JObject>().Any(b=>
-            (exceptId==null||(string?)b["id"]!=exceptId)
+            ScenarioOf(b)==(scenario??ScenarioId) && PurposeOf(b)==(purpose??modeId) && (exceptId==null||(string?)b["id"]!=exceptId)
             &&string.Equals(((string?)b["name"])?.Trim(),name,StringComparison.OrdinalIgnoreCase));
     public async Task SaveAsync()
     {
         if(busy||!initialized)return;
-        if(!CommitOrdinary()){OpenConfiguration();return;}
+        if(!CommitOrdinary())return;
         CaptureEditor();
         if(v2BuiltinMode) {
             if(ActiveBuild() is not JObject active||string.IsNullOrEmpty(buildId))return;
@@ -24,6 +24,7 @@ public sealed partial class UmaWorkflowLibraryView
             var builds=candidate.RequireArr("builds");
             var existing=builds.OfType<JObject>().FirstOrDefault(x=>(string?)x["id"]==bid);
             var targetBuild=(JObject)active.DeepClone();
+            SharedSkillUse.RefreshSavedReferences(targetBuild);
             if(existing==null)builds.Add(targetBuild);
             else existing.Replace(targetBuild);
             if(buildNames.TryGetValue(bid,out var pendingBuildName)) {
@@ -32,6 +33,8 @@ public sealed partial class UmaWorkflowLibraryView
                 if(BuildNameExists(candidate,trimmed,bid)){status.Text="已有同名培养方案。";OpenConfiguration();return;}
                 targetBuild["name"]=trimmed;
             }
+            targetBuild["purpose_id"]=modeId;
+            targetBuild["scenario_id"]=ScenarioId;
             candidate["selected_build_id"]=bid;
             candidate["selected_mode_id"]=modeId;
             SetBusy(true);
@@ -53,7 +56,7 @@ public sealed partial class UmaWorkflowLibraryView
                 }
                 finally{loading=prevLoading;suppressDirty=prevSuppress;}
                 SavedEventPreferences?.Invoke(ReadPrimaryEventPreferences());
-                status.Text="当前培养方案已保存（五种模式共用主体配置，各模式要求按方案记忆）；其他方案的未保存修改保留在草稿中。";
+                status.Text=HasAnyPolishUnsavedChanges?"当前方案已保存，其他草稿仍保留。":"当前方案已保存。";
                 ToastRequested?.Invoke($"已保存培养方案「{targetBuild["name"] ?? SelectedConfigurationLabel}」（{SelectedModeLabel}）。",false,"ok");
             }
             finally{SetBusy(false);}
@@ -75,6 +78,7 @@ public sealed partial class UmaWorkflowLibraryView
             if(ProfileNameExists(targetMode,name,profileId)){status.Text="此育成模式已有同名配置。";OpenConfiguration();return;}
             targetProfile["name"]=name;
         }
+        SharedSkillUse.RefreshSavedReferences(draft);
         UmaWorkflowLibraryModel.Capture(targetMode,targetProfile,draft);SetBusy(true);
         try {
             library=await PersistLibrary(candidateV1);
@@ -123,9 +127,38 @@ public sealed partial class UmaWorkflowLibraryView
             policy["revision"]=StrategyPackCatalog.BaselineDefaultRevision;
     }
 
+    // Only acknowledge changes actually present in the saved copy. Switching
+    // purpose or clearing a budget may intentionally omit part of the draft.
+    private static bool ChangesCopied(JToken? old,JToken? draft,JToken? saved)
+    {
+        if(JToken.DeepEquals(old,draft)||JToken.DeepEquals(draft,saved))return true;
+        if(draft is not JObject next)return false;
+        var baseline=old as JObject;
+        var result=saved as JObject;
+        var keys=next.Properties().Select(p=>p.Name)
+            .Concat(baseline?.Properties().Select(p=>p.Name)??Array.Empty<string>()).Distinct();
+        return keys.All(k=>ChangesCopied(baseline?[k],next[k],result?[k]));
+    }
+
+    private bool AcknowledgeCopy(JObject source,JObject saved)
+    {
+        var id=source.Str("id");
+        if(id==null||!dirtyBuilds.Contains(id))return true;
+        var original=SavedBuild(id);
+        if(original==null)return false;
+        var purpose=PurposeOf(original);
+        if(!ChangesCopied(original["recipe"],source["recipe"],saved["recipe"]) ||
+           !ChangesCopied(original.Obj("mode_settings")?[purpose],
+                source.Obj("mode_settings")?[PurposeOf(source)],saved.Obj("mode_settings")?[PurposeOf(saved)]))
+            return false;
+        buildDrafts.Remove(id);dirtyBuilds.Remove(id);buildNames.Remove(id);
+        purityUndoBuilds.Remove(id);polishTransientDirtySelections.Remove("build:"+id);
+        return true;
+    }
+
     public Task SaveAsAsync()=>SaveAsCoreAsync(false);
 
-    private async Task SaveAsCoreAsync(bool migrate)
+    private async Task SaveAsCoreAsync(bool migrate,string? purpose=null)
     {
         if(busy||!initialized||!CommitOrdinary())return;
         if(migrate && !UnavailablePolicies(ReadSelectedDocument()).Any())return;
@@ -133,8 +166,9 @@ public sealed partial class UmaWorkflowLibraryView
             if(ActiveBuild() is not JObject origBuild)return;
             CaptureEditor();
             var curBuild=(JObject)(ActiveBuild()!).DeepClone();
+            var type=purpose??modeId??Regular;
             var candidate=(JObject)savedLibrary.DeepClone();
-            bool BuildNameUsed(string n)=>BuildNameExists(library,n)||BuildNameExists(candidate,n);
+            bool BuildNameUsed(string n)=>BuildNameExists(library,n,purpose:type)||BuildNameExists(candidate,n,purpose:type);
             var bName=migrate?"":saveAsName.Text?.Trim()??"";
             if(bName.Length==0) {
                 var stem=SelectedConfigurationLabel+(migrate?" · 2.3 副本":" 副本");
@@ -142,20 +176,25 @@ public sealed partial class UmaWorkflowLibraryView
                 for(var number=2;BuildNameUsed(bName);number++)bName=stem+" "+number;
             } else if(BuildNameUsed(bName)){status.Text="已有同名培养方案，请换一个另存为名称。";return;}
             var copyBuild=UmaWorkflowLibraryModel.CopyBuild(curBuild,bName,!migrate && saveAsPurify.IsChecked==true);
+            UmaWorkflowLibraryModel.SetPlanType(copyBuild,ScenarioId,type);
             if(migrate)UseStandardForMissing(copyBuild);
             var copyBid=(string)copyBuild["id"]!;
             candidate.RequireArr("builds").Add(copyBuild);
             candidate["selected_build_id"]=copyBid;
-            candidate["selected_mode_id"]=modeId;
+            candidate["selected_mode_id"]=type;
             SetBusy(true);
             try {
                 var saved=await PersistLibrary(candidate);
+                var actualCopy=saved.RequireArr("builds").OfType<JObject>().Single(b=>b.Str("id")==copyBid);
+                var transferred=AcknowledgeCopy(curBuild,actualCopy);
                 savedLibrary=(JObject)saved.DeepClone();
                 library=(JObject)saved.DeepClone();
-                buildId=copyBid;
+                profileId=buildId=copyBid;
+                modeId=type;needsPurpose=false;
                 saveAsName.Text="";LoadSelection();
-                status.Text=$"已另存为独立培养方案「{bName}」，原方案内容与各自草稿已保留。";
-                ToastRequested?.Invoke($"已另存为独立培养方案「{bName}」。",false,"ok");
+                status.Text=transferred?$"已另存为「{bName}」，原方案不变。"
+                    :$"已另存为「{bName}」。未复制的设置仍在「{curBuild["name"]}」草稿中。";
+                ToastRequested?.Invoke(status.Text,false,transferred?"ok":"warn");
             } catch(Exception error) {
                 status.Text="另存失败，当前草稿已保留。"+error.Message;
             } finally{SetBusy(false);}

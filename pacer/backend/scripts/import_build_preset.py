@@ -16,7 +16,7 @@ from core.auto_trainer.larc_strategy_extension import get_build_preset, strategy
 from core.career_workflow_library_v2 import (
     BuildLibraryStore,
     append_build_preset_to_store,
-    create_build_from_preset,
+    prepare_import,
     normalize_library_v2,
 )
 
@@ -75,22 +75,17 @@ def main(argv: list[str] | None = None) -> int:
     store = BuildLibraryStore(args.root.resolve())
     if args.dry_run:
         lib = store.load()
-        existing_names = {str(b.get("name") or "").strip() for b in lib.get("builds") or []}
-        cur_id = lib.get("selected_build_id")
-        cur_build = next((b for b in lib.get("builds") or [] if b.get("id") == cur_id), None)
-        deck_slot = ((cur_build or {}).get("recipe") or {}).get("setup", {}).get("support_deck") if args.preserve_deck else None
         preview = []
-        for pid, tpl in resolved:
-            nb = create_build_from_preset(
-                tpl,
+        for idx, (pid, tpl) in enumerate(resolved):
+            nb = prepare_import(
+                lib, tpl,
                 name=(args.name if not args.import_all else None),
-                existing_names=existing_names,
-                preserve_support_deck=deck_slot,
+                preserve_current_deck=args.preserve_deck,
             )
-            existing_names.add(nb["name"])
             lib["builds"].append(nb)
-            if not args.no_select:
+            if not args.no_select and idx == 0:
                 lib["selected_build_id"] = nb["id"]
+                lib["selected_mode_id"] = nb["purpose_id"]
             preview.append({"preset_id": pid, "new_build_id": nb["id"], "name": nb["name"]})
         normalize_library_v2(lib)
         print(json.dumps({"dry_run": True, "would_import": preview, "total_builds_after": len(lib["builds"])}, ensure_ascii=False, indent=2))

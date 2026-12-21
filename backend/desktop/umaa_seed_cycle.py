@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import sys
 import time
-from core.factor_goals import seed_policy, targets_met, validate_targets
+from core.factor_goals import SEED_OBSERVER_ID, cycle_match_keys, seed_policy, validate_targets
 from core.harvest_presets import catalog, validate_snapshot
 
 _logger = logging.getLogger(__name__)
@@ -88,7 +88,9 @@ def validate(options, library=None):
     if preset is None:
         preset = dict(version=1, skill_list=None, factor_profile=None, rerolls=0, tp_budget=0, jewel_budget=0)
     if preset['factor_profile'] is None:
-        preset['factor_profile'] = dict(id='seed-goals', name='连续种马目标', star_weights=[1, 2, 3], weights=[dict(**row, weight=1) for row in result['cycle']['targets']])
+        # Observation only, including on resume of old snapshots. Keep the
+        # saved limits in place but never authorize spending from them.
+        preset['factor_profile'] = dict(id=SEED_OBSERVER_ID, name='连续种马目标', star_weights=[1, 2, 3], weights=[dict(**row, weight=1) for row in result['cycle']['targets']])
     result['harvest']['preset'] = validate_snapshot(preset, library)
     return result
 
@@ -106,7 +108,9 @@ def _can_count_unrecognized_factors(config, result, factors):
     return (
         harvest.get('learn_skills') is False
         and config['cycle']['targets'] == []
-        and type(preset.get('rerolls')) is int and preset['rerolls'] == 0
+        and not (preset.get('factor_profile') or {}).get('requirements')
+        and type(preset.get('rerolls')) is int and (preset['rerolls'] == 0
+            or 'reroll_sources' in preset and not any(preset['reroll_sources'].values()))
         and result.get('current_account_only') is True
         and outcome.get('execution_status') in (None, 'executed', 'not_executed')
         and not result.get('account_conflict') and not result.get('account_paused')
@@ -786,7 +790,7 @@ class SeedCycle:
                     hit = False
                     state['history'].append(dict(number=current['number'], harvest_source=str(source), target_met=False, factors={}, factor_data_unavailable=True, factor_data_reason='factor_list_not_fully_recognized'))
                 else:
-                    hit = bool(cycle['targets'] and targets_met(retained['rows'], cycle['targets']))
+                    hit = bool(cycle_match_keys(retained['rows'], state['config']))
                     state['history'].append(dict(number=current['number'], harvest_source=str(source), target_met=hit, factors=deepcopy(retained)))
                 state['completed_cycles'] += 1
                 recheck_expired = False
@@ -937,7 +941,7 @@ class SeedCycle:
             context_path = source / 'context.json'
             if (task == 'harvest' or result.get('submitted_training_collected')) and 'factor_selection' not in result and context_path.exists():
                 context = json.loads(context_path.read_text(encoding='utf8'))
-                if context.get('factor_goal') == cycle['targets'] and context.get('factor_selection'):
+                if (context.get('factor_goal') or []) == cycle['targets'] and context.get('factor_selection'):
                     result['factor_selection'] = deepcopy(context['factor_selection'])
             result.update(current_account_only=True, output_dir=str(source))
             if result.get('ok') is True and result.get('last_observation', {}).get('endpoint') != self.endpoint:
@@ -1023,8 +1027,8 @@ class SeedCycle:
                 return
             latest = state['history'][-1]
             retained = latest['factors']
-            targets = state['config']['cycle']['targets']
-            if latest.get('target_met') is not True or not retained.get('frame_sha256') or not targets_met(retained.get('rows'), targets):
+            hits = cycle_match_keys(retained.get('rows'), state['config'])
+            if latest.get('target_met') is not True or not retained.get('frame_sha256') or not hits:
                 return
             notices = state.setdefault('notifications', {})
             if not isinstance(notices, dict) or 'seed_factor_hit' in notices:
@@ -1036,8 +1040,8 @@ class SeedCycle:
             _save(Path(directory) / 'state.json', state)
             rows = {row['key']: row for row in retained['rows']}
             summary = []
-            for target in targets:
-                row = rows[target['key']]
+            for identity in hits:
+                row = rows[identity]
                 name = row.get('name')
                 name = name.strip() if isinstance(name, str) and name.strip() else row['key']
                 summary.append(f"{name} {row['stars']}★")

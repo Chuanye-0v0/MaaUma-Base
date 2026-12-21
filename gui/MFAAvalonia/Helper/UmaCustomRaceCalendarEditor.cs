@@ -86,6 +86,7 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
 
     private sealed record LarcFixedGoal(
         string Title,
+        string Grade,
         string Subtitle,
         string SpecialKey,
         string AccentStartHex,
@@ -93,12 +94,12 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
 
     private static readonly Dictionary<int, LarcFixedGoal> LarcFixedGoals = new()
     {
-        [33] = new("全国德比", "东京 草地 2400米（中距离）· 左", "scenario.derby", "#991B1B", "#DC2626"),
-        [40] = new("尼尔锦标", "隆尚 草地 2400米（中距离）· 右", "scenario.overseas", "#6B21A8", "#9333EA"),
-        [42] = new("凯旋门奖", "隆尚 草地 2400米（中距离）· 右", "scenario.overseas", "#92400E", "#D97706"),
-        [59] = new("宝塚纪念", "阪神 草地 2200米（中距离）· 右", "scenario.takarazuka", "#9F1239", "#E11D48"),
-        [64] = new("福伊锦标", "隆尚 草地 2400米（中距离）· 右", "scenario.overseas", "#6B21A8", "#9333EA"),
-        [66] = new("凯旋门奖", "隆尚 草地 2400米（最终决战）· 右", "scenario.overseas", "#92400E", "#D97706"),
+        [33] = new("全国德比", "G1", "东京 草地 2400米（中距离）· 左", "scenario.derby", "#991B1B", "#DC2626"),
+        [40] = new("尼尔锦标", "G2", "隆尚 草地 2400米（中距离）· 右", "scenario.overseas", "#6B21A8", "#9333EA"),
+        [42] = new("凯旋门奖", "G1", "隆尚 草地 2400米（中距离）· 右", "scenario.overseas", "#92400E", "#D97706"),
+        [59] = new("宝塚纪念", "G1", "阪神 草地 2200米（中距离）· 右", "scenario.takarazuka", "#9F1239", "#E11D48"),
+        [64] = new("福伊锦标", "G2", "隆尚 草地 2400米（中距离）· 右", "scenario.overseas", "#6B21A8", "#9333EA"),
+        [66] = new("凯旋门奖", "G1", "隆尚 草地 2400米（最终决战）· 右", "scenario.overseas", "#92400E", "#D97706"),
     };
 
     private static readonly HashSet<int> OverseasLockedOrdinals = new()
@@ -362,7 +363,7 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
         }
         WriteStateToOptions();
         PickInitialActiveLocation();
-        SetStatus($"已套用攻略赛程「{preset.TitleZh}」（共 {selectedRaceIds.Count} 场），可在右侧网格或清单中继续微调。");
+        SetStatus($"已套用攻略赛程「{preset.TitleZh}」（自选加赛 {selectedRaceIds.Count} 场），可在右侧网格或清单中继续微调。");
         RefreshAll();
         onChanged();
     }
@@ -458,7 +459,7 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
         var titleText = ((string?)preset["title"])?.Trim();
         var titlePrefix = string.IsNullOrEmpty(titleText) ? "" : $"「{titleText}」";
         var skipNote = skipped > 0 ? $"（已略过 {skipped} 场剧本冲突或超出上限项）" : "";
-        SetStatus($"已从剪贴板导入种马赛程{titlePrefix}：共 {selectedRaceIds.Count} 场重赏{skipNote}，请保存配置。");
+        SetStatus($"已从剪贴板导入种马赛程{titlePrefix}：自选加赛 {selectedRaceIds.Count} 场{skipNote}，请保存配置。");
         RefreshAll();
         onChanged();
     }

@@ -20,8 +20,12 @@ SIEVE = {"pre_debut": True, "allow_ready_five": True, "year1_min": 9}
 
 
 @pytest.fixture
-def api(tmp_path):
+def api(tmp_path, monkeypatch):
     with backend_imports(BACKEND):
+        # This suite exercises historical advanced workflows. Their
+        # unavailable/public path is checked in test_career_public_library.
+        from core import career_access
+        monkeypatch.setattr(career_access, "advanced_available", lambda: True)
         from core import career_workflow_library_v2 as v2
         from core import career_workflow as workflow
         from core import career_workflow_library as v1
@@ -140,7 +144,9 @@ def test_same_name_different_phase_options_compile_without_cross_talk(api, field
         compiled = api.v2.compile_v2_document(build_for(lib, mid, str(i)), mid)["policies"]["default"]
         assert compiled["career_options"][field] == expected[field]
         assert field not in compiled["cut_options"]
-    assert build_for(lib, DIRECT, "0")["id"] == build_for(lib, SS, "2")["id"]
+    direct, sieve = build_for(lib, DIRECT, "0"), build_for(lib, SS, "2")
+    assert direct["id"] != sieve["id"] and direct["recipe"] == sieve["recipe"]
+    assert (direct["purpose_id"], sieve["purpose_id"]) == (DIRECT, SS)
 
 
 def test_empty_alias_must_not_absorb_different_semantics(api):
@@ -203,7 +209,9 @@ def test_ss_migration_is_idempotent_and_preserves_explicit_off(api, state):
         assert api.workflow.cycle_sieve_config(api.store.resolve()) is None
         assert api.request("validate_workflow_start", document=api.store.resolve())["ok"]
         if state != "no_legacy":
-            assert lib["builds"][0]["mode_settings"][SS]["ss_sieve"] == old
+            saved_ss = next(b for b in lib["builds"] if b["purpose_id"] == SS)
+            assert saved_ss["mode_settings"][SS]["ss_sieve"] == old
+            assert api.workflow.cycle_sieve_config(api.store.resolve(build_id=saved_ss["id"])) == old
 
 
 def test_v1_real_ss_only_migrates_threshold_without_synthetic_ace_default(api):
@@ -212,7 +220,9 @@ def test_v1_real_ss_only_migrates_threshold_without_synthetic_ace_default(api):
     write_v1(api, item)
     payload = api.store.payload()
     b = build_for(payload["library"], SS, "ss")
-    assert api.workflow.cycle_sieve_config(api.v2.compile_v2_document(b, ACE)) == SIEVE
+    assert [plan["purpose_id"] for plan in payload["library"]["builds"]] == [SS]
+    with pytest.raises(ValueError, match="用途不匹配"):
+        api.v2.compile_v2_document(b, ACE)
     assert api.workflow.cycle_sieve_config(api.v2.compile_v2_document(b, SS)) == SIEVE
 
 
@@ -235,7 +245,8 @@ def test_legacy_continuation_moves_only_with_real_inherited_sieve(api, state):
     saved = api.store.save(value)
     normalized = saved["builds"][0]["mode_settings"]
     assert normalized[ACE].get("continuation") == expected.get("continuation")
-    assert normalized[SS]["continuation"] == settings[SS]["continuation"]
+    sieve = next(b for b in saved["builds"] if b["purpose_id"] == SS)
+    assert sieve["mode_settings"][SS]["continuation"] == settings[SS]["continuation"]
     assert api.store.load() == saved
     assert api.request("validate_workflow_start", mode_id=ACE, build_id="b")["ok"]
 

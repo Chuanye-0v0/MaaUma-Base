@@ -48,11 +48,9 @@ def _finish_terminal(hooks, ctx, output, summary, save_summary):
             "--execute", "--confirm-token", "UG_PARENT_SAFE_ADVANCE_SANDBOX"]
         if stage == "entry":
             argv += ["--allow-career-end-finish-after-skill-handoff"]
-            # D1 has verified its return to the finish-ready page. Reattach
-            # the common route to that current frame instead of retaining
-            # the old skill-list state across the isolated child worker.
+            # Recheck the live finish-ready frame after a skip or D1 return.
             argv += ["--transition-resync", "--route-bootstrap-state", "live-career"]
-        elif points > 0:
+        elif skills.get("status") == "skipped" or points > 0:
             argv += ["--allow-finish-training-with-unused-skill-points"]
         report, code = hooks.advance(hooks.advance_args(argv))
         hooks._atomic_write_json(report_path, report)
@@ -65,6 +63,10 @@ def _finish_terminal(hooks, ctx, output, summary, save_summary):
                 or not result.get("frame_safety", {}).get("source_image_sha256")):
             return False, "terminal_finish_unverified:" + str(report.get("stop_reason"))
         state[stage + "_report"] = str(report_path)
+    # Freeze this career's explicit choice only after both finish inputs were
+    # verified. Old submitted receipts never gain a reroll on resume.
+    if getattr(ctx, "terminal_skill_enabled", False) and getattr(ctx, "factor_plan", None):
+        state["factor_plan"] = ctx.factor_plan
     state.update(status="submitted")
     hooks._atomic_write_json(state_path, state)
     return True, "terminal_finish_submitted"

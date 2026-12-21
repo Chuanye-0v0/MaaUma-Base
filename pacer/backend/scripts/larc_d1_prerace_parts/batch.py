@@ -19,6 +19,8 @@ def run_batch(hooks, request, execute):
         result = open_or_resume(batch)
         if result is not None:
             return result
+        if request.resume_confirmed_from is not None or request.resume_unconfirmed_from is not None:
+            raise ValueError("prerace_receipt_recovery_incomplete")
         result = prepare_and_purchase(batch)
         if result is not None:
             return result

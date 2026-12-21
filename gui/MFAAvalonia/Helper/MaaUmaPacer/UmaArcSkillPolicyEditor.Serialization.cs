@@ -23,9 +23,8 @@ public sealed partial class UmaArcSkillPolicyEditor
         if (preservedExtraTiers.Count > 0) parts.Add($"额外档位：{preservedExtraTiers.Count} 组");
         if (loaded.Obj("evolution_policy").Obj("overrides") is { Count: > 0 } overrides)
             parts.Add($"进化单技覆写：{overrides.Count} 项");
-        preservedRulesSummary.Text = parts.Count == 0
-            ? "附加高级规则（combo_promotions 等）：无；如需配置联动规则可展开下方高级 JSON。"
-            : "已无损保留高级规则：" + string.Join(" · ", parts);
+        preservedRulesSummary.IsVisible = parts.Count > 0;
+        preservedRulesSummary.Text = "已保留高级规则 · " + string.Join(" · ", parts);
     }
 
     private void RefreshJsonEditorText()
@@ -45,7 +44,7 @@ public sealed partial class UmaArcSkillPolicyEditor
         try
         {
             var parsed = JObject.Parse(raw);
-            Load(parsed);
+            Load(parsed, TerminalSkills);
             jsonStatus.Text = "已将 JSON 规则应用到表单。";
             Notify();
         }
@@ -69,12 +68,45 @@ public sealed partial class UmaArcSkillPolicyEditor
         }
     }
 
-    private static bool HasLadder(JObject? obj) =>
-        string.Equals((string?)obj?["mode"], "tiered_ladder", StringComparison.Ordinal)
-        || obj?["ladder"] is JObject
-        || !string.IsNullOrWhiteSpace((string?)obj?["ladder_preset_id"]);
+    // Compare the visible projection rather than materializing defaults when a
+    // workflow or the standalone panel saves an unrelated edit.
+    private JToken? originalPolicy;
+    private JToken? originalTerminal;
+    private JObject? initialPolicy;
 
-    public void Load(JToken? value)
+    internal void LoadOptions(JObject options)
+    {
+        originalPolicy = options["arc_policy"]?.DeepClone();
+        originalTerminal = options["terminal_skills"]?.DeepClone();
+        Load(originalPolicy, (bool?)originalTerminal != false);
+        initialPolicy = ReadDraft();
+    }
+
+    internal bool WriteOptions(JObject options, bool validate = false)
+    {
+        var draft = ReadCore(validate);
+        var policy = JToken.DeepEquals(initialPolicy, draft) ? originalPolicy : draft;
+        // Evolution is independent of purchase rules. Editing just the branch
+        // should not turn an existing legacy policy into a new skill ladder.
+        if (ReferenceEquals(policy, draft) && originalPolicy is JObject old && initialPolicy != null
+            && draft.Properties().All(p => p.Name == "evolution_policy" || JToken.DeepEquals(p.Value,initialPolicy[p.Name]))
+            && initialPolicy.Properties().All(p => draft.ContainsKey(p.Name)))
+        {
+            policy = old.DeepClone();
+            policy["evolution_policy"] = draft["evolution_policy"]!.DeepClone();
+        }
+        var terminal = ((bool?)originalTerminal != false) == TerminalSkills
+            ? originalTerminal : new JValue(TerminalSkills);
+        if (JToken.DeepEquals(options["arc_policy"], policy) && JToken.DeepEquals(options["terminal_skills"], terminal))
+            return false;
+        if (policy == null) options.Remove("arc_policy");
+        else options["arc_policy"] = policy.DeepClone();
+        if (terminal == null) options.Remove("terminal_skills");
+        else options["terminal_skills"] = terminal.DeepClone();
+        return true;
+    }
+
+    public void Load(JToken? value, bool terminalSkills = true)
     {
         loading = true;
         try
@@ -82,28 +114,20 @@ public sealed partial class UmaArcSkillPolicyEditor
             RefreshPackPresetCatalog();
             var obj = value as JObject;
             loaded = obj == null ? new JObject() : (JObject)obj.DeepClone();
-            enabled.IsChecked = (bool?)obj?["enabled"] == true;
-            autoCm.IsChecked = (bool?)obj?["auto_cm"] != false;
 
-            modePicker.SelectedIndex = HasLadder(obj) ? 1 : 0;
+            if (CourseHasOwnPage)
+            {
+                inlineCourse = null;
+                courseHost.Content = Note("目标比赛条件请在「目标与策略」中设置。");
+            }
+            else
+            {
+                inlineCourse = new UmaCourseTargetEditor(obj, "Arc");
+                inlineCourse.Changed += Notify;
+                courseHost.Content = inlineCourse;
+            }
 
-            loadedPresetId = (string?)obj?["preset_id"];
-            var presetIdx = Array.FindIndex(TrackPresets, p => string.Equals(p.Id, loadedPresetId, StringComparison.Ordinal));
-            presetPicker.SelectedIndex = presetIdx >= 0 ? presetIdx : 0;
-
-            var target = obj?["final_target"] as JObject;
-            var style = (string?)target?["style"];
-            stylePicker.SelectedIndex = FindChoiceIndex(StyleChoices, style, 0);
-
-            var dist = (string?)target?["distance_type"];
-            if (SelectedPreset.Id != null && SelectedPreset.DistanceType != null)
-                dist = SelectedPreset.DistanceType;
-            distancePicker.SelectedIndex = FindChoiceIndex(Distances, dist, 0);
-
-            midReserve.Value = Math.Clamp((int?)obj?["mid_reserve_pt"] ?? 360, 0, 2000);
-            minMidDiscount.Value = Math.Clamp((int?)obj?["min_mid_discount_percent"] ?? 20, 0, 60);
-
-            LoadLadderFields(obj);
+            LoadLadderFields(obj, terminalSkills);
             RefreshBucketTabs();
             RenderBucketItems(-1);
             RefreshUiState();
@@ -115,7 +139,7 @@ public sealed partial class UmaArcSkillPolicyEditor
         }
     }
 
-    private void LoadLadderFields(JObject? obj)
+    private void LoadLadderFields(JObject? obj, bool terminalSkills)
     {
         foreach (var list in tierLists) list.Clear();
         avoidList.Clear();
@@ -152,8 +176,6 @@ public sealed partial class UmaArcSkillPolicyEditor
             }
             ReadStringArray(ladder["avoid"], avoidList);
             withinOrderPicker.SelectedIndex = FindChoiceIndex(WithinTierOrders, (string?)ladder["within_tier_order"], 0);
-            unlistedPolicyPicker.SelectedIndex = FindChoiceIndex(UnlistedPolicies, (string?)ladder["unlisted_policy"], 0);
-            allowLowerFallback.IsChecked = (bool?)ladder["allow_lower_fallback"] != false;
 
             var gw = ladder["groundwork_gate"] as JObject;
             gwEnabled.IsChecked = (bool?)gw?["enabled"] != false;
@@ -178,8 +200,6 @@ public sealed partial class UmaArcSkillPolicyEditor
         else
         {
             withinOrderPicker.SelectedIndex = 0;
-            unlistedPolicyPicker.SelectedIndex = 0;
-            allowLowerFallback.IsChecked = true;
             gwEnabled.IsChecked = true;
             gwMinSources.Value = 3;
             gwReliablePair.IsChecked = false;
@@ -192,20 +212,33 @@ public sealed partial class UmaArcSkillPolicyEditor
             preservedAccelGroupCaps = new JArray();
         }
 
+        var enabled = (bool?)obj?["enabled"] == true;
+        var tiered = (string?)obj?["mode"] == "tiered_ladder"
+            || (obj?["mode"] == null && !string.IsNullOrWhiteSpace((string?)obj?["ladder_preset_id"]));
+        // Classic-only lists from the old automatic mode never grant permission at later stages.
+        ReadStringArray(!tiered || (bool?)obj?["classic_only"] == true ? obj?["classic_allowlist"] : null, legacyClassic);
         var stage = obj?["stage_policy"] as JObject;
         var classic = stage?["classic_arc"] as JObject;
-        classicModePicker.SelectedIndex = FindChoiceIndex(ClassicStageModes, (string?)classic?["mode"], 0);
-        classicReservePt.Value = Math.Clamp((int?)classic?["reserve_pt"] ?? 360, 0, 2000);
-        classicMinDiscount.Value = Math.Clamp((int?)classic?["min_discount_percent"] ?? 20, 0, 60);
+        var classicMode = (string?)classic?["mode"] ?? (tiered ? "stat_rescue" : "allowlist");
+        classicModePicker.SelectedIndex = enabled && (tiered || legacyClassic.Count > 0)
+            ? FindChoiceIndex(ClassicStageModes, classicMode, 1) : 1;
+        var legacyReserve = legacyClassic.Count > 0 ? (int?)obj?["mid_reserve_pt"] : null;
+        var legacyDiscount = legacyClassic.Count > 0 ? (int?)obj?["min_mid_discount_percent"] : null;
+        classicReservePt.Value = Math.Clamp((int?)classic?["reserve_pt"] ?? legacyReserve ?? 360, 0, 2000);
+        classicMinDiscount.Value = Math.Clamp((int?)classic?["min_discount_percent"] ?? legacyDiscount ?? (tiered || legacyClassic.Count > 0 ? 20 : 0), 0, 60);
         classicAllowRecovery.IsChecked = (bool?)classic?["allow_recovery"] != false;
         preservedClassicPreferWhite = (bool?)classic?["prefer_white"] != false;
-        preservedClassicMaxSkills = Math.Clamp((int?)classic?["max_skills"] ?? 2, 1, 5);
+        classicMaxSkills.Value = Math.Clamp((int?)classic?["max_skills"] ?? 2, 1, 5);
         preservedClassicSpeedThreshold = Math.Clamp((int?)classic?["speed_threshold"] ?? 900, 0, 3000);
         preservedClassicStaminaThreshold = Math.Clamp((int?)classic?["stamina_threshold"] ?? 600, 0, 3000);
-        preservedClassicAllowedTiers = classic?["allowed_tiers"] is JArray cat ? (JArray)cat.DeepClone() : new JArray("T0", "T1");
+        preservedClassicAllowedTiers = classic?["allowed_tiers"] is JArray cat ? (JArray)cat.DeepClone()
+            : tiered ? new JArray("T0", "T1") : new JArray("T0", "T1", "T2", "T3");
 
         var senior = stage?["senior_arc"] as JObject;
-        seniorModePicker.SelectedIndex = FindChoiceIndex(SeniorStageModes, (string?)senior?["mode"], DefaultSeniorModeIndex);
+        seniorModePicker.SelectedIndex = enabled && tiered
+            ? FindChoiceIndex(SeniorStageModes, (string?)senior?["mode"], DefaultSeniorModeIndex) : 1;
+        terminalModePicker.SelectedIndex = !terminalSkills ? 2
+            : enabled && tiered && (string?)stage?["terminal"]?["mode"] != "skip" ? 1 : 0;
         var speedOnly = SeniorModeKey == "speed_only";
         ApplySeniorModeBounds();
         seniorMaxSkills.Value = Math.Clamp((int?)senior?["max_skills"] ?? (speedOnly ? 8 : 5), 1, speedOnly ? 8 : 10);
@@ -216,10 +249,7 @@ public sealed partial class UmaArcSkillPolicyEditor
         preservedSeniorSkillAllowlist = senior?["skill_allowlist"]?.DeepClone();
         preservedSeniorMaxSpendPt = senior?["max_spend_pt"]?.DeepClone();
 
-        var evo = obj?["evolution_policy"] as JObject;
-        evoEnabled.IsChecked = (bool?)evo?["enabled"] != false;
-        var branch = evo?["default_branch"]?.ToString() ?? "original";
-        evoBranchPicker.SelectedIndex = FindChoiceIndex(EvolutionBranches, branch, -1);
+        LoadEvolution(obj?["evolution_policy"] as JObject);
     }
 
     public JObject ReadDraft() => ReadCore(validate: false);
@@ -236,59 +266,25 @@ public sealed partial class UmaArcSkillPolicyEditor
 
     private JObject ReadCore(bool validate)
     {
-        var reserveInt = ReadInt(midReserve, 0, 2000, 360, validate, "经典年保留 Pt 请填 0～2000 的整数。");
-        var discountInt = ReadInt(minMidDiscount, 0, 60, 20, validate, "经典年最低折扣请填 0～60 的整数。");
-
         var result = new JObject
         {
-            ["enabled"] = enabled.IsChecked == true,
-            ["auto_cm"] = IsTieredLadderMode ? false : autoCm.IsChecked == true,
+            ["enabled"] = AnyStageEnabled,
+            ["auto_cm"] = false,
         };
 
-        var preset = SelectedPreset;
-        result["preset_id"] = preset.Id != null ? preset.Id : JValue.CreateNull();
-
-        var existingTarget = loaded["final_target"] as JObject;
-        // Preserve advanced course fields on a style-only edit, including custom courses.
-        // A new preset or distance must start without the previous course's overrides.
-        var sameCourse = string.Equals(preset.Id, loadedPresetId, StringComparison.Ordinal)
-            && (preset.Id != null
-                || distancePicker.SelectedIndex == FindChoiceIndex(Distances, (string?)existingTarget?["distance_type"]));
-        var target = sameCourse && existingTarget != null
-            ? (JObject)existingTarget.DeepClone()
-            : new JObject();
-
-        var styleKey = SelectedStyle.Key;
-        if (styleKey != null) target["style"] = styleKey;
-        else target.Remove("style");
-
-        if (preset.Id != null)
-        {
-            // Keep preset authoritative and avoid any distance_m vs distance_type conflict.
-            target.Remove("distance_type");
-        }
+        if (inlineCourse?.Modified == true)
+            inlineCourse.Write(result);
         else
         {
-            var distKey = SelectedDistance.Key;
-            if (distKey != null) target["distance_type"] = distKey;
-            else target.Remove("distance_type");
+            // The dedicated page is authoritative. A skill edit restores the
+            // original shape, including any omitted target keys.
+            var original = CourseHasOwnPage ? originalPolicy as JObject : loaded;
+            if (original?["preset_id"] is JToken preset) result["preset_id"] = preset.DeepClone();
+            if (original?["final_target"] is JObject target) result["final_target"] = target.DeepClone();
+            else if (!CourseHasOwnPage) result["final_target"] = new JObject();
         }
-
-        result["final_target"] = target;
-        result["classic_allowlist"] = loaded["classic_allowlist"] is JArray list
-            ? (JArray)list.DeepClone()
-            : new JArray();
-        result["mid_reserve_pt"] = reserveInt;
-        result["min_mid_discount_percent"] = discountInt;
-
-        if (!IsTieredLadderMode)
-        {
-            // Auto mode hides these controls. Keep only its own explicit policy.
-            if (!HasLadder(loaded) && loaded["evolution_policy"] is { } autoEvolution)
-                result["evolution_policy"] = autoEvolution.DeepClone();
-            return result;
-        }
-
+        result["classic_allowlist"] = new JArray(legacyClassic);
+        if (legacyClassic.Count > 0) result["classic_only"] = true;
         result["mode"] = "tiered_ladder";
 
         var gwSourcesInt = ReadInt(gwMinSources, 1, 6, 3, validate, "磐石/地固最少触发源请填 1～6 的整数。");
@@ -296,6 +292,9 @@ public sealed partial class UmaArcSkillPolicyEditor
         var greenMinInt = ReadInt(greenQuotaMinCount, 1, 12, 6, validate, "绿技凑满数量请填 1～12 的整数。");
         var classicResInt = ReadInt(classicReservePt, 0, 2000, 360, validate, "经典年阶段保留 Pt 请填 0～2000 的整数。");
         var classicDiscInt = ReadInt(classicMinDiscount, 0, 60, 20, validate, "经典年阶段最低折扣请填 0～60 的整数。");
+        var classicMaxInt = ReadInt(classicMaxSkills, 1, 5, 2, validate, "第一次凯旋门前最多买技能数请填 1～5 的整数。");
+        result["mid_reserve_pt"] = classicResInt;
+        result["min_mid_discount_percent"] = classicDiscInt;
         var seniorMaxInt = ReadInt(seniorMaxSkills, 1, 10, SeniorModeKey == "speed_only" ? 8 : 5, validate, "资深年最多买技能数请填 1～10 的整数。");
         var seniorResInt = ReadInt(seniorReservePt, 0, 2000, 400, validate, "资深年阶段保留 Pt 请填 0～2000 的整数。");
         if (SeniorModeKey == "speed_only")
@@ -324,15 +323,14 @@ public sealed partial class UmaArcSkillPolicyEditor
             tiersArr.Add((JObject)extra.DeepClone());
 
         var withinKey = WithinTierOrders[Math.Clamp(withinOrderPicker.SelectedIndex, 0, WithinTierOrders.Length - 1)].Key!;
-        var unlistedKey = UnlistedPolicies[Math.Clamp(unlistedPolicyPicker.SelectedIndex, 0, UnlistedPolicies.Length - 1)].Key!;
 
         result["ladder"] = new JObject
         {
             ["tiers"] = tiersArr,
             ["avoid"] = new JArray(avoidList),
-            ["unlisted_policy"] = unlistedKey,
+            ["unlisted_policy"] = "skip",
             ["within_tier_order"] = withinKey,
-            ["allow_lower_fallback"] = allowLowerFallback.IsChecked == true,
+            ["allow_lower_fallback"] = false,
             ["groundwork_gate"] = new JObject
             {
                 ["enabled"] = gwEnabled.IsChecked == true,
@@ -357,7 +355,6 @@ public sealed partial class UmaArcSkillPolicyEditor
             ["combo_promotions"] = (JArray)preservedComboPromotions.DeepClone(),
         };
 
-        var classicModeKey = ClassicStageModes[Math.Clamp(classicModePicker.SelectedIndex, 0, ClassicStageModes.Length - 1)].Key!;
         var seniorModeKey = SeniorModeKey;
         var speedOnly = seniorModeKey == "speed_only";
         var seniorStage = new JObject
@@ -381,10 +378,10 @@ public sealed partial class UmaArcSkillPolicyEditor
         {
             ["classic_arc"] = new JObject
             {
-                ["mode"] = classicModeKey,
+                ["mode"] = ClassicModeKey,
                 ["speed_threshold"] = preservedClassicSpeedThreshold,
                 ["stamina_threshold"] = preservedClassicStaminaThreshold,
-                ["max_skills"] = preservedClassicMaxSkills,
+                ["max_skills"] = classicMaxInt,
                 ["allowed_tiers"] = (JArray)preservedClassicAllowedTiers.DeepClone(),
                 ["min_discount_percent"] = classicDiscInt,
                 ["reserve_pt"] = classicResInt,
@@ -392,17 +389,10 @@ public sealed partial class UmaArcSkillPolicyEditor
                 ["allow_recovery"] = classicAllowRecovery.IsChecked == true,
             },
             ["senior_arc"] = seniorStage,
-            ["terminal"] = new JObject { ["mode"] = "full_ladder" },
+            ["terminal"] = new JObject { ["mode"] = LearnAtFinish ? "full_ladder" : "skip" },
         };
 
-        // Preserve per-skill overrides and unrecognized settings until explicitly edited.
-        var evo = loaded.Obj("evolution_policy")?.DeepClone() as JObject ?? new JObject();
-        evo["enabled"] = evoEnabled.IsChecked == true;
-        var branchIndex = evoBranchPicker.SelectedIndex;
-        if (branchIndex >= 0 && branchIndex < EvolutionBranches.Length)
-            evo["default_branch"] = EvolutionBranches[branchIndex].Key;
-        evo["overrides"] ??= new JObject();
-        result["evolution_policy"] = evo;
+        result["evolution_policy"] = ReadEvolution();
 
         return result;
     }

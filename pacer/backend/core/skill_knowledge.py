@@ -41,7 +41,10 @@ def race_inputs(target: dict) -> dict:
         if type(distance) is not int or distance <= 0:
             raise ValueError("race_target_distance_invalid")
         result["course_distance"] = distance
-        result["distance_type"] = 1 if distance < 1600 else 2 if distance <= 1800 else 3 if distance <= 2400 else 4
+        # The toolbox classifies Sapporo 1500 m as a mile. Older targets
+        # have no course ID and keep their historical distance grouping.
+        short = distance <= 1400 if target.get("course_id") else distance < 1600
+        result["distance_type"] = 1 if short else 2 if distance <= 1800 else 3 if distance <= 2400 else 4
     if target.get("distance_type"):
         value = DISTANCE_ENUM.get(target["distance_type"])
         if value is None or ("distance_type" in result and result["distance_type"] != value):

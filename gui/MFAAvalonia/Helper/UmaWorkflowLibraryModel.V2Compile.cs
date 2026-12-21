@@ -80,7 +80,7 @@ public static partial class UmaWorkflowLibraryModel
         foreach (var key in RecipeTopKeys)
         {
             if (key is "decision_preferences" or "event_preferences" or "ai_options") continue;
-            if (CareerPhaseOnlyKeys.Contains(key)) continue;
+            if (CareerPhaseOnlyKeys.Contains(key) && !SharedSkillUse.CutUsesTiming(recipe,key)) continue;
             if (recipe.Property(key) == null) continue;
             options[key] = key == "larc_policy"
                 ? (StripPhaseHorizon(recipe[key], "cut") ?? JValue.CreateNull())
@@ -123,7 +123,8 @@ public static partial class UmaWorkflowLibraryModel
     {
         if (!IsBuiltinMode(modeId))
             throw new InvalidOperationException("未知内置育成模式：" + modeId);
-        var tpl = (builtinTemplates?[modeId] as JObject)?.DeepClone() as JObject ?? DefaultBuiltinTemplate(modeId);
+        var templateId = modeId == "parent_career" ? "direct_career" : modeId;
+        var tpl = (builtinTemplates?[templateId] as JObject)?.DeepClone() as JObject ?? DefaultBuiltinTemplate(templateId);
         var recipe = build["recipe"] as JObject ?? new JObject();
         var defAll = DefaultModeSettings();
         var setting = ((build.Obj("mode_settings").Obj(modeId)) ?? (defAll[modeId] as JObject))?.DeepClone() as JObject ?? new JObject();
@@ -139,9 +140,20 @@ public static partial class UmaWorkflowLibraryModel
         var policies = tpl["policies"] as JObject ?? (JObject)(tpl["policies"] = new JObject());
         var defPolicy = policies["default"] as JObject ?? (JObject)(policies["default"] = EmptyPolicy());
 
-        if (modeId == "direct_career")
+        tpl["scenario_id"] = (string?)build["scenario_id"] ?? "larc";
+        tpl["purpose_id"] = modeId;
+        if (IsPublicPurpose(modeId))
         {
             defPolicy["career_options"] = CompileCareerOptionsV2(recipe, setting);
+            if (modeId == "parent_career")
+            {
+                tpl["id"] = modeId;
+                tpl["label"] = "历战种马";
+                tpl["template_id"] = "direct_career";
+                var opts = (JObject)defPolicy["career_options"]!;
+                opts.Remove("factor_plan");
+                if (build.Str("purpose_id")=="parent_career" && setting["factor_plan"] is JObject plan) opts["factor_plan"] = plan.DeepClone();
+            }
             defPolicy["cut_options"] = new JObject();
             if (setting["career_batch"] is JObject batch)
             {
@@ -191,6 +203,9 @@ public static partial class UmaWorkflowLibraryModel
                 grow["ace_cycle"] = (setting["ace_cycle"] as JObject ?? (JObject)defAll["ace_career_cycle"]!["ace_cycle"]!).DeepClone();
         }
 
+        if(modeId!="parent_career")
+            foreach(var policy in policies.Properties().Select(p=>p.Value).OfType<JObject>())
+                (policy["career_options"] as JObject)?.Remove("factor_plan");
         return tpl;
     }
 
@@ -270,7 +285,7 @@ public static partial class UmaWorkflowLibraryModel
                 else recipe[key] = tok.DeepClone();
                 continue;
             }
-            if (CareerPhaseOnlyKeys.Contains(key))
+            if (CareerPhaseOnlyKeys.Contains(key) && !SharedSkillUse.CutUsesTiming(cutOpts,key))
                 continue; // Never drop career-only keys (custom_races, arc_policy, mid_skill_learning, etc.) when editing a cut node.
             if (cutOpts.Property(key) == null) recipe.Remove(key);
             else recipe[key] = key == "larc_policy"
@@ -294,9 +309,16 @@ public static partial class UmaWorkflowLibraryModel
         var cutInner = cutOpts["cut"] as JObject ?? new JObject();
         var nodes = (editedDoc.Obj("run_graph").Arr("nodes") ?? new JArray()).OfType<JObject>().ToArray();
 
-        if (modeId == "direct_career")
+        if (IsPublicPurpose(modeId))
         {
+
             CaptureRecipeFromCareerOptions(careerOpts, recipe);
+            recipe.Remove("factor_plan");
+            if (modeId == "parent_career")
+            {
+                if (careerOpts["factor_plan"] is JObject plan) setting["factor_plan"] = plan.DeepClone();
+                else setting.Remove("factor_plan");
+            }
             if (editedDoc["career_batch"] is JObject batch)
                 setting["career_batch"] = batch.DeepClone();
             else

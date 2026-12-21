@@ -29,7 +29,7 @@ internal sealed partial class PacerCenterLayout
             ("PacerConfigTabStrategy","目标与策略",Page(runtime.WorkflowStrategyTargetsPage,"PacerStrategyTargetsScroll"),null,null),
             ("PacerConfigTabCycle","育成条件",Page(runtime.WorkflowCyclePage,"PacerCycleScroll"),null,null),
             ("PacerConfigTabEvents","事件偏好",pages,null,pages.ShowEvents),
-            ("PacerConfigTabSkills","技能学习",pages,null,pages.ShowMidSkills),
+            ("PacerConfigTabSkills","学技与收尾",pages,null,pages.ShowMidSkills),
             ("PacerConfigTabRaces","赛程与跑法",pages,null,pages.ShowRaces)
         ];
         var (hub,select)=BuildSubHub("PacerConfigurationHub","PacerConfigTabBar",specs,
@@ -70,42 +70,94 @@ internal sealed partial class PacerCenterLayout
             if(libView!=null)counts=libView.PolishConfigCounts();
             LayoutTabs();
         }
-        if(libView!=null)libView.PolishDirtyChanged+=UpdateBadges;
+        if(libView!=null)
+        {
+            libView.PolishDirtyChanged+=UpdateBadges;
+            var copy=new Button{Name="PlanCopyFrom",Content="从其他方案复制…",Padding=new Thickness(10,3),MinHeight=28};
+            PacerPolishTheme.Secondary(copy);
+            copy.Margin=new Thickness(12,0,0,0);
+            copy.Click+=async(_,_)=>await libView.OpenPlanCopyAsync();
+            var titleRow=hub.Children.OfType<WrapPanel>().First();
+            titleRow.Children.Add(copy);
+            bool? previous=null;
+            void OnScenarioChanged()
+            {
+                var uaf=libView.IsUaf;
+                var parent=libView.SelectedModeId=="parent_career";
+                var cut=libView.SelectedModeId=="cut_preserve";
+                labels[(int)ConfigPage.Cycle].Text=parent?"育成条件与因子":"育成条件";
+                labels[(int)ConfigPage.Skills].Text=cut?"中途学技":"学技与收尾";
+                buttons[(int)ConfigPage.Races].IsVisible=!uaf&&!cut&&pages.HasRaces;
+                copy.IsEnabled=libView.CanCopyPlan;
+                ToolTip.SetTip(copy,copy.IsEnabled?"从同剧本已保存的其他方案复制指定设置":"请先在本剧本保存另一份方案。");
+                if(cut && buttons[(int)ConfigPage.Races].FontWeight==FontWeight.SemiBold)select(0);
+                if(previous==uaf)return;
+                var initial=previous==null;
+                previous=uaf;
+                var hint=hub.GetLogicalDescendants().OfType<TextBlock>().FirstOrDefault(t=>t.Name=="PacerScenarioHint");
+                if(hint!=null)hint.Text=uaf?"UAF · 仅保存预设（暂不执行）":"新一轮使用保存的方案";
+                labels[(int)ConfigPage.Strategy].Text=uaf?"目标赛道":"目标与策略";
+                buttons[(int)ConfigPage.Strategy].IsVisible=true;
+                buttons[(int)ConfigPage.Cycle].IsVisible=!uaf;
+                buttons[(int)ConfigPage.Events].IsVisible=!uaf;
+                if(uaf||!initial)select((int)ConfigPage.Deck);
+            }
+            libView.SelectionChanged+=OnScenarioChanged;
+            OnScenarioChanged();
+        }
         hub.Loaded+=(_,_)=>UpdateBadges();
         bar.SizeChanged+=(_,_)=>LayoutTabs();
-        return (hub,select);
+        return (libView==null?hub:WithPlanReview(hub,libView,select),select);
     }
 
     private static (Grid Hub, Action<int> SelectTab) BuildStrategyHub(
         UmaPacerView runtime, Control weights, Control ai, Control? exchange)
     {
-        // Build Advanced Settings Hub (1% 极客与炼丹): 评分权重与基础倍率 | 分年阶段策略 | 流程编排 | AI 决策 | 权重交换站
-        var workflowSettings = Settings(weights);
+        var localFiles = exchange==null?null:LocalWeightFiles(exchange);
+        var workflowSettings = Settings(localFiles==null?weights:
+            new StackPanel { Spacing=12, Children={localFiles,weights} });
+        void ShowWeights(bool enabled)
+        {
+            if(localFiles!=null && enabled!=localFiles.IsVisible)
+            {
+                localFiles.IsVisible=enabled;
+                if(workflowSettings is ScrollViewer viewport)viewport.Offset=default;
+            }
+            runtime.SetCustomWeightsPage(enabled);
+        }
         var aiSettings = Settings(ai);
-        // Exchange already owns its two responsive cards; avoid a narrow duplicate outer card.
-        Control? exchangeCard = exchange;
         var strategyTabs = new List<(string Name, string Label, Control Page, Control? Visibility, Action? OnActivate)>
         {
-            ("PacerStrategyTabWeights", "评分权重与基础倍率", workflowSettings, weights, () => runtime.SetCustomWeightsPage(true)),
+            ("PacerStrategyTabWeights", "评分权重与基础倍率", workflowSettings, weights, () => ShowWeights(true)),
             ("PacerStrategyTabFlow", "分年阶段策略", workflowSettings, weights, () =>
             {
-                runtime.SetCustomWeightsPage(false);
+                ShowWeights(false);
                 runtime.WorkflowLibraryView?.OpenStrategyTimelineTab();
             }),
-            ("PacerStrategyTabTopology", "流程编排", workflowSettings, weights, () =>
+            ("PacerStrategyTabTopology", "流程编排", workflowSettings, runtime.WorkflowLibraryView?.AdvancedFlowVisibility??new Border {IsVisible=false}, () =>
             {
-                runtime.SetCustomWeightsPage(false);
+                ShowWeights(false);
                 runtime.WorkflowLibraryView?.OpenAdvancedFlowTab();
             }),
             ("PacerStrategyTabAi", "AI 决策", aiSettings, ai, null),
         };
-        if (exchangeCard != null)
-            strategyTabs.Add(("PacerStrategyTabExchange", "⇄ 权重交换站", exchangeCard, null, null));
+        strategyTabs.Add(("PacerUafReferenceTab","UAF 资料库",new UmaUafReferenceView(),null,null));
+        if(runtime.WorkflowLibraryView is { } library)
+            strategyTabs.Add(("PacerExtensionTab","本地扩展",Settings(library.BuildExtensionSettings()),null,null));
         return BuildSubHub(
             "PacerStrategyHub",
             "PacerStrategyTabBar",
             strategyTabs.ToArray()
         );
+    }
+
+    internal static Control LocalWeightFiles(Control exchange)
+    {
+        exchange.Height=550;
+        var files=new Expander { Name="PacerWeightFiles",Content=exchange,
+            HorizontalContentAlignment=HorizontalAlignment.Stretch };
+        PacerPolishTheme.StyleContentExpander(files,"本地权重文件 · 导入、预览与导出");
+        return files;
     }
     private static (Grid Hub, Action<int> SelectTab) BuildSubHub(
         string hubName,
@@ -117,7 +169,7 @@ internal sealed partial class PacerCenterLayout
         var strategyStyle = hubName=="PacerStrategyHub";
         var tabBindings=new Dictionary<Button,IDisposable[]>();
         var hub = new Grid { Name = hubName, RowDefinitions = new(config?"Auto,Auto,*":"Auto,*"), RowSpacing = 0 };
-        if(config) { var title=PacerPolishTheme.TextBlock("育成配置",PacerPolishTheme.TitleSize);title.FontWeight=FontWeight.SemiBold;var hint=PacerPolishTheme.TextBlock("保存后从下一轮开局生效",PacerPolishTheme.HintSize,PacerPolishTheme.Mute);hint.VerticalAlignment=VerticalAlignment.Center;var row=new WrapPanel{Margin=new Thickness(20,16,20,0),Children={title,hint}};title.Margin=new Thickness(0,0,12,0);hub.Children.Add(row); }
+        if(config) { var title=PacerPolishTheme.TextBlock("育成配置",PacerPolishTheme.TitleSize);title.FontWeight=FontWeight.SemiBold;var hint=PacerPolishTheme.TextBlock("保存后从下一轮开局生效",PacerPolishTheme.HintSize,PacerPolishTheme.Mute);hint.Name="PacerScenarioHint";hint.VerticalAlignment=VerticalAlignment.Center;var row=new WrapPanel{Margin=new Thickness(20,16,20,0),Children={title,hint}};title.Margin=new Thickness(0,0,12,0);hub.Children.Add(row); }
         var pills = new WrapPanel { Orientation = Orientation.Horizontal };
         var barCard = new GlassCard
         {

@@ -141,6 +141,7 @@ public sealed class MaaUmaSharedConnectionBridge : IUmaPacerBridge
     // These actions edit/read application-local settings only. The host still
     // validates values and rejects preset writes while any worker is active.
     private static bool LocalConfiguration(string action) => action is "configuration_snapshot"
+        or "career_extension_status" or "career_extension_request" or "career_extension_install"
         or "career_presets" or "cut_presets" or "save_career_preset" or "save_cut_preset"
         or "select_career_preset" or "select_cut_preset" or "decision_preferences_schema"
         or "validate_decision_preferences" or "ai_schema" or "continuation_schema"

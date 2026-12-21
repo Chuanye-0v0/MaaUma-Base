@@ -1,17 +1,20 @@
 """Compile an observed skill inventory for a Champions Meeting target.
 
 Timing windows describe where a skill can start and whether its effect can
-reach the entry to the last third. The presets use coarse course geometry
-and a nine-runner CM field. Rankings are heuristics, independent of OCR or
-purchase execution.
+reach the entry to the last third. Exact courses use the toolbox track data.
+Legacy presets and distance-only targets retain approximate geometry. Rankings
+are heuristics, independent of OCR or purchase execution.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from itertools import product
+import json
 import math
+from pathlib import Path
 
 
 _COURSE_KEYS = ("track_id", "distance_m", "distance_type", "surface", "rotation")
@@ -92,10 +95,41 @@ def distance_type_for(distance_m):
     return "short" if distance_m < 1600 else "mile" if distance_m <= 1800 else "middle" if distance_m <= 2400 else "long"
 
 
+@lru_cache(maxsize=1)
+def _course_catalog():
+    # The source tree and the portable application share this relative layout.
+    # Load lazily so independent callers using only old profiles need no toolbox.
+    path = (Path(__file__).resolve().parents[4] / "knowledge-tools" / "engine" / "vendor" /
+            "kachi-uma-tools" / "uma-skill-tools" / "data" / "course_data.json")
+    with path.open(encoding="utf-8-sig") as stream:
+        return json.load(stream)
+
+
+def _catalog_entry(course_id):
+    row = _course_catalog().get(str(course_id))
+    if row is None or type(course_id) is not int:
+        raise ValueError("arc_policy_course_id_invalid")
+    return row
+
+
 def resolve_cm_target(final_target, preset_id=None):
     """Fill static facts from a preset and identify the geometry that still fits."""
     target = {key: value for key, value in final_target.items()
               if value not in (None, "", "any", "unknown")}
+    if "course_id" in target:
+        row = _catalog_entry(target["course_id"])
+        # A race course is an exact route. Conditions not selected by the
+        # player remain unknown, including when this route has a legacy preset.
+        facts = dict(track_id=row["raceTrackId"], distance_m=row["distance"],
+                     distance_type=("short", "mile", "middle", "long")[row["distanceType"] - 1],
+                     surface={1: "turf", 2: "dirt"}[row["surface"]], rotation=row["turn"])
+        for key, expected in facts.items():
+            value = target.get(key, expected)
+            if key == "surface":
+                value = {"草地": "turf", "泥地": "dirt"}.get(value, value)
+            if value != expected:
+                raise ValueError("arc_policy_course_conflict_" + key)
+        return {**target, **facts}, None
     distance = target.get("distance_m")
     if type(distance) is int and distance > 0:
         target.setdefault("distance_type", distance_type_for(distance))
@@ -115,14 +149,26 @@ def resolve_cm_target(final_target, preset_id=None):
     options = [key for key, preset in CM_TRACK_PRESETS.items() if matches(preset)]
     if preset_id in options:
         matched = preset_id
-    elif len(options) == 1 and ("distance_m" in target or "track_id" in target):
+    elif len(options) == 1 and "distance_m" in target and "track_id" in target:
         matched = options[0]
+        # Fewer old examples than real routes. For instance Tokyo 1600 and
+        # Nakayama 2500 each exist on turf *and* dirt. Selecting neither is
+        # not permission to borrow the surface from the turf example.
+        if "surface" not in target:
+            try:
+                variants = _course_catalog().values()
+            except FileNotFoundError:  # a standalone legacy planner without toolbox data
+                variants = ()
+            if len({route["surface"] for route in variants if route["raceTrackId"] == target["track_id"]
+                    and route["distance"] == distance}) > 1:
+                matched = None
     else:
         matched = None
+    # An inferred course can provide geometry only, never its example season,
+    # going or field size. Explicit presets already supplied their defaults.
     if matched:
-        preset = CM_TRACK_PRESETS[matched]
-        for key in (*_COURSE_KEYS, "ground_condition", "season", "field_size"):
-            target.setdefault(key, preset[key])
+        for key in _COURSE_KEYS:
+            target.setdefault(key, CM_TRACK_PRESETS[matched][key])
     return target, matched
 
 
@@ -177,6 +223,7 @@ class _Course:
     known_distance: bool
     preset_id: str | None
     sections: tuple
+    course_id: int | None = None
 
     @property
     def entry(self):
@@ -188,7 +235,38 @@ class _Course:
         return max(40., min(70., .03 * self.distance))
 
 
+def _exact_course(course_id):
+    row = _catalog_entry(course_id)
+    distance = row["distance"]
+    # Ignore out-of-bounds fragments (e.g. course 10613 has an extra bend
+    # ending 448 m past the finish). Do not invent turns to fill gaps.
+    bends = [(c["start"], c["start"] + c["length"]) for c in row["corners"]
+             if 0 <= c["start"] < c["start"] + c["length"] <= distance]
+    straights = [(s["start"], s["end"], s["frontType"]) for s in row["straights"]]
+    final_start, final_end = bends[-1] if bends else (distance, distance)
+    midpoint = (final_start + final_end) / 2
+    home = straights[-1][0]
+    boundaries = {0, distance, midpoint, min(distance, home + 10)}
+    boundaries.update(bound for pair in bends + straights for bound in pair[:2])
+    boundaries = sorted(boundaries)
+    sections = []
+    for lo, hi in zip(boundaries, boundaries[1:]):
+        # Match toolbox ActivationConditions.ts: corner numbering is counted
+        # backwards from the final (fourth) corner, including multi-lap races.
+        corner = next((4 - i % 4 for i, (a, b) in enumerate(reversed(bends)) if a <= lo < b), 0)
+        front = next((kind for a, b, kind in straights if a <= lo < b), 0)
+        sections.append((lo, hi, {
+            "corner": corner, "is_finalcorner": int(lo >= final_start),
+            "is_finalcorner_laterhalf": int(midpoint <= lo < final_end),
+            "is_last_straight": int(lo >= home), "is_last_straight_onetime": int(home <= lo < home + 10),
+            "straight_front_type": front,
+        }))
+    return _Course(distance, True, None, tuple(sections), course_id)
+
+
 def _course(target, preset_id):
+    if "course_id" in target:
+        return _exact_course(target["course_id"])
     distance_type = target.get("distance_type", "middle")
     known = "distance_m" in target or "distance_type" in target
     distance = target.get("distance_m") or _REPRESENTATIVE_DISTANCE[distance_type]
@@ -288,8 +366,9 @@ def _trigger_windows(terms, course, evaluate):
         elif variable in {"corner_random", "all_corner_random", "is_finalcorner_random", "straight_random"}:
             allowed = [(lo, hi - .001) for lo, hi, data in course.sections
                        if (data["corner"] == value if variable == "corner_random"
-                           else data["corner"] == 4 if variable == "is_finalcorner_random"
-                           else bool(data["corner"]) == (variable == "all_corner_random"))]
+                           else data["corner"] == 4 and data["is_finalcorner"] if variable == "is_finalcorner_random"
+                           else data["straight_front_type"] if variable == "straight_random"
+                           else data["corner"])]
         elif variable in {"accumulatetime", "time"} and op in {">", ">=", "<", "<="}:
             allowed = _position_window("distance_rate", op, value * 18 * 100 / distance, distance)
         elif variable in {"StartDash", "start_dash"} and op == "==" and value == 1:
@@ -378,7 +457,7 @@ def _acceleration_rating(terms, windows, course, duration, accel, rank, reliabil
     overlap = min(1., (first + effect_metres - entry) / max(1., effect_metres))
     lateness = 1 - .60 * max(0., first - entry) / course.entry_window
     quality = min(overlap, lateness) * rank * reliability
-    if quality >= .55 and accel >= .10 and (course.preset_id or not names & _GEOMETRY_EVENTS):
+    if quality >= .55 and accel >= .10 and (course.preset_id or course.course_id or not names & _GEOMETRY_EVENTS):
         return _Rating(0, round(155 + 175 * accel * quality), "last_third_entry_acceleration",
                        round(300 + 100 * accel * quality))
     if quality >= .26:

@@ -35,7 +35,7 @@ public sealed partial class EventPreferenceEditor
         HasSaveFeedbackError=true;saveState.Text=text;saveState.IsVisible=true;outerMessage(text);
     }
 
-    private JObject? ReadPortablePreferences()
+    internal JObject? ReadPortablePreferences()
     {
         try { return File.Exists(path) ? JObject.Parse(File.ReadAllText(path))["event_preferences"] as JObject : null; }
         catch { return null; }
@@ -113,8 +113,7 @@ public sealed partial class EventPreferenceEditor
             savedForm=CaptureForm();updating=false;dirty=false;HeaderText();RefreshActiveOverrides();
             if(writeProfileDraft!=null)writeProfileDraft(preferences);
             if(saveProfileCallback!=null)await saveProfileCallback();
-            var activeTargets=targets.DisplayText.Replace("\n","、");
-            message($"事件设置已保存：{rules.Count} 项指定；目标技能：{(activeTargets.Length==0 ? "未指定" : activeTargets)}。对后续事件生效。");if(collapseAfterSave)IsExpanded=false;
+            message($"已保存 {rules.Count} 项事件指定，技能提示采用「{hintMode.SelectedItem}」。");if(collapseAfterSave)IsExpanded=false;
             PreferencesChanged?.Invoke();
         } catch(Exception error){ShowSaveError(error.Message);}
         finally {updating=false;polishSaving=false;choicesBody.IsEnabled=automaticBody.IsEnabled=buttons.IsEnabled=true;save.IsEnabled=true;PreferencesChanged?.Invoke();}
@@ -147,6 +146,7 @@ public sealed partial class EventPreferenceEditor
             RefreshNeedleTip();
             targets.SetValues(source["target_skills"]);
             ignored.SetValues(source["ignored_skills"]);
+            LoadHints();
             ClearConflictNotices();RefreshSkillCounts();
             savedForm=CaptureForm();
             dirty=false;
@@ -162,7 +162,19 @@ public sealed partial class EventPreferenceEditor
         try {
             var configPath=Path.Combine(PacerRoot,"portable_config.json");
             var config=File.Exists(configPath) ? JObject.Parse(File.ReadAllText(configPath)) : new JObject();
-            config["event_preferences"]=preferences.DeepClone();
+            var shared=(JObject)preferences.DeepClone();
+            if(writeHints!=null)
+            {
+                // Per-build manual targets are retained even when their mode is
+                // inactive. Do not replace another build's portable defaults.
+                var old=config["event_preferences"] as JObject;
+                foreach(var key in new[]{"target_skills","ignored_skills"})
+                    if(old?[key] is JToken value)shared[key]=value.DeepClone();
+                    else shared.Remove(key);
+                if(shared["manual_choices"]==null && old?["manual_choices"] is JObject previousChoices)
+                    shared["manual_choices"]=previousChoices.DeepClone();
+            }
+            config["event_preferences"]=shared;
             var temporary=configPath+".events.tmp";
             File.WriteAllText(temporary,config.ToString());
             File.Move(temporary,configPath,true);

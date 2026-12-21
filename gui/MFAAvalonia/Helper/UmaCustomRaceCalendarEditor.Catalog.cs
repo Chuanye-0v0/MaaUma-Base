@@ -191,6 +191,15 @@ public sealed partial class UmaCustomRaceCalendarEditor
         }
     }
 
+    // Use the calendar's own conflict resolution and race IDs. Script goals are
+    // separate from the optional races shown in the plan preview.
+    internal static UmaCustomRaceEntry[] SelectedRaces(JObject options)
+    {
+        EnsureLoaded(AppContext.BaseDirectory);
+        if(cachedById==null)return Array.Empty<UmaCustomRaceEntry>();
+        return ReadNormalizedRaceIds(options,cachedById).Select(id=>cachedById[id]).ToArray();
+    }
+
     public static string FormatSummary(JObject options, string kind)
     {
         EnsureLoaded(AppContext.BaseDirectory);
@@ -213,7 +222,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
             .Take(2)
             .ToArray();
         var suffix = ids.Count > 2 ? "等" : "";
-        return "默认：" + styleShort + overrideTag + " · 已排 " + ids.Count + " 场（" + string.Join("、", preview) + suffix + "）";
+        return "默认：" + styleShort + overrideTag + " · 自选加赛 " + ids.Count + " 场（" + string.Join("、", preview) + suffix + "）";
     }
 
     public static string? NormalizeRunningStyle(string? raw)
@@ -234,7 +243,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
     private static List<string> ReadNormalizedRaceIds(JObject options, Dictionary<string, UmaCustomRaceEntry> lookup)
     {
         var result = new List<UmaCustomRaceEntry>();
-        var seenTurns = new HashSet<int>();
+        var seenTurns = LarcFixedGoals.Keys.ToHashSet();
         if (options["custom_races"] is JArray arr)
         {
             foreach (var item in arr)

@@ -293,7 +293,7 @@ def test_terminal_purchase_identities_fail_closed(policy_modules, tmp_path, tamp
         assert policy.cache_worker_skill_opportunities(root, report)["reason"] == "post_purchase_skill_ids_unknown"
 
 
-@pytest.mark.parametrize("route", ["harvest", "race", "forward", "recovery"])
+@pytest.mark.parametrize("route", ["harvest_recovery", "race", "forward", "recovery"])
 def test_terminal_worker_reports_executed_purchase(policy_modules, tmp_path, monkeypatch, route):
     _, batch = policy_modules
     worker_module = importlib.import_module("scripts.larc_d1_skill_worker")
@@ -321,27 +321,29 @@ def test_terminal_worker_reports_executed_purchase(policy_modules, tmp_path, mon
         def capture(self):
             return {"page": "finish_ready", "endpoint": ENDPOINT, "current_skill_points": 379}
 
-    race = route in {"race", "forward", "recovery"}
+    recovering = route in {"harvest_recovery", "recovery"}
+    race = route != "harvest_recovery"
     selection = "selection_forward" if route in {"forward", "recovery"} else "selection"
     preparation = "race_preference" if race else "prepare"
     calls = []
 
     def learn(*_args, **_kwargs):
         calls.append("learn")
-        assert route != "recovery"
+        assert not recovering
         return _purchase_artifacts(batch, output, turn_id, selection=selection,
                                    preparation=preparation, race=race)
 
-    api = SimpleNamespace(Device=Device, ocr_session=lambda: nullcontext({}),
-                          build_harvest_context=lambda *_: {"finish_identity": identity},
-                          learn_harvest_skills=learn)
+    api = SimpleNamespace(Device=Device, ocr_session=lambda: nullcontext({}))
     helper = SimpleNamespace(valid_endpoint=lambda endpoint: endpoint == ENDPOINT,
-                             _target_policy=lambda: SimpleNamespace(
-                                 policy_from_run=lambda _: {"enabled": False}))
+                             _target_policy=lambda: importlib.import_module("core.auto_trainer.larc_target_skills"))
     monkeypatch.setattr(worker_module, "_load_d1", lambda *_args, **_kwargs: api)
     monkeypatch.setattr(worker_module, "_prerace_helper", lambda: helper)
     monkeypatch.setattr(worker_module, "_terminal", lambda *_args, **_kwargs: (before, identity))
     if route in {"race", "forward"}:
+        _write_json(root / "goal.json", {"skill_timing": {"arc_policy": {
+            "enabled": True, "mode": "tiered_ladder",
+            "ladder": {"tiers": [{"id": "T0", "skills": ["skill_a"]}]},
+        }}})
         policy_dir = root / "skill_policy"
         _write_json(policy_dir / "race_build_context.json", {"target_mode": "race", "race_profile": {"style": "leader"}})
         _write_json(policy_dir / "speed_lt1200.preference.json", {})
@@ -351,7 +353,9 @@ def test_terminal_worker_reports_executed_purchase(policy_modules, tmp_path, mon
 
         def apply_preference(_api, _prepared, preference_root, *_args):
             original = dict(plan, reverse_scroll_shifts={}) if route == "forward" else plan
-            return {"inventory_path": _write_json(preference_root / "skill_inventory.packet.json", inventory),
+            return {"target_diagnostic": {"enabled": True, "list_only": True, "listed_skill_ids": ["skill_a"],
+                                          "eligible_skill_ids": ["skill_a"]},
+                    "inventory_path": _write_json(preference_root / "skill_inventory.packet.json", inventory),
                     "batch_plan_path": _write_json(preference_root / "skill_batch.plan.json", original),
                     "planner_report_path": _write_json(preference_root / "planner/fresh_skill_dry_run.report.json",
                                                       {"inventory_packet": inventory, "batch_plan": original}),
@@ -383,18 +387,18 @@ def test_terminal_worker_reports_executed_purchase(policy_modules, tmp_path, mon
         api.token = "synthetic"
         helper._is_zero_input_selection_rejection = lambda selected: selected["tap_count"] == 0
         helper._write_forward_fallback_artifacts = forward_artifacts
-    if route == "recovery":
+    if recovering:
         learned = _purchase_artifacts(batch, output, turn_id, selection=selection,
-                                      preparation=preparation, race=True, retry=True)
+                                      preparation=preparation, race=race, retry=True)
         # Legacy recovery has no executed-inventory field: infer from actual child binding.
-        learned.pop("executed_inventory_path")
+        learned.pop("executed_inventory_path", None)
         saved = _completed_report(root, learned)
         saved.update(ok=False, stage="verify_terminal")
         _write_json(output / "worker_report.json", saved)
     report = worker_module.run_skill_batch(
         d1_root=tmp_path / "d1", run_root=root, output_dir=output, turn_id=turn_id,
         resolver_catalog=Path(catalog), planner_catalog=Path(catalog), external_skill_db_path=Path(catalog),
-        endpoint=ENDPOINT, execute=True, resume_confirmed_return=route == "recovery",
+        endpoint=ENDPOINT, execute=True, resume_confirmed_return=recovering,
     )
     assert report["ok"] is True, report.get("reason")
     assert report["selected_action_ids"] == ["skill_a"]
@@ -406,9 +410,9 @@ def test_terminal_worker_reports_executed_purchase(policy_modules, tmp_path, mon
     assert Path(report["executed_inventory_path"]) == inventory_path
     assert _read_json(output / "worker_report.json")["selected_action_ids"] == ["skill_a"]
     assert report["opportunity_cache"]["status"] == "accepted"
-    assert calls == {"harvest": ["learn"], "race": ["selection", "learn"],
+    assert calls == {"harvest_recovery": [], "race": ["selection", "learn"],
                      "forward": ["selection", "selection_forward", "learn"], "recovery": []}[route]
-    assert steps == ([] if route == "recovery" else ["open_skills"])
+    assert steps == ([] if recovering else ["open_skills"])
 
 
 @pytest.mark.parametrize("backend", [REPO / "backend", BRIDGE], ids=["main", "bridge"])

@@ -681,7 +681,8 @@ class TestSkillScrollOverlapHardeningAndDegradation(unittest.TestCase):
                 }
                 (out_dir / "worker_report.json").write_text(json.dumps(full), encoding="utf-8")
 
-            policy = {"enabled": False, "auto_cm": False, "mode": "legacy"}
+            policy = {"enabled": True, "mode": "tiered_ladder",
+                      "ladder": {"tiers": [{"id": "T0", "skills": ["热度飙升！"]}]}}
             fake_rt = mock.Mock(executable="tesseract.exe")
 
             with (

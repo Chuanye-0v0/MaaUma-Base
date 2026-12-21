@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import cv2
 import numpy as np
-from core.guild_daily import ITEMS
+from core.guild_daily import ITEMS, is_shoe_label, match_shoe_keys
 
 _RELATIVE_AGE = re.compile(r'\d+(?:分钟|分|小时|秒|天)(?:前|以内)$')
 
@@ -76,10 +76,11 @@ def observe(raw, image, tokens):
     def offer(name, token, *, effect='navigation', green=False, **fields):
         if token is not None and (not green or enabled(token)):
             x0, y0, x1, y1 = token['bbox']
-            result['actions'][name] = dict(point=[(x0 + x1) // 2, (y0 + y1) // 2], effect=effect, label=token['text'], **fields)
+            label = fields.pop('label', token['text'])
+            result['actions'][name] = dict(point=[(x0 + x1) // 2, (y0 + y1) // 2], effect=effect, label=label, **fields)
 
     def item_in(rows):
-        found = {key for key, names in ITEMS.items() for t in rows if ('鞋' in t['text'] or t['text'] in names) and any((n in t['text'] for n in names))}
+        found = {key for t in rows for key in match_shoe_keys(t['text'])}
         return next(iter(found)) if len(found) == 1 else None
 
     def close():
@@ -96,7 +97,7 @@ def observe(raw, image, tokens):
                                     and not t.get('member_name') for t in row):
                 result['skipped_pennants'] = result.get('skipped_pennants', 0) + 1
                 continue
-            item_tokens = [t for t in row if item and any((n in t['text'] for n in ITEMS[item]))]
+            item_tokens = [t for t in row if item and item in match_shoe_keys(t['text'])]
             item_y = min((t['bbox'][1] for t in item_tokens), default=cy)
             names = [t['text'] for t in row if t['bbox'][3] <= item_y and t['text'] not in {'请求', '道具', '道具捐赠请求', '请求道具', '当前捐赠数', '持有数'} and (not re.search('小时|分钟|秒|剩余|持有|数量|\\d+/\\d+', t['text']))]
             below = [t for t in row if cy + 25 <= t['bbox'][1] <= cy + 100 and t.get('member_name')]
@@ -162,20 +163,37 @@ def observe(raw, image, tokens):
         result.update(page='guild_claim_success', item=item_in(good), received_count=quantities[0] if len(quantities) == 1 else None)
         close()
         return result
-    request_confirm_title = find('请求确认', (100, 20, 650, 470))
+    request_confirm_title = find('请求确认', (100, 20, 650, 520))
+    request_confirm_body = any_text(('发送选中道具的捐赠请求', '是否确认执行')) and any_text(('捐赠上限',))
+    request_confirm_modal = bool(request_confirm_title) or request_confirm_body
     cooldown_notice = find('道具捐赠请求', (80, 320, 650, 470)) and any_text(('距离上次请求未满8小时',)) and any_text(('无法发送请求',))
-    if not request_confirm_title and (cooldown_notice or any_text(('8小时内无法', '小时后可再次请求', '下次请求时间', '正在请求道具'))):
+    if not request_confirm_modal and (cooldown_notice or any_text(('8小时内无法', '小时后可再次请求', '下次请求时间', '正在请求道具'))):
         result.update(page='guild_request_active', request_active=True, item=item_in(good))
         close()
         if 'close' not in result['actions']:
             offer('close', find('确定', (180, 700, 540, 1000)))
         return result
-    request_title = request_confirm_title or find(('请求道具', '道具请求'), (100, 20, 650, 470))
-    if request_title and item_in(good) is not None and find(('确定', '请求'), (350, 700, 700, 1250)):
-        result.update(page='guild_request_confirm', item=item_in(good))
-        offer('confirm_request', find(('确定', '请求'), (350, 700, 700, 1250)), effect='request', green=True, item=result['item'])
-        close()
-        return result
+    if request_confirm_modal or find(('请求道具', '道具请求'), (100, 20, 650, 470)):
+        # The dimmed picker may still expose other shoes and a second cancel button.
+        bottom = 1000 if request_confirm_modal else 1250
+        confirm = find(('确定', '请求'), (350, 700, 700, bottom))
+        candidates = good
+        if request_confirm_modal:
+            y0 = request_confirm_title['bbox'][3] - 10 if request_confirm_title else 410
+            y1 = confirm['bbox'][1] + 10 if confirm else 860
+            candidates = [t for t in good if 50 <= t['bbox'][0] < t['bbox'][2] <= 670
+                          and y0 <= t['bbox'][1] < t['bbox'][3] <= y1]
+        item = item_in(candidates)
+        if item and confirm:
+            result.update(page='guild_request_confirm', item=item)
+            offer('confirm_request', confirm, effect='request', green=True, item=item)
+            if request_confirm_modal:
+                offer('close', find(('关闭', '取消'), (60, 700, 360, 1000)))
+            else:
+                close()
+            return result
+        if request_confirm_modal:
+            return result
     title = find(('捐赠确认', '捐赠道具', '道具捐赠'), (100, 20, 650, 470))
     if title and any_text(('捐赠数量', '捐赠以下', '是否捐赠', '持有数', '所持数')):
         result.update(page='guild_donation_confirm', item=item_in(good))
@@ -198,14 +216,19 @@ def observe(raw, image, tokens):
         close()
         return result
     picker_title = find(('道具捐赠请求', '选择请求道具', '请求道具', '道具请求'), (80, 20, 650, 105)) or find(('选择请求道具', '请求道具', '道具请求'), (80, 320, 650, 470))
-    item_rows = [(key, find(names, (20, 180, 690, 1100))) for key, names in ITEMS.items()]
+    def find_shoe_row(key):
+        found = [t for t in good if 20 <= t['bbox'][0] < t['bbox'][2] <= 690
+                 and 180 <= t['bbox'][1] < t['bbox'][3] <= 1100 and is_shoe_label(key, t['text'])]
+        return found[0] if len(found) == 1 else None
+
+    item_rows = [(key, find_shoe_row(key)) for key in ITEMS]
     donation_rows = any((t['text'] in {'捐赠', '寄付'} and 180 <= t['bbox'][1] < 1040 for t in good))
     if picker_title and (not donation_rows) and (sum((t is not None for _, t in item_rows)) >= 3):
         result.update(page='guild_request_picker', selected_item=None)
         for key, t in item_rows:
             if t is None:
                 continue
-            offer('select_' + key, t, item=key)
+            offer('select_' + key, t, item=key, label=ITEMS[key][0])
             cy = (t['bbox'][1] + t['bbox'][3]) // 2
             roi = cv2.cvtColor(image[max(0, cy - 28):min(1280, cy + 28), 540:705], cv2.COLOR_BGR2HSV)
             mask = cv2.inRange(roi, (25, 80, 90), (95, 255, 255))

@@ -37,8 +37,10 @@ def selected_policy_version(branch, *, new_run, configured_policy=None):
     return policy_version(SimpleNamespace(scenario='larc', larc_policy=settings))
 
 
-def build_argv(folder, limit, *, device_port=None, retain_training=None):
+def build_argv(folder, limit, *, device_port=None, retain_training=None, career_options=None):
     root = Path(folder).resolve(strict=True)
+    from core.career_execution_guard import require_run
+    require_run(root)
     progress = json.loads((root / "progress.json").read_text(encoding="utf-8-sig"))
     if progress.get("run_session_id") != root.name:
         raise ValueError("所选目录与局号不一致，请选择本局的记录目录。")
@@ -59,9 +61,15 @@ def build_argv(folder, limit, *, device_port=None, retain_training=None):
     driver = load_driver(root)
     if driver:
         argv += ["--d1-skill-root",driver["d1_root"],"--external-skill-db-path",driver["external_skill_db_path"]]
-        configured_goal = json.loads((root / "goal.json").read_text(encoding="utf-8-sig"))
-        if not configured_goal.get("skill_timing", {}).get("arc_policy", {}).get("enabled"):
-            argv.append("--d1-startup-only")
+        if career_options is None:
+            configured_goal = json.loads((root / "goal.json").read_text(encoding="utf-8-sig"))
+            if not configured_goal.get("skill_timing", {}).get("arc_policy", {}).get("enabled"):
+                argv.append("--d1-startup-only")
+    if career_options is not None:
+        # The panel's finish choice does not grant or revoke race-day learning.
+        argv += ["--ordinary-career-opening", "--same-account-reconnect"]
+        if career_options.get("terminal_skills", True) is not True:
+            argv.append("--no-terminal-skills")
     if driver and driver.get("startup_skill_catalog_dir"):
         argv += ["--startup-skill-catalog-dir",driver["startup_skill_catalog_dir"]]
     if retain_training is not None:

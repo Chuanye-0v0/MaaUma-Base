@@ -60,13 +60,20 @@ public sealed partial class UmaWorkflowLibraryView
     }
     private static JObject PrimaryOptions(JObject document)
     {
+        var options=PrimaryPhaseOptions(document,out var cut);
+        if(!cut)return options;
+        if(options["cut"] is not JObject)options["cut"]=new JObject();
+        return (JObject)options["cut"]!;
+    }
+    private static JObject PrimaryPhaseOptions(JObject document,out bool cut)
+    {
         var node=(document.Obj("run_graph").Arr("nodes")??new()).OfType<JObject>().FirstOrDefault(n=>(string?)n["kind"] is "career" or "cut")
             ?? throw new InvalidOperationException("当前流程没有可编辑的育成步骤。");
         var policy=document.Obj("policies").Obj((string?)node["policy"]??"default")
             ?? throw new InvalidOperationException("当前步骤的策略尚未读完整。");
-        var key=(string?)node["kind"]=="cut"?"cut_options":"career_options";
+        cut=(string?)node["kind"]=="cut";
+        var key=cut?"cut_options":"career_options";
         if(policy[key] is not JObject)policy[key]=new JObject();var options=(JObject)policy[key]!;
-        if(key=="cut_options"){if(options["cut"] is not JObject)options["cut"]=new JObject();options=(JObject)options["cut"]!;}
         return options;
     }
     public JObject PrimaryDecisionPreferences => (JObject)(PrimaryOptions(ReadSelectedDocument()).Obj("decision_preferences")?.DeepClone()??new JObject());
@@ -120,26 +127,34 @@ public sealed partial class UmaWorkflowLibraryView
         secPrev==null || secPrev.Type==JTokenType.Null
         || (primPrev!=null && JToken.DeepEquals(secPrev,primPrev))
         || (secPrev is JObject secObj && secObj.Count==0);
-    public void ApplyPrimaryEventPreferences(JObject? value)
+    internal JObject? ReadEventSkillHints()
+    {
+        if(!initialized||!HasValidSelection())return null;
+        return PrimaryPhaseOptions(ReadSelectedDocument(),out _)[SharedSkillUse.Hints]?.DeepClone() as JObject;
+    }
+    internal void ApplyEventSkillHints(JObject? value) => ApplyEventField(SharedSkillUse.Hints,value);
+    public void ApplyPrimaryEventPreferences(JObject? value) => ApplyEventField("event_preferences",value);
+
+    private void ApplyEventField(string key,JObject? value)
     {
         if(!initialized||!HasValidSelection())return;
         var document=ReadSelectedDocument();
-        var options=PrimaryOptions(document);
-        var primPrev=options["event_preferences"]?.DeepClone();
+        var options=key==SharedSkillUse.Hints ? PrimaryPhaseOptions(document,out _) : PrimaryOptions(document);
+        var primPrev=options[key]?.DeepClone();
         var secondary=SecondaryCareerOptions(document);
-        var secPrev=secondary?["event_preferences"]?.DeepClone();
+        var secPrev=secondary?[key]?.DeepClone();
         var changed=false;
         if(value==null||value.Count==0) {
-            if(options.Property("event_preferences")!=null) { options.Remove("event_preferences"); changed=true; }
-        } else if(!JToken.DeepEquals(options["event_preferences"],value)) {
-            options["event_preferences"]=value.DeepClone();
+            if(options.Property(key)!=null) { options.Remove(key); changed=true; }
+        } else if(!JToken.DeepEquals(options[key],value)) {
+            options[key]=value.DeepClone();
             changed=true;
         }
         if(secondary!=null && ShouldMirrorSecondary(secPrev,primPrev)) {
             if(value==null||value.Count==0) {
-                if(secondary.Property("event_preferences")!=null) { secondary.Remove("event_preferences"); changed=true; }
-            } else if(!JToken.DeepEquals(secondary["event_preferences"],value)) {
-                secondary["event_preferences"]=value.DeepClone();
+                if(secondary.Property(key)!=null) { secondary.Remove(key); changed=true; }
+            } else if(!JToken.DeepEquals(secondary[key],value)) {
+                secondary[key]=value.DeepClone();
                 changed=true;
             }
         }

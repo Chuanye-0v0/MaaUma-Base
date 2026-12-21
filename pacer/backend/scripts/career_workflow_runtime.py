@@ -105,11 +105,21 @@ def checkpoint_due(timing, provider, data):
 def apply_policy(ctx, store, node):
     policy_id=node.get('policy',store.data.get('active_policy','default'))
     key=(ctx.run_id,node['id'],policy_id)
-    if tuple(store.data.get('applied_policy',[]))==key:return
     policy=store.document['policies'][policy_id]
     phase=(node['kind'] if node['kind'] in {'cut','career'} else store.data.get('active_task',
         'cut' if any(row['kind']=='cut' for row in store.nodes.values()) else 'career'))
     options=policy.get('cut_options' if phase=='cut' else 'career_options',{})
+    # The cut attempt has no terminal setting of its own. Keep the manual
+    # finish choice of the bound career on both the transfer and a later resume.
+    if phase == 'career' and options.get('terminal_skills') is False:
+        ctx.terminal_skill_enabled=False
+    # A transition to an unconfigured phase revokes any previous policy's
+    # spend authorization. Resume uses the frozen document, never UI defaults.
+    ctx.factor_plan = None
+    if phase == 'career' and 'factor_plan' in options and getattr(ctx, 'terminal_skill_enabled', False):
+        from core.larc_factor_plan import automatic_factor_plan
+        ctx.factor_plan = automatic_factor_plan(options)
+    if tuple(store.data.get('applied_policy',[]))==key:return
     goal=read(Path(ctx.root)/'goal.json')
     if goal:
         from core.auto_trainer.run_support_profile import freeze_declaration
@@ -156,6 +166,8 @@ def apply_policy(ctx, store, node):
         if phase=='career' and 'custom_races' in options:
             from core.auto_trainer.larc_custom_race_catalog import normalize_custom_races
             goal['custom_races']=normalize_custom_races(options.get('custom_races'))
+        from core.shared_skill_list import bind_workflow_skills
+        bind_workflow_skills(goal, options, phase)
         validate_goal_config(UGParentGoal.from_dict(goal))
         atomic_json(Path(ctx.root)/'goal.json',goal)
         ctx.goal=load_goal_config(Path(ctx.root)/'goal.json')

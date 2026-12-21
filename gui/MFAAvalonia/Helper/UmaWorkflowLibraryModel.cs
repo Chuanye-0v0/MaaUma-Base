@@ -258,15 +258,18 @@ public static partial class UmaWorkflowLibraryModel
 
     public static readonly (string Id, string Name)[] BuiltinModes =
     {
-        ("direct_career", "自动育成"),
+        ("direct_career", "常规育成"),
+        ("parent_career", "历战种马"),
         ("cut_preserve", "刷切"),
         ("cut_then_career", "刷切（出切后同局养完）"),
         ("ss_sieve_cycle", "SS筛局循环（旧版）"),
         ("ace_career_cycle", "筛选后养"),
     };
 
-    public static readonly (string Id, string Name)[] PublicVisibleModes = BuiltinModes.ToArray();
-    public static (string Id, string Name)[] VisibleModes() => PublicVisibleModes.ToArray();
+    public static bool IsPublicPurpose(string? id) => id is "direct_career" or "parent_career";
+    public static readonly (string Id, string Name)[] PublicVisibleModes = BuiltinModes.Where(m=>IsPublicPurpose(m.Id)).ToArray();
+    public static (string Id, string Name)[] VisibleModes(bool advanced=false) =>
+        (advanced ? BuiltinModes : PublicVisibleModes).ToArray();
 
     public static void MigrateLegacySsSieveIntoAce(JObject library)
     {
@@ -339,6 +342,9 @@ public static partial class UmaWorkflowLibraryModel
         "custom_races",
         "terminal_skills",
         "arc_policy",
+        "shared_skill_lists",
+        "event_skill_hints",
+        "factor_plan",
         "mid_skill_learning",
         "early_skill_allowlist",
         "mei_breaks",
@@ -351,6 +357,7 @@ public static partial class UmaWorkflowLibraryModel
 
     private static readonly HashSet<string> CareerPhaseOnlyKeys = new(StringComparer.Ordinal)
     {
+        "factor_plan",
         "custom_races",
         "terminal_skills",
         "arc_policy",
@@ -381,6 +388,8 @@ public static partial class UmaWorkflowLibraryModel
         "id",
         "label",
         "template_id",
+        "scenario_id",
+        "purpose_id",
         "run_graph",
         "policies",
         "editor",

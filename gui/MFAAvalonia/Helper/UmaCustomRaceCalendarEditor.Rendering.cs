@@ -41,7 +41,10 @@ public sealed partial class UmaCustomRaceCalendarEditor
         var hasCustomStreak = selectedByTurn.Keys.Any(o => streakOrdinals.Contains(o));
 
         if (selectedCountBadge != null)
-            selectedCountBadge.Text = $"已排 {selectedRaceIds.Count} / {MaxCustomRaces} 场";
+        {
+            selectedCountBadge.Text = $"预计重赏 {LarcFixedGoals.Count + selectedByTurn.Count} 场 · 自选 {selectedByTurn.Count}/{MaxCustomRaces}";
+            ToolTip.SetTip(selectedCountBadge, $"含 {LarcFixedGoals.Count} 场剧本目标，出道战另计。上限仅适用于自选加赛。");
+        }
         if (clearAllButton != null)
             clearAllButton.IsEnabled = selectedRaceIds.Count > 0;
         if (streakBadge != null)
@@ -69,7 +72,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
         for (var y = 1; y <= 3; y++)
         {
             var btn = yearTabButtons[y - 1];
-            var countTag = yearCounts[y] > 0 ? $" ({yearCounts[y]})" : "";
+            var countTag = yearCounts[y] > 0 ? $" (+{yearCounts[y]})" : "";
             btn.Content = YearTabName(y) + countTag;
             SetTabAppearance(btn, y == activeYear);
         }
@@ -149,6 +152,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
         byOrdinal.TryGetValue(ordinal, out var turnRaces);
         var selectableCount = turnRaces?.Count(r => r.LarcSelectable) ?? 0;
         var hasG1 = turnRaces?.Any(r => r.LarcSelectable && r.Grade == "G1") == true;
+        var dirt = turnRaces?.Where(r=>r.LarcSelectable && r.SurfaceZh=="泥地").ToList();
         var isStreak = scheduled != null && streakOrdinals.Contains(ordinal);
 
         IBrush boxBg;
@@ -307,7 +311,13 @@ public sealed partial class UmaCustomRaceCalendarEditor
             boxBg = SlotEmptyBg;
             tooltip = $"{YearTabName(YearFromOrdinal(ordinal))} {dateLabel}：共 {selectableCount} 场重赏可选，点击前往右侧「参赛设定」选赛";
             var emptyGrid = new Grid();
-            var plus = PacerPolishTheme.TextBlock("＋", 18, PacerPolishTheme.Mute);
+            var hasDirt=dirt is {Count:>0};
+            if(hasDirt)tooltip+="\n泥地 · "+string.Join("、",dirt!.Select(r=>r.ShortNameZhCn));
+            var plus = PacerPolishTheme.TextBlock(hasDirt?$"＋{selectableCount} 场 · 泥地":$"＋{selectableCount} 场", 11,
+                hasDirt ? PacerPolishTheme.Warn : PacerPolishTheme.Sub);
+            plus.TextWrapping=TextWrapping.NoWrap;
+            plus.TextTrimming=TextTrimming.CharacterEllipsis;
+            plus.Margin=new Thickness(0,hasG1?10:0,0,0);
             plus.HorizontalAlignment = HorizontalAlignment.Center;
             emptyGrid.Children.Add(plus);
             if (hasG1)
@@ -322,7 +332,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
                     Margin = new Thickness(0, 1, 1, 0),
                     Child = new TextBlock
                     {
-                        Text = "G1",
+                        Text = dirt?.Any(r=>r.Grade=="G1")==true?"泥地 G1":"G1",
                         FontSize = 8.5,
                         FontWeight = FontWeight.Bold,
                         Foreground = G1HintFg,

@@ -22,11 +22,12 @@ public sealed partial class UmaWorkflowLibraryView
         {
             var list=new List<PacerProfileManagerWindow.ProfileItemInfo>();
             if(v2BuiltinMode) {
-                foreach(var b in Builds) {
+                foreach(var b in ScenarioBuilds) {
                     var bid=(string?)b["id"]??"";
                     var bname=(string?)b["name"]??"培养方案";
+                    var purpose=PurposeOf(b);
                     var isCur=string.Equals(bid,buildId,StringComparison.Ordinal);
-                    var doc=isCur?ReadSelectedDocument():UmaWorkflowLibraryModel.CompileV2(ActiveBuild(bid)??b,modeId!,builtinTemplates);
+                    var doc=isCur?ReadSelectedDocument():UmaWorkflowLibraryModel.CompileV2(ActiveBuild(bid)??b,purpose,builtinTemplates);
                     var node=doc.Obj("run_graph").Arr("nodes")?.OfType<JObject>().FirstOrDefault(r=>(string?)r["kind"] is "career" or "cut");
                     var pol=doc.Obj("policies").Obj(node.Str("policy")??"default");
                     var isCut=(string?)node?["kind"]=="cut";
@@ -34,8 +35,8 @@ public sealed partial class UmaWorkflowLibraryView
                     var st=(isCut?opt?["cut"]:opt?["setup"]) as JObject;
                     var eq=EquipmentText(st);
                     if(careerBatchLimits!=null&&CanRepeatCareer(doc))eq+=$" · 连续 {CareerCount(doc)} 局";
-                    var reports=PacerPurity.EvaluateDocument(doc,stepId=>provenanceStore?.Read(modeId,bid,stepId));
-                    list.Add(new PacerProfileManagerWindow.ProfileItemInfo(bid,bname,isCur,eq,reports));
+                    var reports=PacerPurity.EvaluateDocument(doc,stepId=>provenanceStore?.Read(purpose,bid,stepId));
+                    list.Add(new PacerProfileManagerWindow.ProfileItemInfo(bid,bname,isCur,$"〔{TypeLabel(purpose)}〕 {eq}",reports));
                 }
                 return list;
             }
@@ -59,20 +60,23 @@ public sealed partial class UmaWorkflowLibraryView
             }
             return list;
         }
+        var createType=TypePicker("ProfileManagerCreateType");
+        var copyType=TypePicker("ProfileManagerCopyType");
         var win=new PacerProfileManagerWindow(
-            v2BuiltinMode?$"培养方案（当前：{SelectedModeLabel}）":SelectedModeLabel,
+            v2BuiltinMode?$"{ScenarioName} · 管理方案":SelectedModeLabel,
             ReadItems,
             async pid=>await SwitchProfileByIdAsync(pid),
             async pid=>await DeleteProfileByIdAsync(pid),
-            async name=>{saveAsName.Text=name;await CreateBlankConfigurationAsync();},
+            async name=>{saveAsName.Text=name;await CreateBlankCoreAsync(PickedType(createType));},
             async newName=>await RenameCurrentProfileAsync(newName),
-            async (copyName,purify)=>{saveAsName.Text=copyName;saveAsPurify.IsChecked=purify;saveAsPurifyTouched=true;await SaveAsAsync();},
-            v2BuiltinMode?StrategyPackCatalog.BuildPresets:Array.Empty<BuildPresetEntry>(),
-            v2BuiltinMode?CreateBuildFromPresetAsync:null,
-            readBuildPresets:()=>v2BuiltinMode?StrategyPackCatalog.BuildPresets:Array.Empty<BuildPresetEntry>(),
+            async (copyName,purify)=>{saveAsName.Text=copyName;saveAsPurify.IsChecked=purify;saveAsPurifyTouched=true;await SaveAsCoreAsync(false,PickedType(copyType));},
+            v2BuiltinMode&&!IsUaf?StrategyPackCatalog.BuildPresets:Array.Empty<BuildPresetEntry>(),
+            v2BuiltinMode&&!IsUaf?(preset,n,deck)=>CreateBuildFromPresetAsync(preset,n,deck,PickedType(createType)):null,
+            readBuildPresets:()=>v2BuiltinMode&&!IsUaf?StrategyPackCatalog.BuildPresets:Array.Empty<BuildPresetEntry>(),
             onImportConfigPath:v2BuiltinMode?ImportConfigFromPathAsync:null,
             onExportConfigPath:v2BuiltinMode?ExportCurrentBuildToPathAsync:null,
-            readSuggestedExportName:()=>PacerConfigTransfer.SanitizeFileName(SelectedConfigurationLabel)
+            readSuggestedExportName:()=>PacerConfigTransfer.SanitizeFileName(SelectedConfigurationLabel),
+            createType:createType,copyType:copyType
         );
         UmaCutPanel.PacerPolishTheme.Install(win);
         UmaCutPanel.PacerPolishTheme.Bind(win,TemplatedControl.BackgroundProperty,UmaCutPanel.PacerPolishTheme.Bg);
@@ -80,27 +84,29 @@ public sealed partial class UmaWorkflowLibraryView
         polishProfileManager=win;
         try { await win.ShowDialog(owner); } finally { polishProfileManager=null; }
     }
-    private async Task CreateBuildFromPresetAsync(BuildPresetEntry preset,string customName,bool preserveDeckSlot)
+    private async Task CreateBuildFromPresetAsync(BuildPresetEntry preset,string customName,bool preserveDeckSlot,string type)
     {
         if(busy||!initialized||!v2BuiltinMode||!CommitOrdinary())return;
+        if(HasPolishUnsavedChanges&&!await ConfirmSelectionChangeAsync())throw new OperationCanceledException("已取消切换，保留原草稿。");
         var tpl=JObject.Parse(preset.BuildJson);
         var candidate=(JObject)savedLibrary.DeepClone();
-        bool BuildNameUsed(string n)=>BuildNameExists(library,n)||BuildNameExists(candidate,n);
+        bool BuildNameUsed(string n)=>BuildNameExists(library,n,purpose:type)||BuildNameExists(candidate,n,purpose:type);
         var stem=string.IsNullOrWhiteSpace(customName)?((string?)tpl["name"]??preset.Name):customName.Trim();
         var name=stem;
         for(var idx=2;BuildNameUsed(name);idx++)name=stem+" "+idx;
         JToken? currentDeck=preserveDeckSlot?ActiveBuild().Obj("recipe").Obj("setup").Val("support_deck"):null;
         var created=UmaWorkflowLibraryModel.CreateBuildFromTemplate(tpl,name,currentDeck);
+        UmaWorkflowLibraryModel.SetPlanType(created,ScenarioId,type);
         var createdId=(string)created["id"]!;
         candidate.RequireArr("builds").Add(created);
         candidate["selected_build_id"]=createdId;
-        candidate["selected_mode_id"]=modeId;
+        candidate["selected_mode_id"]=type;
         SetBusy(true);
         try {
             var saved=await PersistLibrary(candidate,"pre-build-preset");
             savedLibrary=(JObject)saved.DeepClone();
             library=(JObject)saved.DeepClone();
-            buildId=createdId;
+            profileId=buildId=createdId;modeId=type;needsPurpose=false;
             LoadSelection();
             status.Text=$"已从模板新建培养方案「{name}」并切换（已保留全部原方案）。";
             ToastRequested?.Invoke($"已从模板新建培养方案「{name}」。",false,"ok");
@@ -111,11 +117,9 @@ public sealed partial class UmaWorkflowLibraryView
     {
         if(busy||!initialized||string.IsNullOrEmpty(targetId))return;
         if(v2BuiltinMode) {
-            if(string.Equals(targetId,buildId,StringComparison.Ordinal))return;
+            if(!needsPurpose && string.Equals(targetId,buildId,StringComparison.Ordinal))return;
             if(!await ConfirmSelectionChangeAsync())throw new OperationCanceledException("已取消切换，当前修改仍保留。");
-            buildId=targetId;
-            library["selected_build_id"]=buildId;
-            LoadSelection();
+            ChoosePlan(targetId);
             return;
         }
         if(string.Equals(targetId,profileId,StringComparison.Ordinal))return;
@@ -170,12 +174,13 @@ public sealed partial class UmaWorkflowLibraryView
     {
         if(busy||!initialized)return;
         if(v2BuiltinMode) {
-            if(Builds.Count()<=1)throw new InvalidOperationException("至少需保留一套培养方案，无法删除最后一套。");
+            if(ScenarioBuilds.Count()<=1)throw new InvalidOperationException("至少需保留一套培养方案，无法删除最后一套。");
             if(string.Equals(targetProfileId,buildId,StringComparison.Ordinal)){await DeleteSelectedProfileAsync();return;}
             var deletedName=(string?)Build(targetProfileId)?["name"]??"培养方案";
             var candidate=(JObject)savedLibrary.DeepClone();
             if(!UmaWorkflowLibraryModel.RemoveBuild(candidate,targetProfileId,out _))
                 throw new InvalidOperationException("指定培养方案无法删除。");
+            candidate["selected_build_id"]=buildId;
             candidate["selected_mode_id"]=modeId;
             SetBusy(true);
             try {
@@ -217,26 +222,29 @@ public sealed partial class UmaWorkflowLibraryView
         }
         finally{SetBusy(false);}
     }
-    public async Task CreateBlankConfigurationAsync()
+    public Task CreateBlankConfigurationAsync()=>CreateBlankCoreAsync(modeId??Regular);
+    private async Task CreateBlankCoreAsync(string type)
     {
         if(busy||!initialized||!CommitOrdinary())return;
+        if(HasPolishUnsavedChanges&&!await ConfirmSelectionChangeAsync())throw new OperationCanceledException("已取消切换，保留原草稿。");
         if(v2BuiltinMode) {
             var candidate=(JObject)savedLibrary.DeepClone();
-            bool BuildNameUsed(string n)=>BuildNameExists(library,n)||BuildNameExists(candidate,n);
+            bool BuildNameUsed(string n)=>BuildNameExists(library,n,purpose:type)||BuildNameExists(candidate,n,purpose:type);
             var stem=string.IsNullOrWhiteSpace(saveAsName.Text)?"纯净新方案":saveAsName.Text.Trim();
             var name=stem;
             for(var idx=2;BuildNameUsed(name);idx++)name=stem+" "+idx;
-            var blank=UmaWorkflowLibraryModel.CreateBlankBuild(name,newPolicyDefaultsByMode);
+            var blank=UmaWorkflowLibraryModel.CreateBlankBuild(name,IsUaf?null:newPolicyDefaultsByMode);
+            UmaWorkflowLibraryModel.SetPlanType(blank,ScenarioId,type);
             var blankId=(string)blank["id"]!;
             candidate.RequireArr("builds").Add(blank);
             candidate["selected_build_id"]=blankId;
-            candidate["selected_mode_id"]=modeId;
+            candidate["selected_mode_id"]=type;
             SetBusy(true);
             try {
                 var saved=await PersistLibrary(candidate);
                 savedLibrary=(JObject)saved.DeepClone();
                 library=(JObject)saved.DeepClone();
-                buildId=blankId;
+                profileId=buildId=blankId;modeId=type;needsPurpose=false;
                 saveAsName.Text="";LoadSelection();
                 status.Text=$"已新建空白纯净培养方案「{name}」并切换。";
                 ToastRequested?.Invoke($"已新建空白纯净培养方案「{name}」。",false,"ok");
@@ -282,7 +290,7 @@ public sealed partial class UmaWorkflowLibraryView
     {
         if(busy||!initialized)return;
         if(v2BuiltinMode) {
-            if(Builds.Count()<=1){status.Text="至少需保留一套培养方案，无法删除最后一套。";return;}
+            if(ScenarioBuilds.Count()<=1){status.Text="至少需保留一套培养方案，无法删除最后一套。";return;}
             if(Build() is not JObject currentBuild||string.IsNullOrEmpty(buildId))return;
             var deletedId=buildId!;
             var deletedName=SelectedConfigurationLabel;
@@ -290,14 +298,16 @@ public sealed partial class UmaWorkflowLibraryView
             if(!UmaWorkflowLibraryModel.RemoveBuild(candidate,deletedId,out var nextBid)) {
                 status.Text="当前培养方案尚未保存或无法删除。";return;
             }
-            candidate["selected_mode_id"]=modeId;
+            nextBid=(string?)ScenarioBuilds.FirstOrDefault(x=>(string?)x["id"]!=deletedId&&SavedBuild(x.Str("id"))!=null)?["id"]??nextBid;
+            candidate["selected_build_id"]=nextBid;
+            candidate["selected_mode_id"]=PurposeOf(Build(nextBid));
             SetBusy(true);
             try {
                 var saved=await PersistLibrary(candidate);
                 savedLibrary=(JObject)saved.DeepClone();
                 UmaWorkflowLibraryModel.RemoveBuild(library,deletedId,out var nextEdBid);
                 buildDrafts.Remove(deletedId);dirtyBuilds.Remove(deletedId);buildNames.Remove(deletedId);purityUndoBuilds.Remove(deletedId);
-                buildId=nextEdBid??nextBid;library["selected_build_id"]=buildId;
+                profileId=buildId=nextBid??nextEdBid;library["selected_build_id"]=buildId;
                 LoadSelection();
                 status.Text=$"已删除培养方案「{deletedName}」。";
             } catch(Exception error) {

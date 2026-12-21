@@ -49,10 +49,13 @@ public sealed partial class UmaArcSkillPolicyEditor
         try
         {
             var presetObj = JObject.Parse(packPresets[idx].PolicyJson);
-            presetObj["enabled"] = true;
-            presetObj["mode"] = "tiered_ladder";
-            presetObj.Remove("ladder_preset_id");
-            Load(presetObj);
+            // This action replaces the common list, never the user's timing or
+            // the old classic-only list. Explicit JSON import can edit both.
+            var current = ReadDraft();
+            current["ladder"] = presetObj["ladder"]?.DeepClone()
+                ?? throw new FormatException("预设缺少技能清单。");
+            // Replacing a purchase list never changes course, season or weather.
+            Load(current, TerminalSkills);
             jsonStatus.Text = $"已载入预设「{packPresets[idx].Name}」，可在下方任意微调。";
             Notify();
         }
@@ -99,6 +102,7 @@ public sealed partial class UmaArcSkillPolicyEditor
                     if (rows.Count > 0)
                     {
                         ApplySkillCatalog(rows);
+                        LoadEvolutionCatalog(arr, Path.GetFullPath(Path.Combine(Path.GetDirectoryName(candidate)!, "..", "..")));
                         return;
                     }
                 }

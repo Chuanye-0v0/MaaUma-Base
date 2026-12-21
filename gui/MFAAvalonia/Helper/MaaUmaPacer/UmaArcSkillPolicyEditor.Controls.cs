@@ -26,11 +26,11 @@ public sealed partial class UmaArcSkillPolicyEditor
         loadPackPresetBtn.FontSize = PacerPolishTheme.HintSize;
         loadPackPresetBtn.Margin = new Thickness(8, 0, 0, 0);
         presetRow.Children.Add(loadPackPresetBtn);
-        packPresetBar.Children.Add(Note("攻略预设（载入后可在下方直接增删或调顺位）"));
+        packPresetBar.Children.Add(Note("载入预设会替换共用清单和清单规则，保留比赛条件和各阶段设置。"));
         packPresetBar.Children.Add(presetRow);
         packPresetBar.Children.Add(packPresetSummary);
-        ladderPanel.Children.Add(packPresetBar);
-        ladderPanel.Children.Add(noPackNotice);
+        legacyListTools.Children.Add(packPresetBar);
+        legacyListTools.Children.Add(noPackNotice);
 
         // 2. Multi-bucket skill editor
         for (int i = 0; i < Buckets.Length; i++)
@@ -68,7 +68,7 @@ public sealed partial class UmaArcSkillPolicyEditor
             Spacing = 6,
             Children =
             {
-                Note("技能清单（点标签切换分组；在下方搜索即可添加）"),
+                Note("选择分组后搜索添加。购买上位技能时会连同必要的下位技能一起购买。禁买优先，回复和绿技偏好只调整清单内技能的顺序。"),
                 bucketTabs,
                 skillSearch,
                 skillResults,
@@ -78,13 +78,12 @@ public sealed partial class UmaArcSkillPolicyEditor
                 listActions,
             },
         };
-        ladderPanel.Children.Add(editorBox);
+        legacyListTools.Children.Add(editorBox);
+        ladderPanel.Children.Add(legacyListTools);
 
         // 3. Ladder compilation rules
         var orderWrap = new WrapPanel();
         orderWrap.Children.Add(Field("同组购买顺序", withinOrderPicker));
-        orderWrap.Children.Add(Field("清单外技能", unlistedPolicyPicker));
-        var ruleChecks = new StackPanel { Spacing = 6, Children = { orderWrap, allowLowerFallback } };
 
         var gwRow = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         gwRow.Children.Add(Field("最少触发技能数", gwMinSources));
@@ -101,47 +100,13 @@ public sealed partial class UmaArcSkillPolicyEditor
         var rulesExpander = new Expander
         {
             Name = "ArcLadderRulesExpander",
-            Content = new StackPanel { Spacing = 10, Children = { ruleChecks, gwPanel, staPanel, greenPanel } },
+            Content = new StackPanel { Spacing = 10, Children = { orderWrap, gwPanel, staPanel, greenPanel } },
         };
         PacerPolishTheme.StyleContentExpander(rulesExpander, "更多学习规则");
         ladderPanel.Children.Add(rulesExpander);
 
-        // 4. Stage & evolution policy
-        var classicWrap = new WrapPanel();
-        classicWrap.Children.Add(Field("经典年买法", classicModePicker));
-        classicWrap.Children.Add(Field("经典年保留 Pt", classicReservePt));
-        classicWrap.Children.Add(Field("经典年最低折扣 %", classicMinDiscount));
 
-        var seniorWrap = new WrapPanel();
-        seniorWrap.Children.Add(Field("资深年凯旋门前买法", seniorModePicker));
-        seniorWrap.Children.Add(Field("资深年最多买几个", seniorMaxSkills));
-        seniorWrap.Children.Add(Field("资深年保留 Pt", seniorReservePt));
-
-        var evoWrap = new WrapPanel();
-        evoWrap.Children.Add(Field("进化分支偏好", evoBranchPicker));
-
-        var stageEvoExpander = new Expander
-        {
-            Name = "ArcLadderStageEvoExpander",
-            Content = new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    classicWrap,
-                    classicAllowRecovery,
-                    seniorWrap,
-                    seniorAllowRecovery,
-                    seniorScopeNote,
-                    evoEnabled,
-                    evoWrap,
-                },
-            },
-        };
-        PacerPolishTheme.StyleContentExpander(stageEvoExpander, "凯旋门赛前买法与技能进化");
-        ladderPanel.Children.Add(stageEvoExpander);
-
-        // 5. Preserved combo summary & advanced JSON import/export
+        // Preserved combo summary and advanced JSON import/export
         ladderPanel.Children.Add(preservedRulesSummary);
         var jsonBtnRow = new WrapPanel { Orientation = Orientation.Horizontal };
         jsonBtnRow.Children.Add(refreshJsonBtn);
@@ -156,24 +121,15 @@ public sealed partial class UmaArcSkillPolicyEditor
             },
         };
         PacerPolishTheme.StyleContentExpander(jsonExpander, "导入 / 导出技能表（JSON）");
-        if (!StrategyPackCatalog.IsSessionLaunch) ladderPanel.Children.Add(jsonExpander);
+        if (!StrategyPackCatalog.IsSessionLaunch) legacyListTools.Children.Add(jsonExpander);
     }
 
     private void WireEvents()
     {
-        enabled.IsCheckedChanged += (_, _) => Notify();
-        modePicker.SelectionChanged += (_, _) => Notify();
-        autoCm.IsCheckedChanged += (_, _) => Notify();
-        presetPicker.SelectionChanged += (_, _) =>
-        {
-            if (!loading) SyncPresetDistanceState();
-            Notify();
-        };
-        stylePicker.SelectionChanged += (_, _) => Notify();
-        distancePicker.SelectionChanged += (_, _) => Notify();
-        midReserve.ValueChanged += (_, _) => Notify();
-        minMidDiscount.ValueChanged += (_, _) => Notify();
-
+        terminalModePicker.SelectionChanged += (_, _) => Notify();
+        classicMaxSkills.ValueChanged += (_, _) => Notify();
+        mergeClassic.Click += (_, _) => ResolveClassicList(merge: true);
+        clearClassic.Click += (_, _) => ResolveClassicList(merge: false);
         packPresetPicker.SelectionChanged += (_, _) => UpdatePackPresetSummary();
         loadPackPresetBtn.Click += (_, _) => LoadSelectedPackPreset();
 
@@ -191,8 +147,6 @@ public sealed partial class UmaArcSkillPolicyEditor
         clearBucketBtn.Click += (_, _) => ClearCurrentBucket();
 
         withinOrderPicker.SelectionChanged += (_, _) => Notify();
-        unlistedPolicyPicker.SelectionChanged += (_, _) => Notify();
-        allowLowerFallback.IsCheckedChanged += (_, _) => Notify();
         gwEnabled.IsCheckedChanged += (_, _) => Notify();
         gwMinSources.ValueChanged += (_, _) => Notify();
         gwReliablePair.IsCheckedChanged += (_, _) => Notify();
@@ -206,7 +160,11 @@ public sealed partial class UmaArcSkillPolicyEditor
         classicReservePt.ValueChanged += (_, _) => Notify();
         classicMinDiscount.ValueChanged += (_, _) => Notify();
         classicAllowRecovery.IsCheckedChanged += (_, _) => Notify();
-        seniorModePicker.SelectionChanged += (_, _) => Notify();
+        seniorModePicker.SelectionChanged += (_, _) => {
+            if(!loading && useShared && SeniorModeKey=="t0_only" && seniorList.SelectedId is string id
+                && (int?)seniorList.Selected?["through"]>1)seniorList.Apply(id,1);
+            Notify();
+        };
         seniorMaxSkills.ValueChanged += (_, _) => Notify();
         seniorReservePt.ValueChanged += (_, _) => Notify();
         seniorAllowRecovery.IsCheckedChanged += (_, _) => Notify();
@@ -255,64 +213,31 @@ public sealed partial class UmaArcSkillPolicyEditor
         return idx >= 0 ? idx : fallback;
     }
 
-    private void SyncPresetDistanceState()
-    {
-        var preset = SelectedPreset;
-        if (preset.Id != null)
-        {
-            var idx = Array.FindIndex(Distances, d => d.Key == preset.DistanceType);
-            if (idx >= 0) distancePicker.SelectedIndex = idx;
-        }
-        var targetEnabled = enabled.IsChecked == true && (IsTieredLadderMode || autoCm.IsChecked == true);
-        distancePicker.IsEnabled = targetEnabled && preset.Id == null;
-    }
-
     private void RefreshUiState()
     {
-        var on = enabled.IsChecked == true;
-        var tiered = IsTieredLadderMode;
-        var cmOn = autoCm.IsChecked == true;
-
-        modeRow.IsEnabled = on;
-        presetRow.IsEnabled = on && (tiered || cmOn);
-        modePicker.IsEnabled = on;
-        presetPicker.IsEnabled = on && (tiered || cmOn);
-        childrenContainer.Opacity = on ? 1.0 : 0.52;
-        advancedExpander.IsVisible = on && !tiered;
-        if (!on) advancedExpander.IsExpanded = false;
-
-        autoCmSection.IsVisible = !tiered;
-        ladderPanel.IsVisible = tiered;
-        ladderPanel.IsEnabled = on && tiered;
-
-        stylePicker.IsEnabled = on && (tiered || cmOn);
-        midReserve.IsEnabled = on;
-        minMidDiscount.IsEnabled = on;
-        SyncPresetDistanceState();
-
-        var modeChoice = PolicyModes[Math.Clamp(modePicker.SelectedIndex, 0, PolicyModes.Length - 1)];
-        ToolTip.SetTip(modePicker, $"{modeChoice.Label}\n· 按赛道自动挑选：根据目标赛道和跑法自动挑选合适技能\n· 按技能清单学习：支持载入攻略预设，并手动编辑必学 / 不买清单");
-        var presetChoice = SelectedPreset;
-        ToolTip.SetTip(presetPicker, presetChoice.Label);
+        RefreshStages();
 
         gwMinSources.IsEnabled = gwEnabled.IsChecked == true;
         gwReliablePair.IsEnabled = gwEnabled.IsChecked == true;
         staBoostMin.IsEnabled = staBoostEnabled.IsChecked == true;
         staBoostHpGate.IsEnabled = staBoostEnabled.IsChecked == true;
         greenQuotaMinCount.IsEnabled = greenQuotaEnabled.IsChecked == true;
-        evoBranchPicker.IsEnabled = evoEnabled.IsChecked == true;
+        RefreshEvolutionState();
         var speedOnly = SeniorModeKey == "speed_only";
         ApplySeniorModeBounds();
         seniorAllowRecovery.IsEnabled = !speedOnly;
         seniorScopeNote.Text = speedOnly
-            ? $"资深年赛前只买直接提速技能，不买回复或走位技；上限 {SeniorSpeedSpendCap} Pt。"
+            ? $"只学清单中的直接提速技能，最多用 {SeniorSpeedSpendCap} Pt，至少保留 400 Pt。"
             : "";
-        if ((speedOnly || SeniorModeKey == "t0_only") && preservedSeniorSkillAllowlist is JArray seniorScope)
-            seniorScopeNote.Text += $" 已保留高级白名单（{seniorScope.Count} 项）。";
-
+        if ((speedOnly || SeniorModeKey == "t0_only") && seniorList.SelectedId==null)
+        {
+            seniorScopeNote.Text += $" 可用分组 {TierNames(SeniorAllowedTiers)}。";
+            if (preservedSeniorSkillAllowlist is JArray seniorScope)
+                seniorScopeNote.Text += $" 另有限定清单（{seniorScope.Count} 项）。";
+        }
+        seniorScopeNote.IsVisible = !string.IsNullOrEmpty(seniorScopeNote.Text);
         RefreshBucketTabs();
         RefreshPreservedSummary();
-        status.Text = Summary;
     }
 
     private void Notify()

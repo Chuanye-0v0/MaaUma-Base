@@ -33,6 +33,7 @@ public sealed partial class UmaWorkflowLibraryView
     }
     public void OpenAdvancedFlowTab()
     {
+        if(!ShowAdvanced)return;
         customWeightsPage=false;tabs.IsVisible=!hostedMode;weightsTitle.IsVisible=false;weightsHelp.IsVisible=false;
         preferences.ShowBaseWeightsOnly(false);
         ShowPage("advanced",commitPending:false);

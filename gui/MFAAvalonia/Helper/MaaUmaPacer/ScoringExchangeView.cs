@@ -41,7 +41,6 @@ internal sealed class ScoringExchangeView:UserControl
     private readonly Func<JObject,string,Task<bool>> use;
     private readonly Func<bool> canUse;
     private readonly Func<string> presetLabel;
-    private readonly IUmaPacerBridge? reviewBridge;
     private readonly TextBox query=new() {Name="ExchangeQuery",Watermark="搜索方案名称",MinWidth=0};
     private readonly Button filterAll=new() {Name="ExchangeFilterAll",Content="全部"};
     private readonly Button filterImported=new() {Name="ExchangeFilterImported",Content="已读取"};
@@ -53,7 +52,6 @@ internal sealed class ScoringExchangeView:UserControl
     private readonly Button addFiles=new() {Name="ExchangeAddFiles",Content="读取本地权重 JSON…"};
     private readonly Button download=new() {Name="ExchangeDownload",Content="另存 JSON…",IsEnabled=false};
     private readonly Button apply=new() {Name="ExchangeUse",Content="预览并填入配置",IsEnabled=false};
-    private readonly Button compare=new() {Name="ExchangeCompare",Content="用我的复盘试算",IsEnabled=false};
     private readonly ListBox list=new() {Name="ExchangeList",MinHeight=80,BorderThickness=new Thickness(0),Background=Brushes.Transparent};
     private readonly TextBlock title=Text("选择一份方案查看详情",PacerPolishTheme.TitleSize);
     private readonly TextBlock details=Text("",13);
@@ -77,17 +75,16 @@ internal sealed class ScoringExchangeView:UserControl
     private bool busy;
 
     internal ScoringExchangeView(Func<JObject> currentProfile,
-        Func<JObject,string,Task<bool>> use,Func<bool> canUse,Func<string> presetLabel,IUmaPacerBridge? reviewBridge=null)
+        Func<JObject,string,Task<bool>> use,Func<bool> canUse,Func<string> presetLabel)
     {
         this.currentProfile=currentProfile;this.use=use;this.canUse=canUse;this.presetLabel=presetLabel;
-        this.reviewBridge=reviewBridge;compare.IsVisible=reviewBridge!=null;
         PacerPolishTheme.Install(this);
         PacerPolishTheme.StyleContentExpander(developerDetails, "开发者详情");
         var root=new Grid {Name="ExchangeRoot",RowDefinitions=new("Auto,*,Auto"),Margin=new Thickness(18,12,18,12),RowSpacing=10};
         var header=new StackPanel {Spacing=6};
-        var heading=PacerPolishTheme.TextBlock("权重交换站",PacerPolishTheme.TitleSize);heading.FontWeight=FontWeight.SemiBold;
+        var heading=PacerPolishTheme.TextBlock("本地权重",PacerPolishTheme.SectionSize);heading.FontWeight=FontWeight.SemiBold;
         var headerLine=new WrapPanel {Orientation=Orientation.Horizontal};heading.Margin=new Thickness(0,0,12,0);headerLine.Children.Add(heading);
-        headerLine.Children.Add(PacerPolishTheme.TextBlock("在线分享暂未开放，可用本地 JSON 文件交换权重。",13,PacerPolishTheme.Sub));header.Children.Add(headerLine);
+        headerLine.Children.Add(PacerPolishTheme.TextBlock("读取 JSON 后可在「复盘与反馈」中试算，不会自动改动当前配置。",13,PacerPolishTheme.Sub));header.Children.Add(headerLine);
         ToolTip.SetTip(headerLine,"读取文件不会更改当前配置。填入方案后请用保存条提交。");
         exchangeSourceText=PacerPolishTheme.TextBlock("",13);exchangeSourceText.VerticalAlignment=VerticalAlignment.Center;
         exchangeRestoreOfficial=new Button {Name="ExchangeRestoreOfficial",Content="停用外部方案并恢复官方默认",Margin=new Thickness(8,0,0,0)};
@@ -142,7 +139,7 @@ internal sealed class ScoringExchangeView:UserControl
         var multiplierHeading=PacerPolishTheme.TextBlock("主要倍率",PacerPolishTheme.SectionSize);multiplierHeading.FontWeight=FontWeight.SemiBold;
         multipliers.Children.Add(multiplierHeading);multipliers.Children.Add(multiplierRows);right.Children.Add(multipliers);
         var buttons=new WrapPanel {Name="ExchangeActions",Orientation=Orientation.Horizontal};
-        foreach(var button in new[]{apply,compare,download}){button.Margin=new Thickness(0,0,6,6);buttons.Children.Add(button);}
+        foreach(var button in new[]{apply,download}){button.Margin=new Thickness(0,0,6,6);buttons.Children.Add(button);}
         var note=PacerPolishTheme.TextBlock("只包含评分取舍，不会带入他人的账号、连接、卡组或消耗额度。",12,PacerPolishTheme.Sub);right.Children.Add(note);
         ToolTip.SetTip(note,"运行中可以浏览和另存，结束本轮后再填入配置；保存后新一轮生效。");
         developerDetails.Content=new StackPanel {Spacing=6,Children={semantics,summary}};right.Children.Add(developerDetails);
@@ -159,7 +156,7 @@ internal sealed class ScoringExchangeView:UserControl
             body.ColumnDefinitions=new(narrow?"*":"300,*");body.RowDefinitions=new(narrow?"230,*":"*");
             Grid.SetColumn(rightCard,narrow?0:1);Grid.SetRow(rightCard,narrow?1:0);
         };
-        foreach(var button in new[]{refresh,addFiles,download,compare})PacerPolishTheme.Secondary(button);
+        foreach(var button in new[]{refresh,addFiles,download})PacerPolishTheme.Secondary(button);
         PacerPolishTheme.Primary(apply);
         PacerPolishTheme.Bind(title,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
         foreach(var text in new[]{details,description,summary,semantics,message})PacerPolishTheme.Bind(text,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
@@ -171,11 +168,6 @@ internal sealed class ScoringExchangeView:UserControl
         addFiles.Click+=async(_,_)=>await ReadFiles();
         download.Click+=async(_,_)=>await Download();
         apply.Click+=async(_,_)=>await Use();
-        compare.Click+=async(_,_)=>{
-            if(busy||reviewBridge==null||selected?["profile"] is not JObject profile||TopLevel.GetTopLevel(this) is not Window owner)return;
-            var dialog=new ScoringComparisonWindow(reviewBridge,(JObject)profile.DeepClone(),(string?)selected["title"]??"本地方案");
-            await dialog.ShowDialog(owner);
-        };
     }
     private static TextBlock Text(string text,double size)=>new(){Text=text,FontSize=size,TextWrapping=TextWrapping.Wrap};
     private static Border Badge(string text,string foreground,string background)
@@ -272,7 +264,6 @@ internal sealed class ScoringExchangeView:UserControl
         query.IsEnabled=refresh.IsEnabled=filterAll.IsEnabled=filterImported.IsEnabled=filterMine.IsEnabled=addFiles.IsEnabled=list.IsEnabled=!busy;
         download.IsEnabled=!StrategyPackCatalog.IsSessionLaunch&&!busy&&selected?["profile"] is JObject;
         apply.IsEnabled=!busy&&selected?["profile"] is JObject&&(bool?)selected["current"]!=true;
-        compare.IsEnabled=!busy&&reviewBridge!=null&&selected?["profile"] is JObject;
     }
     private async Task Work(Func<Task> work)
     {
@@ -315,6 +306,9 @@ internal sealed class ScoringExchangeView:UserControl
             message.Text = $"已读取 {added} 份评分文件，跳过 {files.Count-added} 份。填入前会检查兼容性。";
         });
     }
+
+    internal JObject[] ImportedProfiles() => imports.Values.Where(x=>x["profile"] is JObject)
+        .Select(x=>(JObject)x.DeepClone()).ToArray();
 
     private void Reload()
     {

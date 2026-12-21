@@ -6,6 +6,25 @@ class CandidatePasses:
     def resolve_ladder(self):
         avoid_ids, avoid_res = self.resolve_skills(self.ladder["avoid"])
         self.avoid_set = set(avoid_ids)
+        if self.list_only:
+            # Quotes use knowledge IDs, which may differ from the clickable row.
+            self.catalog_ids = {
+                master["skill_id"]: sid for sid, master in self.masters.items() if master
+            }
+            if self.result.get("rules"):
+                self.avoid_set.update(
+                    sid for sid, row in self.rows.items()
+                    if "avoid" in self.cm._hard_modes(self.cm._existing_rules(self.result, row))
+                )
+            self.banned_masters = {
+                self.masters[sid]["skill_id"] for sid in self.avoid_set if self.masters.get(sid)
+            }
+            # A prerequisite need not have its own row in a partial catalog.
+            for entry in self.ladder["avoid"]:
+                try:
+                    self.banned_masters.add(self.knowledge.get(entry)["skill_id"])
+                except ValueError:
+                    continue
 
         self.tier_defs = self.ladder["tiers"]
         self.tier_id_to_idx = {row["id"]: idx for idx, row in enumerate(self.tier_defs)}
@@ -57,6 +76,7 @@ class CandidatePasses:
         self.cand_ratings = {}
         self.cand_exclusions = {}
         self.cand_quotes = {}
+        self.prerequisites = {}
 
         for sid, item in sorted(self.items.items()):
             detail = self.decisions[sid] = {"skill_id": sid, "reason": None}
@@ -70,6 +90,15 @@ class CandidatePasses:
             if sid in self.avoid_set:
                 detail["reason"] = "ladder_avoid"
                 continue
+            # Filter before any promotion, bundle or fallback can nominate a row.
+            if self.list_only and sid not in self.explicit_assignment:
+                detail["reason"] = "not_in_ladder"
+                continue
+            if self.list_only and self.senior_pre:
+                senior = self.stage_policy["senior_arc"]
+                if senior["mode"] in {"speed_only", "t0_only"} and self.explicit_assignment[sid][2] not in senior["allowed_tiers"]:
+                    detail["reason"] = "not_in_senior_allowed_tiers"
+                    continue
             if self.senior_skill_ids is not None and sid not in self.senior_skill_ids:
                 detail["reason"] = "not_in_senior_skill_allowlist"
                 continue
@@ -86,6 +115,14 @@ class CandidatePasses:
             # click. The exact cost quote exposes these remaining chain steps;
             # don't let that buy an otherwise excluded skill. Already-owned steps
             # are absent from the quote and continue to permit the normal upgrade.
+            if self.list_only:
+                steps = [step["skill_id"] for step in quote.get("steps", [])]
+                if self.banned_masters.intersection(steps):
+                    detail["reason"] = "ladder_avoid_in_chain"
+                    continue
+                self.prerequisites[sid] = [
+                    self.catalog_ids.get(step, step) for step in steps if step != master["skill_id"]
+                ]
             if self.senior_skill_ids is not None:
                 outside_scope = False
                 for step in quote.get("steps", []):

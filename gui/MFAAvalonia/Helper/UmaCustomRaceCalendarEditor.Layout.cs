@@ -403,7 +403,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
         PacerPolishTheme.Bind(rightHeader, Border.BorderBrushProperty, PacerPolishTheme.Line);
         var rightTabRow = new UniformGrid { Columns = 3, Rows = 1 };
         rightTabTurnBtn = RightModeTabButton(prefix + "RightTabTurn", "参赛设定", 0);
-        rightTabSelectedBtn = RightModeTabButton(prefix + "RightTabSelected", "已排场次 (0)", 1);
+        rightTabSelectedBtn = RightModeTabButton(prefix + "RightTabSelected", "自选加赛 (0)", 1);
         rightTabSearchBtn = RightModeTabButton(prefix + "RightTabSearch", "全局搜赛", 2);
         rightTabRow.Children.Add(rightTabTurnBtn);
         rightTabRow.Children.Add(rightTabSelectedBtn);

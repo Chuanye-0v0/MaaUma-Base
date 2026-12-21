@@ -8,6 +8,7 @@ class PromotionPasses:
         self.stage_skip = (
             (self.classic and self.stage_policy["classic_arc"]["mode"] == "skip")
             or (self.senior_pre and self.stage_policy["senior_arc"]["mode"] == "skip")
+            or (self.terminal and self.stage_policy["terminal"]["mode"] == "skip")
         )
         self.stage_allow_recovery = (
             True if self.terminal
@@ -22,6 +23,8 @@ class PromotionPasses:
         self.blocked_unfired_combo_ids: set[str] = set()
         if active_gap_stage:
             self._promote_combos()
+            # CandidatePasses has already restricted the pool to the user's
+            # list. These optional preferences only affect its ordering.
             self._boost_stamina()
             self._promote_greens()
             self._exclude_conflicting_recovery()

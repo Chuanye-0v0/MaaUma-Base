@@ -420,6 +420,16 @@ FORMATION_ACTIONS = {action for action, page in HARVEST_ACTION_PAGES.items() if 
 REPEATABLE_RESULT_ACTIONS = set(RESULT_ACTIONS.values()) | {'close_team_rank_update', 'close_team_unlock'}
 NEXT_PAGES = {'factor_reroll': {'factor_reroll_confirm', 'factor_result'}, 'confirm_factor_reroll': {'factor_result'}, 'cancel_factor_reroll': {'factor_result'}, 'select_original_factors': {'factor_result'}, 'select_new_factors': {'factor_result'}, 'open_training': {'training_status', 'new_scenario', 'scenario'}, 'close_notice': {'new_scenario', 'training_status', 'scenario'}, 'forward_harvest': {'history_summary', 'history_races', 'finish_ready', 'training_rating', 'factor_result'}, 'history_next': {'history_races'}, 'history_scroll': {'history_races'}, 'confirm_history': {'finish_ready'}, 'open_skills': {'skills', 'skill_tutorial'}, 'continue_skill_tutorial': {'skill_tutorial', 'skills'}, 'complete_training': {'training_rating', 'factor_result'}, 'confirm_training_rating': {'factor_result'}, 'confirm_factors': {'factor_confirm'}, 'confirm_factor_choice': RESULT_PAGES, **{action: RESULT_PAGES for action in RESULT_ACTIONS.values()}, 'open_completed_formation': {'team_formation'}, 'open_team_formation': {'team_formation'}, 'auto_team_formation': {'team_formation_confirm', 'team_formation'}, 'confirm_auto_team_formation': {'team_formation'}, 'save_team_formation': {'team_formation_save_confirm', 'team_formation', 'team_rank_reward', 'team_rank_update', 'team_unlock'}, 'confirm_save_team_formation': {'team_formation', 'team_rank_reward', 'team_rank_update', 'team_unlock'}, 'continue_team_rank_reward': {'team_formation', 'team_rank_update', 'team_unlock'}, 'close_team_rank_update': {'team_formation', 'team_unlock'}, 'close_team_unlock': {'team_formation', 'team_unlock'}, 'formation_home': {'home', 'character_story_unlock', 'activity_story_unlock'}, 'close_character_story_unlock': {'home', 'activity_story_unlock'}, 'close_completed_training': {'home', 'character_story_unlock', 'activity_story_unlock'}, 'close_activity_story_unlock': RESULT_PAGES | {'home', 'character_story_unlock'}}
 
+from core import factor_designation
+
+HARVEST_ACTION_PAGES.update(factor_designation.PAGES)
+NEXT_PAGES.update(factor_designation.NEXT)
+for _step in ('complete_training','confirm_training_rating','confirm_skill_evolution_selection',
+              'confirm_skill_evolution','advance_skill_evolution'):
+    if _step in NEXT_PAGES:
+        NEXT_PAGES[_step] = NEXT_PAGES[_step] | {'designation_offer','designation_pass'}
+
+
 def formation_is_verified(observed, context):
     if not (observed.get('page') == 'team_formation' and context.get('formation_requested') is True and (context.get('formation_auto_confirmed') is True) and (observed.get('formation_save_enabled') is False)):
         return False
@@ -431,6 +441,8 @@ def choose_harvest_action(observed, context):
     from core.autonomous_training.harvest_direct_settlement import completion_is_bound, ensure_settlement_scope
     ensure_settlement_scope(observed, context)
     page, actions = (observed['page'], observed['actions'])
+    if page in factor_designation.PAGES.values():
+        return factor_designation.choose(observed, context)
     if page == 'home':
         if context.get('harvest_update_team') is False and context.get('harvest_home_submitted'):
             return None
@@ -508,6 +520,13 @@ def authorize_harvest_action(action, observed, context):
         return
     if observed.get('page') != HARVEST_ACTION_PAGES.get(action):
         raise RuntimeError('harvest_action_forbidden')
+    if action in factor_designation.PAGES:
+        if (not context.get('completion_submitted') or context.get('factors_requested')
+                or context.get('factor_choice_submitted') or context.get('factor_selection')
+                or observed.get('endpoint') != _public_endpoint()
+                or factor_designation.choose(observed, context) != action):
+            raise RuntimeError('factor_designation_not_bound')
+        return
     from core.harvest_factors import FACTOR_ACTIONS, authorize_factor_action
     if action in FACTOR_ACTIONS:
         authorize_factor_action(action, observed, context)
@@ -548,6 +567,8 @@ def mark_harvest_dispatch(action, observed, context, receipt_path):
         retain_transaction_proof('harvest_skill_entry', observed)
     if action in FACTOR_ACTIONS:
         mark_factor_dispatch(action, observed, context)
+    if action in factor_designation.PAGES:
+        context['designation_action'] = action
     flags = {'complete_training': 'completion_submitted', 'confirm_factors': 'factors_requested', 'confirm_factor_choice': 'factor_choice_submitted', 'open_completed_formation': 'formation_requested', 'open_team_formation': 'formation_requested', 'formation_home': 'formation_home_submitted', 'close_completed_training': 'harvest_home_submitted'}
     if action in flags:
         context[flags[action]] = True
@@ -811,6 +832,24 @@ class HarvestRunner:
             if context.get('harvest_preset') is not None and context['harvest_preset'] != preset:
                 return {**report, 'reason': 'harvest_resume_preset_changed'}
             context['harvest_preset'] = preset
+        # Freeze the effective selection at task start. Skip through the existing
+        # no-learning path, preserving the user's factor, retry and team options.
+        if learn_skills and not formation_only and self.resume_finish_result is None:
+            from core.shared_skill_list import resolve_skill_list
+            selected = (context.get('harvest_preset') or {}).get('skill_list')
+            if not resolve_skill_list(selected)['skill_ids']:
+                # Resume compares the user's original switch. The skip/finish
+                # receipts below need the effective switch to remain false.
+                context['harvest_learn_skills_requested'] = True
+                learn_skills = False
+                context['harvest_learn_skills'] = False
+                report['skill_learning_skipped_reason'] = 'skill_list_empty'
+                self.emit(dict(type='progress', phase='skills', message='收菜学技清单为空或仅含禁买项，跳过购买。'))
+        from core.harvest_factors import FACTOR_ACTIONS, record_factor_receipt
+        from core.harvest_presets import effective_rerolls
+        # A roll can repeat the same choice button on every comparison.
+        # The D1 factor policy separately verifies the current price/receipt.
+        factor_limit = effective_rerolls(context.get('harvest_preset') or {})
         counts = {}
         try:
             observed = self.device.capture()
@@ -872,7 +911,14 @@ class HarvestRunner:
                         message = f"因子方案评分：{retained['score']:g}；保留已识别的当前结果" if retained else '因子清单未读全：保留初次结果，不使用重抽资源'
                         comparison = factor_state.get('comparison_decision')
                         if comparison:
-                            message = f"因子比较：原 {comparison['original_score']:g} / 新 {comparison['new_score']:g}；" + ('选择新因子' if comparison['action'] == 'select_new_factors' else '保留原因子')
+                            basis = {'cycle_target': '连续育成总目标优先', 'profile_requirements': '方案达标优先',
+                                     'score': '按分数选择', 'tie': '同分'}.get(comparison.get('reason'), '因子比较')
+                            choice = '选择新因子' if comparison['action'] == 'select_new_factors' else '保留原因子'
+                            message = f"{basis} · 原 {comparison['original_score']:g} 分 / 新 {comparison['new_score']:g} 分，{choice}"
+                        if factor_state.get('target_met'):
+                            message += '。本轮已达标，停止重抽。'
+                        elif factor_state.get('limit_reason') == 'no_reroll_profile_or_rules':
+                            message = '保留初次因子，未启用有效重抽规则。'
                         self.emit(dict(type='progress', phase='factors', message=message))
                 if action is None:
                     verified = self.device.capture()
@@ -900,7 +946,9 @@ class HarvestRunner:
                     continue
                 counts[action] = counts.get(action, 0) + 1
                 limit = (
-                    80 if action in REPEATABLE_RESULT_ACTIONS
+                    1 if action == 'cancel_factor_reroll'
+                    else factor_limit if action in FACTOR_ACTIONS
+                    else 80 if action in REPEATABLE_RESULT_ACTIONS
                     else 20 if action == 'advance_skill_evolution'
                     else 12 if action == 'history_scroll'
                     else 8 if action in ('select_skill_evolution', 'scroll_skill_evolution')
@@ -924,7 +972,6 @@ class HarvestRunner:
                 if receipt.get('performed') is not True or receipt.get('action_id') != action:
                     raise RuntimeError('harvest_action_result_unknown')
                 report['device_actions'] += 1
-                from core.harvest_factors import FACTOR_ACTIONS, record_factor_receipt
                 if action in FACTOR_ACTIONS:
                     record_factor_receipt(action, receipt, context)
                 after = receipt.get('observation') or {}

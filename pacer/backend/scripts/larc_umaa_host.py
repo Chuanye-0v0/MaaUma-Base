@@ -57,6 +57,60 @@ def read_json(path):
 
 
 
+def _arc_skill_status(summary):
+    """Show the latest recorded stage without reading screenshots or worker files."""
+    terminal = summary.get('terminal_skills')
+    if isinstance(terminal, dict) and terminal:
+        reason = terminal.get('ready_reason') or terminal.get('stop_reason')
+        message = terminal.get('message')
+        ready = terminal.get('ready_to_finish') is True
+        status = terminal.get('status') or ('complete' if ready else 'stopped')
+        if not message and ready:
+            points = terminal.get('remaining_skill_points')
+            message = '终局学技已结束。'
+            if type(points) is int and points > 0:
+                message += f'剩余 {points} Pt，结算后作废。'
+        return dict(stage='terminal', status=status, reason=reason, message=message)
+    races = summary.get('prerace_skills')
+    if not isinstance(races, list) or not races or not isinstance(races[-1], dict):
+        return None
+    row = races[-1]
+    year = row.get('year')
+    if year not in (2, 3):
+        return None
+    status = row.get('status')
+    reason = row.get('skip_reason') or row.get('no_purchase_reason') or row.get('reason') or status
+    text = {
+        'arc_skills_disabled': '未启用赛前学技。',
+        'disabled_by_execution_options': '本次运行仅启用中途学习。',
+        'skipped_by_stage_policy': '按设置跳过学技。',
+        'skipped_stats_sufficient': '速度和耐力都已达标，跳过救急学技。',
+        'classic_allowlist_empty': '首凯专用清单为空，跳过学技。',
+        'skill_list_empty': '清单没有可购买的技能，跳过学技。',
+        'stage_list_empty': '本阶段允许的分组或专用名单中没有可买项，跳过学技。',
+        'points_reserved': '技能点未超过设置的保留值，未购买。',
+        'listed_skills_not_visible': '本次没有看到清单里的可学技能。',
+        'classic_discount_below_minimum_or_unverified': '清单内技能折扣未达要求或无法确认，未购买。',
+        'not_classic_race_compatible': '当前清单项不符合首凯救急条件，未购买。',
+        'not_in_classic_allowed_tiers': '可学的清单项不在首凯允许的分组中，未购买。',
+        'not_in_senior_allowed_tiers': '可学的清单项不在末凯允许的分组中，未购买。',
+        'already_complete': '本阶段已处理。',
+    }.get(reason)
+    if status == 'complete':
+        count = row.get('purchased_count')
+        if not text:
+            text = '学技已结束。'
+            if type(count) is int:
+                text = f'已购买 {count} 项。' if count else '没有符合本阶段条件的清单项，未购买。'
+        points = row.get('remaining_skill_points')
+        if type(points) is int:
+            text += f'剩余 {points} Pt。'
+    if not text:
+        return None
+    label, stage = ('首凯', 'classic_arc') if year == 2 else ('末凯', 'senior_arc')
+    return dict(stage=stage, status=status, reason=reason, message=f'{label}赛前 · {text}')
+
+
 def entry_diagnostics(summary):
     """Small existing observation fields only; never config, OCR text or paths."""
     if not isinstance(summary, dict):
@@ -146,6 +200,8 @@ class PacerHost:
         result['strategy']=VARIANT_BRANCHES.get(result['larc_policy'].get('variant','alpha'),'alpha')
         from core.auto_trainer.larc_support_skill_startup import normalize_mid_skill_learning
         timing=goal.get('skill_timing',{})
+        if 'shared_skill_lists' in timing:
+            result['shared_skill_lists'] = deepcopy(timing['shared_skill_lists'])
         result['early_skill_allowlist']=timing.get('early_skill_allowlist',[])
         result['mid_skill_learning']=normalize_mid_skill_learning(timing.get('mid_skill_learning'),
             legacy_enabled=result.get('with_ramonu') is True and bool(result['early_skill_allowlist']))
@@ -180,7 +236,11 @@ class PacerHost:
             'error': summary.get('error'),
             'elapsed_seconds': summary.get('elapsed_seconds'),
             'entry_diagnostics': entry_diagnostics(summary),
+            'arc_skill_status': _arc_skill_status(summary),
         }
+        settlement=summary.get('terminal_settlement')
+        if isinstance(settlement,dict) and isinstance(settlement.get('factor_summary'),dict):
+            fields['factor_summary']=settlement['factor_summary']
         try:
             from scripts.pacer_stop_diagnostics import extract_stop_diagnostics
             fields['stop_diagnostics'] = extract_stop_diagnostics(summary, summary_path)
@@ -264,8 +324,16 @@ class PacerHost:
             record=record, closing=self.closing, realtime_luck=luck)
 
     def start(self, request, *, sieve_document=None):
+        from core.career_execution_guard import require_advanced, require_run, require_mode
         state = self.service.snapshot()['state'] if self.service else 'idle'
         mode = request.get('mode', self.mode if state in ACTIVE else 'career')
+        if mode == 'cut' or sieve_document is not None:
+            require_advanced()
+        options = request.get('options') or {}
+        purpose = request.get('purpose_id', options.get('purpose_id'))
+        require_mode(request.get('mode_id', purpose or 'direct_career'),
+                     scenario_id=request.get('scenario_id', options.get('scenario_id', 'larc')),
+                     purpose_id=purpose)
         if self.run_root and self.mode == 'career':
             from scripts.career_batch_runtime import current_run
             self.run_root = current_run(self.run_root, self.endpoint)
@@ -276,7 +344,9 @@ class PacerHost:
         selected = request.get('run_root') or (self.run_root if state == 'paused' and self.mode == 'career' else None)
         if mode == 'career' and selected:
             from core.auto_trainer.larc_manual_handoff import snapshot as manual_snapshot
-            manual = manual_snapshot(self.checked_run(selected, request.get('endpoint')))
+            checked = self.checked_run(selected, request.get('endpoint'))
+            require_run(checked)
+            manual = manual_snapshot(checked)
             if manual['terminal']:
                 raise ValueError('本局已交还用户收尾，不会自动恢复。')
             if manual['status'] == 'waiting':
@@ -307,6 +377,11 @@ class PacerHost:
             # Explicit reattachment owns this saved run, never the currently
             # edited preset or a newly supplied AI/model/weight configuration.
             options=self.settings(self.checked_run(request['run_root'],endpoint))
+        if mode == 'career':
+            from core.career_execution_guard import require_career_options
+            require_career_options(options)
+            if not request.get('run_root') and options.get('factor_plan') and purpose != 'parent_career':
+                raise ValueError('请在历战种马方案中设置因子重抽。')
         if mode=='career' and self.immutable_career_settings:
             from core.career_panel_presets import sanitize_settings
             options=sanitize_settings(options,self.root,new_configuration=not career_resume)
@@ -373,12 +448,8 @@ class PacerHost:
                 # defaults. Reuse that policy for the ordinary setup save.
                 options = {**options, 'larc_policy': read_json(path / 'goal.json')['larc_policy']}
         from scripts.larc_control_window import build_argv
-        argv = build_argv(path, limit, device_port=port, retain_training=options.get('retain_training') is True)
-        argv += ['--ordinary-career-opening', '--same-account-reconnect']
-        if '--d1-startup-only' in argv:
-            argv.remove('--d1-startup-only')
-        if options.get('terminal_skills', True) is not True:
-            argv.append('--d1-startup-only')
+        argv = build_argv(path, limit, device_port=port, career_options=options,
+                          retain_training=options.get('retain_training') is True)
         if not career_resume:
             update_goal(path, targets, strategy=strategy, failure_limit=failure, early_skill_allowlist=early,
                 arc_policy=arc_policy,larc_policy=options.get('larc_policy'),task_mode='career',
@@ -405,6 +476,11 @@ class PacerHost:
             else:
                 from core.auto_trainer.larc_manual_handoff import save_options as save_manual
                 from core.career_panel_presets import settings_for_storage
+                if 'shared_skill_lists' in options or (options.get('arc_policy') or {}).get('evolution_policy'):
+                    from core.shared_skill_list import bind_career_skills
+                    goal = read_json(path / 'goal.json')
+                    bind_career_skills(goal.setdefault('skill_timing', {}), options)
+                    _atomic_write_json(path / 'goal.json', goal)
                 save_manual(path, options['manual_handoff'])
                 _atomic_write_json(path / 'session/umaa_panel_options.json', settings_for_storage(options))
         if self.service:
@@ -455,7 +531,7 @@ class PacerHost:
         endpoint = request.get('endpoint')
         if endpoint not in ENDPOINTS or not request.get('run_root'):
             raise ValueError('请指定已手动结束的原育成记录和同一设备。')
-        from scripts.career_sieve_cycle import current_sieve_attempt
+        from core.career_execution_guard import current_sieve_attempt
         path = Path(request['run_root']).resolve(strict=True)
         sieve = current_sieve_attempt(path, root=self.root, endpoint=endpoint)
         # The batch owns the controller, but only its current attempt owns the handoff.
@@ -504,9 +580,10 @@ class PacerHost:
         endpoint = request.get('endpoint')
         if endpoint not in ENDPOINTS or not request.get('run_root'):
             raise ValueError('请指定原局记录和同一设备。')
-        from scripts.career_sieve_cycle import current_sieve_attempt
+        from core.career_execution_guard import current_sieve_attempt, require_run
         sieve = current_sieve_attempt(request['run_root'], root=self.root, endpoint=endpoint)
         path = sieve[0] if sieve is not None else self.checked_run(request['run_root'], endpoint)
+        require_run(path)
         from core.auto_trainer.larc_manual_handoff import snapshot as manual_snapshot, acknowledge
         manual = manual_snapshot(path)
         if manual['terminal'] or manual['status'] != 'waiting' or manual['stage'] not in {'first_arc', 'date'}:
@@ -551,6 +628,8 @@ class PacerHost:
                            'run_root': str(path), 'options': self.settings(path)})
 
     def start_cut(self, request, endpoint, options, *, sieve_document=None):
+        from core.career_execution_guard import require_advanced
+        require_advanced()
         from scripts.larc_umaa_cut import (checked_batch, create_batch,
             create_cut_control_service, cut_options, resume_status)
         strategy, _ = parse_strategy_options(options.get('strategy', 'baseline'), 25)
@@ -580,6 +659,7 @@ class PacerHost:
             strategy='baseline'
             config, template = cut_options(options.get('cut'), endpoint=endpoint, strategy=strategy, root=self.root)
             path = create_batch(self.root, config, template=template,
+                shared_skill_lists=options.get('shared_skill_lists'),
                 decision_preferences=(options.get('cut') or {}).get('decision_preferences'),
                 ai_options=(options.get('cut') or {}).get('ai_options'),larc_policy=requested_policy,support_profile=options.get('support_profile'),
                 mid_skill_learning=options.get('mid_skill_learning'),

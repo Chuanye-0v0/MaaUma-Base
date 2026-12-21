@@ -2,10 +2,8 @@
 
 Primary user entity is a named Build ('培养方案', owning trainee, deck,
 targets, strategy revision, races, skills, event preferences, AI/failure limits).
-The user can freely switch between the 5 built-in workflow modes without losing
-or duplicating their Build, while each (build_id, mode_id) pair independently
-stores its mode-specific thresholds, handoffs, continuation gates, and budgets
-(Option A isolation: no cut/carrot budget leaks into ordinary or cycle runs).
+Each Build owns one scenario and purpose. Old shared builds are expanded
+only for purposes that carry user settings or have evidence of actual use.
 
 At runtime and preflight validation, any (build, mode_id) compiles deterministically
 into an immutable `uma.career_workflow.v1` execution document without altering
@@ -25,6 +23,7 @@ import tempfile
 import uuid
 from core.auto_trainer import larc_strategy_versions as _strategy_versions
 from core.auto_trainer.ace_graduation import normalize_ace_cycle
+from core.career_execution_guard import ADVANCED_MESSAGE, SCENARIO_MESSAGE, require_mode
 from core.career_workflow import (
     ACE_CYCLE_MODE,
     PREVIEW_ONLY,
@@ -45,7 +44,12 @@ from core.career_workflow_library import (
 from .career_workflow_library_v2_parts.compiler import (
     _compile_career_options,
     _compile_cut_options,
+    _preview_document,
     compile_v2_document,
+)
+from .career_workflow_library_v2_parts.typed_plans import (
+    TYPED_BACKUP, import_plan, migrate_shared_builds, needs_migration,
+    preserve_hidden, purpose_id, scope, unused_name,
 )
 from .career_workflow_library_v2_parts.migration import (
     _slug_build_id,
@@ -63,6 +67,7 @@ from .career_workflow_library_v2_parts.recipes import (
     BUILTIN_MODES,
     BUILTIN_MODE_IDS,
     BUILTIN_MODE_NAMES,
+    CAREER_PURPOSES,
     CAREER_MODE_ONLY_KEYS,
     CAREER_PHASE_ONLY_KEYS,
     CUT_INNER_MODE_ONLY_KEYS,
@@ -75,6 +80,7 @@ from .career_workflow_library_v2_parts.recipes import (
     SETUP_KEYS,
     V1_BACKUP,
     _MIGRATION_PRIORITY,
+    _mode_catalog,
     _clean_cycle_budget,
     _clean_setup_from_dict,
     _coerce_int_opt,
@@ -86,6 +92,8 @@ from .career_workflow_library_v2_parts.recipes import (
     default_mode_settings,
     extract_from_v1_document,
     same_builtin_topology,
+    scenario_id,
+    visible_modes,
 )
 
 
@@ -173,7 +181,10 @@ def _v1_selection(custom_modes: list[dict], mode_id: str, profile_id: str | None
 
 
 def _editable_library(value, *, existing=None):
-    return _validate_editable(value, normalize_library_v2, existing=existing)
+    # Expand before indexing unavailable revisions, so each new sibling
+    # preserves its own original strategy, even after a partial repair.
+    return _validate_editable(migrate_shared_builds(value), normalize_library_v2,
+                              existing=migrate_shared_builds(existing))
 
 
 class BuildLibraryStore:
@@ -184,6 +195,7 @@ class BuildLibraryStore:
         self.path = self.root / LIBRARY_V2
         self.v1_path = self.root / LIBRARY_V1
         self.v1_backup_path = self.root / V1_BACKUP
+        self.typed_backup_path = self.path.with_name(TYPED_BACKUP)
         self._last_load_warnings: list[str] = []
 
     def _has_any_v1_source(self) -> bool:
@@ -198,6 +210,10 @@ class BuildLibraryStore:
     def _initial_v2(self, initial_policies=None) -> dict:
         v1_store = LibraryStore(self.root)
         v1_initial = v1_store._initial(initial_policies)
+        # No saved V1 rows here. The old wizard synthesized five unedited
+        # templates from the same preferences; only seed the ordinary plan.
+        v1_initial['modes'] = [m for m in v1_initial['modes'] if m['id'] == 'direct_career']
+        v1_initial['selected_mode_id'] = 'direct_career'
         v2 = migrate_v1_to_v2(v1_initial)
         v2.setdefault('migration_meta', {})['migrated_from_schema'] = 'initial'
         return v2
@@ -263,17 +279,16 @@ class BuildLibraryStore:
                 raise ValueError(
                     f'培养方案库已被其他窗口更新（磁盘 v{disk_rev}，提交 v{client_rev}），请刷新后再保存。'
                 )
-        existing = existing_v2
-        if existing is None and self._has_any_v1_source() and _missing_revisions(library):
-            # First save after importing standalone slots. Only revisions already
-            # present in the on-disk source can be kept on their original paths.
-            existing = self.load()
+        existing = self.load() if existing_v2 is not None or self._has_any_v1_source() else None
+        library = preserve_hidden(migrate_shared_builds(library), existing)
         value, _ = _editable_library(library, existing=existing or {})
         value['revision'] = disk_rev + 1
 
         # Preserve exact byte-for-byte backup of pre-V2 library before first V2 write.
         if self.v1_path.is_file() and not self.v1_backup_path.is_file():
             _atomic_write_bytes(self.v1_backup_path, self.v1_path.read_bytes())
+        if needs_migration(existing_v2) and not self.typed_backup_path.exists():
+            _atomic_write_bytes(self.typed_backup_path, self.path.read_bytes())
 
         if isinstance(backup_reason, str) and backup_reason.strip() and self.path.is_file():
             safe_reason = re.sub(r'[^0-9A-Za-z_-]+', '-', backup_reason.strip()).strip('-')
@@ -303,30 +318,66 @@ class BuildLibraryStore:
         return self._resolve_selected(lib, mode_id, build_id, profile_id)
 
     @staticmethod
-    def _resolve_selected(lib, mode_id, build_id, profile_id):
-        """Compile the selected document strictly, independently of other builds."""
-        eff_mode = lib['selected_mode_id'] if mode_id is None else mode_id
+    def _purpose(lib, mode_id, build_id):
+        if mode_id is not None:
+            return mode_id
+        if build_id is None:
+            return lib['selected_mode_id']
+        build = next((b for b in lib['builds'] if b['id'] == build_id), None)
+        if build is None:
+            raise ValueError('所选培养方案不存在：' + str(build_id))
+        return purpose_id(build)
+
+    @staticmethod
+    def _resolve_selected(lib, mode_id, build_id, profile_id, *, preview=False):
+        """Resolve exactly the selected document. Preview and startup have separate guards."""
+        eff_mode = BuildLibraryStore._purpose(lib, mode_id, build_id)
         if eff_mode in BUILTIN_MODE_NAMES:
             eff_build = lib['selected_build_id'] if build_id is None else build_id
             build = next((b for b in lib['builds'] if b['id'] == eff_build), None)
             if build is None:
                 raise ValueError('所选培养方案不存在：' + str(eff_build))
-            return compile_v2_document(build, eff_mode)
+            return (_preview_document if preview else compile_v2_document)(build, eff_mode)
+        if not preview:
+            require_mode(eff_mode)
         mode, profile = _v1_selection(lib.get('custom_modes') or [], eff_mode, profile_id)
-        return _resolve_v1_profile(mode, profile)
+        document = _resolve_v1_profile(mode, profile)
+        for policy in document.get('policies', {}).values():
+            # Keep original custom data editable, but never carry its old
+            # reroll budget into a newly compiled non-parent workflow.
+            policy.get('career_options', {}).pop('factor_plan', None)
+        scenario = scenario_id(document)
+        if not preview and scenario == 'uaf':
+            raise ValueError(SCENARIO_MESSAGE)
+        document.update(scenario_id=scenario, purpose_id=eff_mode)
+        return document
 
     def payload(self, mode_id=None, build_id=None, profile_id=None, *, initial_policies=None) -> dict:
         lib = self.load(initial_policies)
-        eff_mode = lib['selected_mode_id'] if mode_id is None else mode_id
+        advanced, modes, templates = _mode_catalog()
+        eff_mode = self._purpose(lib, mode_id, build_id)
         eff_build = lib['selected_build_id'] if build_id is None else build_id
+        warnings = list(self._last_load_warnings)
+        if not advanced and eff_mode not in CAREER_PURPOSES:
+            if mode_id is not None or build_id is not None:
+                raise ValueError(ADVANCED_MESSAGE)
+            warnings.append('已保留原方案。请选择当前可用的方案后再启动。')
+            return {
+                'library': lib, 'document': None, 'mode_id': None, 'scenario_id': None,
+                'build_id': None, 'profile_id': None, 'selection_required': True,
+                'advanced_available': False, 'builtin_modes': modes, 'builtin_templates': templates,
+                'warnings': warnings, 'unavailable_revisions': sorted(set(_missing_revisions(lib).values())),
+            }
         try:
-            document = self._resolve_selected(lib, eff_mode, eff_build, profile_id)
+            document = self._resolve_selected(lib, eff_mode, eff_build, profile_id, preview=True)
         except ValueError as err:
             if 'larc_policy_revision_unknown' not in str(err):
                 raise
             preview, missing = _sanitize_unregistered_revisions(lib)
-            document = self._resolve_selected(preview, eff_mode, eff_build, profile_id)
+            document = self._resolve_selected(preview, eff_mode, eff_build, profile_id, preview=True)
             document[PREVIEW_ONLY] = missing
+        if document['scenario_id'] == 'uaf':
+            warnings.append(SCENARIO_MESSAGE)
         eff_profile = None
         if eff_mode not in BUILTIN_MODE_NAMES:
             mode, profile = _v1_selection(lib.get('custom_modes') or [], eff_mode, profile_id)
@@ -335,13 +386,16 @@ class BuildLibraryStore:
             'library': lib,
             'document': document,
             'mode_id': eff_mode,
+            'advanced_available': advanced,
+            'scenario_id': document['scenario_id'],
             'build_id': eff_build,
             'profile_id': eff_profile,
-            'builtin_modes': [{'id': mid, 'name': mname} for mid, mname in BUILTIN_MODES],
-            'builtin_templates': builtin_templates(),
+            'builtin_modes': modes,
+            'builtin_templates': templates,
         }
+        if warnings:
+            result['warnings'] = warnings
         if self._last_load_warnings:
-            result['warnings'] = list(self._last_load_warnings)
             result['unavailable_revisions'] = sorted(set(_missing_revisions(lib).values()))
         return result
 
@@ -358,17 +412,12 @@ def create_build_from_preset(
         raise ValueError("培养方案模板应为 JSON 对象。")
     copied = deepcopy(preset_build)
     copied.pop("legacy_slots", None)
+    copied["scenario_id"] = scenario_id(copied)
 
     base_name = str(name or copied.get("name") or "扩展包培养方案").strip() or "扩展包培养方案"
-    used = set(existing_names or ())
-    candidate_name = base_name
-    suffix = 2
-    while candidate_name in used:
-        candidate_name = f"{base_name} {suffix}"
-        suffix += 1
 
     copied["id"] = "build_" + uuid.uuid4().hex[:12]
-    copied["name"] = candidate_name
+    copied["name"] = unused_name(base_name, existing_names or ())
 
     recipe = copied.get("recipe")
     if not isinstance(recipe, dict):
@@ -381,16 +430,24 @@ def create_build_from_preset(
     if preserve_support_deck is not None:
         setup["support_deck"] = preserve_support_deck
 
-    def_settings = default_mode_settings()
-    raw_ms = copied.get("mode_settings")
-    if isinstance(raw_ms, dict):
-        for mid, def_val in def_settings.items():
-            if mid not in raw_ms or not isinstance(raw_ms.get(mid), dict):
-                raw_ms[mid] = deepcopy(def_val)
-    else:
-        copied["mode_settings"] = def_settings
+    return import_plan(copied)
 
-    return copied
+
+def prepare_import(library, preset_build, *, name=None, preserve_current_deck=False):
+    """Single path for the dry-run and real named-preset import."""
+    new_build = create_build_from_preset(preset_build, name=name)
+    group = scope(new_build)
+    previous = library.get("selected_build_id")
+    used = set()
+    for current in library.get("builds", []):
+        if scope(current) == group:
+            used.add(current["name"])
+        if preserve_current_deck and current["id"] == previous:
+            slot = (current["recipe"].get("setup") or {}).get("support_deck")
+            if slot is not None:
+                new_build["recipe"]["setup"]["support_deck"] = slot
+    new_build["name"] = unused_name(new_build["name"], used)
+    return new_build
 
 
 def append_build_preset_to_store(
@@ -403,28 +460,12 @@ def append_build_preset_to_store(
 ) -> tuple[dict, dict]:
     """Append a preset Build as a brand-new Build inside ``store`` (preserving existing builds)."""
     library = store.load()
-    existing_names = {
-        str(b.get("name") or "").strip()
-        for b in library.get("builds") or []
-        if isinstance(b, dict)
-    }
-    deck_slot = None
-    if preserve_current_deck:
-        cur_id = library.get("selected_build_id")
-        cur_build = next((b for b in library.get("builds") or [] if b.get("id") == cur_id), None)
-        if isinstance(cur_build, dict):
-            deck_slot = ((cur_build.get("recipe") or {}).get("setup") or {}).get("support_deck")
-
-    new_build = create_build_from_preset(
-        preset_build,
-        name=name,
-        existing_names=existing_names,
-        preserve_support_deck=deck_slot,
-    )
+    new_build = prepare_import(library, preset_build, name=name, preserve_current_deck=preserve_current_deck)
     candidate = deepcopy(library)
     candidate.setdefault("builds", []).append(new_build)
     if select:
         candidate["selected_build_id"] = new_build["id"]
+        candidate["selected_mode_id"] = new_build["purpose_id"]
     saved = store.save(candidate)
     created = next(b for b in saved["builds"] if b["id"] == new_build["id"])
     return saved, created

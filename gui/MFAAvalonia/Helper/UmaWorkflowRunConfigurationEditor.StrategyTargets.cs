@@ -17,6 +17,28 @@ namespace MFAAvalonia.Helper;
 
 public sealed partial class UmaWorkflowRunConfigurationEditor
 {
+    private Control TargetCourse(JObject options, string prefix)
+    {
+        var original = options["arc_policy"]?.DeepClone() as JObject;
+        var course = new UmaCourseTargetEditor(original, prefix);
+        course.Changed += () =>
+        {
+            var policy = options["arc_policy"] as JObject ?? new JObject();
+            if (course.Modified)
+                course.Write(policy);
+            else
+                foreach (var key in new[] { "preset_id", "final_target" })
+                {
+                    if (original?[key] is JToken value) policy[key] = value.DeepClone();
+                    else policy.Remove(key);
+                }
+            if (!policy.HasValues && original == null) options.Remove("arc_policy");
+            else if (!ReferenceEquals(options["arc_policy"],policy)) options["arc_policy"] = policy;
+            Emit();
+        };
+        return course;
+    }
+
     private JObject? DisplayStrategyPolicy(JToken? policy)
         => policy?.Type == JTokenType.Null ? newPolicyDefaults : policy as JObject;
 
@@ -46,12 +68,19 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
     private Control SkillLearningLink(JObject options,string kind,string prefix)
     {
         var summary=Note("");summary.Name=prefix+"SkillListSummary";
-        void Refresh(){var list=options["early_skill_allowlist"];var count=list is JArray rows?rows.Count:list?.Type==JTokenType.String?(list.ToString().Split('\n').Count(v=>!string.IsNullOrWhiteSpace(v))):0;
-            var mid=options["mid_skill_learning"] as JObject;var enabled=mid==null?kind!="cut"&&(bool?)options["with_ramonu"]==true&&count>0:(bool?)mid["enabled"]==true;
-            var arc=options["arc_policy"] as JObject;var arcMode=(string?)arc?["mode"];var cmLabel=kind!="cut"&&(bool?)arc?["enabled"]==true?(string.Equals(arcMode,"tiered_ladder",StringComparison.Ordinal)?" · 按技能清单学习":((bool?)arc?["auto_cm"]!=false?" · 按赛道自动挑选":" · 仅用经典年名单")):"";
-            summary.Text=count+" 个技能 · 学习"+(enabled?"已启用":"未启用")+cmLabel;}refreshSummaries.Add(Refresh);Refresh();
+        void Refresh(){
+            var mid=options["mid_skill_learning"] as JObject;
+            summary.Text=(bool?)mid?["enabled"]==true?$"中途学习 · {(mid["dates"] as JArray)?.Count??0} 个日期":"中途学习未启用";
+            if(kind=="cut")return;
+            var arc=options["arc_policy"] as JObject;
+            if((bool?)options["terminal_skills"]==false){summary.Text+=" · 手动收尾";return;}
+            summary.Text+=(bool?)arc?["enabled"]==true && (string?)arc["stage_policy"]?["terminal"]?["mode"]!="skip"
+                ?" · 终局按清单学技":" · 终局直接收尾";
+            if(options["factor_plan"]?["factor_profile"]?["name"] is JValue title)summary.Text+=" · 因子 "+title;
+        }
+        refreshSummaries.Add(Refresh);Refresh();
         var labels=new StackPanel{Spacing=3,Children={new TextBlock{Text="技能清单",FontSize=14,FontWeight=FontWeight.SemiBold},summary}};
-        var open=new Button{Name=prefix+"OpenSkillLearning",Content="打开技能学习",Height=34,Padding=new Thickness(12,5),VerticalAlignment=VerticalAlignment.Center};open.Click+=(_,_)=>SkillLearningRequested?.Invoke();
+        var open=new Button{Name=prefix+"OpenSkillLearning",Content="学技与收尾",Height=34,Padding=new Thickness(12,5),VerticalAlignment=VerticalAlignment.Center};open.Click+=(_,_)=>SkillLearningRequested?.Invoke();
         var row=new Grid{Name=prefix+"SkillListEntry",ColumnDefinitions=new("*,Auto"),ColumnSpacing=16,Margin=new Thickness(16,6)};row.Children.Add(labels);Grid.SetColumn(open,1);row.Children.Add(open);return row;
     }
     private (Control Buttons, TextBlock Message) ToolboxActions(JObject options,string kind,string policyId,string stepId,string prefix)
@@ -211,7 +240,16 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         var selected=(string?)saved?["variant"]=="baseline"?Array.IndexOf(revisions,revision):-1;
         var picker=new ComboBox{Name=prefix+"StrategyRevision",HorizontalAlignment=HorizontalAlignment.Stretch,
             HorizontalContentAlignment=HorizontalAlignment.Stretch,
-            ItemTemplate=new FuncDataTemplate<string>((item,_)=>new TextBlock{Text=item,TextWrapping=TextWrapping.Wrap}),
+            Width=320,MaxDropDownHeight=410,
+            SelectionBoxItemTemplate=new FuncDataTemplate<string>((item,_)=>new TextBlock{
+                Text=item, MaxLines=1,TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center}),
+            ItemTemplate=new FuncDataTemplate<string>((item,_)=>{
+                // Fixed measure keeps the popup anchored as virtualized long labels scroll into view.
+                var label=new TextBlock{Text=item,Width=274,TextWrapping=TextWrapping.Wrap,FontSize=14,
+                    VerticalAlignment=VerticalAlignment.Center};
+                ToolTip.SetTip(label,item);
+                return label;
+            }),
             ItemsSource=UmaPacerView.StrategyItems("沿用原设置（不修改版本）"),
             SelectedIndex=selected+1};
         var note=Note(StrategyRevisionNote(revision));note.Name=prefix+"StrategyRevisionNotice";

@@ -54,7 +54,7 @@ def test_builtin_templates_are_isolated_and_have_no_replenishment(monkeypatch):
             for mode_id in reg.unlocked_workflow_modes:
                 settings = build["mode_settings"][mode_id]
                 budget = settings.get("cycle_budget", settings.get("cut_params"))
-                if mode_id != "direct_career":
+                if mode_id not in ("direct_career","parent_career"):
                     assert budget["max_tp_items"] == budget["max_carrots"] == 0
                     assert budget["max_attempts"] == 1
                 assert not settings.get("continuation", {}).get("notify", False)

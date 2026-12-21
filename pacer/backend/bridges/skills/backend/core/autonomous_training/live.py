@@ -330,6 +330,9 @@ class AutonomousDevice(SupportDevice):
                 observe_factor_controls(image, tokens, observed, self.context, self._harvest_factor_catalog)
         from core.autonomous_training.harvest_direct_settlement import completion_is_bound
         completed = completion_is_bound(self.context, self.endpoint)
+        if completed:
+            from core import factor_designation
+            factor_designation.observe(tokens, observed, self.context)
         if observed['page'] == 'score_record' and completed and (self.context.get('factor_choice_submitted') is True) and (not self.context.get('formation_requested')) and (set(observed['actions']) == {'continue_score_record'}):
             observed.update(page='settlement_navigation', actions={'advance_settlement': observed['actions']['continue_score_record']})
         if observed['page'] == 'unknown' and completed and (self.context.get('factor_choice_submitted') is True) and (not self.context.get('formation_requested')):

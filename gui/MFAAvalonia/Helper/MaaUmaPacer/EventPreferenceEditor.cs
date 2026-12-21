@@ -211,7 +211,8 @@ public sealed partial class EventPreferenceEditor:Expander
                 HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}}},14);
         eventListCard.Name="EventListCard";eventListCard.VerticalAlignment=VerticalAlignment.Top;
         var inlineRulesGrid=new Grid {Name="EventInlineRulesGrid",ColumnDefinitions=new("1.3*,*"),ColumnSpacing=12,RowSpacing=12};
-        inlineRulesGrid.Children.Add(eventListCard);
+        var eventColumn = new StackPanel { Spacing = 12, Children = { eventListCard } };
+        inlineRulesGrid.Children.Add(eventColumn);
         Grid.SetColumn(guardCard,1);inlineRulesGrid.Children.Add(guardCard);
         bool? lastInlineNarrow=null;
         inlineRulesGrid.SizeChanged+=(_,_)=>{
@@ -237,7 +238,7 @@ public sealed partial class EventPreferenceEditor:Expander
             Children={priorityCount,preset}
         };
         var priorityHeader=new Grid {ColumnDefinitions=new("*,Auto"),ColumnSpacing=10};
-        priorityHeader.Children.Add(SectionHeading("优先学习"));
+        priorityHeader.Children.Add(SectionHeading("优先获取"));
         Grid.SetColumn(priorityRight,1);priorityHeader.Children.Add(priorityRight);
 
         (priorityConflictBanner,priorityConflictText)=CreateConflictBanner("PriorityConflictNotice");
@@ -252,14 +253,14 @@ public sealed partial class EventPreferenceEditor:Expander
         ignoredCount.VerticalAlignment=VerticalAlignment.Center;
         ignoredCount.IsVisible=ignored.Count>0;
         var ignoredHeader=new Grid {ColumnDefinitions=new("*,Auto"),ColumnSpacing=10};
-        ignoredHeader.Children.Add(SectionHeading("不学习的技能"));
+        ignoredHeader.Children.Add(SectionHeading("本次不需要"));
         Grid.SetColumn(ignoredCount,1);ignoredHeader.Children.Add(ignoredCount);
 
         (ignoredConflictBanner,ignoredConflictText)=CreateConflictBanner("IgnoredConflictNotice");
         var ignoredCardStack=new StackPanel {Spacing=10,Children={ignoredHeader,ignoredConflictBanner,ignored}};
         var ignoredCard=PacerPolishTheme.Card(ignoredCardStack,16);
         ignoredCard.Name="EventIgnoredSkillsCard";
-        automaticBody=new StackPanel {Name="EventAutomaticBody",Spacing=14,Children={priorityCard,ignoredCard}};
+        automaticBody=BuildHintSettings(eventColumn,priorityCard,ignoredCard);
         automaticSection=new Expander {Name="EventAutomaticPreferences",Header="未指定事件时的自动取舍（可选）",Content=automaticBody};
         buttons=new WrapPanel {Orientation=Orientation.Horizontal};save.Margin=new Thickness(0,0,8,4);buttons.Children.Add(save);
         polishSaveVisibility=value=>{save.IsVisible=buttons.IsVisible=!value;saveState.IsVisible=!value||HasSaveFeedbackError;};
@@ -282,7 +283,11 @@ public sealed partial class EventPreferenceEditor:Expander
         conserve.IsCheckedChanged+=(_,_)=>Changed();
         preserve.IsCheckedChanged+=(_,_)=>{breakChainCombo.IsEnabled=preserve.IsChecked==true;Changed();};
         breakChainCombo.SelectionChanged+=(_,_)=>{if(!updating){customBreakChainValue=null;Changed();}};
-        meiGamble.IsCheckedChanged+=(_,_)=>{RefreshMeiThreshold();Changed();};meiThreshold.ValueChanged+=(_,_)=>Changed();
+        meiGamble.IsCheckedChanged+=(_,_)=>{
+            RefreshMeiThreshold();
+            if(!meiSupported)meiGamble.IsEnabled=meiGamble.IsChecked==true;
+            Changed();
+        };meiThreshold.ValueChanged+=(_,_)=>Changed();
         clear.Click+=(_,_)=>{rules.RemoveAll();Changed();this.message("事件指定已清空，点击保存生效。");};
         BindSkillPreset(preset);
         polishSaveAction=SaveEventPreferencesAsync;
@@ -297,10 +302,13 @@ public sealed partial class EventPreferenceEditor:Expander
         };
         setMeiContextAction=(supported,reason)=>{
             meiSupported=supported;
-            meiGamble.IsEnabled=supported;
+            // Permit clearing an old preset that would otherwise block public starts.
+            meiGamble.IsEnabled=supported||meiGamble.IsChecked==true;
+            meiRow.IsVisible=supported||meiGamble.IsChecked==true;
+            meiThresholdRow.IsVisible=supported;
             RefreshMeiThreshold();
             meiScopeNote.Text=reason ?? "";
-            meiScopeNote.IsVisible=!string.IsNullOrWhiteSpace(reason);
+            meiScopeNote.IsVisible=meiRow.IsVisible&&!string.IsNullOrWhiteSpace(reason);
         };
     }
 

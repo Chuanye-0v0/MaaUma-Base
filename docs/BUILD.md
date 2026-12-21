@@ -21,8 +21,10 @@ python scripts/build.py check
 
 ## 构建客户端
 
+准备技能清单的 `catalog.json` 和其中图标编号对应的 PNG 文件，放在同一目录。构建时用 `--skill-assets` 指向这个目录。省略该参数时默认读取 `gui/MFAAvalonia/Assets/SkillLibrary`。请自行确认资源来源和使用授权，详见[资源说明](RESOURCES.md)。目标赛道数据由构建脚本从仓库中的赛道表复制。
+
 ```text
-python scripts/build.py build --dotnet <dotnet可执行文件> --work .build
+python scripts/build.py build --dotnet <dotnet可执行文件> --work .build --skill-assets <技能清单资源目录>
 ```
 
 `--work` 必须指向尚不存在的新目录。构建工具把 `gui/`、`tools/` 源码复制到该目录，执行还原和发布，不把 `obj/` 从开发环境复制到源码中。成功后生成：

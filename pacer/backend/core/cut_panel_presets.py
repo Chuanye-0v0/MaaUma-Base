@@ -94,6 +94,8 @@ def sanitize_settings(value, endpoint):
     from scripts.larc_panel_setup import parse_early_skill_allowlist
     result['mid_skill_learning']=normalize_mid_skill_learning(value.get('mid_skill_learning'))
     result['early_skill_allowlist']=parse_early_skill_allowlist(value.get('early_skill_allowlist',[]))
+    from core.shared_skill_list import set_skill_bindings
+    set_skill_bindings(result, value)
     if 'support_profile' in value:
         from core.auto_trainer.run_support_profile import normalize_declaration
         result['support_profile']=normalize_declaration(value['support_profile'])
@@ -122,6 +124,8 @@ def record_for_path(value, *, root, endpoint):
     from core.auto_trainer.larc_support_skill_startup import normalize_mid_skill_learning
     settings['mid_skill_learning']=normalize_mid_skill_learning(options.pop('mid_skill_learning',data.get('mid_skill_learning')))
     settings['early_skill_allowlist']=options.pop('early_skill_allowlist',data.get('early_skill_allowlist',[]))
+    bindings = options.pop('shared_skill_lists', data.get('shared_skill_lists'))
+    if bindings is not None:settings['shared_skill_lists'] = deepcopy(bindings)
     retry=options.pop('race_retry',data.get('race_retry'))
     if retry is not None:settings['race_retry']=deepcopy(retry)
     settings['cut'].update(options)

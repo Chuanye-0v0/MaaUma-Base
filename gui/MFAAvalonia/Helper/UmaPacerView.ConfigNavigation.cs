@@ -82,9 +82,7 @@ public sealed partial class UmaPacerView
         var raw=CaptureModeForm();
         try {
             var value=OptionsCore();
-            // Backend preset responses normalize this input to an array; the
-            // draft restore path must provide that shape without validating it.
-            if(!IsCut)value["arc_policy"]=arcSkillPolicy.ReadDraft();
+            if(!IsCut)arcSkillPolicy.WriteOptions(value);
             var policy=IsCut?(JObject)value["cut"]!:value;
             // These are provider/global notification inputs, not mode drafts.
             policy.Remove("pushplus_token_file");
@@ -291,7 +289,7 @@ public sealed partial class UmaPacerView
     {
         strategyFactoryPreferences=false;
         var policySettings=IsCut ? value["cut"] as JObject ?? value : value;
-        midSkillLearning.Load(value,IsCut,presetId);arcSkillPolicy.Load(value["arc_policy"]);arcSkillSection.IsVisible=!IsCut;midSkillSummary.Text=IsCut?midSkillLearning.Summary:midSkillLearning.Summary+" · "+arcSkillPolicy.Summary;
+        midSkillLearning.Load(value,IsCut,presetId);arcSkillPolicy.LoadOptions(value);arcSkillSection.IsVisible=!IsCut;midSkillSummary.Text=IsCut?midSkillLearning.Summary:midSkillLearning.Summary+" · "+arcSkillPolicy.Summary;
         // Keep advanced settings; the selector changes only the next-run revision.
         loadedLarcPolicy=(value["larc_policy"] as JObject ?? policySettings["larc_policy"] as JObject)?.DeepClone() as JObject;
         LoadStrategyRevision(value);
@@ -305,8 +303,8 @@ public sealed partial class UmaPacerView
         continuation.SetMode(IsCut);
         if(!IsCut) {
             var handoff=value["manual_handoff"] as JObject;
-            manualFirstArc.IsChecked=(bool?)handoff?["first_arc"]==true;
-            manualFinalArc.IsChecked=(bool?)handoff?["final_arc"]==true;
+            UmaCareerPauseDates.LoadLegacy(manualFirstArc,(bool?)handoff?["first_arc"]==true,false);
+            UmaCareerPauseDates.LoadLegacy(manualFinalArc,(bool?)handoff?["final_arc"]==true,true);
             presetDates.Load(handoff?["dates"] as JArray);
         }
         if (value.Count == 0) { if(snapshot!=null)Render(context()); return; }
@@ -341,7 +339,6 @@ public sealed partial class UmaPacerView
         mei.Text = value["mei_breaks"]?.ToString() ?? "";
         limit.Text = value["max_actions"]?.ToString() ?? "72";
         retain.IsChecked = (bool?)value["retain_training"] == true;
-        terminal.IsChecked = (bool?)value["terminal_skills"] != false;
         var setup=value["setup"] as JObject ?? new JObject();
         careerCharacter.SelectedItem=careerCharacters.FirstOrDefault(choice=>choice.CardId==(string?)setup["character_id"]) ?? careerCharacters[0];
         careerCharacterName.Text=CareerCharacter?.Manual==true ? (string?)setup["character_name"] ?? "" : CareerCharacter?.CharacterName ?? "";
@@ -367,7 +364,7 @@ public sealed partial class UmaPacerView
         if(forSubmission)CommitSupportProfileForSubmission();
         var value=OptionsCore();
         if(forSubmission)value["mid_skill_learning"]=midSkillLearning.Read();
-        if(!IsCut)value["arc_policy"]=forSubmission?arcSkillPolicy.Read():arcSkillPolicy.ReadDraft();
+        if(!IsCut)arcSkillPolicy.WriteOptions(value,forSubmission);
         if((IsCut||pacerCenter) && decisionPreferencesAvailable)(IsCut?(JObject)value["cut"]!:value)["decision_preferences"]=decisionPreferences.Read();
         if((IsCut||pacerCenter) && aiAvailable)(IsCut?(JObject)value["cut"]!:value)["ai_options"]=aiOptions.Read();
         if(continuationAvailable) {
@@ -406,7 +403,7 @@ public sealed partial class UmaPacerView
         var stats = new JObject(); foreach (var pair in targets) stats[pair.Key] = pair.Value.Text ?? "";
         var options=new JObject { ["targets"]=stats, ["strategy"]="baseline", ["failure_limit"]=risk.Text,
             ["mei_breaks"]=mei.Text, ["max_actions"]=limit.Text, ["mid_skill_learning"]=midSkillLearning.ReadDraft(),
-            ["retain_training"]=retain.IsChecked == true, ["terminal_skills"]=terminal.IsChecked == true,
+            ["retain_training"]=retain.IsChecked == true,
             ["early_skill_allowlist"]=midSkillLearning.SkillValues, ["setup"]=new JObject {
                 ["character_id"]=CareerCharacter?.CardId ?? "current", ["character_name"]=careerCharacterName.Text,
                 ["support_deck"]=careerDeck.SelectedIndex,

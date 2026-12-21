@@ -126,7 +126,10 @@ def _restore_continuation(device, attempt, source, options):
         if read(path).get('execution_status') == 'uncertain':
             raise RuntimeError('plant_continuation_input_uncertain')
     if context['mode'] == 'harvest':
-        if context.get('harvest_learn_skills') != options.get('learn_skills') or context.get('harvest_update_team') != options.get('update_team') or context.get('harvest_preset') != options.get('preset'):
+        from core.harvest_presets import harvest_learning_request
+        if (harvest_learning_request(context, result) != options.get('learn_skills')
+                or context.get('harvest_update_team') != options.get('update_team')
+                or context.get('harvest_preset') != options.get('preset')):
             raise RuntimeError('plant_continuation_options_changed')
         flags = {'finish_submitted': 'finish_training', 'completion_submitted': 'complete_training', 'factors_requested': 'confirm_factors', 'factor_choice_submitted': 'confirm_factor_choice', 'harvest_home_submitted': 'close_completed_training'}
         paths = {Path(record['receipt_path']).resolve() for record in result.get('records', []) if record.get('receipt_path')}

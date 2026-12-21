@@ -1,12 +1,32 @@
-"""Explicit all-of factor goals and a task-scoped normal-training TP ceiling.
+"""Shared per-roll requirements and task-scoped seed-cycle stop goals.
 
-Weights rank candidates; they never turn a missing required factor into a hit.
-Outside an opt-in seed cycle this policy changes no existing task behavior.
+Weights rank candidates. Only explicit requirements can end a reroll early,
+and a configured batch target remains authoritative across seed cycles.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 _POLICY = ContextVar('umaa_seed_policy', default=None)
+
+# The old generated profile lets a cycle inspect the first roll and evaluate
+# its stop targets. It has never represented a user's selected reroll profile.
+SEED_OBSERVER_ID = 'seed-goals'
+
+
+def allows_factor_reroll(profile):
+    if not profile or profile.get('id') == SEED_OBSERVER_ID:
+        return False
+    if profile.get('requirements'):
+        return True
+    for rule in profile['weights']:
+        start = rule['min_stars'] - 1
+        scores = rule.get('scores')
+        if scores is not None:
+            if any(score > 0 for score in scores[start:]):
+                return True
+        elif rule['weight'] > 0 and any(multiplier > 0 for multiplier in profile['star_weights'][start:]):
+            return True
+    return False
 
 def validate_targets(value, known_keys=None):
     if not isinstance(value, list) or not 1 <= len(value) <= 100:
@@ -19,16 +39,72 @@ def validate_targets(value, known_keys=None):
         targets.append(dict(row))
     return targets
 
-def targets_met(rows, targets):
-    targets = validate_targets(targets)
+def _factor_stars(rows):
     if not isinstance(rows, list) or not rows:
-        return False
+        return {}
     seen = {}
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get('key'), str) or row['key'] in seen or (type(row.get('stars')) is not int) or (not 1 <= row['stars'] <= 3):
-            return False
+            return {}
         seen[row['key']] = row['stars']
+    return seen
+
+
+def targets_met(rows, targets):
+    targets = validate_targets(targets)
+    seen = _factor_stars(rows)
     return all((seen.get(row['key'], 0) >= row['min_stars'] for row in targets))
+
+
+def matching_profile_keys(rows, profile):
+    """Return the evidence for a complete match, never a vacuous or partial hit."""
+    requirements = (profile or {}).get('requirements')
+    if not requirements:
+        return []
+    stars = _factor_stars(rows)
+    matched = []
+    for color in ('blue', 'pink', 'green'):
+        rule = requirements.get(color)
+        if not rule:
+            continue
+        keys = (key for key in stars if key.startswith('green:')) if color == 'green' else rule['keys']
+        hit = next((key for key in keys if stars.get(key, 0) >= rule['min_stars']), None)
+        if hit is None:
+            return []
+        matched.append(hit)
+    white = requirements.get('white')
+    if white:
+        # The validator rejects keys shared across groups. Count at most one
+        # factor per group, even when several of its alternatives are present.
+        witnesses = []
+        for group in white['groups']:
+            hit = next((item['key'] for item in group if item['key'] not in witnesses
+                        and stars.get(item['key'], 0) >= item['min_stars']), None)
+            if hit is not None:
+                witnesses.append(hit)
+        if len(witnesses) < white['min_groups']:
+            return []
+        matched.extend(witnesses)
+    return matched
+
+
+def profile_targets_met(rows, profile):
+    return bool(matching_profile_keys(rows, profile))
+
+
+def factor_rank(rows, score, profile, targets=None):
+    """Legacy explicit batch stop goals outrank a per-roll hit, then score."""
+    return (bool(targets and targets_met(rows, targets)), profile_targets_met(rows, profile), score)
+
+
+def cycle_match_keys(rows, config):
+    """Only one source can authorize ending the whole cycle early."""
+    targets = config['cycle']['targets']
+    if targets:
+        return [item['key'] for item in targets] if targets_met(rows, targets) else []
+    profile = (config['harvest'].get('preset') or {}).get('factor_profile')
+    return matching_profile_keys(rows, profile)
+
 
 @contextmanager
 def seed_policy(targets, remaining_tp):

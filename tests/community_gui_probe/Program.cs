@@ -78,7 +78,7 @@ static void CheckOpenCatalog(string[] modes)
                   var options = policy[cut ? "cut_options" : "career_options"]!;
                   return (int?)options[cut ? "cut" : "setup"]?["support_deck"] == 0
                       && (string?)options["larc_policy"]?["revision"] == template.RecommendedRevision;
-              }), "create and compile template in five modes, inherit or preserve deck: " + template.Id);
+              }), "create and compile template for each public purpose, inherit or preserve deck: " + template.Id);
     }
 }
 
@@ -127,11 +127,12 @@ try
     Environment.SetEnvironmentVariable(hash, null);
     StrategyPackCatalog.Reload();
     Check(!StrategyPackCatalog.HasExternalPack && StrategyPackCatalog.DefaultRevision == "2.3", "legacy path ignored");
-    var modes = new[]{"direct_career","cut_preserve","cut_then_career","ss_sieve_cycle","ace_career_cycle"};
+    var modes = new[]{"direct_career","parent_career"};
     CheckOpenCatalog(modes);
     Check(UmaWorkflowLibraryModel.VisibleModes().Select(m=>m.Id).SequenceEqual(modes)
           && StrategyPackCatalog.UnlockedWorkflowModeIds.SequenceEqual(modes)
-          && StrategyPackCatalog.AllowCustomWorkflowModes, "all five workflows and custom editing");
+          && !StrategyPackCatalog.AllowCustomWorkflowModes, "strategy data only provides public workflows");
+    Check(UmaWorkflowLibraryModel.VisibleModes(true).Length==6, "signed extension includes legacy modes");
     var build = UmaWorkflowLibraryModel.CreateBlankBuild("Basics",null);
     foreach(var mode in modes) Check(UmaWorkflowLibraryModel.CompileV2(build,mode).Count>0, "compile " + mode);
     var library = new JObject { ["selected_mode_id"]="ss_sieve_cycle", ["builds"]=new JArray(build) };

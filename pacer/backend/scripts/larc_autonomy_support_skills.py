@@ -3,7 +3,7 @@ from pathlib import Path
 import hashlib,json,os,sys,time
 import cv2
 from core.auto_trainer.config import load_goal_config
-from core.auto_trainer.larc_support_skill_startup import (startup_target,due_reasons,held_speed_skills,
+from core.auto_trainer.larc_support_skill_startup import (startup_target,due_reasons,held_speed_skills,available_mid_pt,
     execution_options,normalize_mid_skill_learning,learning_completion,waiting_status,learning_mode)
 from core.auto_trainer.larc_outing_route import menu_identity
 from core.auto_trainer.route_transition_session import RouteTransitionSession
@@ -53,6 +53,9 @@ def _consume_trigger_dates(ledger):
     checked.update(reason.removeprefix('date:') for reason in ledger.get('trigger_reasons',[])
         if reason.startswith('date:'))
     ledger['checked_dates']=sorted(checked)
+    races={reason.removeprefix('race:') for reason in ledger.get('trigger_reasons',[]) if reason.startswith('race:')}
+    if races:
+        ledger['checked_races']=sorted(races | set(ledger.get('checked_races', [])))
 
 class StartupNavigation:
     def __init__(self,ctx,*,adb=None,safety=None,gate=None,provider=None,sleep=time.sleep):
@@ -220,10 +223,15 @@ def _record_support_purchase_history(ledger, *, turn_index, before_pt, after_pt,
 
 def finish_startup_learning(ctx,ledger,proof,output,*,navigation_factory=StartupNavigation):
     navigation=navigation_factory(ctx)
-    source,provider=navigation.finish_confirmed_return(output)
-    state=provider['state_context']
+    if ledger.get('race_day'):
+        source=navigation.return_race_day(output)
+        provider=None
+        state={}
+    else:
+        source,provider=navigation.finish_confirmed_return(output)
+        state=provider['state_context']
     diagnostics={}
-    if state.get('current_stats',{}).get('skill_pt')!=proof['remaining_skill_points']:
+    if not ledger.get('race_day') and state.get('current_stats',{}).get('skill_pt')!=proof['remaining_skill_points']:
         diagnostics['skill_pt_reading_discrepancy']={'menu':state.get('current_stats',{}).get('skill_pt'),
             'verified_worker':proof['remaining_skill_points']}
     if (ledger.get('before_remaining_turns') is not None and state.get('remaining_turns')!=ledger['before_remaining_turns']
@@ -253,9 +261,10 @@ def finish_startup_learning(ctx,ledger,proof,output,*,navigation_factory=Startup
     ledger.pop('pending_worker_root',None)
     _learning_status(ctx,"learned","purchase_recovered","已完成上次技能学习收尾",mode=ledger.get("target",{}).get("mode","legacy_speed_startup"),selected_count=len(proof["learned_skill_ids"]))
     _atomic_write_json(ctx.root/'session/larc_support_skill_startup.json',ledger)
-    ctx.menu_observation={'screenshot_path':source,'result':{'performed':False,'reason':'ready_main_menu',
-        'frame_safety':{'source_image_sha256':hashlib.sha256(Path(source).read_bytes()).hexdigest()},
-        'decision':{'evidence':{'screen_text':{'normalized_text':state.get('target_text','')}}}}}
+    if not ledger.get('race_day'):
+        ctx.menu_observation={'screenshot_path':source,'result':{'performed':False,'reason':'ready_main_menu',
+            'frame_safety':{'source_image_sha256':hashlib.sha256(Path(source).read_bytes()).hexdigest()},
+            'decision':{'evidence':{'screen_text':{'normalized_text':state.get('target_text','')}}}}}
     report={'status':ledger['status'],'turn_consumed':False,'confirmed_learning_recovery':proof,
         'after_skill_pt':proof['remaining_skill_points'],'points_basis':'confirmed_learning_receipt',**diagnostics}
     _atomic_write_json(Path(output)/'recovery_report.json',report)
@@ -270,6 +279,12 @@ def resume_support_skill_completion(ctx,output,*,navigation_factory=StartupNavig
     worker_root=ledger.get('pending_worker_root')
     proof=confirmed_startup_learning(ctx,worker_root) if worker_root else None
     if proof is None:raise ValueError('support_skill_startup_pending_purchase')
+    if ledger.get("race_day"):
+        from scripts.larc_autonomy_arc_skills import ArcSkillNavigation
+        finish_startup_learning(ctx, ledger, proof, output, navigation_factory=(
+            ArcSkillNavigation if navigation_factory is StartupNavigation else navigation_factory))
+        # Let the ordinary route re-observe the race day. It is not a training home.
+        return None
     return finish_startup_learning(ctx,ledger,proof,output,navigation_factory=navigation_factory)
 
 def launch_worker(ctx,output,request):
@@ -322,8 +337,59 @@ def launch_worker(ctx,output,request):
         'diagnostics_path':diag_path,
     }
 
+IMPORTANT_RACE_TARGETS = frozenset({
+    "larc_japan_derby_top3", "larc_takarazuka_top3", "larc_niel_participation", "larc_foy_participation",
+})
+
+
+def prepare_race_day_skills(ctx, goal, source, race, output_dir, *, navigation_factory=None, worker=launch_worker):
+    """Fixed race days have a separate skill button and no ordinary home stats."""
+    from core.auto_trainer.skill_schedule import game_date, select_node
+    from scripts.larc_autonomy_arc_skills import ArcSkillNavigation, arc_year, legacy_visit_started
+    settings = getattr(goal.skill_timing, "mid_skill_learning", None) or {}
+    period = game_date((race.get("period") or {}).get("value"))
+    if (not settings.get("enabled") or race.get("status") != "verified"
+            or not period
+            or not getattr(ctx,"prerace_skill_enabled",True)
+            or getattr(ctx,"cut_farming_hook",None) is not None):
+        return None
+    # Only the original four targets inherit the generic pre-race list.
+    # An Arc race can use the same navigation on its explicitly selected date.
+    race_id = race.get("target_id") if race.get("target_id") in IMPORTANT_RACE_TARGETS else None
+    if not race_id:
+        year = arc_year(race)
+        if not year or not select_node(settings, period) or legacy_visit_started(ctx, year):
+            return None
+    elif not select_node(settings, period, before_race=True):
+        return None
+    result, _, _ = _scheduled_visit(ctx, goal, source, None, output_dir, race_id=race_id,
+                                    race_context=race, navigation_factory=navigation_factory or ArcSkillNavigation,
+                                    worker=worker)
+    return result
+
+
 def prepare_support_skills(ctx,source,provider,output_dir,*,cut_mode=False,navigation_factory=StartupNavigation,worker=launch_worker):
     goal=load_goal_config(ctx.root/'goal.json')
+    race_id=None
+    configured=goal.skill_timing.mid_skill_learning or {}
+    if (not cut_mode and getattr(ctx, "allow_fixed_races", False) and configured.get("enabled")
+            and configured.get("before_race", {}).get("enabled") and getattr(goal,"custom_races",None)):
+        from core.auto_trainer.larc_custom_race import due_custom_race
+        spec=due_custom_race(ctx.root,goal,provider.get("larc_period"))
+        if spec and spec.get("grade") == "G1":
+            race_id=spec["race_id"]
+    return _scheduled_visit(ctx,goal,source,provider,output_dir,cut_mode=cut_mode,
+                            race_id=race_id,navigation_factory=navigation_factory,worker=worker)
+
+
+def _scheduled_visit(ctx,goal,source,provider,output_dir,*,cut_mode=False,race_id=None,race_context=None,
+                     navigation_factory=StartupNavigation,worker=launch_worker):
+    from core.auto_trainer.skill_schedule import for_node, game_date, date_skill_owner
+    race_day=race_context is not None
+    state={} if race_day else provider['state_context']
+    period=(race_context['period']['value'] if race_day else
+            provider.get('larc_period',{}).get('value') or request_period(state))
+    timing=for_node(goal.skill_timing,period,before_race=bool(race_id))
     configured=goal.skill_timing.mid_skill_learning
     # Old cut templates must not opt in by carrying a legacy card fact/list.
     if cut_mode and configured is None:
@@ -334,9 +400,14 @@ def prepare_support_skills(ctx,source,provider,output_dir,*,cut_mode=False,navig
         from core.auto_trainer.run_support_profile import load_profile
         try:profile=load_profile(ctx.root,ctx.run_id)
         except (OSError,ValueError):profile=None
-    target=startup_target(profile,ctx.run_id,goal.skill_timing)
+    target=startup_target(profile,ctx.run_id,timing)
     if not target['enabled']:
-        _learning_status(ctx,**waiting_status({},target,run_id=ctx.run_id,turn=ctx.progress["next_turn"],points=None,timing=goal.skill_timing))
+        if (target.get('reason')=='early_skill_allowlist_empty' and configured and timing is goal.skill_timing
+                and (any(d.get('skill_list') for d in configured['dates'])
+                     or configured.get('before_race',{}).get('skill_list'))):
+            _learning_status(ctx,'waiting','node_wait','共用名单为空，等待已指定清单的节点',mode=learning_mode(timing))
+            return None,source,provider
+        _learning_status(ctx,**waiting_status({},target,run_id=ctx.run_id,turn=ctx.progress["next_turn"],points=None,timing=timing))
         if (configured is not None and normalize_mid_skill_learning(configured)['enabled']
                 and target.get('reason')=='early_skill_allowlist_empty'):
             return _notice_once(ctx,'early_skill_allowlist_empty',
@@ -344,38 +415,55 @@ def prepare_support_skills(ctx,source,provider,output_dir,*,cut_mode=False,navig
         return None,source,provider
     ledger_path=ctx.root/'session/larc_support_skill_startup.json'
     ledger=read(ledger_path) if ledger_path.is_file() else {'schema_version':'larc_support_skill_startup.v1','run_session_id':ctx.run_id,'owned_skill_ids':[]}
-    state=provider['state_context'];points=state.get('current_stats',{}).get('skill_pt');turn=ctx.progress['next_turn']
+    points=state.get('current_stats',{}).get('skill_pt');turn=ctx.progress['next_turn']
     if ledger.get('status')=='pending_purchase':raise ValueError('support_skill_startup_pending_purchase')
     revision=state.get('scenario_state',{}).get('skill_hint_revision')
-    period=provider.get('larc_period',{}).get('value') or request_period(state)
     reasons=due_reasons(ledger,target,run_id=ctx.run_id,turn=turn,points=points,
-        timing=goal.skill_timing,information_revision=revision,period=period)
+        timing=timing,information_revision=revision,period=period,race_id=race_id,race_day=race_day)
     if not reasons:
+        if race_day:return None,source,provider
         keep=_read_learning_status(ctx)
         if not (ledger.get("last_checked_turn")==turn and keep.get("turn_index")==turn and keep.get("status") in {"learned","skipped"}):
             _learning_status(ctx,**waiting_status(ledger,target,run_id=ctx.run_id,turn=turn,points=points,timing=goal.skill_timing,period=period))
         return None,source,provider
-    options=execution_options(goal.skill_timing,period=period)
-    if options['max_cost']==0 or options['spend_fraction']==0:
-        _learning_status(ctx,"skipped","no_purchase_budget","中途技能预算为0，暂不购买",mode=learning_mode(goal.skill_timing))
+    if not cut_mode and game_date(period):
+        from core.auto_trainer.larc_manual_handoff import snapshot
+        manual=snapshot(ctx.root)
+        if date_skill_owner(configured or {}, period, manual) == 'manual_handoff':
+            _learning_status(ctx,'skipped','manual_handoff','本回合交给手动处理，跳过中途购买',mode=learning_mode(timing))
+            return None,source,provider
+    options=execution_options(timing,period=period,before_race=bool(race_id))
+    if options["max_skills"] == 0:
+        _learning_status(ctx, "skipped", "no_purchase_count", "本次中途学习上限为 0 个，已跳过", mode=learning_mode(timing))
+        return _notice_once(ctx, "no_purchase_count"),source,provider
+    if (options['max_cost']==0 or options['spend_fraction']==0
+            or (type(points) is int and available_mid_pt(points,options)==0)):
+        _learning_status(ctx,"skipped","no_purchase_budget","本次中途学习没有可用预算，已跳过",mode=learning_mode(timing))
         return _notice_once(ctx,'no_purchase_budget'),source,provider
     if not getattr(ctx,'d1_skill_root',None) or not getattr(ctx,'external_skill_db_path',None):
         _learning_status(ctx,"skipped","driver_not_configured","中途技能执行器尚未配置",mode=learning_mode(goal.skill_timing))
         return _notice_once(ctx,'driver_not_configured',target=target),source,provider
     output=Path(output_dir);output.mkdir(parents=True,exist_ok=True)
     ledger.update(last_checked_turn=turn,last_checked_pt=points,information_revision=revision,status='checking',target=target,
-        options=options,early_skill_allowlist=goal.skill_timing.early_skill_allowlist,trigger_reasons=reasons)
+        options=options,early_skill_allowlist=timing.early_skill_allowlist,trigger_reasons=reasons,
+        race_day=race_day,min_pt=timing.min_pt)
+    mid_list = (getattr(timing, "arc_policy", {}) or {}).get("shared_skill_lists", {}).get("mid")
+    if mid_list is not None:
+        ledger["shared_mid_list"] = mid_list
+    else:
+        ledger.pop("shared_mid_list", None)
     _atomic_write_json(ledger_path,ledger)
-    _learning_status(ctx,"checking","checking","正在检查允许中途学习的技能",mode=learning_mode(goal.skill_timing),trigger_reasons=reasons)
+    _learning_status(ctx,"checking","checking","正在检查允许中途学习的技能",mode=learning_mode(timing),trigger_reasons=reasons)
     navigation=navigation_factory(ctx)
     report={'visited':False,'turn_consumed':False,'target':target,'before_skill_pt':points,'trigger_reasons':reasons}
-    if not navigation.open(source,output):
+    opened=navigation.open(source,output,expected_race=race_context) if race_day else navigation.open(source,output)
+    if not opened:
         ledger['status']='entry_unverified';_atomic_write_json(ledger_path,ledger)
         _learning_status(ctx,"skipped","entry_unverified","技能入口未确认，本次未学习",mode=learning_mode(goal.skill_timing))
         return {**report,'status':'entry_unverified'},source,provider
     report['visited']=True
-    request={'required':target['required'],'year':provider['larc_period']['value']['year_index'],'ledger_path':ledger_path,
-        'max_purchase_count':min(48,len(goal.skill_timing.early_skill_allowlist)) if learning_mode(goal.skill_timing)=="allowlist_v1" else 5}
+    request={'required':target['required'],'year':period['year_index'],'ledger_path':ledger_path,
+        'max_purchase_count':min(options["max_skills"], target["required"] if target.get("mode")=="allowlist_v1" else 5)}
     result=worker(ctx,output/'worker',request);report['worker']=result
     if result.get('purchase_may_have_occurred') and (result.get('ok') is not True or result.get('stage')!='complete'):
         ledger.update(status='pending_purchase',pending_worker_root=str(output/'worker'),
@@ -391,8 +479,14 @@ def prepare_support_skills(ctx,source,provider,output_dir,*,cut_mode=False,navig
         # no-purchase scans can retry on this date after the current action.
         _consume_trigger_dates(ledger)
         _atomic_write_json(ledger_path,ledger)
-    source,provider=navigation.return_menu(output,worker_returned=result.get('returned') is True)
-    fresh=provider['state_context'];after_points=fresh.get('current_stats',{}).get('skill_pt')
+    if race_day:
+        source=navigation.return_race_day(output,worker_returned=result.get('returned') is True)
+        fresh={}
+        after_points=result.get('remaining_skill_points')
+        report['before_skill_pt']=(result.get('before') or {}).get('current_skill_points')
+    else:
+        source,provider=navigation.return_menu(output,worker_returned=result.get('returned') is True)
+        fresh=provider['state_context'];after_points=fresh.get('current_stats',{}).get('skill_pt')
     if fresh.get('remaining_turns')!=state.get('remaining_turns') or request_period(fresh)!=request_period(state):
         report['calendar_reading_discrepancy']={'before_remaining_turns':state.get('remaining_turns'),
             'after_remaining_turns':fresh.get('remaining_turns'),'before_period':request_period(state),
@@ -414,15 +508,19 @@ def prepare_support_skills(ctx,source,provider,output_dir,*,cut_mode=False,navig
     ledger.update(status='complete' if ledger.get('completed') else 'deferred',
         last_checked_pt=after_points if type(after_points) is int else result.get('remaining_skill_points',points))
     _atomic_write_json(ledger_path,ledger)
-    safety=FrameSafetyAnalyzer().analyze(Path(source))
-    ctx.menu_observation={'screenshot_path':source,'result':{'frame_safety':safety.to_dict(),'decision':{'evidence':{'screen_text':{'normalized_text':safety.visible_text}}}}}
+    if not race_day:
+        safety=FrameSafetyAnalyzer().analyze(Path(source))
+        ctx.menu_observation={'screenshot_path':source,'result':{'frame_safety':safety.to_dict(),'decision':{'evidence':{'screen_text':{'normalized_text':safety.visible_text}}}}}
     learned=result.get("learning_result",{}).get("ok") is True
     selected_count=len(result.get("selected_action_ids",[])) if learned else 0
     status="learned" if learned else "complete" if ledger.get("completed") else "skipped"
     reason="skills_learned" if learned else "legacy_speed_target_complete" if ledger.get("completed") else result.get("reason","no_suitable_skills")
     message=f"已学习{selected_count}个名单技能" if learned else "旧版高峰启动目标已完成" if ledger.get("completed") else "本次没有符合名单、折扣和预算的可学习技能"
-    if learned and diagnostic.get("deferred_by_batch_limit",0):message+="；执行器单次最多48个，其余等待下一次设置的检查时间"
-    _learning_status(ctx,status,reason,message,mode=learning_mode(goal.skill_timing),selected_count=selected_count,
+    if learned and diagnostic.get("deferred_by_batch_limit",0):
+        message+=f"。本次中途学习上限为 {options['max_skills']} 个"
+    if mid_list:
+        message=f"{mid_list['name']} · 前 {mid_list['through']} 档 · "+message
+    _learning_status(ctx,status,reason,message,mode=learning_mode(timing),selected_count=selected_count,trigger_reasons=reasons,
         next_check_turn=turn+normalize_mid_skill_learning(configured)["interval_turns"] if configured is not None and normalize_mid_skill_learning(configured)["interval_enabled"] else None)
     report.update(status=ledger['status'],ownership=held,after_skill_pt=after_points)
     _atomic_write_json(output/'report.json',report)

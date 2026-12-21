@@ -63,6 +63,10 @@ def resolve_skill_evolution_page(
                  & (chsv[:, :, 1] >= 100) & (chsv[:, :, 2] >= 170)).mean()
             ) >= 0.45
 
+    # An explicit opt-out must select 不进化, even if a pink option is already
+    # highlighted. Only the absence of a preference uses the legacy auto path.
+    if isinstance(evolution_policy, dict) and evolution_policy.get("enabled") is False:
+        evolution_policy = {"enabled": True, "default_branch": "skip"}
     policy_active = (
         isinstance(evolution_policy, dict)
         and bool(evolution_policy.get("enabled"))

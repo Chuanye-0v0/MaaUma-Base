@@ -19,10 +19,17 @@ def validate_purchase_plan(batch, prepared, inventory, plan, initial):
             or not hooks._within_senior_stage_budget(plan, batch.stage_budget, initial)
             or (not actions and remaining != initial) or (actions and remaining >= initial)):
         raise ValueError("prerace_plan_points_or_count_invalid")
-    if batch.request.purpose == "support_startup" and (
-            not set(actions) <= set(batch.report["startup"].get("selected_skill_ids", []))
-            or len(actions) > batch.report["startup"].get("safe_remaining", 0)):
-        raise ValueError("startup_plan_not_bound_to_qualified_candidates")
+    if batch.request.purpose == "support_startup":
+        startup = batch.report["startup"]
+        if (not set(actions) <= set(startup.get("selected_skill_ids", []))
+                or len(actions) > startup.get("safe_remaining", 0)):
+            raise ValueError("startup_plan_not_bound_to_qualified_candidates")
+        # A replanned cart may drop items, but never exceed the original
+        # qualified cost or the player's limit for this specific date.
+        if actions and (len(actions) > startup["options"]["max_skills"]
+                        or initial - remaining > startup["spending_budget"]
+                        or initial - remaining > startup["spend_limit_pt"]):
+            raise ValueError("startup_plan_exceeds_mid_limits")
     if batch.arc_policy["enabled"]:
         hooks._target_policy().validate_target_plan(actions, prepared["target_diagnostic"],
                                                     remaining_skill_points=remaining)

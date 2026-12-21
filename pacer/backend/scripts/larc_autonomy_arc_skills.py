@@ -36,14 +36,26 @@ def arc_year(context):
                     and date.get("month") == 10 and date.get("half") == "first") else None
 
 
+def legacy_visit_started(ctx, year):
+    """A recovered pre-update cart already owns this race, including its return."""
+    path = ctx.root / "session/larc_arc_skills.json"
+    if not path.is_file():
+        return False
+    ledger = read(path)
+    if ledger.get("run_session_id") != ctx.run_id or ledger.get("device") != ctx.progress["device"]:
+        raise ValueError("arc_skill_session_mismatch")
+    stage = ledger.get("stages", {}).get(str(year)) or {}
+    return bool(stage.get("pending_worker") or stage.get("batches") or stage.get("status") == "complete")
+
+
 class ArcSkillNavigation(StartupNavigation):
-    def open(self, source, folder, *, expected_year=None):
+    def open(self, source, folder, *, expected_year=None, expected_race=None):
         # The route owner observed source on a different ADB instance. Only
         # our own fresh frame binds this navigation to the current input epoch.
         control = current()
         if control is not None and self.frames.adb.address != self.ctx.progress["device"]:
             raise ValueError("arc_skill_session_mismatch")
-        if expected_year is None:
+        if expected_year is None and expected_race is None:
             # Compatibility with two-argument callers. The old frame identifies
             # the expected race only; it can never authorize a tap.
             prior = self.safety.analyze(source)
@@ -59,17 +71,24 @@ class ArcSkillNavigation(StartupNavigation):
             packet = self.safety.analyze(source)
             fresh = read_larc_race_day_context(source, source_sha256=packet.source_image_sha256,
                                                visible_text=packet.visible_text)
-            observed_year = arc_year(fresh)
-            if observed_year is None or observed_year != expected_year:
+            if expected_race is not None:
+                from core.auto_trainer.skill_schedule import game_date
+                matches=(fresh.get("status")=="verified" and fresh.get("target_id")==expected_race["target_id"]
+                    and game_date(fresh["period"]["value"])==game_date(expected_race["period"]["value"]))
+            else:
+                matches=arc_year(fresh)==expected_year
+            if not matches:
                 if attempt == 0 and fresh.get("status") == "unverified":
                     self.sleep(.2)
                     continue
+                if expected_race is not None:return False
                 raise ValueError("arc_skill_not_race_day")
             label, confidence = _CALENDAR_REGION_READER.read_line(image[1080:1130, 60:155])
             if label != "技能" or confidence < .95:
                 if attempt == 0:
                     self.sleep(.2)
                     continue
+                if expected_race is not None:return False
                 raise ValueError("arc_skill_entry_not_found")
             try:
                 self.tap(source, (108, 1095), "main_menu", "arc.skills.open", ("skill_acquisition", "loading"))
@@ -342,22 +361,35 @@ def prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fact
             entrypoint="prepare_arc_skills", raised=raised, error=caught_error)
 
 
+def _no_purchase_reason(report):
+    """Only attribute a skip to a specific filter when the planner agrees."""
+    diagnostic = (report.get("preference_preparation") or {}).get("target_diagnostic") or {}
+    if not diagnostic.get("list_only"):
+        return None
+    points = report.get("remaining_skill_points")
+    if type(points) is int and points <= diagnostic.get("reserve_skill_pt", 0):
+        return "points_reserved"
+    listed = set(diagnostic.get("listed_skill_ids", []))
+    if not listed or diagnostic.get("eligible_skill_ids"):
+        return None
+    reasons = {item.get("reason") for item in diagnostic.get("skills", []) if item.get("skill_id") in listed}
+    if not reasons:
+        return "listed_skills_not_visible"
+    return reasons.pop() if len(reasons) == 1 else None
+
+
 def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_factory,
                         worker):
-    from core.auto_trainer.larc_target_skills import read_current_stats, summarize_run_skill_pt
+    from core.auto_trainer.larc_target_skills import list_only_policy, read_current_stats, summarize_run_skill_pt
 
     goal = load_goal_config(ctx.root/"goal.json")
-    policy = goal.skill_timing.arc_policy
     year = arc_year(race_context)
-    if not policy.get("enabled") or year is None or getattr(ctx, "cut_farming_hook", None) is not None:
+    if year is None or getattr(ctx, "cut_farming_hook", None) is not None:
         return None
-    if not getattr(ctx, "terminal_skill_enabled", True):
-        return {"ok": True, "status": "disabled_by_execution_options", "year": year}
-    tiered_mode = policy.get("mode") == "tiered_ladder"
-    if year == 2 and not tiered_mode and not policy.get("classic_allowlist") and not policy.get("auto_cm", True):
-        return {"ok": True, "status": "classic_allowlist_empty", "year": year, "turn_consumed": False}
-    if not getattr(ctx, "d1_skill_root", None) or not getattr(ctx, "external_skill_db_path", None):
-        return {"ok": False, "status": "skill_driver_not_configured", "year": year}
+    policy = list_only_policy(goal.skill_timing.arc_policy, year=year)
+    skip_reason = policy.get("skip_reason")
+    if not getattr(ctx, "prerace_skill_enabled", True):
+        skip_reason = "disabled_by_execution_options"
     ledger_path = ctx.root/"session/larc_arc_skills.json"
     ledger = read(ledger_path) if ledger_path.is_file() else {
         "schema_version": "larc_arc_skills.v1", "run_session_id": ctx.run_id, "device": ctx.progress["device"], "stages": {}}
@@ -369,56 +401,50 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
         return {"ok": True, "status": "already_complete", "year": year, "turn_consumed": False}
     if stage and stage.get("turn_index") != ctx.progress["next_turn"]:
         raise ValueError("arc_skill_pending_turn_mismatch")
+    if stage and stage.get("pending_worker"):
+        # Reconcile the submitted batch, but never open a fresh follow-up
+        # cart when the current date belongs to a manual or scheduled visit.
+        from core.auto_trainer.larc_manual_handoff import snapshot
+        from core.auto_trainer.skill_schedule import date_skill_owner
+        mid = getattr(goal.skill_timing, "mid_skill_learning", None) or {}
+        skip_reason = date_skill_owner(mid, race_context["period"]["value"], snapshot(ctx.root)) or skip_reason
+    if skip_reason and not (stage and stage.get("pending_worker")):
+        return {"ok": True, "status": skip_reason, "year": year, "turn_consumed": False}
 
     stage_policy = policy.get("stage_policy") or {}
     c_cfg = stage_policy.get("classic_arc") or {}
     s_cfg = stage_policy.get("senior_arc") or {}
     can_gate_before_nav = stage is None or (not stage.get("pending_worker") and not stage.get("batches"))
-    initial_max_purchase = None
-    if tiered_mode and year == 2:
-        c_mode = c_cfg.get("mode", "stat_rescue")
-        if can_gate_before_nav and c_mode == "skip":
-            return {"ok": True, "status": "skipped_by_stage_policy", "year": 2,
-                    "turn_consumed": False, "skill_pt_ledger": summarize_run_skill_pt(ctx.root)}
-        if can_gate_before_nav and c_mode == "stat_rescue":
-            stats = read_current_stats(ctx.root, ctx.progress, getattr(ctx, "current_stats", None))
-            spd_ok = type(stats.get("speed")) is int and stats["speed"] >= c_cfg.get("speed_threshold", 900)
-            sta_ok = type(stats.get("stamina")) is int and stats["stamina"] >= c_cfg.get("stamina_threshold", 600)
-            if spd_ok and sta_ok:
-                return {"ok": True, "status": "skipped_stats_sufficient", "year": 2,
-                        "current_stats": stats, "turn_consumed": False,
-                        "skill_pt_ledger": summarize_run_skill_pt(ctx.root)}
-            initial_max_purchase = c_cfg.get("max_skills", 2)
-    elif tiered_mode and year == 3:
-        s_mode = s_cfg.get("mode", "t0_only")
-        if can_gate_before_nav and s_mode == "skip":
-            return {"ok": True, "status": "skipped_by_stage_policy", "year": 3,
-                    "turn_consumed": False, "skill_pt_ledger": summarize_run_skill_pt(ctx.root)}
-        if s_mode in {"t0_only", "speed_only"}:
-            initial_max_purchase = s_cfg.get("max_skills", 5)
+    if year == 2 and can_gate_before_nav and c_cfg.get("mode") == "stat_rescue":
+        stats = read_current_stats(ctx.root, ctx.progress, getattr(ctx, "current_stats", None))
+        spd_ok = type(stats.get("speed")) is int and stats["speed"] >= c_cfg["speed_threshold"]
+        sta_ok = type(stats.get("stamina")) is int and stats["stamina"] >= c_cfg["stamina_threshold"]
+        if spd_ok and sta_ok:
+            return {"ok": True, "status": "skipped_stats_sufficient", "year": 2,
+                    "current_stats": stats, "turn_consumed": False,
+                    "skill_pt_ledger": summarize_run_skill_pt(ctx.root)}
+    if not getattr(ctx, "d1_skill_root", None) or not getattr(ctx, "external_skill_db_path", None):
+        return {"ok": False, "status": "skill_driver_not_configured", "year": year}
 
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
     if stage is None:
         style, _ = resolve_configured_running_style(goal, visible_text="凯旋门")
-        request = {"year": year}
+        request = {"year": year, "max_purchase_count": (c_cfg if year == 2 else s_cfg)["max_skills"]}
         if style in {"leader", "front", "betweener", "chaser"}:
             request["style"] = style
-        if initial_max_purchase is not None:
-            request["max_purchase_count"] = initial_max_purchase
         stage = {"status": "ready", "turn_index": ctx.progress["next_turn"], "year": year,
                  "request": request,
                  "race_context": race_context, "batches": [], "turn_consumed": False}
         ledger["stages"][key] = stage
         _atomic_write_json(ledger_path, ledger)
 
-    tiered_senior_t0 = tiered_mode and year == 3 and s_cfg.get("mode", "t0_only") in {"t0_only", "speed_only"}
     senior_max_skills = s_cfg.get("max_skills", 5)
     senior_reserve_pt = s_cfg.get("reserve_pt", 500)
     # An explicit spend ceiling belongs to the whole stage. One completed
     # batch (including a verified no-purchase return) finishes this policy;
     # retries before confirmation never authorize a second purchase batch.
-    capped_senior = tiered_senior_t0 and "max_spend_pt" in s_cfg
+    capped_senior = year == 3 and "max_spend_pt" in s_cfg
     bought_total = 0
     for bp in stage["batches"]:
         bp_path = Path(bp)
@@ -431,8 +457,9 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
                 pass
     # Classic retains its one-batch budget for later discounts. Senior may use
     # several existing D1 batches, each with the newly observed remaining Pt.
-    while not stage["batches"] or (year != 2 and not capped_senior):
-        if tiered_senior_t0:
+    allow_more_batches = year == 3 and not capped_senior
+    while stage.get("pending_worker") or (not skip_reason and (not stage["batches"] or allow_more_batches)):
+        if year == 3 and not stage.get("pending_worker"):
             remaining_cap = senior_max_skills - bought_total
             if remaining_cap <= 0:
                 break
@@ -447,6 +474,12 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
             result = read(path/"worker_report.json") if (path/"worker_report.json").is_file() else {}
             if not _worker_bound(ctx, result, year):
                 raise ValueError("arc_skill_worker_context_mismatch")
+            # Old runs can have a submitted cart but no user list. Recover
+            # its receipt or return from a read-only scan, never re-plan it.
+            if (skip_reason and result.get("purchase_may_have_occurred") is False
+                    and result.get("stage") in {"loading", "preparing"}
+                    and not any((path / name).exists() for name in ("selection", "confirmation"))):
+                return _degrade_zero_purchase_stage(ctx, stage, ledger, ledger_path, navigation, output, year, skip_reason)
             if unconfirmed_capture_recovery_points(result, path) is not None:
                 recovered = batch.with_name(batch.name + "_cart_reset")
                 stage["pending_worker"] = str(recovered)
@@ -459,7 +492,7 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
                 discarded = stage.setdefault("discarded_batches", [])
                 discarded.append({**loading_zero, "stage": "loading"})
                 _atomic_write_json(ledger_path, ledger)
-                if len(discarded) >= 2:
+                if skip_reason or len(discarded) >= 2:
                     return _degrade_zero_purchase_stage(ctx, stage, ledger, ledger_path, navigation, output, year, result.get("reason"))
                 fresh = batch.with_name(batch.name + "_adb_retry")
                 stage["pending_worker"] = str(fresh)
@@ -468,7 +501,7 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
                 path = fresh
             if stage.get("preparation_restarts") and _zero_purchase_preparation(ctx, path, result, year) is not None:
                 return _degrade_zero_purchase_stage(ctx, stage, ledger, ledger_path, navigation, output, year, result.get("reason"))
-            retry = _observe_preparation_retry(ctx, path, result, year,
+            retry = None if skip_reason else _observe_preparation_retry(ctx, path, result, year,
                 batch.with_name(batch.name+"_prepare_observe"), navigation)
             if retry is not None:
                 fresh = batch.with_name(batch.name+"_reprepare")
@@ -476,9 +509,7 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
                 stage.setdefault("preparation_restarts", []).append(retry)
                 stage["pending_worker"] = str(fresh)
                 _atomic_write_json(ledger_path, ledger)
-                request = dict(stage["request"]) if capped_senior else {"year": year,
-                    **({"style": stage["request"]["style"]} if stage["request"].get("style") else {})}
-                result = worker(ctx, fresh, request)
+                result = worker(ctx, fresh, dict(stage["request"]))
                 path = fresh
             elif result.get("ok") is not True or result.get("stage") != "complete":
                 final_receipt = path / "confirmation" / "final_confirmation_report.json"
@@ -528,7 +559,7 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
                     discarded = stage.setdefault("discarded_batches", [])
                     discarded.append({"previous_worker": str(path), "reason": result.get("reason"), "stage": result.get("stage")})
                     _atomic_write_json(ledger_path, ledger)
-                    if len(discarded) >= 2:
+                    if skip_reason or len(discarded) >= 2:
                         return _degrade_zero_purchase_stage(ctx, stage, ledger, ledger_path, navigation, output, year, result.get("reason"))
                     fresh = batch.with_name(batch.name + "_adb_retry")
                     stage["pending_worker"] = str(fresh)
@@ -614,6 +645,8 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
             stage.pop("confirmed_recovery_worker", None)
             stage["source_after"] = source
         stage.update(status="ready", remaining_skill_points=result.get("remaining_skill_points"))
+        if not bought_total and not result.get("selected_action_ids"):
+            stage["no_purchase_reason"] = _no_purchase_reason(result)
         _atomic_write_json(ledger_path, ledger)
         points = result.get("remaining_skill_points")
         before = result.get("before", {}).get("current_skill_points")
@@ -621,11 +654,13 @@ def _prepare_arc_skills(ctx, race_context, source, output_dir, *, navigation_fac
         if (not result.get("selected_action_ids") or type(points) is not int or type(before) is not int
                 or points <= 20 or points >= before):
             break
-        if tiered_senior_t0 and (bought_total >= senior_max_skills or points <= senior_reserve_pt):
+        if year == 3 and (bought_total >= senior_max_skills or points <= senior_reserve_pt):
             break
     stage.update(status="complete", source_after=stage.get("source_after", source) if capped_senior else source)
     _atomic_write_json(ledger_path, ledger)
     return {"ok": True, "status": "complete", "year": year, "batches": stage["batches"],
+            "purchased_count": bought_total,
+            "no_purchase_reason": stage.get("no_purchase_reason"),
             "remaining_skill_points": stage.get("remaining_skill_points"), "turn_consumed": False,
             "skill_pt_ledger": summarize_run_skill_pt(ctx.root, current_pt=stage.get("remaining_skill_points"))}
 

@@ -78,6 +78,7 @@ internal sealed class UmaPacerProfileButton : Button
     private readonly TextBlock notice=PacerPolishTheme.TextBlock("",12,PacerPolishTheme.Sub);
     private readonly Flyout menu;
     private Window? owner;
+    internal Func<Task<bool>>? BeforeSwitch { get; init; }
     private bool switching;
     private int query;
 
@@ -99,13 +100,13 @@ internal sealed class UmaPacerProfileButton : Button
         var body=new StackPanel{Width=305,Spacing=8};
         var surface=PacerPolishTheme.Card(body,12);
         PacerPolishTheme.Install(surface);
-        var heading=PacerPolishTheme.TextBlock("选择资料账号",16);
+        var heading=PacerPolishTheme.TextBlock("选择资料档案",16);
         heading.FontWeight=FontWeight.SemiBold;
         body.Children.Add(heading);
         body.Children.Add(PacerPolishTheme.TextBlock("仅切换本地资料，游戏账号和培养方案保持不变。",12,PacerPolishTheme.Sub));
         body.Children.Add(new ScrollViewer {Content=rows,MaxHeight=308,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});
         body.Children.Add(notice);
-        var manage=new Button{Name="PacerManageDataAccounts",Content="管理资料账号…",
+        var manage=new Button{Name="PacerManageDataAccounts",Content="管理资料档案…",
             HorizontalAlignment=HorizontalAlignment.Stretch};
         PacerPolishTheme.Secondary(manage);manage.FontSize=13;
         body.Children.Add(manage);
@@ -204,6 +205,7 @@ internal sealed class UmaPacerProfileButton : Button
         Status("正在切换资料…");
         try
         {
+            if(BeforeSwitch!=null&&!await BeforeSwitch()){Status("已取消切换，保留当前资料档案。");return;}
             var response=await call(new JObject{["action"]="accounts.switch",["account_id"]=id});
             if(UmaAccountManageDialog.ParseAccounts(response).ActiveId!=id||UmaProfileContext.ActiveId!=id)
                 throw new InvalidOperationException("当前资料已变化，请重新选择。");

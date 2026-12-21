@@ -12,15 +12,18 @@ namespace MFAAvalonia.Helper;
 
 public sealed partial class UmaContinuationOptions
 {
-    private sealed class CustomDateSection : Border
+    private sealed class CustomDateSection : Expander
     {
+        protected override Type StyleKeyOverride => typeof(Expander);
         public string NodeId { get; }
+        public int SortOrder => Period(year, month, half);
         private readonly int year;
         private readonly int month;
         private readonly string half;
         private readonly string label;
         private readonly ConditionSectionEditor editor;
         public event Action? Removed;
+        public event Action? Changed;
 
         public CustomDateSection(JObject value)
         {
@@ -28,29 +31,25 @@ public sealed partial class UmaContinuationOptions
             year = ParseIntToken(value["year"], 2, 1, 3);
             month = ParseIntToken(value["month"], 12, 1, 12);
             half = (string?)value["half"] == "first" ? "first" : "second";
-            label = (string?)value["label"] ?? $"{(year == 1 ? "初级" : year == 2 ? "经典" : "高级")}{month}月{(half == "second" ? "下" : "上")}";
+            label = (string?)value["label"] ?? $"{(year == 1 ? "初级" : year == 2 ? "经典" : "资深")}{month}月{(half == "second" ? "下" : "上")}";
 
-            Padding = new Thickness(12);
-            CornerRadius = new CornerRadius(12);
-            BorderThickness = new Thickness(1);
-            PacerPolishTheme.Bind(this, BackgroundProperty, PacerPolishTheme.Panel2);
-            PacerPolishTheme.Bind(this, BorderBrushProperty, PacerPolishTheme.Line);
+            StyleSection(this);
 
             editor = new ConditionSectionEditor("日期条件", defaultFilterIndex: 0, showModeAndFail: true, sectionLabel: label);
             editor.Load(value, defaultObserve: false);
 
-            var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-            var title = PacerPolishTheme.TextBlock($"{label}（{NodeId}）", PacerPolishTheme.SectionSize);
-            title.FontWeight = FontWeight.SemiBold;
             var removeBtn = new Button { Content = "删除此日期" };
             PacerPolishTheme.Secondary(removeBtn);
             removeBtn.Click += (_, _) => Removed?.Invoke();
-            Grid.SetColumn(title, 0);
-            Grid.SetColumn(removeBtn, 1);
-            header.Children.Add(title);
-            header.Children.Add(removeBtn);
+            editor.Changed += () => Changed?.Invoke();
+            Content = PacerPolishTheme.Card(new StackPanel { Spacing = 8, Children = { editor, removeBtn } }, 12);
+        }
 
-            Child = new StackPanel { Spacing = 6, Children = { header, editor } };
+        public void UpdateHeader(JObject value)
+        {
+            var date = $"{(year == 1 ? "初级" : year == 2 ? "经典" : "资深")} {month} 月{(half == "first" ? "上" : "下")}";
+            var title = label.Replace(" ", "") == date.Replace(" ", "") ? date : $"{date} · {label}";
+            SetCheckpointHeader(this, title, value);
         }
 
         public void SetMode(bool allowRestart, bool aceCycle) =>
@@ -72,13 +71,16 @@ public sealed partial class UmaContinuationOptions
     {
         private readonly bool showModeAndFail;
         private readonly string sectionLabel;
-        private readonly ComboBox mode = Choice("筛选", "仅记录，不筛选");
+        private readonly ComboBox mode = Choice("检查条件", "仅记录");
         private readonly ComboBox combine = Choice("已选条件全部达标", "至少 N 项达标");
         private readonly TextBox minimum = Input("1", "最低达标项数");
         private readonly StackPanel conditionPanel = new() { Spacing = 8 };
         private readonly List<ConditionRow> rows = new();
-        private readonly ComboBox onFail = Choice("暂停保留并通知", "结束本局后回刷切");
+        private readonly ComboBox onFail = Choice(PauseLabel, "结束本局后回刷切");
         private bool allowRestartFlag = true;
+        private readonly Control combineRow, minimumRow;
+        private readonly Control? failureRow;
+        public event Action? Changed;
 
         public ConditionSectionEditor(string addTargetName, int defaultFilterIndex, bool showModeAndFail, string sectionLabel = "节点")
         {
@@ -86,30 +88,45 @@ public sealed partial class UmaContinuationOptions
             this.sectionLabel = sectionLabel;
             Spacing = 8;
             if (showModeAndFail)
-                Children.Add(SettingRow("节点模式", mode));
-            Children.Add(SettingRow("条件组合", combine));
-            Children.Add(SettingRow("最低达标项数", minimum));
+                Children.Add(SettingRow("检查方式", mode));
+            Children.Add(combineRow = SettingRow("条件组合", combine));
+            Children.Add(minimumRow = SettingRow("最低达标项数", minimum));
             Children.Add(conditionPanel);
             var addBtn = new Button { Content = $"添加{addTargetName}" };
             PacerPolishTheme.Secondary(addBtn);
             addBtn.Click += (_, _) => AddRow(new JObject { ["kind"] = "stat_sum_min" });
             Children.Add(addBtn);
             if (showModeAndFail)
-                Children.Add(SettingRow("明确未通过时", onFail));
+                Children.Add(failureRow = SettingRow("未达标时", onFail));
             mode.SelectedIndex = defaultFilterIndex;
+            mode.SelectionChanged += (_, _) => UpdateRows();
+            combine.SelectionChanged += (_, _) => UpdateRows();
+            onFail.SelectionChanged += (_, _) => Changed?.Invoke();
+            UpdateRows();
+        }
+
+        private void UpdateRows()
+        {
+            combineRow.IsVisible = rows.Count > 1 || combine.SelectedIndex == 1;
+            minimumRow.IsVisible = combine.SelectedIndex == 1;
+            if (failureRow != null) failureRow.IsVisible = allowRestartFlag && mode.SelectedIndex == 0;
+            Changed?.Invoke();
         }
 
         private void AddRow(JObject value)
         {
             var row = new ConditionRow(value);
             rows.Add(row);
+            row.Changed += () => Changed?.Invoke();
             var card = PacerPolishTheme.Card(row, 12);
             conditionPanel.Children.Add(card);
             row.Remove.Click += (_, _) =>
             {
                 rows.Remove(row);
                 conditionPanel.Children.Remove(card);
+                UpdateRows();
             };
+            UpdateRows();
         }
 
         public void Load(JObject? section, bool defaultObserve)
@@ -128,13 +145,16 @@ public sealed partial class UmaContinuationOptions
             conditionPanel.Children.Clear();
             foreach (var row in section["conditions"]?.OfType<JObject>() ?? Enumerable.Empty<JObject>())
                 AddRow(row);
+            UpdateRows();
         }
 
         public void SetMode(bool allowRestart, string restartLabel)
         {
             allowRestartFlag = allowRestart;
             if (!showModeAndFail) return;
+            ApplyCheckChoices(mode, allowRestart);
             ApplyFailureChoices(onFail, allowRestart, restartLabel);
+            UpdateRows();
         }
 
         public JObject Read(bool validate, bool includeModeAndFail)
@@ -163,16 +183,17 @@ public sealed partial class UmaContinuationOptions
             "cut_event_completed", "cut_present",
         };
         private readonly ComboBox kind = Choice(
-            "五维总和最低值", "胡度值最低门槛（-30～30，中心0.0）", "指定属性最低值", "适应性Pt最低值", "协助者积分最低值",
+            "五维总和最低值", "胡度下限", "指定属性最低值", "适应性Pt最低值", "协助者积分最低值",
             "羁绊达线最低张数", "指定卡羁绊最低值", "友人外出已解锁", "指定卡事件段数", "指定卡事件已完走",
             "大小切事件已走完", "已确认才能出众");
         private readonly ComboBox stat = Choice("速度", "耐力", "力量", "毅力", "智力");
-        private readonly TextBox minimum = Input("", "最低值 / 张数 / 段数（胡度中心 0.0，可填负数；成品循环优先用五维）");
+        private readonly TextBox minimum = Input("", "填写最低值");
         private readonly TextBox card = Input("", "支援卡ID（指定卡条件必填）");
         private readonly TextBox bond = Input("80", "羁绊线");
         private readonly TextBox chain = Input("", "事件链ID（同卡有多个链时填写）");
         private readonly ComboBox cut = Choice("大切", "小切");
         public Button Remove { get; } = new() { Content = "移除条件" };
+        public event Action? Changed;
 
         public ConditionRow(JObject value)
         {
@@ -193,7 +214,9 @@ public sealed partial class UmaContinuationOptions
             bond.Text = value["bond_threshold"]?.ToString() ?? "80";
             chain.Text = (string?)value["chain_id"] ?? "";
             cut.SelectedIndex = (string?)value["event_kind"] == "small" ? 1 : 0;
-            kind.SelectionChanged += (_, _) => Render();
+            kind.SelectionChanged += (_, _) => { Render(); Changed?.Invoke(); };
+            stat.SelectionChanged += (_, _) => Changed?.Invoke();
+            minimum.TextChanged += (_, _) => Changed?.Invoke();
             Render();
         }
 
@@ -201,6 +224,12 @@ public sealed partial class UmaContinuationOptions
         {
             if (kind.SelectedIndex < 0 || kind.SelectedIndex >= Keys.Length) return;
             var key = Keys[kind.SelectedIndex];
+            minimum.Watermark = key switch {
+                "realtime_luck_min" => "−30 到 30，0 为理论期望",
+                "bond_ready_min" => "最低张数，1 到 6",
+                "chain_stage_min" => "最低段数，1 到 20",
+                _ => "填写最低值"
+            };
             stat.IsVisible = key == "stat_min";
             minimum.IsVisible = !new[] { "friend_outing_unlocked", "chain_complete", "cut_event_completed", "cut_present" }.Contains(key);
             card.IsVisible = key is "bond_card_min" or "chain_stage_min" or "chain_complete";

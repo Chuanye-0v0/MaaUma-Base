@@ -12,13 +12,68 @@ using MFAAvalonia.Helper;
 using Newtonsoft.Json.Linq;
 using UmaCutPanel;
 
-var root = Path.Combine(AppContext.BaseDirectory, "empty-profile");
+var output = AppContext.BaseDirectory;
+var root = Path.Combine(output, "empty-profile-" + Guid.NewGuid().ToString("N"));
 AppContext.SetData("MaaUma.DeckInventoryRoot", root);
 Environment.SetEnvironmentVariable("MAAUMA_STRATEGY_PACK_DIR", root);
 AppBuilder.Configure<Application>().UseSkia()
     .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
 Application.Current!.Styles.Add(new Avalonia.Themes.Fluent.FluentTheme());
 Application.Current.Styles.Add(new SukiUI.SukiTheme());
+AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", root + Path.DirectorySeparatorChar);
+var runs=Path.Combine(UmaPublicRuntime.BackendRoot,"runs");
+if(!Path.GetFullPath(runs).StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+    throw new InvalidOperationException("Expected isolated test profile");
+Directory.CreateDirectory(runs);
+var uafData=Path.Combine(root,"pacer","backend","data","cn_uaf_end");
+Directory.CreateDirectory(uafData);
+var sourceArg=Array.IndexOf(args,"--uaf-source");
+if(sourceArg>=0)
+{
+    foreach(var file in new[]{"goals.json","roster.json","supports.json","skills.json","evolution.json"})
+        File.Copy(Path.Combine(args[sourceArg+1],file),Path.Combine(uafData,file));
+    var skills=Path.Combine(Path.GetDirectoryName(args[sourceArg+1])!,"skills","cn_larc_end","cn_skill_planner_catalog.json");
+    if(File.Exists(skills)){
+        var folder=Path.Combine(root,"pacer","backend","data","skills","cn_larc_end");
+        Directory.CreateDirectory(folder);
+        File.Copy(skills,Path.Combine(folder,Path.GetFileName(skills)));
+    }
+}
+else File.WriteAllText(Path.Combine(uafData,"goals.json"),"""
+{"schema":1,"entries":[{"card_id":"100601","goals":[
+  {"turn":11,"type":"debut"},
+  {"turn":20,"type":"condition","name":"粉丝数目标"},
+  {"turn":23,"type":"race","name":"公开赛","grade":"OP"},
+  {"turn":33,"type":"race","name":"全国德比","race_id":1005,"grade":"G1","surface":"turf","distance_category":"medium"},
+  {"turn":33,"type":"race","name":"全国德比","race_id":1005,"grade":"G1","surface":"turf","distance_category":"medium"},
+  {"turn":39,"type":"branch","stage":5,"name":"分支甲","grade":"G1"},
+  {"turn":42,"type":"branch","stage":5,"name":"分支乙","grade":"G1"},
+  {"turn":47,"type":"race","name":"同日甲","grade":"G1"},
+  {"turn":47,"type":"race","name":"同日乙","grade":"G1"},
+  {"turn":59,"type":"race","name":"泥地目标","grade":"G2","surface":"dirt","distance_category":"mile"},
+  {"turn":73,"type":"final","name":"URA预选赛","grade":"G1"}
+]}]}
+""");
+var offlineCatalog = Path.Combine(UmaPublicRuntime.BackendRoot, "data", "harvest");
+Directory.CreateDirectory(offlineCatalog);
+File.WriteAllText(Path.Combine(offlineCatalog, "catalog.json"), new JObject
+{
+    ["version"] = 1,
+    ["skills"] = new JArray(SharedSkillAssets.Catalog.OfType<JObject>().Select(skill => new JObject
+    {
+        ["id"] = (string?)skill["i"], ["name"] = (string?)skill["n"],
+        ["db_id"] = (string?)skill["db"], ["description"] = (string?)skill["desc"],
+        ["rarity"] = (bool?)skill["g"] == true ? "gold" : "normal"
+    }))
+}.ToString());
+File.WriteAllText(Path.Combine(runs, "shared-skill-lists.json"), """
+{"version":1,"lists":[{"id":"hint_list","name":"中距离 · 跟前","tiers":[
+  {"id":"T0","label":"必学","skills":["cn:弧线大师"]},
+  {"id":"T1","label":"优先","skills":["cn:速度之星"]},
+  {"id":"T2","label":"备选","skills":["cn:跟前直线○"]},
+  {"id":"T3","label":"补充","skills":["cn:弯道恢复○"]}],
+  "avoid":["cn:耳边风"]}]}
+""");
 
 var bridge = new OfflineBridge();
 var runtime = new UmaPacerView(bridge, () => new UmaPacerContext("offline", false, false),
@@ -31,9 +86,15 @@ var layout = (Grid)Activator.CreateInstance(layoutType, new Border(), new Border
 const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 var library = (UmaWorkflowLibraryView)typeof(UmaPacerView).GetProperty("WorkflowLibraryView", Private)!.GetValue(runtime)!;
 var build = UmaWorkflowLibraryModel.CreateBlankBuild("导航测试", new JObject());
+build["purpose_id"]="direct_career";build["scenario_id"]="larc";
 build["recipe"]!["setup"]!["character_id"] = "101001";
+var parentBuild=UmaWorkflowLibraryModel.CreateBlankBuild("中距离 · 因子",new JObject());
+parentBuild["purpose_id"]="parent_career";parentBuild["scenario_id"]="larc";
+parentBuild["recipe"]!["setup"]!["character_id"]="100601";
+parentBuild["recipe"]!["setup"]!["character_name"]="小栗帽";
+parentBuild["recipe"]!["setup"]!["support_deck"]=7;
 library.LoadLibrary(new JObject {
-    ["schema_version"] = UmaWorkflowLibraryModel.SchemaV2, ["revision"] = 0, ["builds"] = new JArray(build),
+    ["schema_version"] = UmaWorkflowLibraryModel.SchemaV2, ["revision"] = 0, ["builds"] = new JArray(build,parentBuild),
     ["selected_build_id"] = build["id"]!.DeepClone(), ["selected_mode_id"] = "direct_career"
 }, new JObject());
 Check(library.LibraryReady, "Loaded in-memory workflow");
@@ -65,9 +126,231 @@ Find<Button>("Nav_育成配置").RaiseEvent(new RoutedEventArgs(Button.ClickEven
 window.Show();
 Flush();
 runtime.SetSettingsHostVisible(false);
+var planPicker=Find<ComboBox>("WorkflowLibraryConfiguration");
+var scenarioPicker=Find<ComboBox>("WorkflowScenario");
+Check(!Find<Control>("WorkflowLibraryMode").IsEffectivelyVisible && scenarioPicker.ItemCount==2
+    && planPicker.SelectedItem?.ToString()?.Contains("常规")==true,"Three selectors with plan type");
+var original=library.ReadLibraryDraft();
+if(sourceArg>=0)
+{
+    window.Width=1600;window.Height=1090;Flush();
+    var roster=UmaTraineePicker.LoadUafPreview(root).ToDictionary(c=>c.CardId);
+    var table=(JArray)JObject.Parse(File.ReadAllText(Path.Combine(uafData,"goals.json")))["entries"]!;
+    var lookup=typeof(UmaCustomRaceCalendarEditor).GetMethod("UafProjection",BindingFlags.Static|BindingFlags.NonPublic)!;
+    foreach(var row in table.OfType<JObject>())
+    {
+        string id=row["card_id"]!.ToString();
+        var expected=row["goals"]!.OfType<JObject>().Where(g=>(string?)g["type"]=="race"&&(string?)g["grade"] is "G1" or "G2" or "G3").ToArray();
+        var data=lookup.Invoke(null,new object[]{id})!;
+        int Count(string name)=>(int)data.GetType().GetProperty(name)!.GetValue(data)!;
+        if(!roster.ContainsKey(id)||Count("Target")!=expected.Length||Count("G1")!=expected.Count(g=>(string?)g["grade"]=="G1")||Count("Debut")!=1)
+            throw new InvalidOperationException("UAF schedule mismatch for "+id);
+    }
+    Check(table.Count==roster.Count&&table.Count>0,$"Roster and personal goals for {table.Count} outfits");
+    var exercise=(JObject)original.DeepClone();
+    exercise["selected_build_id"]=parentBuild["id"]!.DeepClone();
+    exercise["selected_mode_id"]="parent_career";
+    library.LoadLibrary(exercise,new JObject());Flush();
+    Click("PacerConfigTabStrategy");
+    ComboBox CourseBox(string field)=>Find<ComboBox>("WorkflowConfig_default_career_Course"+field);
+    CourseBox("Venue").SelectedIndex=9;Flush();
+    CourseBox("Surface").SelectedIndex=1;Flush();
+    CourseBox("Route").SelectedIndex=2;Flush();
+    CourseBox("Season").SelectedIndex=2;CourseBox("Weather").SelectedIndex=3;
+    CourseBox("Ground").SelectedIndex=2;CourseBox("Style").SelectedIndex=2;CourseBox("Field").SelectedIndex=2;
+    Flush();
+    var targetPath="policies.default.career_options.arc_policy.final_target";
+    var target=library.ReadSelectedDocument().SelectToken(targetPath)!.DeepClone();
+    Check((int?)target["course_id"]==10902 && (int?)target["weather"]==3,"Actual course bound before switching tabs");
+    Click("PacerConfigTabSkills");
+    Find<ComboBox>("ArcEvolutionFrom201351").SelectedIndex=2;Flush();
+    var combined=library.ReadSelectedDocument();
+    Check((string?)combined.SelectToken("policies.default.career_options.arc_policy.evolution_policy.by_card.100601.201351")=="100601121"
+        && JToken.DeepEquals(target,combined.SelectToken(targetPath)),"A named evolution cannot replace the selected course");
+    Click("PacerConfigTabStrategy");
+    Check(CourseBox("Season").SelectedIndex==2 && CourseBox("Field").SelectedIndex==2,"Selected course survives returning to its page");
+    library.SaveAsync().GetAwaiter().GetResult();Flush();
+    var savedCourse=library.ReadSelectedDocument();
+    Check(!library.HasPolishUnsavedChanges && JToken.DeepEquals(target,savedCourse.SelectToken(targetPath))
+        && (string?)savedCourse.SelectToken("policies.default.career_options.arc_policy.evolution_policy.by_card.100601.201351")=="100601121","Plan saved with both course and personal evolution");
+    File.WriteAllText(Path.Combine(output,"course-evolution.json"),savedCourse.ToString());
+    Click("PacerConfigTabSkills");
+    Find<Avalonia.Controls.Primitives.ToggleButton>("MidSkillEnabled").IsChecked=true;Flush();
+    Click("MidSkillAddDate");
+    Find<ComboBox>("midDate1Year").SelectedIndex=0;
+    Find<ComboBox>("midDate1Month").SelectedIndex=11;
+    Find<ComboBox>("midDate1Half").SelectedIndex=1;
+    Find<ComboBox>("SharedSkills_midDate1_List").SelectedIndex=1;Flush();
+    Click("SharedSkills_midDate1_Through2");
+    Find<NumericUpDown>("midDate1min_discount").Value=30;
+    Click("midDate1More");
+    Find<NumericUpDown>("midDate1reserve_pt").Value=280;
+    Click("MidSkillAddDate");
+    Find<ComboBox>("midDate2Year").SelectedIndex=1;
+    Find<ComboBox>("midDate2Month").SelectedIndex=3;
+    Find<ComboBox>("midDate2Half").SelectedIndex=0;
+    Find<NumericUpDown>("midDate2max_skills").Value=3;
+    Find<NumericUpDown>("midDate2min_discount").Value=20;
+    Find<ComboBox>("WorkflowConfig_default_career_terminal_skills").SelectedIndex=1;Flush();
+    Find<ComboBox>("SharedSkills_terminal_List").SelectedIndex=1;Flush();
+    Click("SharedSkills_terminal_Through4");
+    library.SaveAsync().GetAwaiter().GetResult();Flush();
+    var dated=library.ReadSelectedDocument();
+    var opt=dated.SelectToken("policies.default.career_options")!;
+    Check(!library.HasPolishUnsavedChanges && (int?)opt.SelectToken("mid_skill_learning.max_skills")==2 &&
+        (int?)opt.SelectToken("mid_skill_learning.dates[0].min_discount")==30 &&
+        (int?)opt.SelectToken("mid_skill_learning.dates[1].max_skills")==3 &&
+        (int?)opt.SelectToken("mid_skill_learning.dates[1].reserve_pt")==280 &&
+        (int?)opt.SelectToken("mid_skill_learning.dates[1].skill_list.through")==2 &&
+        (int?)opt.SelectToken("shared_skill_lists.terminal.through")==4 &&
+        JToken.DeepEquals(target,dated.SelectToken(targetPath)), "Dated limits and independent terminal tier persist after plan save");
+    File.WriteAllText(Path.Combine(output,"dated-plan.json"),dated.ToString());
+    File.WriteAllText(Path.Combine(output,"dated-library.json"),library.ReadLibraryDraft().ToString());
+    Flush();
+    if(!Find<Control>("midDate1Limits").IsVisible)Click("midDate1More");
+    if(args.Contains("--render")) {Thread.Sleep(300);Flush();}
+    RenderReview("learning-plan.png");
+    Click("PacerConfigTabDeck");
+    foreach(var id in new[]{"100601","100901","101601","105201"})
+    {
+        var doc=(JObject)original.DeepClone();
+        var choice=doc["builds"]![0]!;
+        choice["scenario_id"]="uaf";
+        choice["recipe"]!["setup"]!["character_id"]=id;
+        choice["recipe"]!["setup"]!["character_name"]=roster[id].CharacterName;
+        library.LoadLibrary(doc,new JObject());Flush();
+        var goals=Find<Expander>("PlanPersonalGoals");
+        goals.Classes.Add("no-transitions");goals.IsExpanded=true;Flush();
+        var text=ReviewText();
+        Check(!Find<Button>("PacerConfigTabRaces").IsVisible&&library.StartBlockReason?.Contains("UAF")==true
+              &&(id switch {
+                "100601"=>text.Count(t=>t.Contains("中山大奖赛"))==2&&text.Contains("5 场 · G1 5 场"),
+                "100901"=>text.Any(t=>t.Contains("奥克斯")&&t.Contains("分支")),
+                "101601"=>text.Count(t=>t.Contains("天王奖（春）"))==1,
+                "105201"=>text.Any(t=>t.Contains("剧情特殊赛")&&t.Contains("待游戏确认")),
+                _=>false
+              }),"UAF preview "+id);
+        RenderReview("uaf-goals-"+id+".png");
+    }
+    window.Close();
+    return;
+}
+var parentItem=planPicker.Items.Cast<object>().First(p=>p.ToString()!.StartsWith("〔种马〕"));
+planPicker.SelectedItem=parentItem; Flush();
+var parentDoc=library.ReadSelectedDocument();
+Check((string?)parentDoc["scenario_id"]=="larc" && (string?)parentDoc["purpose_id"]=="parent_career"
+    && (string?)parentDoc["template_id"]=="direct_career", "Parent purpose on ordinary execution path");
+Click("PacerConfigTabCycle");
+Check(Find<ComboBox>("WorkflowConfig_default_career_FactorProfile").IsEffectivelyVisible, "Parent factor settings on cycle page");
+Click("PacerConfigTabSkills");
+Check(!layout.GetLogicalDescendants().OfType<Control>().Any(c=>c.Name?.EndsWith("FactorSettingCard")==true && c.IsEffectivelyVisible),"No rerolls under skills");
+Check(Find<Control>("WorkflowConfig_default_career_SkillTimingCard").IsEffectivelyVisible,"Date editor kept");
+var more=Find<Expander>("ArcInlineLadder");
+more.IsExpanded=true;Flush();
+Check(!Find<StackPanel>("ArcLegacyListTools").IsEffectivelyVisible &&
+    Find<StackPanel>("ArcEvolution").IsEffectivelyVisible,"Shared setup shows evolution without duplicate skill editor");
+more.IsExpanded=false;
+Find<Avalonia.Controls.Primitives.ToggleButton>("MidSkillEnabled").IsChecked=true;
+Click("MidSkillAddDate");Click("MidSkillAddDate");
+Check(Find<StackPanel>("MidSkillDateRows").Children.Count==2,"Two incomplete rows can coexist");
+Click("PacerConfigTabCycle");
+Check(Find<StackPanel>("MidSkillDateRows").Children.Count==2,"Leaving a pending date does not drop its row");
+library.DiscardPolishChanges();Flush();
+scenarioPicker.SelectedIndex=1;Flush();
+Check((string?)library.ReadSelectedDocument()["scenario_id"]=="uaf" && library.StartBlockReason?.Contains("UAF")==true
+    && !Find<Button>("PacerConfigTabRaces").IsVisible,"UAF preview does not offer L'Arc racing or start");
+Check(library.ReadSelectedDocument().SelectToken("policies.default.career_options.setup.character_id")==null,"New scenario has separate setup");
+scenarioPicker.SelectedIndex=0;Flush();
+Check((string?)library.ReadSelectedDocument().SelectToken("policies.default.career_options.setup.character_id")=="100601","Returning to L'Arc restores setup");
+var copyFields=typeof(UmaWorkflowLibraryView).GetMethod("CopyPlanFields",Private)!;
+Check((bool)copyFields.Invoke(library,new object[]{build["id"]!.ToString(),new HashSet<string>{"Horse"}})!,"Copy only trainee");
+Flush();
+var copied=library.ReadSelectedDocument().SelectToken("policies.default.career_options.setup")!;
+Check((string?)copied["character_id"]=="101001" && (int?)copied["support_deck"]==7 && library.HasPolishUnsavedChanges,"Copy preserves deck and creates draft");
+library.DiscardPolishChanges();Flush();
+Check((string?)library.ReadSelectedDocument().SelectToken("policies.default.career_options.setup.character_id")=="100601","Discard copied part");
+Check((bool)copyFields.Invoke(library,new object[]{build["id"]!.ToString(),new HashSet<string>{"Horse"}})!,"Prepare Save As source");
+library.SaveAsAsync().GetAwaiter().GetResult();Flush();
+Check(!library.HasAnyPolishUnsavedChanges && library.ConfirmPolishCloseAsync(window).IsCompletedSuccessfully,
+    "Saving the current changes as a copy does not leave a phantom close prompt");
+var savedRows=library.ReadLibraryDraft()["builds"]!.OfType<JObject>().ToArray();
+Check(savedRows.Length==3 &&
+    (string?)savedRows.Single(x=>(string?)x["id"]==(string?)parentBuild["id"]).SelectToken("recipe.setup.character_id")=="100601"
+    && (string?)savedRows.Last().SelectToken("recipe.setup.character_id")=="101001","Saving a copy preserves the original on disk");
+var oldSelection=(JObject)original.DeepClone();
+var oldBuild=UmaWorkflowLibraryModel.CreateBlankBuild("Legacy",null);oldBuild["purpose_id"]="cut_then_career";
+((JArray)oldSelection["builds"]!).Add(oldBuild);
+oldSelection["selected_mode_id"]="cut_then_career";oldSelection["selected_build_id"]=oldBuild["id"]!.DeepClone();
+library.LoadLibrary(oldSelection,new JObject()); Flush();
+Check(library.StartBlockReason!=null && planPicker.SelectedIndex==-1,"No silent replacement of advanced mode");
+planPicker.SelectedItem=planPicker.Items.Cast<object>().First(p=>p.ToString()!.StartsWith("〔常规〕"));Flush();
+Check(library.StartBlockReason==null,"User selects a public purpose");
+library.LoadLibrary(oldSelection,new JObject{["advanced_available"]=true});Flush();
+Check(library.SelectedModeId=="cut_then_career" && planPicker.SelectedItem?.ToString()?.Contains("刷切")==true,"Advanced plan restored with extension");
+library.LoadLibrary(original,new JObject());Flush();
+window.Width=1600; Flush();
+Check(Find<ScrollViewer>("PlanReviewRail").IsEffectivelyVisible && !Find<Border>("PlanReviewStrip").IsVisible,"Wide checklist");
+var sample=(JObject)original.DeepClone();
+var entries=UmaCustomRaceCalendarEditor.LoadCatalog(AppContext.BaseDirectory).Where(x=>x.LarcSelectable&&x.Grade=="G1").ToList();
+var mud=entries.First(r=>r.Surface=="dirt");
+var grass=entries.First(r=>r.Surface=="turf" && r.LarcOrdinal!=mud.LarcOrdinal);
+sample["builds"]![0]!["recipe"]!["custom_races"]=new JArray(mud.RaceId,grass.RaceId,mud.RaceId);
+library.LoadLibrary(sample,new JObject());Flush();
+string[] ReviewText()=>Find<ScrollViewer>("PlanReviewRail").GetLogicalDescendants().OfType<TextBlock>().Select(t=>t.Text??"").ToArray();
+void RenderReview(string file)
+{
+    if(!args.Contains("--render"))return;
+    using var frame=window.CaptureRenderedFrame();
+    Flush();
+    using var actual=window.CaptureRenderedFrame()??throw new InvalidOperationException("No schedule preview");
+    actual.Save(Path.Combine(output,file));
+}
+var review=ReviewText();
+Check(review.Contains("8 场 · G1 6 场")&&review.Contains("目标 6 场 · 自选 2 场")&&review.Contains("出道战 1 场")
+    &&review.Any(t=>t.Contains("草地 7")&&t.Contains("泥地 1"))
+    &&review.Any(t=>t.Contains("短 ")&&t.Contains("英 ")&&t.Contains("中 ")&&t.Contains("长 ")),
+    "Combine six L'Arc goals and optional races by date, debut separate");
+Click("PacerConfigTabRaces");
+RenderReview("larc-races.png");
+Click("PacerConfigTabDeck");
+var uafSample=(JObject)sample.DeepClone();
+var uafBuild=(JObject)uafSample["builds"]![0]!;
+uafBuild["scenario_id"]="uaf";
+uafBuild["recipe"]!["setup"]!["character_id"]="100601";
+library.LoadLibrary(uafSample,new JObject());Flush();
+review=ReviewText();
+Check(review.Contains("2 场 · G1 1 场")&&review.Contains("个人目标 2 场")&&review.Contains("出道战 1 场 · 非重赏 1 场")
+    &&review.Any(t=>t.Contains("草地 1")&&t.Contains("泥地 1"))&&review.Any(t=>t.Contains("英 1")&&t.Contains("中 1"))
+    &&!Find<Button>("PacerConfigTabRaces").IsVisible&&library.StartBlockReason?.Contains("UAF")==true,
+    "UAF counts only confirmed personal graded races without L'Arc, URA, conditions or choices");
+var personalGoals=Find<Expander>("PlanPersonalGoals");
+if(args.Contains("--render"))personalGoals.Classes.Add("no-transitions");
+personalGoals.IsExpanded=true;Flush();
+review=ReviewText();
+Check(review.Any(t=>t.Contains("经典级 5月下")&&t.Contains("全国德比"))&&review.Any(t=>t.Contains("粉丝数目标"))
+    &&review.Any(t=>t.Contains("分支甲"))&&review.Any(t=>t.Contains("同日甲")&&t.Contains("待确认")),
+    "UAF goal details show dates, conditions, branches and same-day conflicts");
+RenderReview("uaf-goals.png");
+uafBuild["recipe"]!["setup"]!["character_id"]="100602";
+library.LoadLibrary(uafSample,new JObject());Flush();
+Check(ReviewText().Any(t=>t.Contains("待确认")&&t.Contains("衣装"))&&!ReviewText().Contains("预计重赏"),
+    "Missing UAF outfit does not borrow another card's schedule");
+uafBuild["recipe"]!["setup"]!["character_id"]="current";
+library.LoadLibrary(uafSample,new JObject());Flush();
+Check(ReviewText().Any(t=>t.Contains("请先选择马娘")),"Unspecified UAF trainee waits for selection");
+library.LoadLibrary(original,new JObject());Flush();
+Check(ReviewText().Contains("6 场 · G1 4 场"),"L'Arc without custom races still includes both Arc starts");
+var allRaces=UmaCustomRaceCalendarEditor.LoadCatalog(AppContext.BaseDirectory);
+var fullCalendar=new UmaCustomRaceCalendarEditor(new JObject{["custom_races"]=new JArray(allRaces.Select(r=>r.RaceId))},
+    "career","MaxRaces",()=>{});
+Check(fullCalendar.GetLogicalDescendants().OfType<TextBlock>().Single(t=>t.Name=="MaxRacesSelectedCountBadge").Text
+    =="预计重赏 30 场 · 自选 24/24","Custom cap excludes the six goal dates and duplicate choices");
+window.Width=910;Flush();
+Check(!Find<ScrollViewer>("PlanReviewRail").IsEffectivelyVisible && Find<Border>("PlanReviewStrip").IsVisible,"Compact checklist");
+window.Width=1250;Flush();
 const string Prefix = "WorkflowConfig_default_career_";
 string[] controls = [Prefix + "DeckEvents", "PacerOpenAdvancedWeights", Prefix + "ModeGuideBanner",
-                     "EventSearch", "EventTargetSkills", Prefix + "RunningStyleCombo"];
+                     "EventSearch", Prefix + "SkillTimingCard", Prefix + "RunningStyleCombo"];
 string[] tabs = ["Deck", "Strategy", "Cycle", "Events", "Skills", "Races"];
 string[] pages = ["PacerDeckScroll", "PacerStrategyTargetsScroll", "PacerCycleScroll", "EventChoicesScroll",
                   "EventMidSkillsScroll", "EventCustomRacesScroll"];
@@ -79,6 +362,12 @@ void OnPage(int i, string label)
         page.GetLogicalDescendants().OfType<Control>().Any(c => c.Name == controls[i]) &&
         page.GetVisualAncestors().Any(a => a is ContentControl {Name:"PacerConfigurationHubContent"}),
         label + " -> " + pages[i]);
+    if(i is 3 or 4)
+    {
+        var here=page.GetLogicalDescendants().OfType<Control>().Select(c=>c.Name).ToHashSet();
+        Check(new[]{"EventSkillHintMode","EventTargetSkills","EventIgnoredSkills","SharedSkills_events"}.All(name=>here.Contains(name)==(i==3)),
+            "event-only controls belong to Events: "+label);
+    }
 }
 
 OnPage(0, "Initial configuration");
@@ -108,7 +397,7 @@ foreach (int width in new[] {1250, 710})
             using var frame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("No frame");
             Flush();
             using var actual = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("No settled frame");
-            actual.Save(Path.Combine(AppContext.BaseDirectory, $"{(i == 1 ? "goals" : "events")}-{width}.png"));
+            actual.Save(Path.Combine(output, $"{(i == 1 ? "goals" : "events")}-{width}.png"));
         }
     }
 }
@@ -134,6 +423,95 @@ void CheckBadges(params int[] expected)
 }
 CheckBadges(0,0,0,1,0,0);
 
+// Named hint choices must never become Pt purchase lists.
+JObject? Binding() => (JObject?)typeof(UmaWorkflowLibraryView)
+    .GetMethod("ReadEventSkillHints",Private|BindingFlags.Public)!.Invoke(library,null);
+JObject Projected()
+{
+    var launch=typeof(SharedSkillLibraryStore).Assembly.GetType("MFAAvalonia.Helper.SharedSkillUse",true)!
+        .GetMethod("RefreshForStart",BindingFlags.Static|BindingFlags.NonPublic)!;
+    return (JObject)((JObject)launch.Invoke(null,[library.ReadSelectedDocument()])!).SelectToken("policies.default.career_options")!;
+}
+var mode = Find<ComboBox>("EventSkillHintMode");
+Check(mode.SelectedIndex==0 && !Find<Control>("EventTargetSkills").IsEffectivelyVisible, "empty build uses automatic hints");
+mode.SelectedIndex=1;
+Flush();
+var hintPicker=Find<ComboBox>("SharedSkills_events_List");
+Check(hintPicker.IsEffectivelyVisible, "show event hint selector without opening the skill page");
+hintPicker.SelectedIndex=1;
+Flush();
+Click("SharedSkills_events_Through2");
+Check((string?)Binding()?["mode"]=="list" && (int?)Binding()?["list"]?["through"]==2 &&
+    (string?)Binding()?["list"]?["avoid"]?[0]=="cn:耳边风", "event-only list snapshot has effective cutoff and bans");
+CheckBadges(0,0,0,2,0,0);
+Check(library.ReadPrimaryEventPreferences()?["target_skills"]?.Any()!=true,
+    "following a list does not overwrite manual targets");
+var active = Projected();
+Check(active.SelectToken("event_preferences.target_skills")!.Values<string>().SequenceEqual(["cn:弧线大师","cn:速度之星"]) &&
+    active.SelectToken("event_preferences.ignored_skills")!.Values<string>().SequenceEqual(["cn:耳边风"]) &&
+    !active.SelectTokens("shared_skill_lists.*.tiers[*].skills[*]").Any(),
+    "only selected hint tiers and ignored IDs reach event scoring, no skill purchases");
+var launchWithDefaults=typeof(SharedSkillLibraryStore).Assembly.GetType("MFAAvalonia.Helper.SharedSkillUse",true)!
+    .GetMethod("RefreshForStartWithDefaults",BindingFlags.Static|BindingFlags.NonPublic)!;
+var shared=JObject.Parse("""{"manual_choices":{"keep-me":2},"target_skills":["直线能手"],"ignored_skills":["跟前诀窍○"]}""");
+var fromShared=(JObject)library.ReadSelectedDocument().DeepClone();
+((JObject)fromShared.SelectToken("policies.default.career_options")!).Remove("event_preferences");
+var started=(JObject)launchWithDefaults.Invoke(null,[fromShared,shared])!;
+Check((int?)started.SelectToken("policies.default.career_options.event_preferences.manual_choices.keep-me")==2 &&
+    JToken.DeepEquals(started.SelectToken("policies.default.career_options.event_preferences.target_skills"),
+                      active.SelectToken("event_preferences.target_skills")) &&
+    (string?)shared.SelectToken("target_skills[0]")=="直线能手", "list-only launch retains manual rules and leaves shared defaults unchanged");
+if(args.Contains("--render"))
+{
+    window.Width=1320;
+    Flush();
+    Find<ScrollViewer>("EventChoicesScroll").ScrollToEnd();
+    Flush();
+    using var first = window.CaptureRenderedFrame();
+    Flush();
+    using var actual = window.CaptureRenderedFrame()!;
+    actual.Save(Path.Combine(output,"event-list.png"));
+}
+mode.SelectedIndex=2;
+Flush();
+var targets = Find<EventSkillPicker>("EventTargetSkills");
+var ignored = Find<EventSkillPicker>("EventIgnoredSkills");
+Check(targets.IsEffectivelyVisible && ignored.IsEffectivelyVisible, "custom event goals and ignore list shown");
+Check(targets.AppendValue("弯道恢复○", raiseChanged:true) && ignored.AppendValue("直线能手",raiseChanged:true),
+    "add custom hint and ignored hint");
+Flush();
+mode.SelectedIndex=0;
+Flush();
+Check((string?)Binding()?["mode"]=="auto" && !targets.IsEffectivelyVisible && !hintPicker.IsEffectivelyVisible,
+    "automatic mode hides both sources");
+Check(!Projected().SelectToken("event_preferences.target_skills")!.Any() &&
+    !Projected().SelectToken("event_preferences.ignored_skills")!.Any(), "auto clears runtime targets only");
+mode.SelectedIndex=1;
+Flush();
+Check((int?)Binding()?["list"]?["through"]==2, "reselect list without losing cutoff");
+mode.SelectedIndex=2;
+Flush();
+Check(targets.Count==1 && ignored.Count==1 && (string?)targets.Values[0]=="弯道恢复○" &&
+    (string?)ignored.Values[0]=="直线能手" && library.ReadPrimaryEventPreferences()?["conserve_energy"]?.Value<bool>()==conserve.IsChecked,
+    "custom hint lists and other event settings survive mode changes");
+Check((string?)Projected().SelectToken("event_preferences.target_skills[0]")=="弯道恢复○" &&
+    (string?)Projected().SelectToken("event_preferences.ignored_skills[0]")=="直线能手",
+    "custom mode uses the original manual values");
+CheckBadges(0,0,0,4,0,0);
+if(args.Contains("--render"))
+{
+    window.Height=1230;
+    Flush();
+    Find<ScrollViewer>("EventChoicesScroll").ScrollToEnd();
+    Flush();
+    using var first = window.CaptureRenderedFrame();
+    Flush();
+    using var actual = window.CaptureRenderedFrame()!;
+    actual.Save(Path.Combine(output,"event-custom.png"));
+    window.Height=900;
+    Flush();
+}
+
 // Use the same library request handlers as the legacy workflow editor shortcuts.
 void OpenFromWorkflow(string handler, int index)
 {
@@ -142,15 +520,12 @@ void OpenFromWorkflow(string handler, int index)
     OnPage(index, handler);
 }
 OpenFromWorkflow("RequestSkillLearning", 4);
-var targets = Find<EventSkillPicker>("EventTargetSkills");
-Check(targets.AppendValue("弯道恢复○", raiseChanged:true), "Add a skill to the synthetic draft");
-Flush();
-CheckBadges(0,0,0,1,1,0);
+CheckBadges(0,0,0,4,0,0);
 OpenFromWorkflow("RequestRaceSchedule", 5);
 var style = Find<ComboBox>(Prefix + "RunningStyleCombo");
 style.SelectedIndex = style.SelectedIndex == 1 ? 2 : 1;
 Flush();
-CheckBadges(0,0,0,1,1,1);
+CheckBadges(0,0,0,4,0,1);
 CheckBar(1250);
 CheckBar(710);
 Click(Tab("Strategy"));
@@ -162,13 +537,30 @@ Check(ReferenceEquals(Find<CheckBox>("EventConserveEnergy"), conserve), "Return 
 Click("Nav_策略与权重");
 Check(Find<Grid>("PacerStrategyHub").IsEffectivelyVisible, "Advanced tools sidebar remains linked");
 Click("Nav_育成配置");
-CheckBadges(0,0,0,1,1,1);
+CheckBadges(0,0,0,4,0,1);
+preferences.ReloadFromBoundProfile();
+Flush();
+Check(targets.Count==1 && ignored.Count==1 && mode.SelectedIndex==2 && library.PolishChangesInSection(4)==0,
+    "return to the current profile keeps custom hint lists on Events");
 library.DiscardPolishChanges();
 Flush();
 CheckBadges(0,0,0,0,0,0);
+Click(Tab("Events"));
+Check(Find<ComboBox>("EventSkillHintMode").SelectedIndex==0 && Find<EventSkillPicker>("EventTargetSkills").Count==0,
+    "discard resets event hint mode and manual draft");
+var portablePath=Path.Combine(root,"portable_config.json");
+var fallback = JObject.Parse("""{"target_skills":["cn:速度之星"],"ignored_skills":["cn:耳边风"],"manual_choices":{"event-example":1}}""");
+File.WriteAllText(portablePath, new JObject{["event_preferences"]=fallback.DeepClone()}.ToString());
+preferences.PersistPortableFallback(JObject.Parse("""{"target_skills":["cn:弧线大师"],"ignored_skills":[],"conserve_energy":true}"""));
+var portable=(JObject)JObject.Parse(File.ReadAllText(portablePath))["event_preferences"]!;
+Check(JToken.DeepEquals(portable["target_skills"],fallback["target_skills"]) &&
+      JToken.DeepEquals(portable["ignored_skills"],fallback["ignored_skills"]) &&
+      JToken.DeepEquals(portable["manual_choices"],fallback["manual_choices"]) && (bool?)portable["conserve_energy"]==true,
+      "profile saves do not replace shared hint defaults");
 window.Close();
 
 sealed class OfflineBridge : IUmaPacerBridge
 {
-    public Task<JObject> Request(JObject request) => Task.FromResult(new JObject { ["available"] = false });
+    public Task<JObject> Request(JObject request) => Task.FromResult((string?)request["action"]=="save_workflow_library_v2"
+        ? new JObject { ["library"]=request["library"]!.DeepClone() } : new JObject { ["available"] = false });
 }

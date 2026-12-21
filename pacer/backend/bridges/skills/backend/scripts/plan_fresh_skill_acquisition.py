@@ -49,7 +49,10 @@ def _harvest_spenddown_requested(build_context: dict[str, Any] | None) -> bool:
     if not isinstance(build_context, dict) or build_context.get('target_mode') != 'race':
         return False
     policy, race = (build_context.get('policy'), build_context.get('race_profile'))
-    return isinstance(policy, dict) and policy.get('harvest_only') is True and isinstance(race, dict) and (race.get('distance_type') == 'harvest_unbound') and (race.get('style') in {'leader', 'front', 'betweener', 'chaser'})
+    return (isinstance(policy, dict) and policy.get('harvest_only') is True
+            and isinstance(race, dict) and race.get('distance_type') == 'harvest_unbound'
+            and (race.get('style') in {'leader', 'front', 'betweener', 'chaser'}
+                 or (race.get('style') == 'any' and build_context.get('single_skill_learning') is True)))
 
 def _planner_available_skills(observation: dict[str, Any], build_context: dict[str, Any] | None, catalog: SkillCatalog | None=None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Keep a harvest allowlist local to planner input, not captured inventory."""
@@ -63,28 +66,31 @@ def _planner_available_skills(observation: dict[str, Any], build_context: dict[s
     if not isinstance(allowed, list) or any((not isinstance(skill_id, str) or not skill_id for skill_id in allowed)) or len(allowed) != len(set(allowed)):
         raise ValueError('harvest_planner_allowed_skill_ids_invalid')
     allowed_ids = set(allowed)
+    diagnostic = {'mode': 'harvest_allowlist', 'observed_available_skill_ids': sorted(item['skill_id'] for item in available),
+                  'deferred_gold_until_lower_owned': []}
+    if 'harvest_skill_list' in build_context:
+        from core.harvest_presets import listed_targets
+        if catalog is None:
+            raise ValueError('harvest_planner_catalog_missing')
+        allowed_ids.intersection_update(listed_targets(build_context['harvest_skill_list'], catalog,
+                                                       observation.get('owned_skills', [])))
+        diagnostic['target_skill_names'] = sorted(catalog.get(sid).name_zh_cn for sid in allowed_ids)
     filtered = [item for item in available if item['skill_id'] in allowed_ids]
-    deferred_gold = []
-    return (filtered, {'mode': 'harvest_allowlist', 'allowed_skill_ids': sorted(allowed_ids), 'observed_available_skill_ids': sorted((item['skill_id'] for item in available)), 'planner_candidate_ids': sorted((item['skill_id'] for item in filtered)), 'deferred_gold_until_lower_owned': deferred_gold})
+    diagnostic.update(allowed_skill_ids=sorted(allowed_ids),
+                      planner_candidate_ids=sorted(item['skill_id'] for item in filtered))
+    return filtered, diagnostic
 
 def _planner_preference_from_build_context(build_context: dict[str, Any], catalog: SkillCatalog) -> SkillPreferenceProfile:
     profile = default_terminal_skill_preference_profile(str(build_context['target_mode']))
     if not _harvest_spenddown_requested(build_context):
         return profile
-    rules = []
-    for skill_id, row in catalog.rows.items():
-        conditions = row.conditions
-        styles, distances = (conditions.get('style', []), conditions.get('distance', []))
-        if row.type == 'green' and 'any' in styles or not ('any' in styles or build_context['race_profile']['style'] in styles) or set(conditions) - {'distance', 'style', 'phase_hint'}:
-            continue
-        rules.append({'selector': {'kind': 'skill_id', 'value': skill_id}, 'mode': 'prefer', 'priority': 0, 'weight': 100000 if 'any' in styles and 'any' in distances else 10000 if 'any' in distances else 1000})
-    profile = parse_skill_preference_profile({'schema_version': profile.schema_version, 'profile_id': 'harvest-terminal-spenddown', 'base_profile': 'race', 'reserve_skill_pt': 0, 'filler_policy': 'spend_all_safe', 'max_batch_size': 48, 'rules': rules})
+    profile = parse_skill_preference_profile({'schema_version': profile.schema_version, 'profile_id': 'harvest-terminal-spenddown', 'base_profile': 'race', 'reserve_skill_pt': 0, 'filler_policy': 'safe_useful_only', 'max_batch_size': 48, 'rules': []})
     from core.harvest_presets import prioritize_skills
     return prioritize_skills(profile, build_context.get('harvest_skill_list'), catalog)
 
 def _plan_harvest_styles(context_data, build_context, catalog, preference_profile=None):
     styles = build_context.get('harvest_style_candidates') if _harvest_spenddown_requested(build_context) else None
-    if not styles:
+    if not styles or build_context.get('harvest_skill_list'):
         return plan_skill_purchases(SkillPurchaseContext.from_dict(context_data), catalog, preference_profile=preference_profile or _planner_preference_from_build_context(build_context, catalog))
     if not isinstance(styles, list) or len(set(styles)) != len(styles) or any((s not in {'leader', 'front', 'betweener', 'chaser'} for s in styles)):
         raise ValueError('harvest_style_candidates_invalid')

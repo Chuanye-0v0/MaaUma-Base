@@ -7,7 +7,7 @@ using Avalonia.Media;
 namespace UmaCutPanel;
 
 /// <summary>Shared host for the three direct configuration pages. The event editor
-/// creates its controls only once, including the feedback area used by skills.</summary>
+/// owns the automatic hint preference and the manual choices together.</summary>
 public sealed class EventSettingsTabs : UserControl
 {
     private readonly TextBlock scope = new() { Name="EventSettingsScope", FontSize=13, TextWrapping=TextWrapping.Wrap };
@@ -41,8 +41,8 @@ public sealed class EventSettingsTabs : UserControl
 
         static Control Stack(Control first, Control second) =>
             new StackPanel { Spacing=14, Children={first,second} };
-        events=Page("EventChoicesScroll",midSkills==null?Stack(sections.Choices,sections.Automatic):sections.Choices);
-        if(midSkills!=null)skills=Page("EventMidSkillsScroll",Stack(midSkills,sections.Automatic));
+        events=Page("EventChoicesScroll",Stack(sections.Choices,sections.Automatic));
+        if(midSkills!=null)skills=Page("EventMidSkillsScroll",midSkills);
         if(customRaces!=null)races=Page("EventCustomRacesScroll",customRaces);
 
         PacerPolishTheme.Install(this);
@@ -67,7 +67,7 @@ public sealed class EventSettingsTabs : UserControl
     };
 
     private void UpdateFeedbackVisibility() =>
-        sharedSave.IsVisible=body.Content==events || (body.Content==skills && preferences.HasSaveFeedbackError);
+        sharedSave.IsVisible=body.Content==events || preferences.HasSaveFeedbackError;
 
     private void Show(ScrollViewer page,string hint)
     {
@@ -76,10 +76,10 @@ public sealed class EventSettingsTabs : UserControl
         UpdateFeedbackVisibility();
     }
 
-    public void ShowEvents()=>Show(events,"当前方案的设置优先。保存事件设置时也会更新共享默认值。");
+    public void ShowEvents()=>Show(events,"手动指定的事件优先。技能提示仅影响事件取舍，不会购买技能。");
     public void ShowMidSkills()
     {
-        if(skills!=null)Show(skills,"在这里设置中途和终局学技，以及优先学习和不学习的技能。");
+        if(skills!=null)Show(skills,"按日期设置学技时机与终局收尾方式；未选清单或空清单均跳过购买。");
     }
     public void ShowRaces()
     {

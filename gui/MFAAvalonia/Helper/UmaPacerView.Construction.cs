@@ -26,7 +26,7 @@ public sealed partial class UmaPacerView
         var midSkillCatalog=EventSkillPicker.LoadCatalog(AppContext.BaseDirectory,out var midSkillCatalogError);
         midSkillLearning=new MidSkillLearningEditor(midSkillCatalog,midSkillCatalogError);
         arcSkillPolicy=new UmaArcSkillPolicyEditor();
-        arcSkillSection=new Expander {Name="PacerArcCmSkillPolicy",Header="凯旋门与终盘 · CM 大赛目标自动选技",Content=arcSkillPolicy};
+        arcSkillSection=new Expander {Name="PacerArcCmSkillPolicy",Header="凯旋门与终局 · 手动交接优先",Content=arcSkillPolicy};
         var midSkillContent=new StackPanel {Spacing=12,Children={midSkillLearning,arcSkillSection}};
         midSkillSection=new Expander {Name="PacerMidSkillSection",Header="育成中学技能",Content=midSkillContent};
         this.fixedMode = fixedMode;
@@ -133,13 +133,13 @@ public sealed partial class UmaPacerView
         careerCharacterName.TextChanged+=(_,_)=>{ if(snapshot!=null)Render(context()); };
         setupOptions.Children.Add(Label("已有育成直接继续，不中途换马、换卡或重开；无育成时按以上配置开普通局。种马沿用游戏中已配好的设置；TP 不足会停止，不购买资源。",12));
         careerOptions.Children.Insert(0,new Expander { Name="PacerCareerSetup", Header="选马、卡组与借卡", IsExpanded=true, Content=setupOptions });
-        careerOptions.Children.Add(terminal);
         if(pacerCenter) {
-            var handoffOptions=new StackPanel {Spacing=8};
+            var handoffOptions=new StackPanel {Spacing=6};
+            UmaCareerPauseDates.LoadLegacy(manualFirstArc,false,false);
+            UmaCareerPauseDates.LoadLegacy(manualFinalArc,false,true);
             handoffOptions.Children.Add(manualFirstArc);handoffOptions.Children.Add(manualFinalArc);
             handoffOptions.Children.Add(presetDates);
-            handoffOptions.Children.Add(Label("未勾选时沿用原流程。首次停点后由你确认继续；末次交还后不自动恢复。",12));
-            careerOptions.Children.Add(new Expander {Name="PacerManualHandoffOptions",Header="人工交接停点",Content=handoffOptions});
+            careerOptions.Children.Add(new Expander {Name="PacerManualHandoffOptions",Header="人工交接 · 到指定日期暂停",Content=handoffOptions});
         }
         var advanced = new StackPanel { Spacing = 10, Margin = new Thickness(0,10,0,0) };
         advanced.Children.Add(Field("黄帽 SSR 突破数（0～4）", mei));
@@ -401,7 +401,7 @@ public sealed partial class UmaPacerView
                 { cutDraft=Options();if(standaloneCutProfiles)savePreset.Content="保存配置"; }
             };
         if(pacerCenter)foreach(var input in new Control[]{careerCharacter,careerCharacterName,careerDeck,careerBorrow,careerBorrowLevel,
-            careerBorrowBreak,risk,mei,limit,retain,terminal,manualFirstArc,manualFinalArc}.Concat(targets.Values))
+            careerBorrowBreak,risk,mei,limit,retain,manualFirstArc,manualFinalArc}.Concat(targets.Values))
             input.PropertyChanged+=(_,change)=> {
                 if(!applying&&!IsCut&&change.Property.Name is "Text" or "SelectedIndex" or "SelectedItem" or "IsChecked")savePreset.Content="保存配置";
             };

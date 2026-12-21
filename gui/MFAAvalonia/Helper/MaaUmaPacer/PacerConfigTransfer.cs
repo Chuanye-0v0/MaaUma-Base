@@ -48,6 +48,7 @@ public static class PacerConfigTransfer
             throw new ArgumentNullException(nameof(sourceBuild));
 
         var cleanBuild = (JObject)sourceBuild.DeepClone();
+        FactorPlanPicker.ClearTransferSpend(cleanBuild);
         cleanBuild.Remove("id");
         cleanBuild.Remove("legacy_slots");
         // Finished horses are records in one local library. Do not share
@@ -120,6 +121,7 @@ public static class PacerConfigTransfer
 
         var defaultName = string.IsNullOrWhiteSpace(fallbackName) ? "导入的配置" : fallbackName.Trim();
         var results = new List<JObject>();
+        FactorPlanPicker.ClearTransferSpend(obj);
 
         var schema = ((string?)obj["schema_version"] ?? "").Trim();
         if (obj.Property("entry") != null || schema is "maauma.strategy_pack.v1" or "maauma.component.v1")

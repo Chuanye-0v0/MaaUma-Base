@@ -209,7 +209,7 @@ public static class UmaPublicRuntime
     public static async Task<JArray> Request(JObject request, string module)
     {
         AppRuntime.EnsureWritableProcessEnvironment();
-        if (module != "desktop.umaa_public_presets" && module != "desktop.umaa_public_plant"
+        if (module != "desktop.skill_once" && module != "desktop.umaa_public_presets" && module != "desktop.umaa_public_plant"
             && module != "desktop.umaa_seed_cycle" && module != "desktop.parent_library_api" && module != "desktop.parent_planning_api" && module != "desktop.parent_compatibility_api" && module != "desktop.parent_planner_api") throw new InvalidOperationException("公开编辑接口不可用。");
         var python = Path.Combine(AppContext.BaseDirectory, "runtime", "python.exe");
         var info = new ProcessStartInfo(python) {
@@ -221,6 +221,14 @@ public static class UmaPublicRuntime
         foreach (var argument in new[] {"-B", "-X", "utf8", "-m", module}) info.ArgumentList.Add(argument);
         var temporary = Path.Combine(AppContext.BaseDirectory, "temp"); Directory.CreateDirectory(temporary);
         info.Environment["TEMP"]=temporary; info.Environment["TMP"]=temporary;
+        if (module=="desktop.skill_once")
+        {
+            request=(JObject)request.DeepClone();
+            request["parent_pid"]=Environment.ProcessId;
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("UMA_PUBLIC_LOCK_ROOT"))
+                && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LOCALAPPDATA")))
+                info.Environment["UMA_PUBLIC_LOCK_ROOT"]=temporary;
+        }
         if (((string?)request["action"])?.StartsWith("parent_planning_ai_", StringComparison.Ordinal) == true)
             info.Environment["MAAUMA_PARENT_AI_HOME"] = Path.Combine(AppContext.BaseDirectory, "pacer");
         using var process = Process.Start(info) ?? throw new IOException("未能启动本地方案编辑接口。");
@@ -229,7 +237,9 @@ public static class UmaPublicRuntime
         await process.StandardInput.WriteAsync(request.ToString(Formatting.None));
         process.StandardInput.Close();
         var requestTimeout = (string?)request["action"] is "parent_planning_ai_team_propose" or "parent_planning_ai_team_member_seed" ? 90 : 30;
-        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(requestTimeout));
+        // Never abandon a submitted purchase when the ordinary editor timeout expires.
+        if (module == "desktop.skill_once") await process.WaitForExitAsync();
+        else await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(requestTimeout));
         var response = await output;
         var diagnostic = await errors;
         if (process.ExitCode != 0) {
@@ -306,6 +316,7 @@ public static class UmaPublicRuntime
                 "UmaProfileContext", "UmaPacerProfileButton",
                 "UmaArcSkillPolicyEditor", "UmaAttributeGoalEditor", "UmaCareerPauseDates",
                 "UmaCareerWorkflowEditor", "UmaContinuationOptions", "UmaCustomRaceCalendarEditor",
+                "UmaCourseTargetEditor", "UmaUafPreviewCatalog", "UmaUafReferenceView",
                 "UmaCustomRaceEntry", "UmaDecisionPreferences", "UmaKnowledgeToolsPage",
                 "UmaPacerBridge", "UmaPacerContext", "UmaPacerView",
                 "UmaParentWorkspacePage", "UmaRaceSchedulePreset", "UmaScoreEditor",

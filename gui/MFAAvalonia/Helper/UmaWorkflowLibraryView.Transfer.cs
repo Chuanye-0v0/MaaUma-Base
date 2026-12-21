@@ -61,11 +61,12 @@ public sealed partial class UmaWorkflowLibraryView
     }
     private async Task<string> AppendImportedBuildsAsync(IReadOnlyList<JObject> importedBuilds)
     {
+        if(HasPolishUnsavedChanges&&!await ConfirmSelectionChangeAsync())throw new OperationCanceledException("已取消导入，保留原草稿。");
         var candidate=(JObject)savedLibrary.DeepClone();
         var arr=candidate.RequireArr("builds");
         var existingNames=new HashSet<string>(
-            Builds.Concat(arr.OfType<JObject>())
-                .Select(b=>((string?)b["name"]??"").Trim())
+            ScenarioBuilds.Concat(arr.OfType<JObject>().Where(b=>ScenarioOf(b)==ScenarioId))
+                .Select(b=>PurposeOf(b)+"/"+((string?)b["name"]??"").Trim())
                 .Where(n=>n.Length>0),
             StringComparer.OrdinalIgnoreCase);
 
@@ -73,11 +74,16 @@ public sealed partial class UmaWorkflowLibraryView
         string? lastCreatedId=null;
         foreach(var tpl in importedBuilds)
         {
+            if(ScenarioOf(tpl)!=ScenarioId)
+                throw new InvalidOperationException("导入配置与所选剧本不同，请先切换剧本。未标注剧本的旧配置按凯旋门处理。");
+            var purpose=UmaWorkflowLibraryModel.ImportedPurpose(tpl);
+            if(!CanPickPurpose(purpose))throw new InvalidOperationException("当前扩展不可用，无法导入此方案类型。");
             var stem=((string?)tpl["name"]??"导入的配置").Trim();
             if(stem.Length==0)stem="导入的配置";
             var name=stem;
-            for(var idx=2;!existingNames.Add(name);idx++)name=stem+" "+idx;
+            for(var idx=2;!existingNames.Add(purpose+"/"+name);idx++)name=stem+" "+idx;
             var created=UmaWorkflowLibraryModel.CreateBuildFromTemplate(tpl,name,null);
+            UmaWorkflowLibraryModel.SetPlanType(created,ScenarioId,purpose);
             lastCreatedId=(string)created["id"]!;
             arr.Add(created);
             importedNames.Add(name);
@@ -86,13 +92,13 @@ public sealed partial class UmaWorkflowLibraryView
             throw new InvalidOperationException("未导入任何有效配置。");
 
         candidate["selected_build_id"]=lastCreatedId;
-        candidate["selected_mode_id"]=modeId;
+        candidate["selected_mode_id"]=PurposeOf(arr.Last as JObject);
         SetBusy(true);
         try {
             var saved=await PersistLibrary(candidate,"pre-config-import");
             savedLibrary=(JObject)saved.DeepClone();
             library=(JObject)saved.DeepClone();
-            buildId=lastCreatedId;
+            profileId=buildId=lastCreatedId;needsPurpose=false;modeId=PurposeOf(Build(buildId));
             LoadSelection();
             var msg=importedNames.Count==1
                 ?$"已导入配置「{importedNames[0]}」并切换（原方案已自动备份并保留）。"

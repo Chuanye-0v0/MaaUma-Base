@@ -130,7 +130,8 @@ def parse_args(argv=None):
     parser.add_argument("--allow-incomplete-first-arc-turn", type=int)
     parser.add_argument("--d1-skill-root", type=Path)
     parser.add_argument("--startup-skill-catalog-dir",type=Path)
-    parser.add_argument("--d1-startup-only",action="store_true",help="Use configured D1 driver only for mid-career support activation, not terminal learning")
+    parser.add_argument("--d1-startup-only",action="store_true",help="Use configured D1 driver only for mid-career support activation")
+    parser.add_argument("--no-terminal-skills", action="store_true", help="Hand over the ending, keeping race-day skill settings")
     parser.add_argument("--external-skill-db-path", type=Path)
     parser.add_argument("--resume-recorded-ss", action="store_true")
     parser.add_argument("--confirm-token")
@@ -209,7 +210,9 @@ def _context(args):
                           growth_checks=set(), growth_recollections={},
                           d1_skill_root=args.d1_skill_root, external_skill_db_path=args.external_skill_db_path,
                           startup_skill_catalog_dir=getattr(args,"startup_skill_catalog_dir",None),
-                          terminal_skill_enabled=args.d1_skill_root is not None and not getattr(args,"d1_startup_only",False),
+                          prerace_skill_enabled=not getattr(args, "d1_startup_only", False),
+                          terminal_skill_enabled=(args.d1_skill_root is not None and not getattr(args, "d1_startup_only", False)
+                                                  and not getattr(args, "no_terminal_skills", False)),
                           ordinary_career_opening=getattr(args,"ordinary_career_opening",False) is True,
                           same_account_reconnect=getattr(args,"same_account_reconnect",False) is True,
                           reconnect_attempted=False)
@@ -226,6 +229,11 @@ def _context(args):
         continuation = getattr(config, 'continuation', None)
         ctx.allow_adaptations = bool(ctx.allow_adaptations and isinstance(continuation, dict)
                                      and continuation.get('enabled') is True)
+    ctx.factor_plan = None
+    panel_path = root / "session/umaa_panel_options.json"
+    if ctx.terminal_skill_enabled and panel_path.is_file():
+        from core.larc_factor_plan import automatic_factor_plan
+        ctx.factor_plan = automatic_factor_plan(json.loads(panel_path.read_text(encoding="utf-8-sig")))
     return ctx
 
 
@@ -518,6 +526,11 @@ def _recorded_ss_recovery(ctx):
 
 
 def run(args):
+    if getattr(args, 'execute', False):
+        from core.career_execution_guard import require_advanced, require_run
+        if getattr(args, '_cut_farming_hook', None) is not None:
+            require_advanced()
+        require_run(args.run_root)
     from core.auto_trainer.larc_ai_nodes import run_ai_scope
     with run_ai_scope(args):
         return _run_with_control(args)

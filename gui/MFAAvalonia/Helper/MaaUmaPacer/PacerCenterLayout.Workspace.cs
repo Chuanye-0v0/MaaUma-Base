@@ -144,6 +144,13 @@ internal sealed partial class PacerCenterLayout
             Grid.SetRow(libView.PolishSaveBar,1);workspaceFrame.Children.Add(libView.PolishSaveBar);
             workspaceHost.SizeChanged+=(_,_)=>Dispatcher.UIThread.Post(UpdateWorkspaceScrolling,DispatcherPriority.Loaded);
             AddHandler(KeyDownEvent,async (_,e)=>{
+                if(e.Key==Key.S && e.KeyModifiers.HasFlag(KeyModifiers.Control) && skillLibrary?.IsEffectivelyVisible==true
+                    && TopLevel.GetTopLevel(skillLibrary)!=null)
+                {
+                    e.Handled=true;
+                    skillLibrary.SaveDraft();
+                    return;
+                }
                 if(e.Key!=Key.S||!e.KeyModifiers.HasFlag(KeyModifiers.Control)||!libView.HasPolishUnsavedChanges)return;
                 e.Handled=true;
                 // Same single save operation, whether clicked or invoked by shortcut.

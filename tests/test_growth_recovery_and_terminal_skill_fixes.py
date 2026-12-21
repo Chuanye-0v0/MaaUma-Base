@@ -422,7 +422,10 @@ class GrowthRecoveryAndTerminalSkillFixTests(unittest.TestCase):
                 json.dumps({"run_session_id": root.name, "device": "127.0.0.1:16448", "next_turn": 61}),
                 encoding="utf-8",
             )
-            (root / "goal.json").write_text(json.dumps({"scenario": "larc"}), encoding="utf-8")
+            (root / "goal.json").write_text(json.dumps({"scenario": "larc", "skill_timing": {
+                "arc_policy": {"enabled": True, "mode": "tiered_ladder",
+                               "ladder": {"tiers": [{"id": "T0", "skills": ["热度飙升！"]}]}}
+            }}), encoding="utf-8")
 
             invoked_argvs = []
             invoked_backends = []

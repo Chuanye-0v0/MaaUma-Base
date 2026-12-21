@@ -93,8 +93,16 @@ class SkillTiming:
         mid_skill_learning=data.get("mid_skill_learning")
         if mid_skill_learning is not None:
             mid_skill_learning=normalize_mid_skill_learning(mid_skill_learning)
-        from core.auto_trainer.larc_target_skills import normalize_arc_policy
-        arc_policy = normalize_arc_policy(data.get("arc_policy"))
+        from core.auto_trainer.larc_target_skills import policy_from_timing
+        arc_policy = policy_from_timing(data)
+        shared = arc_policy.get("shared_skill_lists", {})
+        if "mid" in shared:
+            from core.shared_skill_list import selected_skills
+            from core.auto_trainer.larc_support_skill_startup import GENERAL_MODE
+            allowlist = selected_skills(shared["mid"])["skill_ids"]
+            # A shared list is explicit but does not itself enable learning.
+            mid_skill_learning = normalize_mid_skill_learning(mid_skill_learning)
+            mid_skill_learning["mode"] = GENERAL_MODE
         return cls(
             mode=mode,
             early_required=parsed_early,
@@ -225,7 +233,11 @@ class UGParentGoal:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        result = asdict(self)
+        timing = result['skill_timing']
+        if 'shared_skill_lists' in timing['arc_policy']:
+            timing['shared_skill_lists'] = timing['arc_policy'].pop('shared_skill_lists')
+        return result
 
 
 _SUPPORT_TYPE_ALIASES = {

@@ -39,7 +39,7 @@ public sealed class PacerProfileManagerWindow : Window
 
     private readonly StackPanel listPanel = new() { Name = "ProfileManagerList", Spacing = 8 };
     private readonly TextBox blankNameBox = new() { Name = "ProfileManagerBlankName", Watermark = "例如：中距离三速" };
-    private readonly TextBox renameBox = new() { Name = "ProfileManagerRename", Watermark = "输入当前配置新名称" };
+    private readonly TextBox renameBox = new() { Name = "ProfileManagerRename", Watermark = "输入当前方案新名称" };
     private readonly TextBox copyNameBox = new() { Name = "ProfileManagerCopyName", Watermark = "留空自动生成副本名" };
     private readonly ContentControl presetCardHost = new()
     {
@@ -57,7 +57,7 @@ public sealed class PacerProfileManagerWindow : Window
     private readonly CheckBox copyPurifyCheck = new()
     {
         Name = "ProfileManagerCopyPurify",
-        Content = "另存副本时恢复官方纯净权重（清除自定义倍率和高级评分）",
+        Content = "另存时恢复默认权重和评分",
         IsChecked = false
     };
     private readonly TextBlock statusText = new()
@@ -65,7 +65,7 @@ public sealed class PacerProfileManagerWindow : Window
         Name = "ProfileManagerStatus",
         FontSize = 12,
         TextWrapping = TextWrapping.Wrap,
-        Text = "「模式」决定局外流程拓扑；「配置」各自保存马娘、卡组、目标与策略权重。"
+        Text = "每份方案独立保存，复制和导入时不沿用重抽、补给授权。"
     };
     private readonly Button createBlankBtn;
     private readonly Button renameBtn;
@@ -86,7 +86,8 @@ public sealed class PacerProfileManagerWindow : Window
         Func<IReadOnlyList<BuildPresetEntry>>? readBuildPresets = null,
         Func<string, Task<string>>? onImportConfigPath = null,
         Func<string, Task<string>>? onExportConfigPath = null,
-        Func<string>? readSuggestedExportName = null)
+        Func<string>? readSuggestedExportName = null,
+        Control? createType = null, Control? copyType = null)
     {
         this.readProfiles = readProfiles;
         this.onSwitchProfile = onSwitchProfile;
@@ -101,7 +102,7 @@ public sealed class PacerProfileManagerWindow : Window
         this.buildPresets = readBuildPresets?.Invoke() ?? buildPresets ?? Array.Empty<BuildPresetEntry>();
         this.onCreateFromPreset = onCreateFromPreset;
 
-        Title = $"配置管理 · 模式「{modeName}」";
+        Title = modeName;
         Width = 780;
         Height = this.buildPresets.Count > 0 ? 780 : 660;
         MinWidth = 620;
@@ -172,7 +173,7 @@ public sealed class PacerProfileManagerWindow : Window
             exportConfigBtn = new Button
             {
                 Name = "ProfileManagerExportConfig",
-                Content = "导出当前配置",
+                Content = "导出当前方案",
                 Height = 32,
                 Padding = new Thickness(12, 0),
                 VerticalContentAlignment = VerticalAlignment.Center
@@ -184,7 +185,7 @@ public sealed class PacerProfileManagerWindow : Window
                 var suggested = PacerConfigTransfer.SanitizeFileName(this.readSuggestedExportName?.Invoke() ?? "培养方案");
                 var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
                 {
-                    Title = "导出当前配置",
+                    Title = "导出当前方案",
                     SuggestedFileName = $"MaaUma-配置-{suggested}.json",
                     DefaultExtension = "json",
                     FileTypeChoices = new[]
@@ -207,7 +208,7 @@ public sealed class PacerProfileManagerWindow : Window
 
         var sub = new TextBlock
         {
-            Text = "切换、重命名或删除运行配置，也可新建配置或导入培养方案。",
+            Text = "选择方案即可切换马娘、支援卡、赛程和学技设置。",
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap
         };
@@ -219,7 +220,7 @@ public sealed class PacerProfileManagerWindow : Window
             Spacing = 3,
             Children =
             {
-                new TextBlock { Text = $"配置管理 · 模式「{modeName}」", FontSize = 18, FontWeight = FontWeight.SemiBold },
+                new TextBlock { Text = modeName, FontSize = 18, FontWeight = FontWeight.SemiBold },
                 sub
             }
         });
@@ -230,6 +231,7 @@ public sealed class PacerProfileManagerWindow : Window
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            MinHeight = 110,
             Content = listPanel
         };
         var listCard = new Border
@@ -250,18 +252,18 @@ public sealed class PacerProfileManagerWindow : Window
             FontWeight = FontWeight.SemiBold,
             VerticalContentAlignment = VerticalAlignment.Center
         };
-        createBlankBtn.Classes.Add("Accent");
+        PacerPolishTheme.Primary(createBlankBtn);
         createBlankBtn.Click += async (_, _) => await RunAction(async () =>
         {
             await this.onCreateBlank(blankNameBox.Text?.Trim() ?? "");
             blankNameBox.Text = "";
             RefreshList();
-            statusText.Text = "已新建空白纯净配置并切换为当前配置。";
+            statusText.Text = "已新建空白方案并切换为当前方案。";
         });
 
         var newDesc = new TextBlock
         {
-            Text = "新建配置沿用当前默认策略，不复制草稿中的自定义设置。",
+            Text = "先选择方案类型，再填写名称。空白方案使用默认策略。",
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap
         };
@@ -279,8 +281,9 @@ public sealed class PacerProfileManagerWindow : Window
                 Spacing = 8,
                 Children =
                 {
-                    new TextBlock { Text = "+ 新建空白纯净配置（推荐）", FontSize = 14, FontWeight = FontWeight.SemiBold },
+                    new TextBlock { Text = "+ 新建空白方案", FontSize = 14, FontWeight = FontWeight.SemiBold },
                     newDesc,
+                    createType??new Border{IsVisible=false},
                     blankNameBox,
                     createBlankBtn
                 }
@@ -299,7 +302,7 @@ public sealed class PacerProfileManagerWindow : Window
         {
             await this.onRenameCurrent(renameBox.Text?.Trim() ?? "");
             RefreshList();
-            statusText.Text = "配置名称已更新。";
+            statusText.Text = "方案名称已更新。";
         });
 
         var renameRow = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 8 };
@@ -310,7 +313,7 @@ public sealed class PacerProfileManagerWindow : Window
         saveAsBtn = new Button
         {
             Name = "ProfileManagerSaveAs",
-            Content = "另存为新配置",
+            Content = "另存为新方案",
             Height = 32,
             Padding = new Thickness(12, 0),
             VerticalContentAlignment = VerticalAlignment.Center
@@ -320,7 +323,7 @@ public sealed class PacerProfileManagerWindow : Window
             await this.onSaveAsCopy(copyNameBox.Text?.Trim() ?? "", copyPurifyCheck.IsChecked == true);
             copyNameBox.Text = "";
             RefreshList();
-            statusText.Text = "已另存为独立新配置并切换。";
+            statusText.Text = "已另存为独立新方案并切换。";
         });
 
         var copyRow = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 8 };
@@ -338,8 +341,9 @@ public sealed class PacerProfileManagerWindow : Window
                 Spacing = 8,
                 Children =
                 {
-                    new TextBlock { Text = "重命名当前配置 / 另存副本", FontSize = 14, FontWeight = FontWeight.SemiBold },
+                    new TextBlock { Text = "重命名当前方案 / 另存副本", FontSize = 14, FontWeight = FontWeight.SemiBold },
                     renameRow,
+                    copyType??new Border{IsVisible=false},
                     copyRow,
                     copyPurifyCheck
                 }
@@ -367,7 +371,9 @@ public sealed class PacerProfileManagerWindow : Window
         root.Children.Add(presetCardHost);
         Grid.SetRow(statusText, 4);
         root.Children.Add(statusText);
-        Content = root;
+        Content = new ScrollViewer {Content=root,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        SizeChanged+=(_,_)=>listScroll.MaxHeight=Math.Max(128,Bounds.Height-400);
 
         RefreshPresets();
         RefreshList();
@@ -430,7 +436,7 @@ public sealed class PacerProfileManagerWindow : Window
             FontWeight = FontWeight.SemiBold,
             VerticalContentAlignment = VerticalAlignment.Center
         };
-        createPresetBtn.Classes.Add("Accent");
+        PacerPolishTheme.Secondary(createPresetBtn);
         createPresetBtn.Click += async (_, _) => await RunAction(async () =>
         {
             if (presetPicker?.SelectedItem is not BuildPresetEntry selected)
@@ -458,7 +464,7 @@ public sealed class PacerProfileManagerWindow : Window
                 Spacing = 8,
                 Children =
                 {
-                    new TextBlock { Text = "★ 从配置模板包新建（含策略权重 / 技能排表 / 事件防断链 / 杀马线）", FontSize = 14, FontWeight = FontWeight.SemiBold },
+                    new TextBlock { Text = "从模板新建 · 沿用上方所选方案类型", FontSize = 14, FontWeight = FontWeight.SemiBold },
                     presetPicker,
                     presetSummaryText,
                     presetActionRow,
@@ -571,7 +577,7 @@ public sealed class PacerProfileManagerWindow : Window
                 switchBtn.Click += async (_, _) => await RunAction(async () =>
                 {
                     await onSwitchProfile(idCopy);
-                    statusText.Text = $"已切换至配置「{item.Name}」。";
+                    statusText.Text = $"已切换至方案「{item.Name}」。";
                 });
                 right.Children.Add(switchBtn);
             }
@@ -585,11 +591,11 @@ public sealed class PacerProfileManagerWindow : Window
                 IsEnabled = !busy && items.Count > 1,
                 VerticalContentAlignment = VerticalAlignment.Center
             };
-            ToolTip.SetTip(delBtn, items.Count <= 1 ? "每个模式至少保留一份配置" : $"删除配置「{item.Name}」");
+            ToolTip.SetTip(delBtn, items.Count <= 1 ? "每个剧本至少保留一份方案" : $"删除方案「{item.Name}」");
             delBtn.Click += async (_, _) => await RunAction(async () =>
             {
                 await onDeleteProfile(delId);
-                statusText.Text = $"已删除配置「{item.Name}」。";
+                statusText.Text = $"已删除方案「{item.Name}」。";
             });
             right.Children.Add(delBtn);
 

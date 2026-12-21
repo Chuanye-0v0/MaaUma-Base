@@ -27,6 +27,10 @@ public sealed record UmaTraineeChoice(string CardId, string CharacterName, strin
     string IconPath, string Description, string Aliases="") : IUmaPortraitChoice
 {
     public string? OutfitName { get; init; }
+    public string? CharacterId { get; init; }
+    public string? Aptitude { get; init; }
+    public IReadOnlyList<int>? StatBonus { get; init; }
+    public bool PendingCn { get; init; }
     public bool Manual => CardId=="validation";
     public bool CutPreset => CardId is "101001" or "103102" or "106501";
     public string SearchText => Label+" "+CharacterName+" "+Aliases+" "+Description;
@@ -36,6 +40,31 @@ public sealed record UmaTraineeChoice(string CardId, string CharacterName, strin
 /// <summary>Reuse UMAA's plant catalog, portraits, DisplayIcon and searchable ComboBox.</summary>
 public static class UmaTraineePicker
 {
+    public static IReadOnlyList<UmaTraineeChoice> LoadUafPreview(string appDirectory)
+    {
+        var result = new List<UmaTraineeChoice>();
+        foreach (var row in UmaUafPreviewCatalog.Entries(appDirectory,"roster.json"))
+        {
+            var id = row["card_id"]!.ToString();
+            var name = UmaUafPreviewCatalog.First((string?)row["name"],(string?)row["name_tw"],"#"+id);
+            var outfit = UmaUafPreviewCatalog.First((string?)row["outfit"],(string?)row["outfit_tw"]);
+            var pending = UmaUafPreviewCatalog.Pending(row);
+            var text = name+" · "+outfit+(pending ? "（"+UmaUafPreviewCatalog.PendingLabel+"）" : "");
+            var image = Path.Combine(appDirectory,"resource","portraits",id+".png");
+            if(!File.Exists(image) && int.TryParse(id,out _))
+                image = Path.Combine(appDirectory,"resource","uaf-reference","portrait",id+".png");
+            result.Add(new(id,name,text,File.Exists(image) ? image : "", "UAF 预览 · #"+id,
+                UmaUafPreviewCatalog.Aliases(row))
+            {
+                CharacterId = row["character_id"]?.ToString(),
+                OutfitName = outfit, PendingCn = pending,
+                Aptitude = row["aptitude"] is JArray { Count: 10 } apt ? string.Concat(apt.Values<string>()) : null,
+                StatBonus = row["stat_bonus"] is JArray { Count: 5 } growth ? growth.Values<int>().ToArray() : null
+            });
+        }
+        return result;
+    }
+
     public static IReadOnlyList<UmaTraineeChoice> Load(string appDirectory, string? repoDirectory=null)
     {
         var result=new List<UmaTraineeChoice>();

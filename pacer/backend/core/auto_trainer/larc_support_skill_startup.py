@@ -3,6 +3,7 @@
 No ranking model, skill-page opening, account lookup or training gain injection.
 """
 from copy import deepcopy
+from decimal import Decimal
 import math
 import re
 
@@ -11,8 +12,19 @@ LEGACY_MODE="legacy_speed_startup"
 GENERAL_MODE="allowlist_v1"
 # Existing D1 preference contract: max_batch_size must be 1..48.
 GENERAL_BATCH_LIMIT=48
-MID_DEFAULTS={"mode":LEGACY_MODE,"enabled":False,"interval_enabled":True,"interval_turns":6,
+# Do not rewrite old saved plans to include these optional fields.
+MID_LIMITS={"max_skills":GENERAL_BATCH_LIMIT, "reserve_pt":0}
+MID_DEFAULTS={"mode":LEGACY_MODE,"enabled":False,"interval_enabled":False,"interval_turns":6,
     "dates":[],"min_discount":10.,"max_cost":180,"spend_percent":60.}
+
+
+def validate_mid_limits(value):
+    for key in MID_LIMITS:
+        if key not in value:
+            continue
+        number = value[key]
+        if type(number) is not int or number < 0 or (key == "max_skills" and number > GENERAL_BATCH_LIMIT):
+            raise ValueError("mid_skill_learning_integer_invalid:" + key)
 
 
 def normalize_mid_skill_learning(value=None, *, legacy_enabled=False):
@@ -20,10 +32,18 @@ def normalize_mid_skill_learning(value=None, *, legacy_enabled=False):
     result=deepcopy(MID_DEFAULTS)
     if value is None:
         result["enabled"]=legacy_enabled is True
+        result["interval_enabled"]=result["enabled"]
         return result
-    if not isinstance(value,dict) or set(value)-set(result):
+    if not isinstance(value,dict) or set(value)-set(result)-{"before_race"}-MID_LIMITS.keys():
         raise ValueError("mid_skill_learning_options_invalid")
+    validate_mid_limits(value)
     result.update(deepcopy(value))
+    # A dated list never opts into a second, periodic check. Older active
+    # interval-only plans had no explicit checkbox in their saved settings.
+    if ("interval_enabled" not in value and "interval_turns" in value
+            and result["enabled"] is True and not result["dates"]
+            and not (isinstance(value.get("before_race"),dict) and value["before_race"].get("enabled"))):
+        result["interval_enabled"]=True
     if type(result["mode"]) is not str or result["mode"] not in {LEGACY_MODE,GENERAL_MODE}:raise ValueError("mid_skill_learning_mode_invalid")
     for key in ("enabled","interval_enabled"):
         if type(result[key]) is not bool:raise ValueError("mid_skill_learning_boolean_required:"+key)
@@ -34,30 +54,8 @@ def normalize_mid_skill_learning(value=None, *, legacy_enabled=False):
         number=result[key]
         if type(number) not in {int,float} or not math.isfinite(number) or not 0<=number<=100:
             raise ValueError("mid_skill_learning_percent_invalid:"+key)
-    if not isinstance(result["dates"],list):raise ValueError("mid_skill_learning_dates_invalid")
-    dates={}
-    _date_allowed={"year_index","month","half","min_discount","max_cost","spend_percent"}
-    for value in result["dates"]:
-        if not isinstance(value,dict) or set(value)-_date_allowed:
-            raise ValueError("mid_skill_learning_date_invalid")
-        date=game_date(value)
-        if date is None:
-            raise ValueError("mid_skill_learning_date_invalid")
-        entry=dict(date)
-        if "max_cost" in value and value["max_cost"] is not None:
-            mc=value["max_cost"]
-            if type(mc) is not int or mc<0:
-                raise ValueError("mid_skill_learning_date_invalid")
-            entry["max_cost"]=mc
-        for pkey in ("min_discount","spend_percent"):
-            if pkey in value and value[pkey] is not None:
-                num=value[pkey]
-                if type(num) not in {int,float} or not math.isfinite(num) or not 0<=num<=100:
-                    raise ValueError("mid_skill_learning_date_invalid")
-                entry[pkey]=num
-        dates[date_key(entry)]=entry
-    result["dates"]=sorted(dates.values(),key=lambda v:(v["year_index"],v["month"],v["half"]=="second"))
-    return result
+    from core.auto_trainer.skill_schedule import normalize_nodes
+    return normalize_nodes(result)
 
 
 def new_mid_skill_learning(value):
@@ -100,6 +98,8 @@ def waiting_status(ledger,target,*,run_id,turn,points,timing,period=None):
     if settings["interval_enabled"] and type(last) is int:
         result.update(reason="interval_wait",next_check_turn=last+settings["interval_turns"],
             message=f"等待第{last+settings['interval_turns']}回合检查中途技能")
+    elif not settings["interval_enabled"] and settings.get("before_race",{}).get("enabled"):
+        result.update(reason="race_wait",message="等待指定日期或重要比赛前的学习机会")
     elif not settings["interval_enabled"] and not settings["dates"]:
         result.update(status="skipped",reason="no_triggers",message="尚未设置中途学习间隔或日期")
     elif not settings["interval_enabled"]:
@@ -136,40 +136,33 @@ def learning_status_snapshot(run_root):
 
 
 def game_date(value):
-    if not isinstance(value,dict):return None
-    year,month,half=value.get("year_index"),value.get("month"),value.get("half")
-    if (type(year) is not int or year not in (1,2,3)
-            or type(month) is not int or not 1<=month<=12 or half not in ("first","second")):
-        return None
-    return {"year_index":year,"month":month,"half":half}
+    from core.auto_trainer import skill_schedule
+    return skill_schedule.game_date(value)
 
 
 def date_key(value):
-    return f'{value["year_index"]}-{value["month"]:02d}-{value["half"]}'
+    from core.auto_trainer import skill_schedule
+    return skill_schedule.date_key(value)
 
 
-def execution_options(timing,*,period=None):
+def execution_options(timing,*,period=None,before_race=False):
     options=deepcopy(getattr(timing,"early_options",{}))
     configured=getattr(timing,"mid_skill_learning",None)
     if configured is not None:
         settings=normalize_mid_skill_learning(configured)
-        options.update(max_cost=settings["max_cost"],min_discount=settings["min_discount"],
-            spend_fraction=settings["spend_percent"]/100)
-        date=game_date(period)
-        if date is not None:
-            dkey=date_key(date)
-            for entry in settings["dates"]:
-                if date_key(entry)==dkey:
-                    if "max_cost" in entry:options["max_cost"]=entry["max_cost"]
-                    if "min_discount" in entry:options["min_discount"]=entry["min_discount"]
-                    if "spend_percent" in entry:options["spend_fraction"]=entry["spend_percent"]/100
-                    break
+        from core.auto_trainer.skill_schedule import select_node
+        entry = select_node(settings, period, before_race=before_race)
+        for key in ("max_cost", "min_discount", *MID_LIMITS):
+            if key in entry or key in settings:
+                options[key] = entry.get(key, settings.get(key))
+        options["spend_fraction"] = entry.get("spend_percent", settings["spend_percent"]) / 100
     return startup_options(options)
 
 def startup_options(options):
     import math
-    if not isinstance(options,dict) or set(options)-set(DEFAULTS):raise ValueError("skill_timing.early_options_unknown")
-    settings={**DEFAULTS,**options}
+    if not isinstance(options,dict) or set(options)-set(DEFAULTS)-MID_LIMITS.keys():raise ValueError("skill_timing.early_options_unknown")
+    validate_mid_limits(options)
+    settings={**DEFAULTS,**MID_LIMITS,**options}
     for key in ("max_cost","pt_change_trigger","min_check_gap","uncertain_recheck_multiplier"):
         value=settings[key]
         minimum=2 if key in {"min_check_gap","uncertain_recheck_multiplier"} else 0 if key=="max_cost" else 1
@@ -361,18 +354,33 @@ def pt_learnable(row):
     return row.get("base_cost")!=0 and (kind is None or kind in {"purchasable","inherited_unique"})
 
 
-def startup_preference(inventory,catalog,*,required,race_profile=None,extra_owned=(),unknown_owned=0,native_known=False,options=None,allowlist=None,mode=LEGACY_MODE):
+def available_mid_pt(points, settings):
+    """Both caps apply to this visit's opening balance. Round down once."""
+    fraction = Decimal(str(settings["spend_fraction"]))
+    return max(0, min(int(points * fraction), points - settings["reserve_pt"]))
+
+
+def startup_preference(inventory,catalog,*,required,race_profile=None,extra_owned=(),unknown_owned=0,native_known=False,options=None,allowlist=None,mode=LEGACY_MODE,shared_avoid=None):
     general=mode==GENERAL_MODE
     settings=startup_options(options or {});rows=catalog_rows(catalog)
     allowed,allowlist_status=resolve_allowlist(allowlist,catalog)
     owned=set(inventory.get("owned_skill_ids",[]))|set(extra_owned)
+    if shared_avoid is not None:
+        # The target may include an unowned lower step at the game's combined
+        # price. A banned lower step blocks that purchase, not a later upgrade
+        # of a skill that has already been learned.
+        banned, _ = resolve_allowlist(shared_avoid, catalog)
+        pending_bans = banned - owned
+        allowed = {sid for sid in allowed if sid not in banned and not (relations(rows[sid]) & pending_bans)}
     held=held_speed_skills(owned,catalog,unknown_owned=unknown_owned,native_known=native_known)
     # Conservatively reserve possible already-owned speed skills. Unknown
     # does not imply completed, but must not cause five needless purchases.
     missing=len(allowed-owned) if general else max(0,required-held["possible_count"])
     points=inventory.get("current_skill_points",0)
     points=points if type(points) is int and points>=0 else 0
-    budget=int(points*settings["spend_fraction"]);eligible=[]
+    budget=available_mid_pt(points, settings)
+    count_limit=min(settings["max_skills"],GENERAL_BATCH_LIMIT if general else 5)
+    eligible=[]
     for item in inventory.get("candidates",[]):
         sid=item.get("skill_id");row=rows.get(sid,{})
         if sid not in allowed or not pt_learnable(row) or sid in owned or (not general and speed_effect(row) is not True) or row.get("requires_manual_verification") is True:continue
@@ -382,16 +390,30 @@ def startup_preference(inventory,catalog,*,required,race_profile=None,extra_owne
         cost=item.get("display_cost");discount=item.get("observed_discount_percent")
         flags=item.get("risk_flags",[])
         if type(cost) is not int or cost<=0 or cost>settings["max_cost"] or item.get("cost_basis")!="observed_final" or item.get("recognition_confidence",0)<.8 or any(str(f).startswith("negative_") for f in flags):continue
-        if type(discount) not in {int,float}:
+        if general:
+            # A displayed price alone does not establish a discount, especially
+            # for upgrades with prerequisites. Only a zero threshold waives it.
+            if discount is None and settings["min_discount"] == 0:
+                discount = 0
+            if type(discount) not in {int,float} or not 0 <= discount <= 100:
+                continue
+        elif type(discount) not in {int,float}:
             base=row.get("base_cost")
-            discount=max(0.,100*(1-cost/base)) if type(base) in {int,float} and base>0 and not relations(row) and (not general or cost<=base) else None
+            discount=max(0.,100*(1-cost/base)) if type(base) in {int,float} and base>0 and not relations(row) else None
         if discount is None or not math.isfinite(discount) or (discount<0 if general else discount<=0) or discount<settings["min_discount"]:continue
         eligible.append({"skill_id":sid,"cost":cost,"discount":discount,"row":row})
-    eligible.sort(key=lambda r:(r["cost"],-r["discount"],r["skill_id"]))
+    if shared_avoid is not None:
+        position = {}
+        for entry in allowlist_status:
+            if entry.get("skill_id") in allowed:
+                position.setdefault(entry["skill_id"], len(position))
+        eligible.sort(key=lambda r: position[r["skill_id"]])
+    else:
+        eligible.sort(key=lambda r:(r["cost"],-r["discount"],r["skill_id"]))
     selected=[];covered=set();spent=0
     for item in eligible:
-        if len(selected)>=(min(GENERAL_BATCH_LIMIT,missing) if general else min(5,missing)):break
-        if item["skill_id"] in covered or relations(item["row"])&set(selected):continue
+        if len(selected)>=min(count_limit,missing):break
+        if item["skill_id"] in selected or item["skill_id"] in covered or relations(item["row"])&set(selected):continue
         if spent+item["cost"]>budget:continue
         selected.append(item["skill_id"]);spent+=item["cost"]
         covered.update(relations(item["row"]));covered.update(item["row"].get("relations",{}).get("exclusive",[]))
@@ -403,10 +425,15 @@ def startup_preference(inventory,catalog,*,required,race_profile=None,extra_owne
         "base_profile":"parent","reserve_skill_pt":points-spent,"filler_policy":"safe_useful_only",
         "max_batch_size":max(1,len(selected)),"rules":rules}
     return profile,{"held":held,"required":required,"safe_remaining":missing,"selected_skill_ids":selected,
-        "spending_budget":spent,"options":settings,"allowlist_resolution":allowlist_status,"authorized_skill_ids":sorted(allowed),"mode":mode,"deferred_by_batch_limit":max(0,len(eligible)-len(selected)) if general and len(selected)>=GENERAL_BATCH_LIMIT else 0,"status":"partial_or_no_candidate" if general else "confirmed_complete" if held["confirmed_count"]>=required else "uncertain_owned" if not missing else "partial_or_no_candidate"}
+        "spending_budget":spent,"spend_limit_pt":budget,"options":settings,"allowlist_resolution":allowlist_status,
+        "authorized_skill_ids":sorted(allowed),"mode":mode,
+        "deferred_by_batch_limit":max(0,len(eligible)-len(selected)) if general and len(selected)>=count_limit else 0,
+        "status":"partial_or_no_candidate" if general else "confirmed_complete" if held["confirmed_count"]>=required else "uncertain_owned" if not missing else "partial_or_no_candidate"}
 
-def due_reasons(ledger,target,*,run_id,turn,points,timing,information_revision=None,period=None):
-    if not target.get("enabled") or type(points) is not int or points<timing.min_pt:return []
+def due_reasons(ledger,target,*,run_id,turn,points,timing,information_revision=None,period=None,
+                race_id=None,race_day=False):
+    if not target.get("enabled"):return []
+    if (type(points) is not int and not race_day) or (type(points) is int and points<timing.min_pt):return []
     if ledger.get("run_session_id") not in {None,run_id}:return []
     if (ledger.get("completed") is True and target.get("mode")!=GENERAL_MODE) or ledger.get("status")=="pending_purchase":return []
     last=ledger.get("last_checked_turn")
@@ -414,15 +441,9 @@ def due_reasons(ledger,target,*,run_id,turn,points,timing,information_revision=N
     configured=getattr(timing,"mid_skill_learning",None)
     if configured is not None:
         settings=normalize_mid_skill_learning(configured)
-        if not settings["enabled"]:return []
-        reasons=[]
-        date=game_date(period)
-        checked=ledger.get("checked_dates",[])
-        if date is not None and any(date_key(entry)==date_key(date) for entry in settings["dates"]) and date_key(date) not in checked:
-            reasons.append("date:"+date_key(date))
-        if settings["interval_enabled"] and (type(last) is not int or turn-last>=settings["interval_turns"]):
-            reasons.append("interval")
-        return reasons
+        from core.auto_trainer.skill_schedule import trigger_reasons
+        return trigger_reasons(settings,ledger,turn,period,race_id=race_id,race_day=race_day)
+    if race_day:return []
     settings=startup_options(getattr(timing,"early_options",{}))
     if ledger.get("safe_remaining")==0 and ledger.get("completed") is not True:
         due=(information_revision is not None and information_revision!=ledger.get("information_revision")) or (type(last) is int and turn-last>=max(settings["min_check_gap"],timing.interval_turns*settings["uncertain_recheck_multiplier"]))

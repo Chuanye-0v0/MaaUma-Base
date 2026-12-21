@@ -60,13 +60,18 @@ def sanitize_settings(value,root=None,*,new_configuration=False,allow_continuati
         'setup':parse_ordinary_setup(value.get('setup'))}
     from core.auto_trainer.larc_support_skill_startup import normalize_mid_skill_learning
     result['mid_skill_learning']=normalize_mid_skill_learning(value.get('mid_skill_learning'),
-        legacy_enabled=result['with_ramonu'] and bool(result['early_skill_allowlist']))
+        legacy_enabled=not new_configuration and result['with_ramonu'] and bool(result['early_skill_allowlist']))
     if 'support_profile' in value:
         from core.auto_trainer.run_support_profile import normalize_declaration
         result['support_profile']=normalize_declaration(value['support_profile'])
         from core.auto_trainer.cut_support_selection import owned_plan
         owned_plan(result['support_profile'], result['setup'])
     if 'arc_policy' in value:result['arc_policy']=parse_arc_skill_policy(value['arc_policy'])
+    if 'factor_plan' in value:
+        from core.larc_factor_plan import copy_factor_plan
+        copy_factor_plan(result, value)
+    from core.shared_skill_list import set_skill_bindings
+    set_skill_bindings(result, value)
     if 'larc_policy' in value:
         from core.auto_trainer.larc_policy import normalize_larc_policy
         result['larc_policy']=normalize_larc_policy(value['larc_policy'],'career')
@@ -127,6 +132,10 @@ def save_new_run(path,endpoint,options,connection):
     save_manual(path,options.get('manual_handoff'))
     goal=_read(path/'goal.json')
     goal_dirty=False
+    if 'shared_skill_lists' in options or (options.get('arc_policy') or {}).get('evolution_policy'):
+        from core.shared_skill_list import bind_career_skills
+        bind_career_skills(goal.setdefault('skill_timing', {}), options)
+        goal_dirty=True
     if 'decision_preferences' in options:
         goal.setdefault('larc_policy',{})['decision_preferences']=deepcopy(options['decision_preferences'])
         goal_dirty=True

@@ -33,7 +33,9 @@ internal sealed class CutPanelLayout:Grid
             Grid.SetRow(settings.Presets,2);Children.Add(settings.Presets);sectionRow=3;
             eventEditors.Children.Add(settings.MidSkills);
             pages.Add(SettingsTab("继续育成",settings.Continuation,"CutContinuationSettingsScroll"));
-            pages.Add(SettingsTab("自定义权重",settings.Weights,"CutWeightsSettingsScroll"));
+            Control weights=exchange==null?settings.Weights:new StackPanel { Spacing=10,
+                Children={PacerCenterLayout.LocalWeightFiles(exchange),settings.Weights} };
+            pages.Add(SettingsTab("自定义权重",weights,"CutWeightsSettingsScroll"));
             Loaded+=(_,_)=>page.SetSettingsHostVisible(true);
             Unloaded+=(_,_)=>page.SetSettingsHostVisible(false);
         }
@@ -42,7 +44,6 @@ internal sealed class CutPanelLayout:Grid
                 HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
                 VerticalScrollBarVisibility=ScrollBarVisibility.Auto}});
         if(review!=null)pages.Add(new TabItem {Header="复盘导出",Content=review});
-        if(exchange!=null)pages.Add(new TabItem {Header="权重交换站",Content=exchange});
         if(updates!=null)pages.Add(new TabItem {Header="更新与反馈",Content=updates});
         Sections=new TabControl {
             Name="CutPanelSections",SelectedIndex=0,

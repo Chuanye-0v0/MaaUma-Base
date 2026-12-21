@@ -123,8 +123,15 @@ class SelectionPasses:
                     self.decisions[sid]["reason"] = "not_in_classic_allowed_tiers"
                     continue
                 base_pt = self.cand_quotes[sid].get("cost_pt")
-                if not self.cm._eligible_discount(self.learnable_clickable[sid], base_pt, c_cfg["min_discount_percent"]):
+                if (c_cfg["min_discount_percent"] or not self.list_only) and not self.cm._eligible_discount(
+                    self.learnable_clickable[sid], base_pt, c_cfg["min_discount_percent"]
+                ):
                     self.decisions[sid]["reason"] = "classic_discount_below_minimum_or_unverified"
+                    continue
+                if self.list_only and c_cfg["mode"] == "allowlist":
+                    # The player explicitly scheduled this skill. Keep the
+                    # extra Arc-specific checks in the rescue mode only.
+                    self.eligible.add(sid)
                     continue
                 disc = self.discount_percent(self.learnable_clickable[sid], base_pt)
                 if self._is_inherited_unique(sid) and (disc is None or disc < 40.0):
@@ -191,7 +198,7 @@ class SelectionPasses:
         self.groundwork_bundles = {}
         self.link_priorities = {}
         gw_cfg = self.ladder["groundwork_gate"]
-        if gw_cfg["enabled"]:
+        if gw_cfg["enabled"] and not self.stage_skip:
             gw_ids = [sid for sid in sorted(self.eligible) if self.cand_ratings[sid].start_requirement > 0]
             owned_gw_reqs = [
                 self.owned_ratings[mid].start_requirement
@@ -225,7 +232,7 @@ class SelectionPasses:
                 for sid in self.learnable_clickable:
                     if sid in self.avoid_set or self.decisions[sid].get("reason") == "blocked_by_exclusive_recovery_combo":
                         continue
-                    if self.senior_skill_ids is not None and sid not in self.eligible:
+                    if (self.list_only or self.senior_skill_ids is not None) and sid not in self.eligible:
                         continue
                     if not self.cand_ratings[sid].start_source:
                         continue
@@ -578,4 +585,13 @@ class SelectionPasses:
             "exclusive_recovery_combos": self.exclusive_combo_ids,
             "skills": list(self.decisions.values()),
         }
+        if self.list_only:
+            diagnostic.update(
+                list_only=True,
+                listed_skill_ids=sorted(self.explicit_assignment),
+                prerequisites_by_target={
+                    sid: self.prerequisites[sid] for sid in sorted(self.eligible) if self.prerequisites[sid]
+                },
+                max_batch_size=self.batch_cap,
+            )
         return self.result, diagnostic

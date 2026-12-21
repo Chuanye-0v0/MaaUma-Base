@@ -68,12 +68,15 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
         // A rebuilt configuration owns a new editor. A response for the removed
         // editor must not be replayed into the same named configuration later.
         DetachedFromVisualTree+=(_,_)=>toolboxEditEpoch++;
-        try {characters=UmaTraineePicker.Load(AppContext.BaseDirectory).ToArray();}
+        var previewUaf=(string?)document["scenario_id"]=="uaf";
+        try {characters=(previewUaf ? UmaTraineePicker.LoadUafPreview(AppContext.BaseDirectory)
+            : UmaTraineePicker.Load(AppContext.BaseDirectory)).ToArray();}
         catch (Exception failure)
         {
             LoggerHelper.Warning($"Could not load the trainee catalog for the configuration editor: {failure.Message}");
         }
-        try {supports=UmaSupportPicker.Load(AppContext.BaseDirectory).ToArray();}
+        try {supports=(previewUaf ? UmaSupportPicker.LoadUafPreview(AppContext.BaseDirectory)
+            : UmaSupportPicker.Load(AppContext.BaseDirectory)).ToArray();}
         catch (Exception failure)
         {
             LoggerHelper.Warning($"Could not load the support catalog for the configuration editor: {failure.Message}");
@@ -147,6 +150,11 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
         }
         if(section is "strategy_targets")
         {
+            if((string?)document["scenario_id"]=="uaf")
+            {
+                Children.Add(SettingsCard(prefix+"TargetCourseCard",TargetCourse(options,prefix)));
+                return;
+            }
             var strategyCardBody=new StackPanel{Spacing=12};
             var stepReport=PacerPurity.EvaluateStep((string?)node["id"]??"",(string?)node["label"]??id,kind,options);
             var isPure=stepReport.IsPure&&stepReport.State!=PurityState.EquivalentPure;
@@ -216,6 +224,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
             strategyCardBody.Children.Add(topHead);
             strategyCardBody.Children.Add(CommonGroup(prefix+"StrategyGroup","策略版本",()=>StrategySummary(options),StrategyRevision(options,kind,prefix,splitLayout:true),"选择当前培养步骤的策略",dirtyCount:DirtyOptionCount(options,"larc_policy"),exactCount:false));
             Children.Add(SettingsCard(prefix+"GoalsCard",AttributeGoals(options,settings,kind,prefix,compactCards:true)));
+            if(kind=="career" && !hasCutStep)
+                Children.Add(SettingsCard(prefix+"TargetCourseCard",TargetCourse(options,prefix)));
             Children.Add(SettingsCard(prefix+"StrategyCard",strategyCardBody));
             return;
         }
@@ -243,6 +253,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                 else if(extraCycleControl.Parent is Decorator prevDec)prevDec.Child=null;
                 cycleStack.Children.Add(extraCycleControl);
             }
+            if(kind=="career" && (string?)document["purpose_id"]=="parent_career")
+                cycleStack.Children.Add(ParentFactorSettings(options,prefix));
             if(node["ss_sieve"] is JObject cycleSieve)cycleStack.Children.Add(SsSieve(cycleSieve,policy,prefix));
             if(node["ace_cycle"] is JObject cycleAce)cycleStack.Children.Add(AceCycle(cycleAce,policy,prefix));
             if(kind=="cut") {

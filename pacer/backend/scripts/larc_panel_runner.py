@@ -47,6 +47,8 @@ def _persist_wait_recovery(report, run_root):
 
 def _restart_after_mei_unlock_failure(args, report, control, attempt_index, *, max_restarts=10):
     """Abandon a confirmed Mei-gamble failure and prepare a fresh ordinary career."""
+    from core.career_execution_guard import require_advanced
+    require_advanced()
     if attempt_index >= max_restarts:
         return {'ok': False, 'reason': 'mei_unlock_restart_limit_reached'}
     import json
@@ -143,10 +145,8 @@ def _restart_after_mei_unlock_failure(args, report, control, attempt_index, *, m
         limit,
         device_port=int(args.adb_port),
         retain_training=getattr(args, 'training_records', 'discard') == 'keep',
+        career_options=options,
     )
-    argv += ['--ordinary-career-opening', '--same-account-reconnect']
-    if options.get('terminal_skills', True) is not True and '--d1-startup-only' not in argv:
-        argv.append('--d1-startup-only')
     args.__dict__.update(vars(parse_args(argv)))
     args._run_control = control
     args._keep_run_control = True
@@ -158,6 +158,8 @@ def make_larc_runner_factory(run=None, *, umaa_root=None,control_factory=None,le
         from scripts.larc_autonomous_run import parse_args, run as run_career
         args = parse_args(list(profile.runner_config["argv"]))
         if args.execute:
+            from core.career_execution_guard import require_run
+            require_run(args.run_root)
             try:
                 from core.auto_trainer.pacer_storage import maintain
                 maintain(Path(__file__).resolve().parents[1],exclude_run=args.run_root)
@@ -224,10 +226,11 @@ def make_larc_runner_factory(run=None, *, umaa_root=None,control_factory=None,le
                                         automatic_recovery=recovered)
                                     code = 2
                             automatic_resume = recovered is not None and recovered.get('ok') is True
+                            from core.career_access import advanced_available
                             if (args.execute and args.confirm_token == 'LARC_AUTONOMY_TEST'
                                     and getattr(args, 'ordinary_career_opening', False) is True
                                     and not getattr(args, '_cut_farming_hook', None)
-                                    and report.get('stop_reason') == 'mei_unlock_failed'):
+                                    and report.get('stop_reason') == 'mei_unlock_failed' and advanced_available()):
                                 mei_restart = _restart_after_mei_unlock_failure(args, report, control, mei_restarts)
                                 if mei_restart.get('ok') is True:
                                     mei_restarts += 1

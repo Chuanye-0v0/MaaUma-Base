@@ -1,9 +1,4 @@
-"""Harvest-only skill-learning policy and transaction coordinator.
-
-Harvest has no confirmed JJC distance, so ``harvest_unbound`` is a local
-sentinel, never a claimed race distance. General/current-style skills take
-priority; other verified skills remain available for spending leftover PT.
-"""
+"""List-only skill transactions for both harvest and standalone learning."""
 from __future__ import annotations
 from desktop.umaa_public_context import endpoint as _public_endpoint
 import hashlib
@@ -53,11 +48,16 @@ def build_harvest_context(summary: dict, turn_id: str) -> dict:
     return {'turn_id': turn_id, 'target_mode': 'race', 'race_profile': {'distance_type': _UNBOUND_DISTANCE, 'style': _STYLE_MAP[candidates[0]]}, 'policy': {'harvest_only': True}, **({'harvest_style_candidates': [_STYLE_MAP[name] for name in candidates]} if len(candidates) > 1 else {}), **({'finish_identity': canonical_finish_evidence({'finish_summary': summary, 'actions': {'finish_training': {'point': [500, 1070]}}})} if isinstance(summary.get('name'), str) and summary['name'] else {})}
 
 def harvest_eligible_skill_ids(planner_catalog: str | Path, build_context: Mapping[str, Any]) -> set[str]:
-    """Keep all verified skills available; suitability is a planner priority."""
+    """Bind the selected list before scanning. Chain bans use the observed ownership later."""
+    from core.shared_skill_list import resolve_skill_list
     profile = build_context.get('race_profile') if isinstance(build_context, Mapping) else None
-    if not isinstance(profile, Mapping) or profile.get('distance_type') != _UNBOUND_DISTANCE or profile.get('style') not in set(_STYLE_MAP.values()):
+    if not isinstance(profile, Mapping) or profile.get('distance_type') != _UNBOUND_DISTANCE:
         return set()
-    return {skill_id for skill_id, row in SkillCatalog.load(planner_catalog).rows.items() if row.is_verified}
+    if profile.get('style') not in _STYLE_MAP.values() and not (
+            profile.get('style') == 'any' and build_context.get('single_skill_learning') is True):
+        return set()
+    ids = set(resolve_skill_list(build_context.get('harvest_skill_list'))['skill_ids'])
+    return {sid for sid, row in SkillCatalog.load(planner_catalog).rows.items() if sid in ids and row.is_verified}
 
 def learn_harvest_skills(device: Any, output_dir: Path, build_context: dict, stop_event: Any=None, *, execute: bool=False, purchase_allowed: bool=True, expected_endpoint: str=_ALLOWED_ENDPOINT) -> dict:
     """Run only a verified harvest skill transaction; never retry a stage."""
@@ -95,12 +95,21 @@ def learn_harvest_skills(device: Any, output_dir: Path, build_context: dict, sto
     if not isinstance(items, list) or len(items) != len(actions) or any((not isinstance(item, Mapping) or item.get('action_id') != action or (not isinstance(item.get('skill_id'), str)) or (not item['skill_id']) for action, item in zip(actions, items))):
         return {**base, 'reason': 'prepared_plan_action_mapping_invalid', 'remaining_skill_points': remaining}
     selected_skill_ids = {str(item['skill_id']) for item in items}
-    if not selected_skill_ids <= harvest_eligible_skill_ids(catalog_path, build_context):
-        return {**base, 'reason': 'harvest_plan_policy_violation', 'remaining_skill_points': remaining}
+    if actions:
+        from core.harvest_presets import listed_targets
+        targets = listed_targets(build_context.get('harvest_skill_list'), SkillCatalog.load(catalog_path),
+                                 inventory.get('owned_skill_ids', []))
+        if not selected_skill_ids <= (set(targets) & set(planner_context['harvest_planner_allowed_skill_ids'])):
+            return {**base, 'reason': 'harvest_plan_policy_violation', 'remaining_skill_points': remaining}
     if not actions:
         planner_report = _read_mapping(prepared.get('planner_report_path'))
         if _has_affordable_unresolved_skill(planner_report, remaining):
             return {**base, 'reason': 'affordable_skill_rows_unresolved', 'remaining_skill_points': remaining}
+        if build_context.get('single_skill_learning') is True:
+            # Keep the page open for the user. A standalone transaction must
+            # never create the authorization used by harvest to discard Pt.
+            return {**base, 'ok': True, 'reason': 'no_listed_skill_available',
+                    'learned_count': 0, 'remaining_skill_points': remaining}
         evidence = _issue_no_purchase_evidence(Path(output_dir), prepared, plan, catalog_path, build_context, remaining)
         if evidence is None:
             return {**base, 'reason': 'no_harvest_eligible_skills_evidence_incomplete', 'remaining_skill_points': remaining}
@@ -123,7 +132,10 @@ def learn_harvest_skills(device: Any, output_dir: Path, build_context: dict, sto
         return {**base, 'reason': 'selection_confirmation_not_opened', 'remaining_skill_points': remaining}
     if _stop_requested(stop_event):
         return {**base, 'reason': 'stop_requested', 'remaining_skill_points': remaining}
-    return complete_harvest_selection(device, output_dir, selection_root, selection, base, remaining, len(actions), stop_event, expected_endpoint)
+    result = complete_harvest_selection(device, output_dir, selection_root, selection, base, remaining, len(actions), stop_event, expected_endpoint)
+    if result.get('ok') is True:
+        result.update(learned_count=len(actions), selected_skill_ids=[item['skill_id'] for item in items])
+    return result
 
 def complete_harvest_selection(device, output_dir, selection_root, selection, base, remaining, action_count, stop_event, expected_endpoint):
     if _stop_requested(stop_event):
@@ -356,7 +368,18 @@ def _has_affordable_unresolved_skill(planner: Mapping[str, Any] | None, remainin
         return True
     resolved_names = {item.get('identity_binding', {}).get('observed_name') for item in planner.get('planner_observation', {}).get('available_skills', []) if isinstance(item, Mapping) and isinstance(item.get('identity_binding'), Mapping)} - {None, ''}
     resolved_sources = {(source.get('source_page'), source.get('row_index')) for item in planner.get('planner_observation', {}).get('available_skills', []) if isinstance(item, Mapping) and item.get('identity_binding', {}).get('status') == 'auto_confirmed' for source in item.get('source_evidence', []) if source.get('source_page') and type(source.get('row_index')) is int}
-    return any((isinstance(row, Mapping) and row.get('acquired') is False and (row.get('plus_available') is True) and (type(row.get('cost')) is int) and (0 < row['cost'] <= remaining) and (row.get('name') not in resolved_names) and (not any(((source.get('source_page'), source.get('row_index')) in resolved_sources for source in row.get('source_evidence', [])))) for row in planner.get('parser_manifest', {}).get('skills', [])))
+    targets = planner.get('planner_candidate_filter', {}).get('target_skill_names')
+    for row in planner.get('parser_manifest', {}).get('skills', []):
+        if not isinstance(row, Mapping) or row.get('acquired') is not False or row.get('plus_available') is not True:
+            continue
+        if type(row.get('cost')) is not int or not 0 < row['cost'] <= remaining or row.get('name') in resolved_names:
+            continue
+        if targets is not None and row.get('name') not in targets:
+            continue
+        if not any((source.get('source_page'), source.get('row_index')) in resolved_sources
+                   for source in row.get('source_evidence', [])):
+            return True
+    return False
 
 def return_after_no_purchase_skills(device: Any, output_dir: Path, no_purchase_evidence_path: str | Path, expected_no_purchase_evidence_sha256: str, stop_event: Any=None, *, execute: bool=False, expected_endpoint: str=_ALLOWED_ENDPOINT) -> dict:
     """Return from a fully scanned empty plan through one fresh safe action."""

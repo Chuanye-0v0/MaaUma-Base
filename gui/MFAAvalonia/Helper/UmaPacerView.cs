@@ -131,7 +131,6 @@ public sealed partial class UmaPacerView : UserControl
     private readonly Button midSkillOpen=new() {Name="PacerOpenMidSkillSettings",Content="前往技能学习",IsVisible=false};
     public event Action? MidSkillSettingsRequested;
     private readonly CheckBox retain = new() { Content = "详细五页训练记录（时限见组件维护说明）" };
-    private readonly CheckBox terminal = new() { Content = "末尾自动学习技能并正常结算", IsChecked = true };
     private readonly CheckBox manualFirstArc = new() { Name="PacerManualFirstArc", Content="首次凯旋门前停下，手动学技能", IsChecked=false };
     private readonly CheckBox manualFinalArc = new() { Name="PacerManualFinalArc", Content="末次凯旋门前交还操作", IsChecked=false };
     private readonly TextBlock manualHandoffStatus = new() { Name="PacerManualHandoffStatus",TextWrapping=TextWrapping.Wrap,IsVisible=false };

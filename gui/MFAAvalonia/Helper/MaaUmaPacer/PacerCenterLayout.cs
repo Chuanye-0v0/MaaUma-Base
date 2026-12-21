@@ -20,6 +20,9 @@ internal sealed partial class PacerCenterLayout : Grid
     public SukiSideMenu Navigation { get; }
     public IReadOnlyList<SukiSideMenuItem> Pages { get; }
     private UmaWorkflowLibraryView? polishLibrary;
+    private SharedSkillLibraryView? skillLibrary;
+    private Action<string?>? showLibrary;
+    internal void OpenSkillLibrary(string? id)=>showLibrary?.Invoke(id);
     private sealed class CloseGuard { public readonly List<PacerCenterLayout> Layouts=new(); public bool Confirming; }
     private static readonly ConditionalWeakTable<Window,CloseGuard> closeGuards=new();
 
@@ -29,7 +32,8 @@ internal sealed partial class PacerCenterLayout : Grid
     {
         if(!closeGuards.TryGetValue(owner,out var guard))return false;
         var pending=guard.Layouts.Select(x=>x.polishLibrary).Where(x=>x?.HasAnyPolishUnsavedChanges==true).Cast<UmaWorkflowLibraryView>().Distinct().ToArray();
-        if(pending.Length==0)return false;
+        var edited=guard.Layouts.Where(x=>x.skillLibrary?.HasChanges==true).ToArray();
+        if(pending.Length==0&&edited.Length==0)return false;
         if(guard.Confirming)return true;
         guard.Confirming=true;
         _=Resolve();return true;
@@ -38,6 +42,7 @@ internal sealed partial class PacerCenterLayout : Grid
             var close=false;
             try {
                 foreach(var lib in pending)if(!await lib.ConfirmPolishCloseAsync(owner))return;
+                if(edited.Length!=0 && !await SharedSkillWorkspace.DiscardDraft(owner))return;
                 close=true;
             } catch { close=false; } finally {guard.Confirming=false;}
             if(close)retryClose();
@@ -128,6 +133,7 @@ internal sealed partial class PacerCenterLayout : Grid
         var reviewItem = MakeCompatItem("复盘与反馈", "▤", review);
         var parentLibraryItem = parentLibrary != null ? MakeCompatItem("种马库", "▦", parentLibrary) : null;
         var strategyItem = MakeCompatItem("高级工具", "◇", strategyHub);
+        var libraryItem=MakeCompatItem("技能清单","▦",new Border());
         Pages = pages;
         Navigation = new SukiSideMenu
         {
@@ -188,6 +194,7 @@ internal sealed partial class PacerCenterLayout : Grid
 
         var btnOverview = MakeNavButton(overviewItem, "▶", "运行总览");
         var btnConfig = MakeNavButton(configItem, "☷", "育成配置");
+        var btnLibrary=MakeNavButton(libraryItem,"▦","技能清单");
         var btnReview = MakeNavButton(reviewItem, "▤", "复盘与反馈");
         Button? btnParentLib = parentLibraryItem != null ? MakeNavButton(parentLibraryItem, "▦", "种马库") : null;
         var btnAdvanced = MakeNavButton(strategyItem, "◇", "高级工具", advMiniBadgeBorder);
@@ -228,6 +235,7 @@ internal sealed partial class PacerCenterLayout : Grid
 
         navStack.Children.Add(btnOverview);
         navStack.Children.Add(btnConfig);
+        navStack.Children.Add(btnLibrary);
         navStack.Children.Add(btnReview);
         if (btnParentLib != null) navStack.Children.Add(btnParentLib);
         navStack.Children.Add(btnAdvanced);
@@ -394,7 +402,8 @@ internal sealed partial class PacerCenterLayout : Grid
             gettingStartedBtn.Classes.Remove("Accent");
             gettingStartedBtn.FontWeight = FontWeight.Normal;
             var sel = Navigation.SelectedItem;
-            selectorBar.IsVisible = !ReferenceEquals(sel, reviewItem) && (parentLibraryItem == null || !ReferenceEquals(sel, parentLibraryItem));
+            selectorBar.IsVisible = !ReferenceEquals(sel,reviewItem) && !ReferenceEquals(sel,libraryItem)
+                && (parentLibraryItem == null || !ReferenceEquals(sel, parentLibraryItem));
         }
 
         void Select()
@@ -402,6 +411,11 @@ internal sealed partial class PacerCenterLayout : Grid
             if (Navigation.SelectedItem is not SukiSideMenuItem selected) return;
             showingGettingStarted = false;
             if (ReferenceEquals(selected, overviewItem)) runtime.RefreshOverviewSettings();
+            if (ReferenceEquals(selected,libraryItem) && skillLibrary==null)
+            {
+                skillLibrary=new SharedSkillLibraryView {Margin=new Thickness(16,12)};
+                pageContents[libraryItem]=skillLibrary;
+            }
             if (ReferenceEquals(selected, strategyItem)) selectStrategyTab(-1);
             content.Content = pageContents[selected];
             UpdateTopBarState();
@@ -457,6 +471,11 @@ internal sealed partial class PacerCenterLayout : Grid
             Navigation.SelectedItem=configItem;
             Select();
         }
+        showLibrary=id=>{
+            Navigation.SelectedItem=libraryItem;
+            Select();
+            if(!string.IsNullOrEmpty(id))skillLibrary?.SelectList(id);
+        };
         runtime.WorkflowConfigurationRequested += () => OpenConfig(ConfigPage.Deck);
         runtime.ConfigStrategyRequested += () => OpenConfig(ConfigPage.Strategy);
         runtime.ConfigEventsRequested += () => OpenConfig(ConfigPage.Events);
