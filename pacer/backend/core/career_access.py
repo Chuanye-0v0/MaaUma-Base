@@ -105,7 +105,7 @@ class _VerifiedModules(MetaPathFinder, Loader):
 
 def _require_issuer():
     if not isinstance(ISSUER_PUBLIC_KEY, bytes) or len(ISSUER_PUBLIC_KEY) != 32:
-        raise ValueError("当前版本未配置扩展签发公钥，普通育成不受影响。")
+        raise ValueError("当前版本不支持此操作。请使用常规育成或历战种马。")
 
 
 def _read(path):

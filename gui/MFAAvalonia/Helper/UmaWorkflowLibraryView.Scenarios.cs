@@ -122,7 +122,9 @@ public sealed partial class UmaWorkflowLibraryView
     }
     private static string PickedType(ComboBox picker)=>(picker.SelectedItem as LibraryChoice)?.Id??Regular;
     private readonly Dictionary<string,string> lastScenarioBuild = new();
+    internal bool PersonalPanel { get; } = MaaUmaWindowTitle.IsPersonalPanel;
     private bool advancedAvailable, needsPurpose;
+    private const string UnavailablePlan = "原方案已保留，当前不可用。请选择其他方案或在「管理方案」中新建。";
     private static string ScenarioOf(JObject? b) => (string?)b?["scenario_id"] ?? "larc";
     internal string ScenarioId => isV2 ? ScenarioOf(ActiveBuild()) : "larc";
     internal bool IsUaf => ScenarioId=="uaf";
@@ -132,10 +134,10 @@ public sealed partial class UmaWorkflowLibraryView
     private IEnumerable<JObject> ScenarioBuilds => Builds.Where(b=>IsVisiblePlan(b)&&ScenarioOf(b)==ScenarioId);
     private bool CanPickPurpose(string? id) => UmaWorkflowLibraryModel.IsPublicPurpose(id) || ShowAdvanced;
     public string? StartBlockReason =>
-        needsPurpose ? "原高级方案已保留，请先选择其他方案或在「管理方案」中新建。" :
+        needsPurpose ? UnavailablePlan :
         IsUaf ? "UAF 可预设马娘、卡组、目标赛道和学技。国服执行器尚未接入。" :
         ScenarioId!="larc" ? "当前剧本尚不支持启动。" :
-        initialized && !CanPickPurpose(modeId) ? "此方案需要适用的育成扩展。" : null;
+        initialized && !CanPickPurpose(modeId) ? UnavailablePlan : null;
 
     private void RefreshScenarios()
     {

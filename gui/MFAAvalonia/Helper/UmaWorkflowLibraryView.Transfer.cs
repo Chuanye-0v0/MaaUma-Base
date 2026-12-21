@@ -77,7 +77,7 @@ public sealed partial class UmaWorkflowLibraryView
             if(ScenarioOf(tpl)!=ScenarioId)
                 throw new InvalidOperationException("导入配置与所选剧本不同，请先切换剧本。未标注剧本的旧配置按凯旋门处理。");
             var purpose=UmaWorkflowLibraryModel.ImportedPurpose(tpl);
-            if(!CanPickPurpose(purpose))throw new InvalidOperationException("当前扩展不可用，无法导入此方案类型。");
+            if(!CanPickPurpose(purpose))throw new InvalidOperationException("当前无法导入此类方案，请选择其他方案。");
             var stem=((string?)tpl["name"]??"导入的配置").Trim();
             if(stem.Length==0)stem="导入的配置";
             var name=stem;

@@ -14,6 +14,9 @@ using UmaCutPanel;
 
 var output = AppContext.BaseDirectory;
 var root = Path.Combine(output, "empty-profile-" + Guid.NewGuid().ToString("N"));
+Environment.SetEnvironmentVariable("MAAUMA_SESSION_CATALOG", null);
+Environment.SetEnvironmentVariable("MAAUMA_SESSION_SHA256", null);
+bool personal = args.Contains("--personal-panel");
 AppContext.SetData("MaaUma.DeckInventoryRoot", root);
 Environment.SetEnvironmentVariable("MAAUMA_STRATEGY_PACK_DIR", root);
 AppBuilder.Configure<Application>().UseSkia()
@@ -25,6 +28,8 @@ var runs=Path.Combine(UmaPublicRuntime.BackendRoot,"runs");
 if(!Path.GetFullPath(runs).StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
     throw new InvalidOperationException("Expected isolated test profile");
 Directory.CreateDirectory(runs);
+var suiteFile = Path.Combine(root, "maauma-suite.json");
+if(personal) File.WriteAllText(suiteFile, """{"personal_panel":true}""");
 var uafData=Path.Combine(root,"pacer","backend","data","cn_uaf_end");
 Directory.CreateDirectory(uafData);
 var sourceArg=Array.IndexOf(args,"--uaf-source");
@@ -131,6 +136,23 @@ var scenarioPicker=Find<ComboBox>("WorkflowScenario");
 Check(!Find<Control>("WorkflowLibraryMode").IsEffectivelyVisible && scenarioPicker.ItemCount==2
     && planPicker.SelectedItem?.ToString()?.Contains("常规")==true,"Three selectors with plan type");
 var original=library.ReadLibraryDraft();
+bool InPanel(string name) => layout.GetLogicalDescendants().OfType<Control>().Any(c=>c.Name==name);
+// Navigation swaps pages out of the logical tree. Inspect the mounted tools page.
+Click("Nav_策略与权重");
+Check(InPanel("PacerExtensionTab")==personal && InPanel("PacerStrategyTabTopology")==personal,
+    "Settings pages are created only for the personal panel");
+Click("Nav_育成配置");
+var pushes=new MaaUmaNotificationSettingsView(bridge.Request);
+Check(pushes.GetLogicalDescendants().OfType<CheckBox>().Any(c=>c.Name=="MaaUmaNotifyEvent_cut_hit")==personal
+    && pushes.GetLogicalDescendants().OfType<CheckBox>().Any(c=>c.Name=="MaaUmaNotifyEvent_career_completed"),
+    "Public notification choices omit unavailable modes");
+if(!personal)
+{
+    File.WriteAllText(suiteFile,"""{"personal_panel":"true"}""");
+    var malformed = new UmaWorkflowLibraryView(bridge.Request, _=>{});
+    Check(!(bool)typeof(UmaWorkflowLibraryView).GetProperty("PersonalPanel", Private)!.GetValue(malformed)!,
+          "Text flags cannot enable personal controls");
+}
 if(sourceArg>=0)
 {
     window.Width=1600;window.Height=1090;Flush();
@@ -283,11 +305,56 @@ var oldBuild=UmaWorkflowLibraryModel.CreateBlankBuild("Legacy",null);oldBuild["p
 oldSelection["selected_mode_id"]="cut_then_career";oldSelection["selected_build_id"]=oldBuild["id"]!.DeepClone();
 library.LoadLibrary(oldSelection,new JObject()); Flush();
 Check(library.StartBlockReason!=null && planPicker.SelectedIndex==-1,"No silent replacement of advanced mode");
+Check(library.StartBlockReason!.Contains("原方案已保留") && !library.StartBlockReason.Contains("扩展")
+      && !library.StartBlockReason.Contains("高级") && !library.StartBlockReason.Contains("内测"),
+      "Unavailable legacy plans have a neutral explanation");
+var retained=library.ReadLibraryDraft();
+Check(JToken.DeepEquals(retained["selected_build_id"],oldBuild["id"])
+      && JToken.DeepEquals(retained["builds"]!.Last,oldBuild),
+      "An unavailable selection and its payload are preserved before the user chooses");
+if(personal)
+{
+    Click("Nav_策略与权重");
+    Check(!Find<Button>("PacerStrategyTabTopology").IsVisible,
+        "Showing the management page never authorizes advanced plans");
+    Click("Nav_育成配置");
+}
 planPicker.SelectedItem=planPicker.Items.Cast<object>().First(p=>p.ToString()!.StartsWith("〔常规〕"));Flush();
 Check(library.StartBlockReason==null,"User selects a public purpose");
 library.LoadLibrary(oldSelection,new JObject{["advanced_available"]=true});Flush();
-Check(library.SelectedModeId=="cut_then_career" && planPicker.SelectedItem?.ToString()?.Contains("刷切")==true,"Advanced plan restored with extension");
+if(personal)
+{
+    Click("Nav_策略与权重");
+    Check(library.SelectedModeId=="cut_then_career" && planPicker.SelectedItem?.ToString()?.Contains("刷切")==true
+        && Find<Button>("PacerStrategyTabTopology").IsVisible,"Personal panel restores authorized advanced choices");
+    Click("Nav_育成配置");
+}
+else
+{
+    Check(library.StartBlockReason!=null && !planPicker.Items.Cast<object>().Any(p=>p.ToString()!.Contains("刷切")),
+        "Public plan picker remains public even with a stale availability flag");
+}
 library.LoadLibrary(original,new JObject());Flush();
+if(args.Contains("--panel-check"))
+{
+    Click("Nav_策略与权重");
+    Check(Find<Button>("PacerUafReferenceTab").IsEffectivelyVisible,"Reference tab remains linked");
+    if(personal)
+    {
+        Click("PacerExtensionTab");
+        Check(InPanel("CareerRequest") && InPanel("CareerImport"),"Personal request and import tools mounted");
+    }
+    else Check(!InPanel("CareerRequest") && !InPanel("CareerImport") && !bridge.ExtensionRequested,
+        "The public panel never requests extension status or creates registration controls");
+    if(args.Contains("--render"))
+    {
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick(2);Flush();
+        using var shot=window.CaptureRenderedFrame()!;
+        shot.Save(Path.Combine(output,personal?"personal-tools.png":"public-tools.png"));
+    }
+    window.Close();
+    return;
+}
 window.Width=1600; Flush();
 Check(Find<ScrollViewer>("PlanReviewRail").IsEffectivelyVisible && !Find<Border>("PlanReviewStrip").IsVisible,"Wide checklist");
 var sample=(JObject)original.DeepClone();
@@ -561,6 +628,11 @@ window.Close();
 
 sealed class OfflineBridge : IUmaPacerBridge
 {
-    public Task<JObject> Request(JObject request) => Task.FromResult((string?)request["action"]=="save_workflow_library_v2"
+    public bool ExtensionRequested {get; private set;}
+    public Task<JObject> Request(JObject request)
+    {
+        ExtensionRequested |= ((string?)request["action"])?.StartsWith("career_extension_")==true;
+        return Task.FromResult((string?)request["action"]=="save_workflow_library_v2"
         ? new JObject { ["library"]=request["library"]!.DeepClone() } : new JObject { ["available"] = false });
+    }
 }

@@ -24,6 +24,12 @@ public static class MaaUmaWindowTitle
     private static string? Text(JObject? value, string key) =>
         value?[key] is JValue { Type: JTokenType.String } item ? item.Value<string>() : null;
 
+    // Presentation only. Advanced actions still require independent backend authorization.
+    internal static bool IsPersonalPanel =>
+        StrategyPackCatalog.IsSessionLaunch ||
+        ReadObject(Path.Combine(AppContext.BaseDirectory, "maauma-suite.json"))?["personal_panel"]
+            is JValue { Type: JTokenType.Boolean, Value: true };
+
     private static string? VersionText(JObject? value, string key)
     {
         var text = Text(value, key)?.Trim();

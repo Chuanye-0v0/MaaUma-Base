@@ -143,6 +143,7 @@ public sealed partial class UmaWorkflowLibraryView
     internal void SetHostedMode(bool hosted) { hostedMode = hosted; showEquipmentButton.IsVisible = !hosted; if (hosted) { tabs.IsVisible = false; Children.Remove(polishSaveBar); } }
     private void ShowPage(string id,bool commitPending=true)
     {
+        if(id=="advanced" && !ShowAdvanced)id="plan";
         if(customWeightsPage){OpenStrategy(commitPending:false);return;}
         if(commitPending&&!CommitOrdinary())return;
         CaptureEditor();

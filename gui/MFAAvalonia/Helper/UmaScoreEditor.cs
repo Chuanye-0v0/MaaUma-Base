@@ -39,7 +39,7 @@ public sealed class UmaScoreEditor : Window
     public UmaScoreEditor(JObject schema,JObject preferences,Func<JObject,Task<JObject>> validate,string entry="detailed",bool preserveMode=false)
     {
         this.schema=schema;this.validate=validate;basis=(JObject)preferences.DeepClone();
-        Title="自定义评分 · 测试版";Width=1000;Height=800;MinWidth=740;MinHeight=540;
+        Title="自定义评分";Width=1000;Height=800;MinWidth=740;MinHeight=540;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         PacerPolishTheme.Install(this);
         PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);

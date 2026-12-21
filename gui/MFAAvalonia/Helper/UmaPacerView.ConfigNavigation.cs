@@ -145,7 +145,7 @@ public sealed partial class UmaPacerView
         var slot=presetId;var selectedMode=Mode;
         var schema=await bridge.Request(new JObject {["action"]="decision_preferences_schema"});
         if((bool?)schema["available"]!=true||schema["tuning_schema"] is not JObject tuningSchema)
-            throw new InvalidOperationException("当前版本不支持自定义权重，请使用测试版。");
+            throw new InvalidOperationException("当前无法使用自定义权重。");
         var checkedValue=await bridge.Request(new JObject {["action"]="validate_decision_preferences",["profile"]=profile.DeepClone()});
         var preferences=checkedValue["preferences"] as JObject??throw new InvalidOperationException("方案兼容性校验未完成。");
         if(preferences["workflow"] is JObject)
@@ -177,8 +177,8 @@ public sealed partial class UmaPacerView
         if(pacerCenter)cutOptions.Children.Remove(aiSection);
         if(pacerCenter)aiSection.IsExpanded=true;
         presetRow.IsEnabled=configuration.IsEnabled;
-        decisionPreferencesSection.Header="自定义权重 · 测试版";
-        continuationSection.Header="继续育成 · 测试版";
+        decisionPreferencesSection.Header="自定义权重";
+        continuationSection.Header="继续育成";
         decisionPreferencesSection.IsExpanded=continuationSection.IsExpanded=true;
         decisionPreferencesSection.HorizontalAlignment=continuationSection.HorizontalAlignment=HorizontalAlignment.Stretch;
         decisionPreferencesSection.HorizontalContentAlignment=continuationSection.HorizontalContentAlignment=HorizontalAlignment.Stretch;

@@ -99,7 +99,7 @@ public sealed partial class UmaWorkflowLibraryView
                 response=await request(payload);
             }
             library=ReadLibrary(response,"模式库未读完整，原配置未覆盖。");
-            advancedAvailable=(bool?)response["advanced_available"]==true;
+            advancedAvailable=PersonalPanel && response.Bool("advanced_available")==true;
             unavailableRevisions.Clear();
             if(response["unavailable_revisions"] is JArray missing)
                 unavailableRevisions.UnionWith(missing.Values<string>().OfType<string>());
@@ -160,7 +160,7 @@ public sealed partial class UmaWorkflowLibraryView
     }
     private void ConfigureSchema(JObject schema)
     {
-        advancedAvailable=(bool?)schema["advanced_available"]==true;
+        advancedAvailable=PersonalPanel && schema.Bool("advanced_available")==true;
         newPolicyDefaultsByMode=schema["new_larc_policy_defaults"] as JObject;
         if(schema["builtin_templates"] is JObject btpls)builtinTemplates=(JObject)btpls.DeepClone();
         careerBatchLimits=schema.Obj("career_batch").Bool("available")==true
@@ -195,8 +195,10 @@ public sealed partial class UmaWorkflowLibraryView
             if(!needsPurpose)modeId=PurposeOf(ActiveBuild());
             profileId=buildId;
             if(ActiveBuild()==null)return;
-            library["selected_build_id"]=buildId;
-            if(!needsPurpose)library["selected_mode_id"]=modeId;
+            if(!needsPurpose) {
+                library["selected_build_id"]=buildId;
+                library["selected_mode_id"]=modeId;
+            }
         } else {
             var m=Mode();if(m==null)return;
             if(Profile()==null)profileId=(string?)(m["profiles"] as JArray)?.OfType<JObject>().FirstOrDefault()?["id"];

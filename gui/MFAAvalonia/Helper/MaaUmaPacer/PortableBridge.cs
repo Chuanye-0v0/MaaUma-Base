@@ -145,7 +145,7 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
         var python = Path.Combine(root,"runtime","python.exe");
         var host = Path.Combine(root,"backend","scripts","larc_cut_standalone_host.py");
         if(launchOverride==null && (!File.Exists(python) || !File.Exists(host)))
-            throw new InvalidOperationException("便携包不完整：缺少runtime/python.exe或刷切后台，请完整解压。");
+            throw new InvalidOperationException("便携包缺少运行环境或育成后台，请完整解压。");
         var info = launchOverride?.Invoke() ?? new ProcessStartInfo(python);
         info.WorkingDirectory = root; info.UseShellExecute=false;info.CreateNoWindow=true;
         info.RedirectStandardInput=true;info.RedirectStandardOutput=true;info.RedirectStandardError=true;

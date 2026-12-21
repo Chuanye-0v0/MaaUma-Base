@@ -203,7 +203,7 @@ public sealed class MaaUmaSharedConnectionBridge : IUmaPacerBridge
         if (bound?.SameTarget(selected) == true && ProjectionMatches(selected)) return;
         verified = false;
         if (!IsIdle)
-            throw new InvalidOperationException("当前育成或刷切任务尚未停止，不能切换模拟器连接。");
+            throw new InvalidOperationException("当前任务尚未停止，不能切换模拟器连接。");
         if (inner is UmaPacerBridge portable)
             await portable.PrepareConnectionChange();
         else if (bound != null)

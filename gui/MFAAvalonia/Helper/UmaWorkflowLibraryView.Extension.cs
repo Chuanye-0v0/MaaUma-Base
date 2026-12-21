@@ -15,6 +15,7 @@ public sealed partial class UmaWorkflowLibraryView
 {
     internal Control BuildExtensionSettings()
     {
+        if(!PersonalPanel) return new Border { IsVisible=false };
         var info=Note("正在读取本地扩展状态…");
         var export=new Button {Name="CareerRequest",Content="导出设备申请",IsEnabled=false};
         var install=new Button {Name="CareerImport",Content="导入签发包…",IsEnabled=false};
@@ -22,7 +23,7 @@ public sealed partial class UmaWorkflowLibraryView
         export.Margin=new Thickness(0,0,10,0);
         var section=new StackPanel {Spacing=14,Margin=new Thickness(16),Children={
             new TextBlock {Text="本地育成扩展",FontSize=19},info,
-            Note("常规育成和历战种马无需登记。仅在受邀测试时导出设备公钥申请，将签发包导入原设备。"),controls
+            Note("导出本机的设备申请，取得签发包后在同一设备导入。"),controls
         }};
         async Task Run(Func<Task> task)
         {

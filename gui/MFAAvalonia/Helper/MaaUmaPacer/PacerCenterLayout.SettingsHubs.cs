@@ -134,15 +134,17 @@ internal sealed partial class PacerCenterLayout
                 ShowWeights(false);
                 runtime.WorkflowLibraryView?.OpenStrategyTimelineTab();
             }),
-            ("PacerStrategyTabTopology", "流程编排", workflowSettings, runtime.WorkflowLibraryView?.AdvancedFlowVisibility??new Border {IsVisible=false}, () =>
+        };
+        var library = runtime.WorkflowLibraryView;
+        if(library is { PersonalPanel: true })
+            strategyTabs.Add(("PacerStrategyTabTopology", "流程编排", workflowSettings, library.AdvancedFlowVisibility, () =>
             {
                 ShowWeights(false);
-                runtime.WorkflowLibraryView?.OpenAdvancedFlowTab();
-            }),
-            ("PacerStrategyTabAi", "AI 决策", aiSettings, ai, null),
-        };
+                library.OpenAdvancedFlowTab();
+            }));
+        strategyTabs.Add(("PacerStrategyTabAi", "AI 决策", aiSettings, ai, null));
         strategyTabs.Add(("PacerUafReferenceTab","UAF 资料库",new UmaUafReferenceView(),null,null));
-        if(runtime.WorkflowLibraryView is { } library)
+        if(library is { PersonalPanel: true })
             strategyTabs.Add(("PacerExtensionTab","本地扩展",Settings(library.BuildExtensionSettings()),null,null));
         return BuildSubHub(
             "PacerStrategyHub",

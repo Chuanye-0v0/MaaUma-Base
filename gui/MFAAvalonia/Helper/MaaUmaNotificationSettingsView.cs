@@ -37,6 +37,7 @@ public sealed class MaaUmaNotificationSettingsView : UserControl
         body.Children.Add(new TextBlock {Text="事件通知",FontSize=16});
         foreach(var row in new[]{("task_completed","任务完成"),("task_failed","任务失败"),("seed_factor_hit","种马因子命中"),
             ("cut_hit","刷切命中"),("manual_takeover","等待人工接管"),("career_completed","育成完成"),("career_stopped","育成异常停止")}) {
+            if(row.Item1=="cut_hit" && !MaaUmaWindowTitle.IsPersonalPanel)continue;
             var check=new CheckBox {Name="MaaUmaNotifyEvent_"+row.Item1,Content=row.Item2,IsChecked=true};events[row.Item1]=check;body.Children.Add(check);
         }
         var saveEvents=new Button {Name="MaaUmaSaveNotificationEvents",Content="保存事件开关"};

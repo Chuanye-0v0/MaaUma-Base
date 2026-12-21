@@ -35,7 +35,7 @@ def _require_crypto():
         from Crypto.PublicKey import RSA
         from Crypto.Signature import eddsa
     except ImportError as exc:
-        raise ValueError("内测扩展需要 PyCryptodome，请检查安装。") from exc
+        raise ValueError("组件需要 PyCryptodome，请检查安装。") from exc
     return RSA, eddsa
 
 
@@ -88,7 +88,7 @@ def read_private_key(path: Path) -> bytes:
 def _device_key(path: Path):
     RSA, _ = _require_crypto()
     if not path.is_file():
-        raise ValueError("请先登记本机，再向管理者申请内测扩展。")
+        raise ValueError("请先完成本机登记。")
     der = read_private_key(path)
     try:
         key = RSA.import_key(der)
@@ -127,7 +127,7 @@ def device_id(device_dir: Path) -> str | None:
 def _verify(data: bytes, public_key: bytes):
     _, eddsa = _require_crypto()
     if not isinstance(public_key, bytes) or len(public_key) != 32:
-        raise ValueError("当前版本尚未配置内测扩展签发公钥。")
+        raise ValueError("当前版本尚未配置组件签发公钥。")
     if not isinstance(data, bytes) or len(data) > MAX_PACKAGE_BYTES or not data.startswith(MAGIC):
         raise ValueError("请选择官方签发的 .maacareer 文件。")
     start = len(MAGIC) + 4
@@ -135,12 +135,12 @@ def _verify(data: bytes, public_key: bytes):
     end = start + size
     payload = memoryview(data)[end + SIGNATURE_SIZE:]
     if not 0 < size <= 8192 or not 16 < len(payload) <= MAX_ZIP_BYTES + 16:
-        raise ValueError("内测扩展包格式不完整。")
+        raise ValueError("组件包格式不完整。")
     try:
         key = eddsa.import_public_key(public_key)
         eddsa.new(key, "rfc8032").verify(data[:end], data[end:end + SIGNATURE_SIZE])
     except (TypeError, ValueError) as exc:
-        raise ValueError("内测扩展签名无效。") from exc
+        raise ValueError("组件签名无效。") from exc
     try:
         header = json.loads(data[start:end])
         if not isinstance(header, dict) or set(header) != HEADER:
@@ -156,14 +156,14 @@ def _verify(data: bytes, public_key: bytes):
         if type(issued) is not int or type(expires) is not int or not 0 < issued < expires:
             raise ValueError()
     except (TypeError, ValueError) as exc:
-        raise ValueError("内测扩展包数据损坏。") from exc
+        raise ValueError("组件包数据损坏。") from exc
     if header["extension_id"] != "advanced" or header["contract"] != CONTRACT:
-        raise ValueError("此内测扩展与当前育成接口不兼容。")
+        raise ValueError("此组件与当前育成接口不兼容。")
     now = int(time.time())
     if now < issued:
-        raise ValueError("内测扩展尚未生效，请检查系统时间。")
+        raise ValueError("组件尚未生效，请检查系统时间。")
     if now >= expires:
-        raise ValueError("内测扩展已到期，请向管理者申请新包。")
+        raise ValueError("组件已到期，请向管理者申请新包。")
     return header, payload
 
 
@@ -172,7 +172,7 @@ def open_package(data: bytes, *, device_dir: Path, issuer_public_key: bytes) -> 
     header, payload = _verify(data, issuer_public_key)
     key = _device_key(Path(device_dir) / DEVICE_KEY_FILE)
     if _public_request(key)["device_id"] != header["device_id"]:
-        raise ValueError("内测扩展未签发给本机，请使用本机登记请求。")
+        raise ValueError("组件未签发给本机，请使用本机登记请求。")
     try:
         from Crypto.Cipher import AES, PKCS1_OAEP
         from Crypto.Hash import SHA256
@@ -185,7 +185,7 @@ def open_package(data: bytes, *, device_dir: Path, issuer_public_key: bytes) -> 
         cipher = AES.new(content_key, AES.MODE_GCM, nonce=nonce)
         archive = cipher.decrypt_and_verify(payload[:-16], bytes(payload[-16:]))
     except (TypeError, ValueError, ImportError) as exc:
-        raise ValueError("内测扩展无法在本机解包。") from exc
+        raise ValueError("组件无法在本机解包。") from exc
     if hashlib.sha256(archive).hexdigest() != header["sha256"]:
         raise ValueError("扩展内容校验失败。")
     return {k: header[k] for k in CLAIMS}, archive

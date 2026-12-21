@@ -269,7 +269,7 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
         tabs.Children.Add(ActionButton("WorkflowShowStrategy","分段策略",OpenStrategy));
         advancedFlowButton=ActionButton("WorkflowShowAdvancedFlow","高级流程编辑",()=>ShowPage("advanced"));
         advancedFlowButton.IsVisible=false;
-        tabs.Children.Add(advancedFlowButton);
+        if(PersonalPanel)tabs.Children.Add(advancedFlowButton);
         Children.Add(tabs);
         var advancedModeTools=new WrapPanel();
         advancedModeTools.Children.Add(ActionButton("WorkflowApplyCurrentMode","应用到当前模式（待保存）",SaveMode));
