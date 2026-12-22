@@ -1532,7 +1532,7 @@
               "rules": []
             },
             "mei_unlock_policy": {
-              "mode": "gamble_when_low",
+              "mode": "safe",
               "below_vitality_percent": 40.0
             },
             "target_skill_break_chain_from": "senior_4_second"
@@ -2017,7 +2017,7 @@
               "rules": []
             },
             "mei_unlock_policy": {
-              "mode": "gamble_when_low",
+              "mode": "safe",
               "below_vitality_percent": 40.0
             },
             "target_skill_break_chain_from": "senior_4_second"
@@ -2552,7 +2552,7 @@
               "rules": []
             },
             "mei_unlock_policy": {
-              "mode": "gamble_when_low",
+              "mode": "safe",
               "below_vitality_percent": 40.0
             },
             "target_skill_break_chain_from": "senior_4_second"
@@ -3114,7 +3114,7 @@
               "rules": []
             },
             "mei_unlock_policy": {
-              "mode": "gamble_when_low",
+              "mode": "safe",
               "below_vitality_percent": 40.0
             },
             "target_skill_break_chain_from": "senior_4_second"
@@ -3606,7 +3606,7 @@
               "rules": []
             },
             "mei_unlock_policy": {
-              "mode": "gamble_when_low",
+              "mode": "safe",
               "below_vitality_percent": 40.0
             },
             "target_skill_break_chain_from": "senior_4_second"
@@ -4105,7 +4105,7 @@
               "rules": []
             },
             "mei_unlock_policy": {
-              "mode": "gamble_when_low",
+              "mode": "safe",
               "below_vitality_percent": 40.0
             },
             "target_skill_break_chain_from": "senior_4_second"
@@ -4607,7 +4607,7 @@
               "rules": []
             },
             "mei_unlock_policy": {
-              "mode": "gamble_when_low",
+              "mode": "safe",
               "below_vitality_percent": 40.0
             },
             "target_skill_break_chain_from": "senior_4_second"
@@ -4997,7 +4997,7 @@
               "rules": []
             },
             "mei_unlock_policy": {
-              "mode": "gamble_when_low",
+              "mode": "safe",
               "below_vitality_percent": 40.0
             },
             "target_skill_break_chain_from": "senior_4_second"
@@ -5389,7 +5389,7 @@
               "rules": []
             },
             "mei_unlock_policy": {
-              "mode": "gamble_when_low",
+              "mode": "safe",
               "below_vitality_percent": 40.0
             },
             "target_skill_break_chain_from": "senior_4_second"

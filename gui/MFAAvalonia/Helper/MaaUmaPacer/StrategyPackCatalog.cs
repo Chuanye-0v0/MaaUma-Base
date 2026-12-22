@@ -370,8 +370,7 @@ public static class StrategyPackCatalog
             byRevision[b.Revision] = b;
 
         var packNames = new List<string>();
-        // Strategy data alone cannot add executable workflows. The host returns
-        // the signed extension status separately to the active library view.
+        // Choosing a strategy does not change which training plans can run.
         var unlockedModes = UmaWorkflowLibraryModel.PublicVisibleModes.Select(mode => mode.Id).ToHashSet(StringComparer.Ordinal);
         var weightPresets = new List<WeightPresetEntry>();
         var seenPresetIds = new HashSet<string>(StringComparer.Ordinal);

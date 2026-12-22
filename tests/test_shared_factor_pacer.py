@@ -39,12 +39,10 @@ def read(path):
 @pytest.fixture(scope="module")
 def pacer():
     with backend_imports(PACER):
-        from core import career_access, career_panel_presets, larc_factor_plan
+        from core import career_panel_presets, larc_factor_plan
         from core.career_workflow_library_v2 import BuildLibraryStore, SCHEMA_V2
         from core.auto_trainer.larc_strategy_versions import CURRENT_REVISION
-        from scripts import (larc_run_route_owners, larc_d1_settlement_worker, larc_panel_setup,
-                             larc_autonomous_run, career_workflow_runtime)
-        from core.auto_trainer import cut_farming
+        from scripts import larc_d1_settlement_worker, career_workflow_runtime
         yield SimpleNamespace(**locals())
 
 
@@ -308,21 +306,17 @@ def save_build(pacer, tmp_path, source, mode):
     return store.resolve(mode,build_id="A")
 
 
-@pytest.fixture
-def advanced(pacer, monkeypatch):
-    # Only the legacy cycle/handoff cases simulate an already verified package.
-    monkeypatch.setattr(pacer.career_access, "advanced_available", lambda: True)
-    monkeypatch.setattr(pacer.career_access, "advanced_mounted", lambda: True)
-
-
 @pytest.mark.parametrize("mode", ["direct_career","parent_career","ace_career_cycle","ss_sieve_cycle","cut_then_career"])
-def test_build_save_and_compile_preserves_plan_only_on_parent(pacer, tmp_path, mode, request):
-    if mode not in ("direct_career","parent_career"):
-        request.getfixturevalue("advanced")
+def test_build_save_and_compile_preserves_plan_only_on_parent(pacer, tmp_path, mode):
     original=recipe(pacer)
     original["purpose_id"]=mode
     if mode=="parent_career":
         original["mode_settings"]={mode:{"factor_plan":plan()}}
+    if mode not in ("direct_career", "parent_career"):
+        with pytest.raises(ValueError, match="常规育成或历战种马"):
+            save_build(pacer, tmp_path, original, mode)
+        assert pacer.BuildLibraryStore(tmp_path).payload()["selection_required"]
+        return
     doc=save_build(pacer,tmp_path,original,mode)
     original["recipe"]["factor_plan"]["rerolls"]=4
     policy=doc["policies"]["default"]
@@ -331,35 +325,6 @@ def test_build_save_and_compile_preserves_plan_only_on_parent(pacer, tmp_path, m
     else:
         assert "factor_plan" not in policy["career_options"]
     assert "factor_plan" not in policy.get("cut_options",{})
-
-
-@pytest.mark.parametrize("automatic",[True,False])
-def test_actual_cycle_attempt_binds_and_can_only_authorize_its_automatic_finish(pacer,tmp_path,automatic,advanced):
-    from scripts import career_sieve_cycle
-    source=recipe(pacer,automatic=automatic)
-    doc=save_build(pacer,tmp_path,source,"ss_sieve_cycle")
-    batch,cfg=career_sieve_cycle.create_sieve_batch(tmp_path,ENDPOINT,doc)
-    assert "factor_plan" not in doc["policies"]["default"]["career_options"]
-    session=pacer.cut_farming.CutSession(batch,cfg)
-    root=career_sieve_cycle._ordinary_attempt(session,ENDPOINT)
-    args=pacer.larc_autonomous_run.parse_args(["--run-root",str(root),"--adb-port","16416",
-        "--max-actions","1","--d1-skill-root",str(BRIDGE),"--external-skill-db-path",str(tmp_path/"db")])
-    ctx=pacer.larc_autonomous_run._context(args)
-    assert not ctx.factor_plan
-    assert not read(root/"session/umaa_panel_options.json").get("factor_plan")
-    hooks=SimpleNamespace(_atomic_write_json=write, _read=read, advance_args=lambda x:x,
-        run_larc_terminal_skills=lambda **kwargs:({"status":"skipped","ready_to_finish":True,
-            "remaining_skill_points":None,"report_path":str(root/"skills.json")},0))
-    def step(argv):
-        action = argv[argv.index("--expected-action-id")+1]
-        return dict(step_reports=[dict(result=dict(performed=True,tap_performed=True,
-            decision={"tap":{"coordinate_name":action}},frame_safety={"source_image_sha256":"observed"}))]),0
-    hooks.advance=step
-    normal,reason=pacer.larc_run_route_owners._finish_terminal(hooks,ctx,root/"auto",{"route_reports":[]},lambda:None)
-    assert normal,reason
-    assert pacer.larc_run_route_owners._terminal_finish_verified(hooks,ctx)
-    receipt=read(root/"session/larc_terminal_finish.json")
-    assert not receipt.get("factor_plan")
 
 
 @pytest.mark.parametrize("key,invalid", [("rerolls",5),("tp_budget",10000),("jewel_budget",-1),("rerolls",True)])
@@ -380,23 +345,17 @@ def test_unset_plan_or_implicit_legacy_switch_does_not_grant_new_spending(pacer)
     assert settings["factor_plan"]["rerolls"]==0
 
 
-def test_cut_handoff_switches_to_the_bound_career_budget(pacer,tmp_path,advanced):
-    doc=save_build(pacer,tmp_path,recipe(pacer),"cut_then_career")
-    assert "factor_plan" not in doc["policies"]["default"]["career_options"]
-    # A session frozen before typed plans keeps its recorded handoff.
-    doc["policies"]["default"]["career_options"]["factor_plan"]=plan()
+def test_bound_parent_budget_keeps_only_the_selected_policy(pacer, tmp_path):
+    source=recipe(pacer)
+    source.update(purpose_id="parent_career", mode_settings={"parent_career":{"factor_plan":plan()}})
+    doc=save_build(pacer,tmp_path,source,"parent_career")
     session=pacer.career_workflow_runtime.WorkflowState(tmp_path,document=doc,endpoint=ENDPOINT)
     ctx=SimpleNamespace(root=tmp_path/"attempt",run_id="attempt",terminal_skill_enabled=True,factor_plan=None)
-    pacer.career_workflow_runtime.apply_policy(ctx,session,session.node)
-    assert ctx.factor_plan is None
-    session.choose("matched")
-    session.choose("next")
-    assert session.node["kind"]=="career"
-    pacer.career_workflow_runtime.apply_policy(ctx,session,session.node)
+    node=next(n for n in doc["run_graph"]["nodes"] if n["kind"]=="career")
+    pacer.career_workflow_runtime.apply_policy(ctx,session,node)
     assert ctx.factor_plan["tp_budget"]==30
-    # A new process resuming an already-applied phase reuses the same snapshot.
     resumed=SimpleNamespace(root=ctx.root,run_id=ctx.run_id,terminal_skill_enabled=True)
-    pacer.career_workflow_runtime.apply_policy(resumed,session,session.node)
+    pacer.career_workflow_runtime.apply_policy(resumed,session,node)
     assert resumed.factor_plan==ctx.factor_plan
     session.document["policies"]["unbound"]={"career_options":{}}
     pacer.career_workflow_runtime.apply_policy(resumed,session,dict(kind="career",id="another",policy="unbound"))

@@ -31,7 +31,6 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
     private readonly StackPanel strategyPanel = new() { Spacing=10 };
     private readonly TextBlock weightsTitle = new() { Text="自定义权重", FontSize=20, IsVisible=false };
     private readonly TextBlock weightsHelp = Note("选择要调整的培养阶段，保存配置后用于下次开局。正在运行的局沿用原设置。");
-    private readonly StackPanel advancedFlowPanel = new() { Name="WorkflowAdvancedFlowPage", Spacing=8 };
     private readonly ComboBox strategySteps = new() { Name="WorkflowStrategyStep", Height=34, HorizontalAlignment=HorizontalAlignment.Stretch };
     private readonly Control strategyStepField;
     private readonly TextBlock strategySummary = Note("");
@@ -44,7 +43,6 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
     private bool loadingStrategySteps;
     private readonly TextBox profileName = new() { Name="WorkflowConfigurationName", Watermark="配置名称" };
     private readonly TextBox saveAsName = new() { Name="WorkflowSaveAsName", Watermark="留空自动生成副本名" };
-    private readonly TextBox modeName = new() { Name="WorkflowModeName", Watermark="模式名称" };
     private readonly NumericUpDown careerBatchCount = new() { Name="WorkflowCareerBatchCount", Increment=1, FormatString="0", Width=120, MinWidth=120 };
     private readonly StackPanel careerBatchSection = new() { Name="WorkflowCareerBatchSection", Spacing=4, IsVisible=false };
     private readonly TextBlock careerBatchHint = Note("");
@@ -267,19 +265,7 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
         showEquipmentButton=ActionButton("WorkflowShowEquipment","常用设置",()=>ShowPage("equipment"));
         tabs.Children.Add(showEquipmentButton);
         tabs.Children.Add(ActionButton("WorkflowShowStrategy","分段策略",OpenStrategy));
-        advancedFlowButton=ActionButton("WorkflowShowAdvancedFlow","高级流程编辑",()=>ShowPage("advanced"));
-        advancedFlowButton.IsVisible=false;
-        if(PersonalPanel)tabs.Children.Add(advancedFlowButton);
         Children.Add(tabs);
-        var advancedModeTools=new WrapPanel();
-        advancedModeTools.Children.Add(ActionButton("WorkflowApplyCurrentMode","应用到当前模式（待保存）",SaveMode));
-        advancedModeTools.Children.Add(ActionButton("WorkflowCopyAdvancedMode","另存为新模式",CopyMode));
-        advancedModeTools.Children.Add(ActionButton("WorkflowRenameMode","修改模式名称（待保存）",()=> {
-            if(Mode() is JObject m&&!string.IsNullOrWhiteSpace(modeName.Text)){m["name"]=modeName.Text.Trim();RefreshPickers();MarkDirty();}
-        }));
-        advancedFlowPanel.Children.Add(Field("工作流模式名称",modeName));
-        advancedFlowPanel.Children.Add(advancedModeTools);
-        advancedFlowPanel.Children.Add(Note("这里安排培养、条件与后续分支。应用或另存只更新模式草稿，最后请点底部保存条。"));
         saveOnConfigurationPage=ActionButton("WorkflowSaveFromConfigurationPage","保存当前配置",SaveAsync);
         var copy=ActionButton("WorkflowSaveAsConfiguration","另存为新配置",SaveAsAsync);
         copy.FontWeight=FontWeight.SemiBold;
@@ -346,18 +332,12 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
         Children.Add(page);status.Name="WorkflowLibraryStatus";Children.Add(status);Children.Add(polishSaveBar);
         modes.SelectionChanged+=async(_,_)=> {
             if(loading||busy||polishSwitching||modes.SelectedItem is not LibraryChoice c)return;
-            if(c.Id==modeId && !needsPurpose)return;
+            if(!CanPickPurpose(c.Id) || (c.Id==modeId && !needsPurpose))return;
             if(!await ConfirmSelectionChangeAsync())return;
             needsPurpose=false;
             modeId=c.Id;
             library["selected_mode_id"]=modeId;
-            if(isV2) {
-                if(!UmaWorkflowLibraryModel.IsBuiltinMode(modeId))
-                    profileId=(string?)Mode()?["selected_profile_id"]??(string?)(Mode()?["profiles"] as JArray)?.OfType<JObject>().FirstOrDefault()?["id"];
-                else profileId=buildId;
-            } else {
-                profileId=(string?)Mode()?["selected_profile_id"];
-            }
+            profileId=isV2?buildId:(string?)Mode()?["selected_profile_id"];
             LoadSelection();
         };
         profiles.SelectionChanged+=async(_,_)=> {

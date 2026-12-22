@@ -214,7 +214,7 @@ public sealed class UmaDecisionPreferences : StackPanel
             basis = value == null ? new JObject() : (JObject)value.DeepClone(); editedBase.Clear(); SetBase(value);
             hasWorkflow = value?["workflow"] is JObject; preservedWorkflow = null;
             try { graph.Load(value?["workflow"] as JObject); }
-            catch(Exception error) { preservedWorkflow = value?["workflow"] is JObject opaque ? (JObject)opaque.DeepClone() : null; graph.Load(null); status.Text = "高级方案已原样保留，当前编辑器无法展开：" + error.Message; }
+            catch(Exception error) { preservedWorkflow = value?["workflow"] is JObject opaque ? (JObject)opaque.DeepClone() : null; graph.Load(null); status.Text = "原评分方案已保留，当前编辑器无法展开。" + error.Message; }
             ShowStrategyView();
             scorePreview.InvalidatePreview();
             if(preservedWorkflow == null)UpdateStatus();

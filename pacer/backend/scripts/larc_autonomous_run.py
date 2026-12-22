@@ -527,9 +527,9 @@ def _recorded_ss_recovery(ctx):
 
 def run(args):
     if getattr(args, 'execute', False):
-        from core.career_execution_guard import require_advanced, require_run
+        from core.career_execution_guard import reject_unsupported, require_run
         if getattr(args, '_cut_farming_hook', None) is not None:
-            require_advanced()
+            reject_unsupported()
         require_run(args.run_root)
     from core.auto_trainer.larc_ai_nodes import run_ai_scope
     with run_ai_scope(args):

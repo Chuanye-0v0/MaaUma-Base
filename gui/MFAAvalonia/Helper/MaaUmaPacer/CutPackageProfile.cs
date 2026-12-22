@@ -16,7 +16,7 @@ internal sealed record CutPackageProfile(string Channel,bool ContinuationAssessm
         try {
             var data=JObject.Parse(File.ReadAllText(Path.Combine(root,"product-package-manifest.json")));
             var channel=(string?)data["release_channel"];
-            channel=channel is "stable" or "preview" ? channel : (string?)data["distribution"]=="private-preview" ? "preview" : "stable";
+            channel=channel is "stable" or "preview" ? channel : "stable";
             var enabled=data.Obj("features").Bool("continuation_assessment") ?? (string?)data["version"]=="10.20.0-preview.11";
             return new(channel,channel=="preview" && enabled,
                 channel=="preview" && data.Obj("features").Bool("decision_preferences")==true,

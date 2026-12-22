@@ -830,7 +830,6 @@
     "gui/MFAAvalonia/Helper/UmaWorkflowLibraryModel.TypedPlans.cs",
     "gui/MFAAvalonia/Helper/UmaWorkflowLibraryModel.V2Compile.cs",
     "gui/MFAAvalonia/Helper/UmaWorkflowLibraryModel.cs",
-    "gui/MFAAvalonia/Helper/UmaWorkflowLibraryView.Extension.cs",
     "gui/MFAAvalonia/Helper/UmaWorkflowLibraryView.OrdinarySections.cs",
     "gui/MFAAvalonia/Helper/UmaWorkflowLibraryView.Overview.cs",
     "gui/MFAAvalonia/Helper/UmaWorkflowLibraryView.PlanCopy.cs",
@@ -2328,11 +2327,8 @@
     "pacer/backend/core/autonomous_training/plant_roster.json",
     "pacer/backend/core/autonomous_training/plant_support.py",
     "pacer/backend/core/bounded_training_tab_capture.py",
-    "pacer/backend/core/career_access.py",
     "pacer/backend/core/career_batch.py",
     "pacer/backend/core/career_execution_guard.py",
-    "pacer/backend/core/career_extension_crypto.py",
-    "pacer/backend/core/career_extension_files.py",
     "pacer/backend/core/career_panel_presets.py",
     "pacer/backend/core/career_review_evidence.py",
     "pacer/backend/core/career_training_luck.py",
@@ -2748,6 +2744,7 @@
     "tests/test_bridge_sync_guard.py",
     "tests/test_build_paths.py",
     "tests/test_career_review_export_expectation_and_strategy.py",
+    "tests/test_career_supported_plans.py",
     "tests/test_champions_hub_missions.py",
     "tests/test_champions_pending_reentry.py",
     "tests/test_champions_round_retention.py",
@@ -2913,7 +2910,8 @@
     "identity": "tools/MaaUmaIdentity",
     "offline_check": "tools/UmaPublicCheck",
     "ordinary_backend": "backend",
-    "agent": "agent"
+    "agent": "agent",
+    "career_backend": "pacer/backend"
   },
   "game_images_data_models_and_runtime_binaries_included": false,
   "personal_state_included": false,
@@ -4012,7 +4010,7 @@
     {
       "version": "0.4.33",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.32",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -4111,7 +4109,7 @@
     {
       "version": "0.4.34",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.33",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -4211,7 +4209,7 @@
     {
       "version": "0.4.35",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.34",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -4273,7 +4271,7 @@
     {
       "version": "0.4.36",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.35",
       "ordinary_backend_changed": false,
       "ordinary_backend_source_paths": [],
@@ -4326,7 +4324,7 @@
     {
       "version": "0.4.37",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.36",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -4383,7 +4381,7 @@
     {
       "version": "0.4.38",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.37",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -4493,7 +4491,7 @@
     {
       "version": "0.4.39",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.38",
       "ordinary_backend_changed": false,
       "ordinary_backend_source_paths": [],
@@ -4547,7 +4545,7 @@
     {
       "version": "0.4.40",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.39",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -4796,7 +4794,7 @@
     {
       "version": "0.4.41",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.40",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -4856,7 +4854,7 @@
     {
       "version": "0.4.42",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.41",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -4918,7 +4916,7 @@
     {
       "version": "0.4.43",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.42",
       "ordinary_backend_changed": false,
       "ordinary_backend_source_paths": [],
@@ -4971,7 +4969,7 @@
     {
       "version": "0.4.44",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.43",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -5033,7 +5031,7 @@
     {
       "version": "0.4.45",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.44",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -5099,7 +5097,7 @@
     {
       "version": "0.4.46",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.45",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -5160,7 +5158,7 @@
     {
       "version": "0.5.0",
       "revision": "r1",
-      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources; private batch/account switching and all Pacer-only fixes remain outside this public repository.",
+      "scope": "LOH current-account task and complete public runtime closure, planning share-link parsing, exact public assets and current .33 GUI sources. This update covers the current account only.",
       "ordinary_backend_baseline": "0.4.46",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -5261,7 +5259,7 @@
     {
       "version": "0.5.1",
       "revision": "r1",
-      "scope": "Strongest-team first-cycle tutorial, team creation, result transitions, adaptation recovery, free retry benefits and special-race fixes; exact current public GUI version sources and metadata. Private batch/account switching and all Pacer-only sources remain outside this public repository.",
+      "scope": "Strongest-team first-cycle tutorial, team creation, result transitions, adaptation recovery, free retry benefits and special-race fixes; exact current public GUI version sources and metadata. This update covers the current account only.",
       "ordinary_backend_baseline": "0.5.0",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -5330,7 +5328,7 @@
     {
       "version": "0.5.2",
       "revision": "r1",
-      "scope": "Strongest-team first-cycle tutorial, team creation, result transitions, adaptation recovery, free retry benefits and special-race fixes; exact current public GUI version sources and metadata. Private batch/account switching and all Pacer-only sources remain outside this public repository.",
+      "scope": "Strongest-team first-cycle tutorial, team creation, result transitions, adaptation recovery, free retry benefits and special-race fixes; exact current public GUI version sources and metadata. This update covers the current account only.",
       "ordinary_backend_baseline": "0.5.1",
       "ordinary_backend_changed": false,
       "ordinary_backend_source_paths": [],
@@ -5383,7 +5381,7 @@
     {
       "version": "0.5.3",
       "revision": "r1",
-      "scope": "Strongest-team first-cycle tutorial, team creation, result transitions, adaptation recovery, free retry benefits and special-race fixes; exact current public GUI version sources and metadata. Private batch/account switching and all Pacer-only sources remain outside this public repository.",
+      "scope": "Strongest-team first-cycle tutorial, team creation, result transitions, adaptation recovery, free retry benefits and special-race fixes; exact current public GUI version sources and metadata. This update covers the current account only.",
       "ordinary_backend_baseline": "0.5.2",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -5476,7 +5474,7 @@
     {
       "version": "0.5.4",
       "revision": "r1",
-      "scope": "Strongest-team first-cycle tutorial, team creation, result transitions, adaptation recovery, free retry benefits and special-race fixes; exact current public GUI version sources and metadata. Private batch/account switching and all Pacer-only sources remain outside this public repository.",
+      "scope": "Strongest-team first-cycle tutorial, team creation, result transitions, adaptation recovery, free retry benefits and special-race fixes; exact current public GUI version sources and metadata. This update covers the current account only.",
       "ordinary_backend_baseline": "0.5.3",
       "ordinary_backend_changed": false,
       "ordinary_backend_source_paths": [],
@@ -5529,7 +5527,7 @@
     {
       "version": "0.5.5",
       "revision": "r1",
-      "scope": "Strongest-team first-cycle tutorial, team creation, result transitions, adaptation recovery, free retry benefits and special-race fixes; exact current public GUI version sources and metadata. Private batch/account switching and all Pacer-only sources remain outside this public repository.",
+      "scope": "Strongest-team first-cycle tutorial, team creation, result transitions, adaptation recovery, free retry benefits and special-race fixes; exact current public GUI version sources and metadata. This update covers the current account only.",
       "ordinary_backend_baseline": "0.5.4",
       "ordinary_backend_changed": false,
       "ordinary_backend_source_paths": [],
@@ -5573,7 +5571,7 @@
     {
       "version": "0.5.6",
       "revision": "r1",
-      "scope": "Public shared skill final-confirmation read retry, retaining the published name-matching behavior; current standard GUI version sources and metadata. Private Pacer continuation and reward-page fixes remain outside this public repository.",
+      "scope": "Public shared skill final-confirmation read retry, retaining the published name-matching behavior; current standard GUI version sources and metadata. This update covers skill confirmation only.",
       "ordinary_backend_baseline": "0.5.5",
       "ordinary_backend_changed": true,
       "ordinary_backend_source_paths": [
@@ -6412,10 +6410,11 @@
       "private_strategy_packs_included": false
     }
   ],
-  "latest_ordinary_source_revision": "preview",
+  "latest_ordinary_source_revision": "main",
   "edition": "community",
   "local_preparation_only": false,
-  "source_tag": "v0.8.13",
+  "based_on_tag": "v0.8.13",
+  "source_tag": null,
   "source_repository": "https://github.com/Chuanye-0v0/MaaUma-Base",
-  "parent_source_commit": "9d31a17ab57175353eef567933f483cedee2e04d"
+  "parent_source_commit": "bdffbbee47451ea56b7efba69c65b189608cb7dd"
 }

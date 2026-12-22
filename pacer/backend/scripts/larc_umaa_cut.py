@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 
-from core.auto_trainer.cut_farming import CutFarmingConfig, CutSession, load_event_references
+from core.auto_trainer.cut_farming import CutFarmingConfig, load_event_references
 
 
 CUT_OPTIONS = frozenset({'character_id', 'max_attempts', 'max_tp_items', 'max_carrots',
@@ -34,7 +34,7 @@ def cut_options(value, *, endpoint, strategy, root):
     from core.auto_trainer import larc_ai_options
     ai_options=larc_ai_options.normalize(value.get('ai_options'))
     if ai_options['mode']!='local' and not larc_ai_options.feature_available(root):
-        raise ValueError('当前版本未启用AI接管，请使用已包含此功能的测试版。')
+        raise ValueError('当前未启用 AI 接管。')
     fields = {key: item for key, item in value.items() if key not in {'template_root', 'setup_confirmed', 'decision_preferences','ai_options'}}
     for key in ('max_attempts', 'max_tp_items', 'max_carrots', 'fallback_interval_turns',
             'support_deck', 'borrow_card_id', 'borrow_min_level', 'borrow_min_break'):
@@ -89,26 +89,9 @@ def checked_batch(value, *, root, endpoint=None):
 
 
 def resume_status(path, data, config):
-    """Use the business validator on an in-memory copy, without any writes."""
-    try:
-        from core.career_access import advanced_mounted
-        if not advanced_mounted():
-            from core.career_execution_guard import ADVANCED_MESSAGE
-            return False, ADVANCED_MESSAGE
-        if data.get('ss_sieve_cycle'):
-            from scripts.career_sieve_cycle import sieve_resumable, sieve_resume_reason
-            if not sieve_resumable(data):
-                return False, sieve_resume_reason(data)
-        session = object.__new__(CutSession)
-        session.root, session.path, session.config = path, path / 'cut_farming.json', config
-        session.data = deepcopy(data)
-        session.save = lambda: None
-        attempt_root = session.resume_attempt()
-        if not attempt_root.is_relative_to(path / 'attempts'):
-            raise ValueError('续跑局不在本刷切记录内。')
-    except (ValueError, OSError, KeyError, TypeError) as error:
-        return False, str(error)
-    return True, None
+    """Old batch records are read-only."""
+    from core.career_execution_guard import UNSUPPORTED_MESSAGE
+    return False, UNSUPPORTED_MESSAGE
 
 
 def cut_snapshot(path, data, config):
@@ -235,21 +218,11 @@ def new_batch_defaults(records):
 def create_batch(root, config, *, template=None, decision_preferences=None,ai_options=None,larc_policy=None,support_profile=None,
                  mid_skill_learning=None,early_skill_allowlist=None,race_retry=None,running_style=None,race_running_styles=None,custom_races=None,
                  shared_skill_lists=None):
-    from core.career_execution_guard import require_advanced
-    require_advanced()
-    from scripts.cut_farming_parts.panel_execution import create_batch as create
-    return create(root, config, template=template, decision_preferences=decision_preferences,
-                  ai_options=ai_options, larc_policy=larc_policy, support_profile=support_profile,
-                  mid_skill_learning=mid_skill_learning, early_skill_allowlist=early_skill_allowlist,
-                  race_retry=race_retry, running_style=running_style,
-                  race_running_styles=race_running_styles, custom_races=custom_races,
-                  shared_skill_lists=shared_skill_lists)
+    from core.career_execution_guard import reject_unsupported
+    reject_unsupported()
 
 
 def create_cut_control_service(state_dir, profiles, *, umaa_root, lease=None, controller_factory=None,
                                control_factory=None):
-    from core.career_execution_guard import require_advanced
-    require_advanced()
-    from scripts.cut_farming_parts.panel_execution import create_cut_control_service as create
-    return create(state_dir, profiles, umaa_root=umaa_root, lease=lease,
-                  controller_factory=controller_factory, control_factory=control_factory)
+    from core.career_execution_guard import reject_unsupported
+    reject_unsupported()

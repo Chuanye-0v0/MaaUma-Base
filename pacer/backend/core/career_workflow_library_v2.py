@@ -23,7 +23,7 @@ import tempfile
 import uuid
 from core.auto_trainer import larc_strategy_versions as _strategy_versions
 from core.auto_trainer.ace_graduation import normalize_ace_cycle
-from core.career_execution_guard import ADVANCED_MESSAGE, SCENARIO_MESSAGE, require_mode
+from core.career_execution_guard import UNSUPPORTED_MESSAGE, SCENARIO_MESSAGE, require_mode
 from core.career_workflow import (
     ACE_CYCLE_MODE,
     PREVIEW_ONLY,
@@ -354,13 +354,13 @@ class BuildLibraryStore:
 
     def payload(self, mode_id=None, build_id=None, profile_id=None, *, initial_policies=None) -> dict:
         lib = self.load(initial_policies)
-        advanced, modes, templates = _mode_catalog()
+        modes, templates = _mode_catalog()
         eff_mode = self._purpose(lib, mode_id, build_id)
         eff_build = lib['selected_build_id'] if build_id is None else build_id
         warnings = list(self._last_load_warnings)
-        if not advanced and eff_mode not in CAREER_PURPOSES:
+        if eff_mode not in CAREER_PURPOSES:
             if mode_id is not None or build_id is not None:
-                raise ValueError(ADVANCED_MESSAGE)
+                raise ValueError(UNSUPPORTED_MESSAGE)
             warnings.append('已保留原方案。请选择当前可用的方案后再启动。')
             return {
                 'library': lib, 'document': None, 'mode_id': None, 'scenario_id': None,
@@ -386,7 +386,7 @@ class BuildLibraryStore:
             'library': lib,
             'document': document,
             'mode_id': eff_mode,
-            'advanced_available': advanced,
+            'advanced_available': False,
             'scenario_id': document['scenario_id'],
             'build_id': eff_build,
             'profile_id': eff_profile,
@@ -414,7 +414,7 @@ def create_build_from_preset(
     copied.pop("legacy_slots", None)
     copied["scenario_id"] = scenario_id(copied)
 
-    base_name = str(name or copied.get("name") or "扩展包培养方案").strip() or "扩展包培养方案"
+    base_name = str(name or copied.get("name") or "导入的培养方案").strip() or "导入的培养方案"
 
     copied["id"] = "build_" + uuid.uuid4().hex[:12]
     copied["name"] = unused_name(base_name, existing_names or ())

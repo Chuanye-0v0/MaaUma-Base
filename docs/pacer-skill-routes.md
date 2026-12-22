@@ -53,17 +53,12 @@
 - 蓝、红分别可选多项，任一选中类型达到最低星级即可。绿看最低星级。白因子组内任一项满足就计一组，同组多项不重复计数。所有启用的颜色条件同时满足即停止本局重抽。
 - 未达标时保留得分更高的结果，同分保留原结果。可为单项指定 1、2、3 星的分值，否则用权重乘星级倍率。连续育成另外指定整轮目标时，整轮目标优先，只有命中整轮目标才提前结束批次。
 
-## 开发交接
+## 清单保存与迁移
 
-- 共享规则存放在 `backend/runs/harvest-presets.json` 的 `factors` 中。Pacer 新局按所选方案生成 `career_options.factor_plan`，结算通过 D1 使用相同的判定逻辑。可用 `tests/test_shared_factor_profiles_daily.py`、`tests/test_shared_factor_pacer.py`、`tests/shared_factor_gui_probe` 和 `tests/harvest_settings_gui_probe` 离线复测。
+技能清单保存在当前安装目录的 `backend/runs/shared-skill-lists.json`，因子方案保存在 `backend/runs/harvest-presets.json`。跨目录使用技能清单时，请导出清单 JSON，在目标目录导入后重新选择清单和档位。
 
-基于 0.8.11 开发，已更新独立预览副本。正式双路未覆盖，未发布。
+日活、单次学技和育成方案各自保存使用的清单和档位。清单内容会在新一轮开始时读取。续跑仍沿用本局的设置，已经提交的操作按原回执处理。
 
-- 独立清单存在各自安装目录的 `backend/runs/shared-skill-lists.json`。日活和单次分别保存引用，育成方案保留各自的 `shared_skill_lists`。跨目录使用请导出清单 JSON，在目标目录导入后重新选择。
-- `backend/core/shared_skill_list.py` 统一处理档位、去重和禁买。Pacer 保留阶段策略与旧方案禁买，收菜与单次共用 D1 购买事务。空清单不生成新购买，已确认交易仍按原回执处理。事件偏好只影响选择事件选项。
-- 回归入口另见 `tests/shared_skill_library_probe`、`tests/test_shared_skill_executor.py`、`tests/test_shared_pacer_skills.py`。离线检查覆盖清单导入、保存、阶段切换、预算保留、购买确认和恢复。真实账号的操作与支付结果仍待验证。
+## 离线验证
 
-- 面板的 `terminal_skills=false` 仅控制终局交接。自动收尾时 `stage_policy.terminal.mode=skip` 跳过学技，`full_ladder` 使用清单。旧命令行 `--d1-startup-only` 保留原有限制。
-- `larc_target_skills.list_only_policy` 在进入技能页前解析阶段清单。赛前与终局子进程复用此规则，购买及重试都校验清单。旧局待处理的交易先核对回执，不据此开新购物车。
-- `record.arc_skill_status` 显示最近一次赛前或终局学技结果。中途继续使用 `mid_skill_learning_status`。
-- 离线回归入口为 `tests/test_pacer_skill_stages.py`、`tests/test_pacer_explicit_ladder.py`、`tests/test_pacer_terminal_list_only.py`、`tests/skill_routes_gui_probe` 和 `tests/senior_arc_policy_gui_probe`。实机待验首凯购买后继续比赛、无清单自动结算及手动收尾。
+在已准备运行资料的隔离目录内，可运行 `tests/skill_schedule_gui_probe` 与 `tests/skill_routes_gui_probe` 检查界面，使用 `tests/test_mid_skill_limits.py` 和 `tests/test_shared_factor_profiles_daily.py` 验证购买预算与因子规则。

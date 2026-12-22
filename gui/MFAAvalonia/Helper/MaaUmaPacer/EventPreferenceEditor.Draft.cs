@@ -46,7 +46,6 @@ public sealed partial class EventPreferenceEditor
         ["conserve_energy"]=conserve.IsChecked==true,["prioritize_target_routes"]=preserve.IsChecked==true,
         ["target_skill_break_chain_from"]=SelectedBreakChainKey(),
         ["manual_choices"]=rules.DeepClone(),["mei_gamble"]=meiGamble.IsChecked==true,
-        ["mei_threshold"]=meiThreshold.Value ?? 50,
         ["with_priority"]=new JArray(withPriorityList),
         ["acupuncture_policy"]=inlineAcupuncture.DeepClone()};
 
@@ -63,10 +62,10 @@ public sealed partial class EventPreferenceEditor
         preferences.Remove("with_target");
         preferences["acupuncture_policy"]=inlineAcupuncture.DeepClone();
         preferences.Remove("acupuncture_choice");
-        preferences["mei_unlock_policy"]=new JObject {
-            ["mode"]=meiGamble.IsChecked==true ? "gamble_when_low" : "safe",
-            ["below_vitality_percent"]=meiThreshold.Value ?? 50
-        };
+        // Only change a legacy policy when its owner explicitly turns it off.
+        if(meiGamble.IsChecked!=true && preferences["mei_unlock_policy"] is JObject oldMei
+            && (string?)oldMei["mode"]=="gamble_when_low")
+            oldMei["mode"]="safe";
         return preferences;
     }
 
@@ -137,8 +136,6 @@ public sealed partial class EventPreferenceEditor
             breakChainCombo.IsEnabled=preserve.IsChecked==true;
             var mp=source["mei_unlock_policy"] as JObject;
             meiGamble.IsChecked=(string?)mp?["mode"]=="gamble_when_low";
-            meiThreshold.Value=(decimal?)mp?["below_vitality_percent"] ?? 50;
-            RefreshMeiThreshold();
             LoadWithList(source);
             RefreshWithList();
             inlineAcupuncture=AcupuncturePolicyWindow.PolicyFromPreferences(source);

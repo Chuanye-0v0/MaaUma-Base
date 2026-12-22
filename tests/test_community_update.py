@@ -249,6 +249,28 @@ def test_pacer_subdirectory_does_not_request_a_second_update(api):
             product_updates.load_feed(pacer,{})
 
 
+@pytest.mark.parametrize('channel', ['stable', 'preview'])
+def test_pacer_update_requires_a_released_package_on_each_channel(tmp_path, channel):
+    with backend_imports(ROOT/'pacer/backend'):
+        from desktop import product_updates as updates
+        expected = dict(product_id='uma-cut', version='0.8.13', channel=channel)
+        package = tmp_path/'candidate.zip'
+        assert updates.manifest_channel({'distribution': channel}) is None
+        assert updates.manifest_channel({'release_channel': channel}) == channel
+        for ready, holds in [(False, []), (True, ['pending']), (True, [])]:
+            data = dict(schema_version='uma.product_package.v1', product_id=expected['product_id'],
+                        version=expected['version'], release_channel=channel, entrypoint='app.exe',
+                        files=['app.exe'], publication_ready=ready, release_holds=holds)
+            with ZipFile(package, 'w') as archive:
+                archive.writestr('product-package-manifest.json', json.dumps(data))
+                archive.writestr('app.exe', b'test')
+            if ready and not holds:
+                assert updates.inspect_archive(package, expected)[1] == data
+            else:
+                with pytest.raises(updates.UpdateError, match='candidate_not_released'):
+                    updates.inspect_archive(package, expected)
+
+
 def test_legacy_migration_skips_unsafe_and_never_overwrites(api,tmp_path):
     old=create_root(tmp_path/'legacy',edition='enhanced')
     req=dict(action='migrate_local_settings', source=str(old))

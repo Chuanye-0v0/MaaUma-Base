@@ -1,5 +1,4 @@
 """Validate screening and restart evidence against the immutable workflow."""
-from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
@@ -229,34 +228,11 @@ def checkpoint_restart_permission(store, run_root):
 
 
 def prepare_checkpoint_restart(session, run_root, report):
-    """Release only this explicit decision to the existing batch restart owner."""
+    """Do not promote archived decisions into a live restart."""
     if not (session.root / DOCUMENT).is_file():
         return None
-    from core.career_execution_guard import require_advanced
-    require_advanced()
-    store = load_for_run(run_root)
-    record = checkpoint_restart_record(store, run_root)
-    if record is None:
-        return None
-    permission = checkpoint_restart_permission(store, run_root)
-    attempt = (session.data.get('attempts') or [{}])[-1]
-    if (permission is None or report.get('stop_reason') != 'continuation_gate_failed'
-            or attempt.get('run_id') != Path(run_root).name or Path(attempt.get('run_root', '')).resolve() != Path(run_root).resolve()
-            or session.data.get('pending_action') or session.data.get('tp_refill_pending')
-            or session.data.get('status') == 'limit_reached' or attempt.get('status') in {'abandoned', 'abandoned_and_restarted'}):
-        return False
-    if permission['status'] == 'requested':
-        permission.update(status='authorized', authorized_at=time.time())
-        attempt.setdefault('workflow_restart_authorizations', []).append({
-            'id': permission['id'], 'checkpoint_id': permission['checkpoint_id'],
-            'cut_proof': deepcopy(store.data.get('last_cut')), 'previous_batch_status': session.data['status'],
-            'tp_items_reserved': session.data['tp_items_reserved'], 'carrots_reserved': session.data['carrots_reserved']})
-        store.save()
-    # Do not clear cut_found/last_probe or reset configuration/reservations.
-    session.data['status'] = 'running'
-    attempt['status'] = 'workflow_restart_authorized'
-    session.save()
-    return True
+    from core.career_execution_guard import reject_unsupported
+    reject_unsupported()
 
 
 def checkpoint_restart_started(session, run_root):

@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 
 from scripts.larc_umaa_host import PacerHost
-from core.career_execution_guard import current_sieve_attempt, require_advanced
+from core.career_execution_guard import reject_unsupported
 from .diagnostics import capture_probe, runtime_capture_info, runtime_race_error
 
 
@@ -40,7 +40,6 @@ class StandaloneHost(PacerHost):
         return super().checked_run(value,endpoint)
 
     def _current_record(self,mode=None):
-        endpoint = self._connection_endpoint
         state=self.service.snapshot()['state'] if self.service else 'idle'
         from scripts.larc_umaa_host import ACTIVE
         mode=self.mode if state in ACTIVE else mode or self._view_mode
@@ -48,83 +47,14 @@ class StandaloneHost(PacerHost):
             active=self.run_root if state in ACTIVE else self._successful_career
             return self._career_presets.current_record(active_root=active)
         active=self.run_root if state in ACTIVE and self.mode=='cut' else self._successful_batch
-        row=self._panel_presets.current_record(active_root=active)
-        from core.career_access import advanced_mounted
-        if self._center_enabled and row and advanced_mounted():
-            row={**row,'can_continue_as_career':False}
-            try:
-                if state in ACTIVE:raise ValueError('请等待本局停止后再继续养成。')
-                from core.career_panel_presets import handoff_candidate
-                handoff_candidate(self.root,endpoint,batch_root=row.get('path'))
-                row['can_continue_as_career']=True
-            except (OSError,ValueError,TypeError,KeyError) as exc:row['career_handoff_reason']=str(exc)
-        return row
+        record=self._panel_presets.current_record(active_root=active)
+        return dict(record, can_continue_as_career=False) if record else record
 
     def continue_cut_as_career(self,request):
-        require_advanced()
-        endpoint = self._connection_endpoint
-        from scripts.larc_umaa_host import ACTIVE
-        if not self._center_enabled:raise ValueError('当前版本只提供刷切。')
-        if self.closing or self.service and self.service.snapshot()['state'] in ACTIVE:
-            raise ValueError('请等待原任务完成停止，不能在运行或暂停中交接。')
-        if request.get('options') is not None or request.get('run_root') is not None:
-            raise ValueError('继续养这局沿用当前保留局及原设置，不接受另一局或新参数。')
-        busy=self.snapshot(endpoint,'cut')
-        if busy['device_owner'] or busy['daily_pending']:
-            raise ValueError('同设备仍被日活或其他任务占用，请停止原任务后再继续。')
-        from core.career_panel_presets import handoff_candidate,save_cut_handoff
-        path,origin,config,attempt=handoff_candidate(self.root,endpoint)
-        options=self.settings(path)
-        from scripts.larc_control_window import build_argv
-        build_argv(path,options.get('max_actions',72),device_port=int(endpoint.rsplit(':',1)[1]))
-        save_cut_handoff(path,endpoint,origin,config,attempt,options,root=self.root)
-        result=super().start({'action':'start','mode':'career','endpoint':endpoint,
-            'run_root':str(path),'request_id':request['request_id']})
-        self._view_mode='career';self._successful_career=path
-        result['current_record']=self._current_record('career')
-        return result
+        reject_unsupported()
 
     def start_cut(self,request,endpoint,options):
-        require_advanced()
-        if request.get('run_root') or not request.get('new_cycle'):
-            return super().start_cut(request,endpoint,options)
-        if request.get('new_cycle') is not True or request.get('take_over_current') is not True:
-            raise ValueError('开始新一轮需要明确接手当前育成。')
-        from scripts.larc_panel_setup import parse_strategy_options
-        from scripts.larc_umaa_cut import cut_options,create_batch,create_cut_control_service,read_json
-        from scripts.larc_panel_runner import submit_button
-        strategy,_=parse_strategy_options(options.get('strategy','baseline'),25)
-        requested_policy=options.get('larc_policy')
-        if requested_policy is None and strategy!='baseline':requested_policy={'variant':strategy}
-        strategy='baseline'
-        # The explicit new-cycle request authorizes current-page takeover;
-        # this flag is not a claim that the game is on its first turn.
-        config,template=cut_options({**(options.get('cut') or {}),'setup_confirmed':True},
-            endpoint=endpoint,strategy=strategy,root=self.root)
-        previous=self._current_record('cut')
-        transaction=None
-        if previous and previous.get('path'):
-            old=read_json(Path(previous['path'])/'cut_farming.json')
-            pending=old.get('pending_action') or {}
-            if pending.get('state') in {'confirm_tp_refill','continue_support','confirm_start','confirm_career_start'}:
-                transaction={'batch_root':previous['path'],'pending_action':pending,
-                    'status':'unconfirmed_previous_transaction; never_replayed'}
-        path=create_batch(self.root,config,template=template,
-            shared_skill_lists=options.get('shared_skill_lists'),
-            decision_preferences=(options.get('cut') or {}).get('decision_preferences'),
-            ai_options=(options.get('cut') or {}).get('ai_options'),larc_policy=requested_policy,support_profile=options.get('support_profile'),
-            mid_skill_learning=options.get('mid_skill_learning'),
-            early_skill_allowlist=options.get('early_skill_allowlist',[]),race_retry=options.get('race_retry'))
-        if self.service:self.service.close()
-        self.run_root,self.endpoint,self.mode=path,endpoint,'cut'
-        port=int(endpoint.rsplit(':',1)[1])
-        self.service=(self.cut_service_factory or create_cut_control_service)(
-            self.root/'runs/umaa-panel-control'/str(port),{'current':{
-                'batch_root':str(path),'config':config.public_dict(),'template_root':template,
-                'resume':False,'entry_mode':'current_career','previous_transaction':transaction}},
-            umaa_root=self.umaa_root,lease=self.lease)
-        submit_button(self.service,'start',request_id=request['request_id'],profile_id='current')
-        return self.snapshot()
+        reject_unsupported()
 
     def snapshot(self, endpoint=None,mode=None,selected_run_root=None):
         self._sync_workflow_career()
@@ -211,11 +141,10 @@ class StandaloneHost(PacerHost):
                 result['record']['manual_handoff']=manual
                 result['workflow'].update(can_resume=False,resume_reason='请完成人工交接后确认继续本局。')
         result['current_record']=current
-        result['can_continue_as_career']=bool(current and current.get('can_continue_as_career'))
+        result['can_continue_as_career']=False
         if current and current.get('career_handoff_reason'):result['career_handoff_reason']=current['career_handoff_reason']
         result['pacer_center']=self._center_enabled
-        from core.career_access import advanced_mounted
-        result['allowed_modes']=(['career'] if self._center_enabled else []) + (['cut'] if advanced_mounted() else [])
+        result['allowed_modes']=['career'] if self._center_enabled else []
         result['runtime_capture']=runtime_capture_info(result,self.root)
         if error:=runtime_race_error(result,self.root):result['record']['error']=error
         try:
@@ -245,7 +174,7 @@ class StandaloneHost(PacerHost):
         action=request.get('action')
         from scripts.career_workflow_host import ACTIONS as WORKFLOW_ACTIONS,dispatch as workflow_dispatch
         if action in WORKFLOW_ACTIONS:
-            if not self._center_enabled:raise ValueError('工作流仅用于私有育成中心。')
+            if not self._center_enabled:raise ValueError('当前安装不支持育成工作流。')
             if request.get('endpoint',endpoint)!=endpoint:raise ValueError('设备与已保存连接配置不同。')
             if action=='start_workflow':
                 self._require_adb()
@@ -272,42 +201,20 @@ class StandaloneHost(PacerHost):
             from desktop.native_stop_diagnostics import export_for_host
             return export_for_host(self,request)
         if action=='continue_cut_as_career':
-            require_advanced()
-            identifier=request.get('request_id')
-            if not isinstance(identifier,str) or not 8<=len(identifier)<=128:raise ValueError('request_id_required')
-            canonical=json.dumps(request,sort_keys=True,ensure_ascii=False)
-            if identifier in self.responses:
-                old,result=self.responses[identifier]
-                if old!=canonical:raise ValueError('request_id_conflict')
-                return result
+            reject_unsupported()
         state=self.service.snapshot()['state'] if self.service else 'idle'
         mode=request.get('mode',self.mode if state in ACTIVE else self._view_mode)
         if mode == 'cut' and action in {'start','resume','resume_manual_handoff'}:
-            require_advanced()
-        if mode not in (('career','cut') if self._center_enabled else ('cut',)):raise ValueError('当前安装版本只提供刷切。')
+            reject_unsupported()
+        if mode not in (('career','cut') if self._center_enabled else ('cut',)):raise ValueError('当前不支持该模式。')
         if action in {'list','snapshot'} and state in ACTIVE:
             # A newly opened view discovers the owned task; it cannot switch it.
             mode=self.mode;request={**request,'run_root':str(self.run_root)}
-        sieve_manual = False
-        if (self._center_enabled and self.mode == 'cut' and request.get('run_root')
-                and ((action == 'resume_manual_handoff' and mode == 'career' and state == 'paused')
-                     or (action == 'end_manual_handoff_task' and state in {'paused','idle','stopped'}))
-                and request.get('endpoint') == endpoint == self.endpoint):
-            current = current_sieve_attempt(request['run_root'], root=self.root, endpoint=endpoint)
-            if current is not None:
-                attempt, batch, _ = current
-                sieve_manual = batch == self.run_root and Path(request['run_root']).resolve() == attempt
-        if state in ACTIVE and not sieve_manual and (mode!=self.mode or request.get('run_root') not in (None,str(self.run_root))):
+        if state in ACTIVE and (mode!=self.mode or request.get('run_root') not in (None,str(self.run_root))):
             raise ValueError('当前任务运行或暂停中，请先结束本轮；不能更换模式或记录。')
         if request.get('endpoint',endpoint)!=endpoint:raise ValueError('设备与已保存连接配置不同。')
         request={**request,'mode':mode,'endpoint':endpoint}
-        self._view_mode='cut' if sieve_manual else mode
-        if action=='continue_cut_as_career':
-            if mode!='cut':raise ValueError('请从刷切已保留局继续养成。')
-            self._require_adb()
-            result=self.continue_cut_as_career(request)
-            self.responses[identifier]=canonical,result
-            return result
+        self._view_mode=mode
         if action in {'pushplus_settings','save_pushplus_token','test_pushplus_notification'}:
             from desktop import pushplus_settings
             if action=='pushplus_settings':return pushplus_settings.status(self.root)
@@ -337,13 +244,13 @@ class StandaloneHost(PacerHost):
             self._require_adb()
             return capture_probe(self._connection)
         if (action in {'resume_manual_handoff','end_manual_handoff_task','update_manual_handoff_plan'}
-                and (not self._center_enabled or mode!='career' and not sieve_manual)):
+                and (not self._center_enabled or mode!='career')):
             raise ValueError('人工交接及暂停计划仅用于育成中心的普通育成。')
         # Editing a pause plan is record-only, including while input is in
         # flight. Only an actual start/continue needs the existing ADB gate.
         if request.get('action') in {'start','resume','resume_manual_handoff'}:self._require_adb()
         if request.get('action') not in {'list','snapshot','start','resume','resume_manual_handoff','end_manual_handoff_task','update_manual_handoff_plan','pause','stop','close','continuation_schema','decision_preferences_schema','validate_decision_preferences','preview_decision_preferences'}:
-            raise ValueError('独立刷切不支持此操作。')
+            raise ValueError('当前不支持此操作。')
         if action in {'list','snapshot'}:
             from scripts.larc_umaa_cut import panel_history_read
             with panel_history_read():

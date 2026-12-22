@@ -1,4 +1,4 @@
-"""Public and private Pacer facade contracts captured at 5602087."""
+"""Pacer facade contracts, including helper bindings, captured at 5602087."""
 from __future__ import annotations
 
 import importlib

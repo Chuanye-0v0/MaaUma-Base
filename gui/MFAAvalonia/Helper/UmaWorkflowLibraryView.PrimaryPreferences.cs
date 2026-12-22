@@ -102,17 +102,6 @@ public sealed partial class UmaWorkflowLibraryView
         if(policy["career_options"] is not JObject)policy["career_options"]=new JObject();
         return (JObject)policy["career_options"]!;
     }
-    public bool PrimarySupportsMeiGamble
-    {
-        get
-        {
-            var doc=ReadSelectedDocument();
-            if(SelectedPrimaryMode=="career")return true;
-            if(SelectedPrimaryMode!="cut")return false;
-            var nodes=(doc.Obj("run_graph").Arr("nodes")??new()).OfType<JObject>();
-            return !nodes.Any(n=>(string?)n["kind"]=="cut"&&n.Obj("screening").Bool("enabled")==true);
-        }
-    }
     public JObject? ReadPrimaryEventPreferences()
     {
         var doc=ReadSelectedDocument();

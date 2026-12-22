@@ -1,30 +1,18 @@
 """Local preset/schema/AI setup actions, independent of emulator binding."""
 LOCAL_ACTIONS=frozenset({'configuration_snapshot','cut_presets','career_presets',
-    'career_extension_status','career_extension_request','career_extension_install',
     'save_cut_preset','save_career_preset','select_cut_preset','select_career_preset',
     'decision_preferences_schema','validate_decision_preferences','preview_decision_preferences','continuation_schema',
     'ai_schema','ai_status','ai_test','ai_configure','ai_clear'})
 
 
 def handle(host,request,*,root,center_enabled):
-    if request.get('action') in {'career_extension_status','career_extension_request','career_extension_install'}:
-        from pathlib import Path
-        from core import career_access
-        if request['action']=='career_extension_status':
-            return career_access.status()
-        if host.service and host.service.snapshot()['state'] in ('starting','running','paused','stopping','unresponsive'):
-            raise ValueError('请在任务结束后管理扩展。')
-        if request['action']=='career_extension_request':
-            return career_access.device_request()
-        source = Path(request.get('path') or '')
-        if not source.is_absolute() or source.suffix.lower() != '.maacareer':
-            raise ValueError('请选择已签发的 .maacareer 扩展包。')
-        return career_access.install_extension(source)
-    if request.get('action')=='preview_decision_preferences':
+    action=request.get('action')
+    if action not in LOCAL_ACTIONS:
+        raise ValueError('不支持该操作。')
+    if action=='preview_decision_preferences':
         from desktop.scoring_preview import preview
         return preview(request)
     from scripts.larc_umaa_host import ACTIVE
-    action=request.get('action')
     control=host.service.snapshot() if host.service else {'state':'idle','runtime':None}
     state=control.get('state','idle')
     mode=request.get('mode','career' if center_enabled else 'cut')
@@ -61,7 +49,7 @@ def handle(host,request,*,root,center_enabled):
         return {'available':feature_available(),'defaults':DEFAULTS,'tuning_schema':schema()}
     if action=='validate_decision_preferences':
         from core.auto_trainer.larc_user_preferences import feature_available,normalize
-        if not feature_available():raise ValueError('高级评分设置仅在测试版可用。')
+        if not feature_available():raise ValueError('当前暂不支持此评分设置。')
         if 'profile' in request:
             from desktop.scoring_exchange import checked_profile
             if 'preferences' in request:raise ValueError('请提供完整评分方案或本机设置，不要同时提供两份。')

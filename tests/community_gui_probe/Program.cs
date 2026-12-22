@@ -132,7 +132,8 @@ try
     Check(UmaWorkflowLibraryModel.VisibleModes().Select(m=>m.Id).SequenceEqual(modes)
           && StrategyPackCatalog.UnlockedWorkflowModeIds.SequenceEqual(modes)
           && !StrategyPackCatalog.AllowCustomWorkflowModes, "strategy data only provides public workflows");
-    Check(UmaWorkflowLibraryModel.VisibleModes(true).Length==6, "signed extension includes legacy modes");
+    Check(!UmaWorkflowLibraryModel.VisibleModes().Any(m=>m.Id=="ss_sieve_cycle")
+          && UmaWorkflowLibraryModel.IsBuiltinMode("ss_sieve_cycle"), "legacy IDs are recognized only for compatibility");
     var build = UmaWorkflowLibraryModel.CreateBlankBuild("Basics",null);
     foreach(var mode in modes) Check(UmaWorkflowLibraryModel.CompileV2(build,mode).Count>0, "compile " + mode);
     var library = new JObject { ["selected_mode_id"]="ss_sieve_cycle", ["builds"]=new JArray(build) };
@@ -215,7 +216,7 @@ try
         &&StrategyPackCatalog.BuildPresets.Count==0 && StrategyPackCatalog.SkillLadderPresets.Count==0
         &&StrategyPackCatalog.ScreeningPresets.Count==0 && StrategyPackCatalog.Choices.Length==5,
         "verified session uses its own catalog without open presets");
-    Check(MaaUmaWindowTitle.Resolve(root)=="MaaUma 内测版 v0.8.0","internal title");
+    Check(MaaUmaWindowTitle.Resolve(root)=="MaaUma v0.8.0","strategy catalogs cannot change the application title");
     Reject(()=>PacerConfigTransfer.CreateExportEnvelope(build),"session export blocked");
     var sessionView=new MaaUmaActivationView(root,Request,()=>Task.FromResult(true));
     var count=requests.Count;

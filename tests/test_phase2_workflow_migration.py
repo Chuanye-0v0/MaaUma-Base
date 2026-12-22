@@ -20,12 +20,9 @@ SIEVE = {"pre_debut": True, "allow_ready_five": True, "year1_min": 9}
 
 
 @pytest.fixture
-def api(tmp_path, monkeypatch):
+def api(tmp_path):
     with backend_imports(BACKEND):
-        # This suite exercises historical advanced workflows. Their
-        # unavailable/public path is checked in test_career_public_library.
-        from core import career_access
-        monkeypatch.setattr(career_access, "advanced_available", lambda: True)
+        from core.career_workflow_library_v2_parts.recipes import _all_templates
         from core import career_workflow_library_v2 as v2
         from core import career_workflow as workflow
         from core import career_workflow_library as v1
@@ -37,11 +34,11 @@ def api(tmp_path, monkeypatch):
         def request(action, **values):
             return host.dispatch(fake, dict(action=action, request_id="isolation-test", **values), endpoint="offline")
 
-        yield SimpleNamespace(store=store, request=request, v2=v2, v1=v1, workflow=workflow)
+        yield SimpleNamespace(store=store, request=request, v2=v2, v1=v1, workflow=workflow, templates=_all_templates)
 
 
 def profile(api, mode_id, ident, *, name="Shared", options=None):
-    document = api.v2.builtin_templates()[mode_id]
+    document = api.templates()[mode_id]
     policies = deepcopy(document["policies"])
     if options is not None:
         policies["default"]["career_options"] = deepcopy(options)
@@ -78,17 +75,18 @@ def test_v1_unavailable_never_becomes_editable_default(api, source):
     elif source == "legacy_document":
         p["document"] = {"policies": p.pop("policies")}
         p["policies"] = {}
-    good = profile(api, ACE, "b", options=opts(api.v2._strategy_versions.CURRENT_REVISION))
-    raw = write_v1(api, direct, good)
+    good = profile(api, DIRECT, "b", name="Other", options=opts(api.v2._strategy_versions.CURRENT_REVISION))
+    direct["profiles"].extend(good["profiles"])
+    raw = write_v1(api, direct)
     payload = api.request("load_workflow_library_v2")
     lib = payload["library"]
-    a, b = build_for(lib, DIRECT, "a"), build_for(lib, ACE, "b")
+    a, b = build_for(lib, DIRECT, "a"), build_for(lib, DIRECT, "b")
     assert a["recipe"]["larc_policy"] == opts(MISSING)["larc_policy"]
     assert a["id"] != b["id"]
     assert MISSING in " ".join(payload["warnings"])
     assert payload["document"][api.v2.PREVIEW_ONLY] == [MISSING]
     assert not api.store.path.exists() and api.store.v1_path.read_bytes() == raw
-    assert api.request("validate_workflow_start", mode_id=ACE, build_id=b["id"])["ok"]
+    assert api.request("validate_workflow_start", mode_id=DIRECT, build_id=b["id"])["ok"]
     from scripts.larc_umaa_host import PacerHost
     with patch.object(PacerHost, "start", side_effect=AssertionError("real start forbidden")) as start:
         for args in ({"build_id": a["id"]}, {"document": payload["document"]}):
@@ -98,7 +96,7 @@ def test_v1_unavailable_never_becomes_editable_default(api, source):
         start.assert_not_called()
     b["name"] = "edited-other"
     lib["builds"].reverse()
-    saved = api.request("save_workflow_library_v2", library=lib, mode_id=ACE, build_id=b["id"])
+    saved = api.request("save_workflow_library_v2", library=lib, mode_id=DIRECT, build_id=b["id"])
     assert api.store.v1_backup_path.read_bytes() == api.store.v1_path.read_bytes() == raw
     assert build_for(saved["library"], DIRECT, "a")["recipe"]["larc_policy"] == opts(MISSING)["larc_policy"]
     draft = api.store.load()
@@ -118,7 +116,10 @@ def test_v1_delete_missing_and_reject_new_unavailable_revision(api):
         api.store.save(changed)
     draft["builds"].remove(build_for(draft, DIRECT, "a"))
     api.store.save(draft)
-    assert "warnings" not in api.store.payload()
+    payload = api.store.payload()
+    assert payload["selection_required"] and payload["document"] is None
+    assert not payload["unavailable_revisions"]
+    assert MISSING not in " ".join(payload["warnings"])
 
 
 @pytest.mark.parametrize("field,first,second", [
@@ -141,7 +142,13 @@ def test_same_name_different_phase_options_compile_without_cross_talk(api, field
     for i, mode in enumerate(modes):
         mid = mode["id"]
         expected = api.v1._resolved(mode, mode["profiles"][0])["policies"]["default"]["career_options"]
-        compiled = api.v2.compile_v2_document(build_for(lib, mid, str(i)), mid)["policies"]["default"]
+        build = build_for(lib, mid, str(i))
+        if mid == DIRECT:
+            compiled = api.v2.compile_v2_document(build, mid)["policies"]["default"]
+        else:
+            with pytest.raises(ValueError):
+                api.v2.compile_v2_document(build, mid)
+            compiled = api.v2._preview_document(build, mid)["policies"]["default"]
         assert compiled["career_options"][field] == expected[field]
         assert field not in compiled["cut_options"]
     direct, sieve = build_for(lib, DIRECT, "0"), build_for(lib, SS, "2")
@@ -166,11 +173,15 @@ def test_cut_then_career_unknown_grow_snapshot_preserved_separately(api):
     assert b["recipe"]["larc_policy"] == opts("2.3")["larc_policy"]
     assert b["mode_settings"][BOTH]["grow_overrides"]["larc_policy"] == opts(MISSING)["larc_policy"]
     assert not api.request("validate_workflow_start", mode_id=BOTH, build_id=b["id"])["ok"]
-    b["mode_settings"][BOTH]["grow_overrides"]["larc_policy"] = opts("1.2")["larc_policy"]
-    api.store.save(payload["library"])
-    preview = api.store.payload()["document"]
-    assert api.store.resolve() == preview
-    assert api.request("validate_workflow_start", document=preview)["ok"]
+    saved = api.store.save(payload["library"])
+    assert build_for(saved, BOTH, "cut") == b
+    assert api.store.payload()["selection_required"]
+    with pytest.raises(ValueError):
+        api.store.resolve()
+    repaired = deepcopy(b)
+    repaired["mode_settings"][BOTH]["grow_overrides"]["larc_policy"] = opts("1.2")["larc_policy"]
+    preview = api.v2._preview_document(repaired, BOTH)
+    assert not api.request("validate_workflow_start", document=preview)["ok"]
     policies = preview["policies"]["default"]
     assert policies["cut_options"]["larc_policy"]["revision"] == "2.3"
     assert policies["career_options"]["larc_policy"]["revision"] == "1.2"
@@ -180,7 +191,7 @@ def test_cut_then_career_explicit_default_front_does_not_inherit_grow(api):
     item = profile(api, BOTH, "cut", options=opts("1.2"))
     write_v1(api, item)
     api.store.save(api.store.load())
-    compiled = api.store.resolve()["policies"]["default"]
+    compiled = api.v2._preview_document(api.store.load()["builds"][0], BOTH)["policies"]["default"]
     assert compiled["cut_options"]["larc_policy"] is None
     assert compiled["career_options"]["larc_policy"] == opts("1.2")["larc_policy"]
 
@@ -200,18 +211,21 @@ def test_ss_migration_is_idempotent_and_preserves_explicit_off(api, state):
     build = {"id": "test", "name": "test", "recipe": opts("1.2"), "mode_settings": ms}
     api.store.save({"schema_version": api.v2.SCHEMA_V2, "selected_mode_id": ACE, "builds": [build]})
     lib = api.store.load()
-    assert api.workflow.cycle_sieve_config(api.store.resolve()) == expected
-    assert api.request("validate_workflow_start", build_id="test", mode_id=ACE)["ok"]
+    assert api.workflow.cycle_sieve_config(api.v2._preview_document(lib["builds"][0], ACE)) == expected
+    assert not api.request("validate_workflow_start", build_id="test", mode_id=ACE)["ok"]
+    archived = deepcopy(lib["builds"][0])
     lib["builds"][0]["mode_settings"][ACE]["ace_cycle"]["ss_sieve"] = None
     for _ in range(2):
         api.store.save(lib)
         lib = api.store.load()
-        assert api.workflow.cycle_sieve_config(api.store.resolve()) is None
-        assert api.request("validate_workflow_start", document=api.store.resolve())["ok"]
+        assert lib["builds"][0] == archived
+        preview = api.v2._preview_document(archived, ACE)
+        assert api.workflow.cycle_sieve_config(preview) == expected
+        assert not api.request("validate_workflow_start", document=preview)["ok"]
         if state != "no_legacy":
             saved_ss = next(b for b in lib["builds"] if b["purpose_id"] == SS)
             assert saved_ss["mode_settings"][SS]["ss_sieve"] == old
-            assert api.workflow.cycle_sieve_config(api.store.resolve(build_id=saved_ss["id"])) == old
+            assert api.workflow.cycle_sieve_config(api.v2._preview_document(saved_ss, SS)) == old
 
 
 def test_v1_real_ss_only_migrates_threshold_without_synthetic_ace_default(api):
@@ -222,8 +236,10 @@ def test_v1_real_ss_only_migrates_threshold_without_synthetic_ace_default(api):
     b = build_for(payload["library"], SS, "ss")
     assert [plan["purpose_id"] for plan in payload["library"]["builds"]] == [SS]
     with pytest.raises(ValueError, match="用途不匹配"):
-        api.v2.compile_v2_document(b, ACE)
-    assert api.workflow.cycle_sieve_config(api.v2.compile_v2_document(b, SS)) == SIEVE
+        api.v2._preview_document(b, ACE)
+    with pytest.raises(ValueError):
+        api.v2.compile_v2_document(b, SS)
+    assert api.workflow.cycle_sieve_config(api.v2._preview_document(b, SS)) == SIEVE
 
 
 @pytest.mark.parametrize("state", ["missing", "disabled", "own_rules", "own_continuation_null"])
@@ -248,27 +264,24 @@ def test_legacy_continuation_moves_only_with_real_inherited_sieve(api, state):
     sieve = next(b for b in saved["builds"] if b["purpose_id"] == SS)
     assert sieve["mode_settings"][SS]["continuation"] == settings[SS]["continuation"]
     assert api.store.load() == saved
-    assert api.request("validate_workflow_start", mode_id=ACE, build_id="b")["ok"]
+    assert not api.request("validate_workflow_start", mode_id=ACE, build_id="b")["ok"]
 
 
-def test_legacy_profile_only_unknown_version_is_not_accepted_as_new_after_repair(api):
+def test_legacy_custom_profile_kept_unchanged_when_omitted_by_editor(api):
     custom = profile(api, DIRECT, "legacy", options=opts(MISSING))
     custom["id"] = "my-custom"
-    write_v1(api, custom)
+    raw = write_v1(api, custom)
     payload = api.store.payload()
     draft = payload["library"]
-    assert MISSING in payload["document"][api.v2.PREVIEW_ONLY]
-    assert not api.request("validate_workflow_start", document=payload["document"])["ok"]
-    saved = api.store.save(draft)
-    assert MISSING in " ".join(api.store.payload().get("warnings", []))
-    policy = saved["custom_modes"][0]["profiles"][0]["policies"]["default"]["career_options"]["larc_policy"]
-    assert policy["revision"] == MISSING
-    policy["revision"] = "1.2"
-    repaired = api.store.save(saved)
-    assert api.store.resolve()["policies"]["default"]["career_options"]["larc_policy"]["revision"] == "1.2"
-    repaired["custom_modes"][0]["profiles"][0]["policies"]["default"]["career_options"]["larc_policy"]["revision"] = MISSING
+    assert payload["selection_required"] and payload["document"] is None
+    old = deepcopy(draft["custom_modes"])
     with pytest.raises(ValueError):
-        api.store.save(repaired)
+        api.store.resolve()
+    draft["custom_modes"] = []
+    saved = api.store.save(draft)
+    assert saved["custom_modes"] == old
+    assert MISSING in " ".join(api.store.payload().get("warnings", []))
+    assert api.store.v1_path.read_bytes() == raw
 
 
 def test_split_grow_does_not_apply_unused_cut_only_residue(api):
@@ -281,7 +294,7 @@ def test_split_grow_does_not_apply_unused_cut_only_residue(api):
     )
     write_v1(api, item)
     api.store.save(api.store.load())
-    compiled = api.store.resolve()["policies"]["default"]
+    compiled = api.v2._preview_document(api.store.load()["builds"][0], BOTH)["policies"]["default"]
     assert compiled["cut_options"]["larc_policy"] == opts("1.2")["larc_policy"]
     # An omitted grow policy retains the already frozen in-flight goal.
     assert compiled["career_options"].get("larc_policy") is None
@@ -298,18 +311,22 @@ def test_grow_only_strategy_and_limits_remain_on_grow_side(api):
     write_v1(api, item)
     expected = api.v1._resolved(item, item["profiles"][0])["policies"]["default"]
     api.store.save(api.store.load())
-    compiled = api.store.resolve()["policies"]["default"]
+    compiled = api.v2._preview_document(api.store.load()["builds"][0], BOTH)["policies"]["default"]
     for k, v in expected["career_options"].items():
         assert compiled["career_options"][k] == v
         assert k not in compiled["cut_options"]
         assert k not in compiled["cut_options"]["cut"]
-    assert api.store.payload()["document"] == api.store.resolve()
+    assert api.store.payload()["selection_required"]
+    with pytest.raises(ValueError):
+        api.store.resolve()
 
 
 def test_preview_marker_also_blocks_core_cycle_preflight(api):
     write_v1(api, profile(api, ACE, "cycle", options=opts(MISSING)))
-    preview = api.store.payload()["document"]
-    assert api.v2.PREVIEW_ONLY in preview
+    build = api.store.load()["builds"][0]
+    build["recipe"]["larc_policy"]["revision"] = "1.2"
+    preview = api.v2._preview_document(build, ACE)
+    preview[api.v2.PREVIEW_ONLY] = [MISSING]
     assert not api.workflow.validate_start_document(preview)["ok"]
 
 
@@ -327,10 +344,10 @@ def test_first_shared_library_save_preserves_unknown_slot_and_new_copy(api, file
     old = build_for(lib, mode, "legacy-1")
     assert old["recipe"]["larc_policy"] == original
     new = deepcopy(old)
-    new.update(id="build_standard_copy", name="Standard copy")
+    new.update(id="build_standard_copy", name="Standard copy", purpose_id=DIRECT, mode_settings={})
     new["recipe"]["larc_policy"]["revision"] = "2.3"
     lib["builds"].append(new)
-    lib.update(selected_build_id=new["id"], selected_mode_id=mode)
+    lib.update(selected_build_id=new["id"], selected_mode_id=DIRECT)
     saved = api.request("save_workflow_library_v2", library=lib)
     assert saved["build_id"] == new["id"]
     assert api.v2.PREVIEW_ONLY not in saved["document"]

@@ -12,34 +12,23 @@ namespace MFAAvalonia.Helper;
 public sealed partial class UmaWorkflowLibraryView
 {
     private readonly ComboBox scenarios = new() { Name="WorkflowScenario", Width=110, Height=32, MinHeight=0 };
-    private readonly Button advancedFlowButton;
     private readonly Control legacyModeField;
     private const string Regular="direct_career", ParentPlan="parent_career";
-    private const string CustomPrefix="custom/";
     internal static string PurposeOf(JObject? b) => (string?)b?["purpose_id"]??Regular;
     internal static string TypeLabel(string? id) => id switch {
-        Regular=>"常规",ParentPlan=>"种马","cut_preserve"=>"刷切保留","cut_then_career"=>"刷切续养",
-        "ss_sieve_cycle"=>"SS 筛局","ace_career_cycle"=>"筛选后养",_=>"自定义"
+        Regular=>"常规", ParentPlan=>"种马", _=>"旧方案"
     };
     private static string TaggedName(JObject b) => $"〔{TypeLabel(PurposeOf(b))}〕{b["name"]}";
-    private bool IsVisiblePlan(JObject b)=>UmaWorkflowLibraryModel.IsPublicPurpose(PurposeOf(b))
-        || (advancedAvailable && ScenarioOf(b)=="larc" && UmaWorkflowLibraryModel.IsBuiltinMode(PurposeOf(b)));
-    private bool ConfirmPlanIsVisible(string id)=>id.StartsWith(CustomPrefix,StringComparison.Ordinal)
-        ?ShowAdvanced && Modes.Any(m=>m.Str("id")==id[CustomPrefix.Length..])
-        :ScenarioBuilds.Any(b=>b.Str("id")==id);
+    private static bool IsVisiblePlan(JObject b)=>CanPickPurpose(PurposeOf(b));
+    private bool ConfirmPlanIsVisible(string id)=>ScenarioBuilds.Any(b=>b.Str("id")==id);
 
     private void ChoosePlan(string id)
     {
         if(!ConfirmPlanIsVisible(id))return;
         needsPurpose=false;
-        if(id.StartsWith(CustomPrefix,StringComparison.Ordinal)){
-            modeId=id[CustomPrefix.Length..];
-            profileId=Mode().Str("selected_profile_id")??Mode().Arr("profiles")?.First?.Value<string>("id");
-        }else{
-            profileId=buildId=id;
-            modeId=PurposeOf(ActiveBuild());
-            library["selected_build_id"]=id;
-        }
+        profileId=buildId=id;
+        modeId=PurposeOf(ActiveBuild());
+        library["selected_build_id"]=id;
         library["selected_mode_id"]=modeId;
         LoadSelection();
     }
@@ -63,11 +52,6 @@ public sealed partial class UmaWorkflowLibraryView
         // Production V2 replies are migrated in the store. Retain untyped local fixtures.
         if(original!=null&&original["purpose_id"]==null && UmaWorkflowLibraryModel.IsBuiltinMode(selected))
             original["purpose_id"]=selected;
-        if(ShowAdvanced && selected!=null && Modes.Any(m=>m.Str("id")==selected)){
-            modeId=selected;
-            profileId=Mode().Str("selected_profile_id")??Mode().Arr("profiles")?.First?.Value<string>("id");
-            return;
-        }
         needsPurpose=(original!=null&&!IsVisiblePlan(original)) || (selected!=null&&!CanPickPurpose(selected));
         var plan=original!=null&&IsVisiblePlan(original)?original:
             Builds.FirstOrDefault(b=>IsVisiblePlan(b)&&ScenarioOf(b)==ScenarioOf(original))
@@ -81,7 +65,7 @@ public sealed partial class UmaWorkflowLibraryView
         LibraryChoice? active=null;
         void Group(string label) => rows.Add(new ComboBoxItem {Content=label,IsEnabled=false,MinHeight=24,
             Padding=new Thickness(8,2),FontWeight=FontWeight.SemiBold,FontSize=12});
-        foreach(var (id,name) in UmaWorkflowLibraryModel.VisibleModes(ShowAdvanced))
+        foreach(var (id,name) in UmaWorkflowLibraryModel.VisibleModes())
         {
             var plans=ScenarioBuilds.Where(b=>PurposeOf(ActiveBuild(b.Str("id")))==id).ToArray();
             if(plans.Length==0)continue;
@@ -92,29 +76,19 @@ public sealed partial class UmaWorkflowLibraryView
                 if(item.Id==buildId&&v2BuiltinMode)active=item;
             }
         }
-        if(ShowAdvanced && Modes.Any()){
-            Group("自定义流程");
-            foreach(var m in Modes){
-                var item=new LibraryChoice(CustomPrefix+(string)m["id"]!,"〔流程〕"+m.Str("name"));
-                rows.Add(item);
-                if(m.Str("id")==modeId)active=item;
-            }
-        }
         profiles.ItemsSource=rows;
         profiles.PlaceholderText="请选择可用方案";
         profiles.SelectedItem=needsPurpose?null:active;
         if(v2BuiltinMode){
             profileName.Text=buildId!=null&&buildNames.TryGetValue(buildId,out var n)?n:ActiveBuild().Str("name");
-            modeName.Text=UmaWorkflowLibraryModel.BuiltinModeName(modeId);
         }else{
             profileName.Text=profileNames.TryGetValue(Key,out var n)?n:Profile().Str("name");
-            modeName.Text=Mode().Str("name");
         }
         ToolTip.SetTip(profiles,needsPurpose?StartBlockReason:active?.Label);
     }
     private ComboBox TypePicker(string name)
     {
-        var list=UmaWorkflowLibraryModel.VisibleModes(ShowAdvanced)
+        var list=UmaWorkflowLibraryModel.VisibleModes()
             .Select(m=>new LibraryChoice(m.Id,m.Name)).ToArray();
         return new ComboBox {Name=name,ItemsSource=list,IsVisible=v2BuiltinMode,
             HorizontalAlignment=Avalonia.Layout.HorizontalAlignment.Stretch,
@@ -122,17 +96,14 @@ public sealed partial class UmaWorkflowLibraryView
     }
     private static string PickedType(ComboBox picker)=>(picker.SelectedItem as LibraryChoice)?.Id??Regular;
     private readonly Dictionary<string,string> lastScenarioBuild = new();
-    internal bool PersonalPanel { get; } = MaaUmaWindowTitle.IsPersonalPanel;
-    private bool advancedAvailable, needsPurpose;
+    private bool needsPurpose;
     private const string UnavailablePlan = "原方案已保留，当前不可用。请选择其他方案或在「管理方案」中新建。";
     private static string ScenarioOf(JObject? b) => (string?)b?["scenario_id"] ?? "larc";
     internal string ScenarioId => isV2 ? ScenarioOf(ActiveBuild()) : "larc";
     internal bool IsUaf => ScenarioId=="uaf";
-    internal bool ShowAdvanced => advancedAvailable && ScenarioId=="larc";
-    internal Control AdvancedFlowVisibility => advancedFlowButton;
     private string ScenarioName => IsUaf ? "UAF" : "凯旋门";
     private IEnumerable<JObject> ScenarioBuilds => Builds.Where(b=>IsVisiblePlan(b)&&ScenarioOf(b)==ScenarioId);
-    private bool CanPickPurpose(string? id) => UmaWorkflowLibraryModel.IsPublicPurpose(id) || ShowAdvanced;
+    private static bool CanPickPurpose(string? id) => UmaWorkflowLibraryModel.IsPublicPurpose(id);
     public string? StartBlockReason =>
         needsPurpose ? UnavailablePlan :
         IsUaf ? "UAF 可预设马娘、卡组、目标赛道和学技。国服执行器尚未接入。" :
@@ -145,11 +116,9 @@ public sealed partial class UmaWorkflowLibraryView
         scenarios.IsEnabled=isV2&&!busy;
         scenarios.ItemsSource=new[] { new LibraryChoice("larc","凯旋门"),new LibraryChoice("uaf","UAF") };
         scenarios.SelectedIndex=ScenarioId switch {"larc"=>0,"uaf"=>1,_=>-1};
-        advancedFlowButton.IsVisible=ShowAdvanced;
-        modes.Width=modes.MinWidth=ShowAdvanced?198:119;
+        modes.Width=modes.MinWidth=119;
         modes.PlaceholderText="选择用途";
         if(buildId!=null)lastScenarioBuild[ScenarioId]=buildId;
-        if(!ShowAdvanced && selectedPage=="advanced") selectedPage="plan";
     }
 
     private void SwitchScenario(string id)

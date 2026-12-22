@@ -22,7 +22,6 @@ public sealed partial class EventPreferenceEditor:Expander
     private Expander automaticSection=null!;
     private bool sectionsSeparated;
     private Action? reloadBoundAction;
-    private Action<bool,string?>? setMeiContextAction;
     private Func<JObject?>? readProfilePrefs;
     private Action<JObject>? writeProfileDraft;
     private Func<string>? getProfileLabel;
@@ -124,19 +123,6 @@ public sealed partial class EventPreferenceEditor:Expander
         var meiPolicy=saved?["mei_unlock_policy"] as JObject;
         meiGamble=new ToggleSwitch {Name="MeiUnlockGamble",OnContent="",OffContent="",
             IsChecked=(string?)meiPolicy?["mode"]=="gamble_when_low",VerticalAlignment=VerticalAlignment.Center};
-        ToolTip.SetTip(meiGamble,"黄帽解锁时低体力选第2项，确认失败后才重开；关闭时默认稳妥选第1项。");
-        meiThreshold=new NumericUpDown {Name="MeiUnlockThreshold",Minimum=0,Maximum=100,Increment=5,
-            FormatString="0.#",Value=(decimal?)meiPolicy?["below_vitality_percent"] ?? 50,Width=120,MinHeight=34,
-            IsEnabled=meiGamble.IsChecked==true};
-        meiThresholdRow=new StackPanel {Name="MeiUnlockThresholdChild",Orientation=Orientation.Horizontal,Spacing=6,
-            Margin=new Thickness(16,2,0,4),IsEnabled=meiGamble.IsChecked==true};
-        meiThresholdRow.Children.Add(PacerPolishTheme.TextBlock("体力低于",13,PacerPolishTheme.Sub));
-        meiThresholdRow.Children.Add(meiThreshold);
-        meiThresholdRow.Children.Add(PacerPolishTheme.TextBlock("% 时冒险",13,PacerPolishTheme.Sub));
-        ToolTip.SetTip(meiThresholdRow,"仅在黄帽解锁低体力时冒险开启且模式支持时可修改；关闭时仍保留阈值。");
-        var meiScopeNote=new TextBlock {Name="MeiUnlockScopeNote",FontSize=11.5,TextWrapping=TextWrapping.Wrap,IsVisible=false};
-        meiScopeNote.Bind(TextBlock.ForegroundProperty,new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SukiLowText"));
-
         // Inline With priority list (no modal needed for routine reordering)
         withChars=new[]{"神鹰","里见光钻","佐岳鸣","天狼星象征","曼城茶座","中山庆典","黄金船"};
         withPriorityList=new List<string>();
@@ -196,9 +182,13 @@ public sealed partial class EventPreferenceEditor:Expander
         var needleRow=SettingRow("庸医扎针",needleControls,"安心针灸的选项；如需组合条件，可打开规则明细。");
         needle.HorizontalAlignment=HorizontalAlignment.Right;
         meiGamble.HorizontalAlignment=HorizontalAlignment.Right;
-        var meiRow=SettingRow("黄帽解锁",meiGamble,"低体力时选第2项，确认失败后重开。");
+        var meiRow=SettingRow("旧版黄帽冒险",meiGamble,"关闭后请保存，原方案的体力阈值将保留。");
+        var meiSection=new StackPanel {Spacing=9,Children={Divider(),meiRow,
+            PacerPolishTheme.TextBlock("当前方案不支持失败后重开。请关闭旧设置并保存后再启动。",12.5,PacerPolishTheme.Warn)}};
+        void RefreshLegacyMei() => meiSection.IsVisible=meiGamble.IsEnabled=meiGamble.IsChecked==true;
+        RefreshLegacyMei();
         var guardCard=PacerPolishTheme.Card(new StackPanel {Spacing=9,Children={SectionHeading("特殊事件"),needleRow,
-            Divider(),withCard,Divider(),meiRow,meiThresholdRow,meiScopeNote,Divider(),SectionHeading("自动取舍"),conserve,preserve,breakChainRow}},14);
+            Divider(),withCard,meiSection,Divider(),SectionHeading("自动取舍"),conserve,preserve,breakChainRow}},14);
         guardCard.Name="EventInlineGuardsCard";guardCard.VerticalAlignment=VerticalAlignment.Top;
 
         var tips=PacerPolishTheme.TextBlock("你的事件指定优先于自动策略 ⓘ",13,PacerPolishTheme.Sub);
@@ -269,7 +259,6 @@ public sealed partial class EventPreferenceEditor:Expander
         PacerPolishTheme.Install(body);PacerPolishTheme.Install(automaticBody);
         body.Children.Add(inlineRulesGrid);
         body.Children.Add(sharedStatus);body.Children.Add(automaticSection);Content=body;
-        meiSupported = true;
         savedForm=CaptureForm();
         polishDirtyReader=()=>{var form=CaptureForm();return form.Properties().Where(prop=>!JToken.DeepEquals(prop.Value,savedForm[prop.Name])).Select(prop=>prop.Name).ToArray();};
         readSummaryFunc=()=> {
@@ -283,11 +272,7 @@ public sealed partial class EventPreferenceEditor:Expander
         conserve.IsCheckedChanged+=(_,_)=>Changed();
         preserve.IsCheckedChanged+=(_,_)=>{breakChainCombo.IsEnabled=preserve.IsChecked==true;Changed();};
         breakChainCombo.SelectionChanged+=(_,_)=>{if(!updating){customBreakChainValue=null;Changed();}};
-        meiGamble.IsCheckedChanged+=(_,_)=>{
-            RefreshMeiThreshold();
-            if(!meiSupported)meiGamble.IsEnabled=meiGamble.IsChecked==true;
-            Changed();
-        };meiThreshold.ValueChanged+=(_,_)=>Changed();
+        meiGamble.IsCheckedChanged+=(_,_)=>{RefreshLegacyMei();Changed();};
         clear.Click+=(_,_)=>{rules.RemoveAll();Changed();this.message("事件指定已清空，点击保存生效。");};
         BindSkillPreset(preset);
         polishSaveAction=SaveEventPreferencesAsync;
@@ -300,16 +285,6 @@ public sealed partial class EventPreferenceEditor:Expander
             if(rules.Properties().Any(p=>!knownEvents.ContainsKey(p.Name)&&!unresolvableKeys.Contains(p.Name)))
                 RefreshActiveOverrides();
         };
-        setMeiContextAction=(supported,reason)=>{
-            meiSupported=supported;
-            // Permit clearing an old preset that would otherwise block public starts.
-            meiGamble.IsEnabled=supported||meiGamble.IsChecked==true;
-            meiRow.IsVisible=supported||meiGamble.IsChecked==true;
-            meiThresholdRow.IsVisible=supported;
-            RefreshMeiThreshold();
-            meiScopeNote.Text=reason ?? "";
-            meiScopeNote.IsVisible=meiRow.IsVisible&&!string.IsNullOrWhiteSpace(reason);
-        };
     }
 
     private static Border Divider()
@@ -318,8 +293,6 @@ public sealed partial class EventPreferenceEditor:Expander
         PacerPolishTheme.Bind(line, Border.BackgroundProperty, PacerPolishTheme.Line);
         return line;
     }
-
-    public void SetMeiGambleContext(bool supported,string? reason=null) => setMeiContextAction?.Invoke(supported,reason);
 
     public void BindWorkflowProfile(Func<JObject?> readFromProfile,Action<JObject> writeToDraft,Func<string> profileLabel,Func<Task>? saveProfileAsync=null)
     {

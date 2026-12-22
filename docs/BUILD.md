@@ -39,7 +39,7 @@ python scripts/build.py build --dotnet <dotnet可执行文件> --work .build --s
 已有完整 NuGet 缓存时可显式使用离线还原：
 
 ```text
-python scripts/build.py build --dotnet <dotnet可执行文件> --work .build-offline --offline
+python scripts/build.py build --dotnet <dotnet可执行文件> --work .build-offline --offline --skill-assets <技能清单资源目录>
 ```
 
 离线模式不会从网络补齐缺失依赖；缓存不完整时构建会失败。
@@ -54,7 +54,7 @@ Identity 是客户端本机身份与凭据保护辅助程序，不包含用户�
 python scripts/build.py assemble --work .build --runtime-base <外部普通运行环境目录> --output <新的应用目录>
 ```
 
-`--runtime-base` 是显式外部输入，应使用同版 0.4.5 通用普通运行环境的新解压目录，避免使用带个人状态的现用程序目录；构建工具不会替输入补齐许可。不要将整个外部运行环境复制进 Git。组装产生的新目录也应保持在仓库之外或被忽略的位置，避免提交个人配置和生成物。
+`--runtime-base` 需要与 `maauma-suite.json` 中的基础版本一致，且目录中不能含 `pacer/` 或个人运行记录。这个命令只组装基础运行环境。若要直接使用育成中心，请下载 [Windows 完整包](../README.md#安装与更新)。不要把现用安装目录、运行环境、个人配置或生成物提交到 Git。
 
 ## 后端环境
 

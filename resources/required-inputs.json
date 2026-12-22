@@ -941,5 +941,5 @@
   "included_in_git": false,
   "notice": "Game-derived data/images and runtime model assets retain separate provenance and permission boundaries.",
   "schema_version": "maauma.external_resources.v1",
-  "version": "0.6.7"
+  "version": "0.8.13"
 }

@@ -167,23 +167,17 @@ def confirm(run):
                 request_id="explicit-resume-1", run_root=str(run), pause_id="pause-1")
 
 
-@pytest.mark.parametrize("template,second", [("direct_career", False), ("direct_career", True),
-                                             ("ace_career_cycle", False), ("ss_sieve_cycle", False)])
+@pytest.mark.parametrize("second", [False, True])
 @pytest.mark.parametrize("stage", ["first_arc", "date"])
-def test_cold_handoff_returns_only_for_confirmation(tmp_path, template, second, stage, monkeypatch):
-    if template in ('ace_career_cycle', 'ss_sieve_cycle'):
-        # These four cases exercise a center with the optional executors loaded.
-        from core import career_access
-        monkeypatch.setattr(career_access, 'advanced_available', lambda: True)
-        monkeypatch.setattr(career_access, 'advanced_mounted', lambda: True)
+def test_cold_handoff_returns_only_for_confirmation(tmp_path, second, stage):
     from core.auto_trainer import larc_manual_handoff as handoff
     from scripts.career_workflow_runtime import run_career
 
-    owner, run = stopped_handoff(tmp_path, stage, template, second)
+    owner, run = stopped_handoff(tmp_path, stage, "direct_career", second)
     host = cold_host(tmp_path)
     before = (run / handoff.PAUSE_STATE).read_bytes()
-    mode = "career" if template == "direct_career" else "cut"
-    expected = run if mode == "career" else owner
+    mode = "career"
+    expected = run
     listed = host.dispatch(dict(action="list", mode=mode, endpoint=DEVICE))
     assert listed["snapshot"]["run_root"] == str(expected)
     snap = host.dispatch(dict(action="snapshot", mode=mode, endpoint=DEVICE))
@@ -201,14 +195,28 @@ def test_cold_handoff_returns_only_for_confirmation(tmp_path, template, second, 
     result = host.dispatch(confirm(run))
     assert result["run_root"] == str(expected)
     assert handoff.snapshot(run)["status"] == "acknowledged"
-    if mode == "career":
-        assert host.service_factory.call_args.kwargs["run"] is run_career
-        if second:
-            assert result["workflow"]["state"]["career_batch"]["completed"] == 1
-            assert result["workflow"]["state"]["career_batch"]["current_run_id"] == run.name
-    else:
-        assert host.cut_service_factory.call_args.args[1]["current"]["resume"] is True
+    assert host.service_factory.call_args.kwargs["run"] is run_career
+    if second:
+        assert result["workflow"]["state"]["career_batch"]["completed"] == 1
+        assert result["workflow"]["state"]["career_batch"]["current_run_id"] == run.name
     host.service.submit.assert_called_once()
+
+
+@pytest.mark.parametrize("template", ["ace_career_cycle", "ss_sieve_cycle"])
+@pytest.mark.parametrize("stage", ["first_arc", "date"])
+def test_archived_handoff_cannot_restart(tmp_path, template, stage):
+    from core.auto_trainer import larc_manual_handoff as handoff
+    owner, run = stopped_handoff(tmp_path, stage, template)
+    host = cold_host(tmp_path)
+    before = (run / handoff.PAUSE_STATE).read_bytes()
+    with pytest.raises(ValueError):
+        host.dispatch(dict(action="start_workflow", workflow_root=str(owner),
+                           endpoint=DEVICE, request_id="old-record"))
+    with pytest.raises(ValueError):
+        host.dispatch(confirm(run))
+    assert (run / handoff.PAUSE_STATE).read_bytes() == before
+    assert not host.service_factory.called and not host.cut_service_factory.called
+    host.lease.hold.assert_not_called()
 
 
 def test_cold_handoff_checks_current_owner_again(tmp_path):

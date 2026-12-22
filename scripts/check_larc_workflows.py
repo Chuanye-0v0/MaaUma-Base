@@ -12,18 +12,23 @@ if __name__ == "__main__":
 
     reg = extension.ensure_bootstrapped()
     assert not reg.loaded_packs and not reg.load_errors and len(reg.build_presets) == 11
-    assert len(reg.unlocked_workflow_modes) == 5
+    modes = {"direct_career", "parent_career"}
+    assert set(reg.unlocked_workflow_modes) == modes
     count = 0
     for item in reg.build_presets:
         for mode in reg.unlocked_workflow_modes:
-            build = career_workflow_library_v2.create_build_from_preset(item["build"])
+            # A saved plan belongs to just one purpose. Import a fresh copy for each.
+            build = career_workflow_library_v2.create_build_from_preset(
+                {**item["build"], "purpose_id": mode})
             doc = career_workflow_library_v2.compile_v2_document(build, mode)
+            assert doc["purpose_id"] == mode
             result = career_workflow.validate_start_document(doc)
             assert result["ok"], (item["id"], mode, result["errors"])
             for policy in doc["policies"].values():
-                cut = policy.get("cut_options", {}).get("cut", {})
-                for key in ("max_tp_items", "max_carrots"):
-                    assert cut.get(key, 0) == 0
-                assert cut.get("max_attempts", 1) == 1
+                plan = policy.get("career_options", {}).get("factor_plan") or {}
+                assert plan.get("tp_budget", 0) == plan.get("jewel_budget", 0) == 0
+                assert not any(plan.get("reroll_sources", {}).get(k) for k in ("tp", "jewel"))
+            assert doc.get("career_batch", {}).get("max_careers", 1) == 1
             count += 1
+    assert count == len(modes) * len(reg.build_presets)
     print("PASS", count, "workflows validated without any device")

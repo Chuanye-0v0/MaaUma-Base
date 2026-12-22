@@ -74,19 +74,11 @@ public sealed partial class UmaPacerView
             ()=>workflowLibrary.SelectedConfigurationLabel,
             ()=>workflowLibrary.SaveAsync());
         editor.PreferencesChanged+=RefreshOverviewPreflightCard;
-        void SyncMeiContext()
-        {
-            if(workflowLibrary==null)return;
-            var supported=workflowLibrary.ShowAdvanced&&workflowLibrary.PrimarySupportsMeiGamble;
-            editor.SetMeiGambleContext(
-                supported,
-                supported?null:"当前用途不支持失败后重开。请关闭原方案的黄帽冒险设置并保存。");
-        }
-        workflowLibrary.SelectionChanged+=()=>{editor.ReloadFromBoundProfile();SyncMeiContext();};
+        workflowLibrary.SelectionChanged+=editor.ReloadFromBoundProfile;
         workflowLibrary.SavedEventPreferences+=prefs=>{
             if(prefs is {Count:>0})editor.PersistPortableFallback(prefs);
         };
-        if(workflowLibrary.LibraryReady){editor.ReloadFromBoundProfile();SyncMeiContext();}
+        if(workflowLibrary.LibraryReady)editor.ReloadFromBoundProfile();
         RefreshOverviewPreflightCard();
     }
     internal void BindExchangeView(UmaCutPanel.ScoringExchangeView exchange)

@@ -51,8 +51,6 @@ def make_host(config):
     from core import cut_portable_lease
     from desktop.cut_package_profile import pacer_center_enabled
     center_enabled=pacer_center_enabled(ROOT)
-    from core.career_access import advanced_available
-    advanced = advanced_available()
     endpoint=f"127.0.0.1:{config['adb_port']}"
     def career_service(*args, **kwargs):
         from scripts.larc_panel_runner import create_larc_control_service
@@ -67,7 +65,7 @@ def make_host(config):
             self._panel_presets=CutPanelPresets(self.root,endpoint,lambda:self.records(endpoint,'cut'))
             self._successful_batch=None
             self._successful_career=None
-            self._view_mode=self.mode='career' if center_enabled and not advanced else 'cut'
+            self._view_mode=self.mode='career' if center_enabled else 'cut'
             self.pacer_center=center_enabled
             self._career_presets=None
             self._realtime_luck=None

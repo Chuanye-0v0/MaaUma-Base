@@ -1,4 +1,4 @@
-"""One local, cancellable library scan shared by the two panels."""
+"""Run one cancellable local library scan at a time."""
 from contextlib import ExitStack, contextmanager
 import argparse
 import json

@@ -60,11 +60,11 @@ def retryable_failure(task, result, output, endpoint):
         return False
 
 def verified_checkpoint_yield(options, result, endpoint):
-    """Public tasks cannot certify private named-batch checkpoints."""
+    """A current-account task cannot certify a named batch checkpoint."""
     return False
 
 def failed_checkpoint_retry(options, result, endpoint):
-    """Public tasks cannot certify private named-batch checkpoints."""
+    """A current-account task cannot retry a named batch checkpoint."""
     return False
 
 def release_retryable_attempt(root, endpoint, *, request_task=None, request_options=None):

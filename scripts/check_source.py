@@ -20,7 +20,7 @@ FORBIDDEN_NAMES = {
     'authorization.json', 'control_token.json', 'device-key-v1.bin',
 }
 FORBIDDEN_PATHS = (
-    'config/career_extension/', 'tools/career_extension_issuer.py',
+    'config/career_', 'tools/career_',
     'pacer/backend/scripts/cut_farming_parts/', 'pacer/backend/scripts/cut_farming.py',
     'pacer/backend/scripts/career_sieve_cycle.py',
     'pacer/backend/core/auto_trainer/cut_benchmark.py',
@@ -108,8 +108,8 @@ STRATEGY_LEAK_PATTERNS = tuple(
     )
 )
 QUOTED_VERSION_LEAK_LABELS = frozenset({'"2.9"', '"2.8"', '"2.7"', '"2.6"', '"2.5"', '"2.4"'})
-# Only the bundled L'Arc sources use these previously private symbols. Keep
-# experiment labels, unrelated files and all non-strategy checks in scope.
+# Only the bundled L'Arc sources use the approved strategy identifiers.
+# Keep experiment labels, unrelated files and all non-strategy checks in scope.
 LARC_OPEN_ROOT = 'pacer/backend/core/auto_trainer/larc_open/'
 LARC_CATALOG_VERSIONS = {'2.8.3', '2.9.1', '2.9.2', '"2.9"', '"2.8"', '"2.5"', '"2.4"'}
 LARC_SHARED_SYMBOLS = {
@@ -131,7 +131,7 @@ SKILL_CATALOG_PREFIXES = (
 )
 
 
-def check(root=ROOT, *, strict_legacy=False):
+def check(root=ROOT, *, strict_legacy=False, verify_inventory=False):
     root = Path(root).resolve()
     # Files already present in both public source and the distributed baseline.
     # Admit only byte-identical assets and bridge files. Text, credential and
@@ -151,6 +151,16 @@ def check(root=ROOT, *, strict_legacy=False):
                 issues.append({'path': path.relative_to(root).as_posix(), 'kind': 'linked_source'})
         folders[:] = [folder for folder in folders if folder not in SKIP and not (Path(directory) / folder).is_symlink()]
         paths.extend(Path(directory) / name for name in names)
+
+    if verify_inventory:
+        manifest = root / 'SOURCE-CONTENTS.json'
+        try:
+            expected = json.loads(manifest.read_text(encoding='utf-8-sig'))['files']
+        except (OSError, ValueError, KeyError, TypeError):
+            expected = None
+        actual = sorted(p.relative_to(root).as_posix() for p in paths if p.name not in SKIP)
+        if expected != actual:
+            issues.append({'path': manifest.name, 'kind': 'source_inventory_mismatch'})
 
     for path in paths:
         relative = path.relative_to(root)
@@ -275,7 +285,9 @@ def check(root=ROOT, *, strict_legacy=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--strict-legacy', action='store_true', help='Fail on pre-existing 0.5.9 non-Pacer binary/data paths as well.')
+    parser.add_argument('--verify-inventory', action='store_true',
+                        help='Require an exact match with the sorted source file list in SOURCE-CONTENTS.json.')
     args = parser.parse_args()
-    result = check(strict_legacy=args.strict_legacy)
+    result = check(strict_legacy=args.strict_legacy, verify_inventory=args.verify_inventory)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     raise SystemExit(0 if result['ok'] else 1)

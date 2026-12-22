@@ -48,7 +48,6 @@ public sealed partial class UmaWorkflowLibraryView
 
     private void InitSelectionFromLoadedLibrary()
     {
-        if(advancedAvailable && Builds.All(b=>b["purpose_id"]==null)) UmaWorkflowLibraryModel.MigrateLegacySsSieveIntoAce(library);
         needsPurpose=false;
         isV2 = UmaWorkflowLibraryModel.IsV2(library);
         buildDrafts.Clear(); buildNames.Clear(); dirtyBuilds.Clear(); purityUndoBuilds.Clear();
@@ -99,7 +98,6 @@ public sealed partial class UmaWorkflowLibraryView
                 response=await request(payload);
             }
             library=ReadLibrary(response,"模式库未读完整，原配置未覆盖。");
-            advancedAvailable=PersonalPanel && response.Bool("advanced_available")==true;
             unavailableRevisions.Clear();
             if(response["unavailable_revisions"] is JArray missing)
                 unavailableRevisions.UnionWith(missing.Values<string>().OfType<string>());
@@ -160,7 +158,6 @@ public sealed partial class UmaWorkflowLibraryView
     }
     private void ConfigureSchema(JObject schema)
     {
-        advancedAvailable=PersonalPanel && schema.Bool("advanced_available")==true;
         newPolicyDefaultsByMode=schema["new_larc_policy_defaults"] as JObject;
         if(schema["builtin_templates"] is JObject btpls)builtinTemplates=(JObject)btpls.DeepClone();
         careerBatchLimits=schema.Obj("career_batch").Bool("available")==true
@@ -181,7 +178,6 @@ public sealed partial class UmaWorkflowLibraryView
                 var ms=visibleV1.Select(m=>new LibraryChoice((string)m["id"]!,(string?)m["name"]??"模式")).ToArray();modes.ItemsSource=ms;modes.SelectedItem=ms.FirstOrDefault(x=>x.Id==modeId)??ms.FirstOrDefault();
                 var ps=(Mode()?["profiles"] as JArray??new()).OfType<JObject>().Select(p=>new LibraryChoice((string)p["id"]!,(string?)p["name"]??"配置")).ToArray();profiles.ItemsSource=ps;profiles.SelectedItem=ps.FirstOrDefault(x=>x.Id==profileId);
                 profileName.Text=profileNames.TryGetValue(Key,out var pendingName)?pendingName:(string?)Profile()?["name"];
-                modeName.Text=(string?)Mode()?["name"];
             }
         }finally{loading=previous;}
         UpdateSummary();

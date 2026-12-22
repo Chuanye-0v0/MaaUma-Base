@@ -45,114 +45,6 @@ def _persist_wait_recovery(report, run_root):
         report['wait_stop_write_warning'] = f'{type(error).__name__}:{error}'
 
 
-def _restart_after_mei_unlock_failure(args, report, control, attempt_index, *, max_restarts=10):
-    """Abandon a confirmed Mei-gamble failure and prepare a fresh ordinary career."""
-    from core.career_execution_guard import require_advanced
-    require_advanced()
-    if attempt_index >= max_restarts:
-        return {'ok': False, 'reason': 'mei_unlock_restart_limit_reached'}
-    import json
-    from types import SimpleNamespace
-    from core.auto_trainer.cut_farming import CutFarmingConfig, CutSession
-    from core.auto_trainer.cut_restart_route import CutRestartRoute
-    from core.career_panel_presets import save_new_run, settings_from_storage
-    from scripts.career_batch_runtime import _store_for
-    from scripts.larc_autonomous_run import parse_args
-    from scripts.larc_control_window import build_argv
-    from scripts.larc_ordinary_setup import parse_ordinary_setup, save_ordinary_setup
-    from scripts.larc_panel_setup import create_panel_run
-
-    old_root = Path(args.run_root).resolve()
-    options_path = old_root / 'session/umaa_panel_options.json'
-    if not options_path.is_file():
-        return {'ok': False, 'reason': 'mei_unlock_restart_options_missing'}
-    options = settings_from_storage(json.loads(options_path.read_text(encoding='utf-8-sig')))
-    setup = parse_ordinary_setup(options.get('setup'))
-    if setup['character_id'] in {'current', 'validation'}:
-        return {'ok': False, 'reason': 'mei_unlock_failed_requires_selected_costume'}
-
-    control.checkpoint('mei_unlock_restart')
-    restart_dir = old_root / f'mei_unlock_restart_{attempt_index:02d}'
-    cfg = CutFarmingConfig.from_dict({
-        'character_id': str(setup['character_id']),
-        'validation_mode': True,
-        'validation_character_name': setup['character_name'],
-        'device_port': int(args.adb_port),
-        'strategy': 'beta',
-        'max_attempts': 1,
-        'max_tp_items': 0,
-        'max_carrots': 0,
-        **{key: setup.get(key, default) for key, default in (
-            ('support_deck', 0), ('borrow_card_id', 0), ('borrow_min_level', 1), ('borrow_min_break', 0))},
-    })
-    session = CutSession(restart_dir / 'session', cfg)
-    with bind(control, f'127.0.0.1:{args.adb_port}'):
-        route = CutRestartRoute(session)(
-            SimpleNamespace(port=int(args.adb_port)),
-            restart_dir / 'abandon',
-            start_phase='abandon',
-            stop_after_abandon=True,
-        )
-    if route.get('reason') != 'ordinary_abandon_confirmed':
-        return {'ok': False, 'reason': 'mei_unlock_abandon_unverified', 'route': route}
-
-    new_root = create_panel_run(
-        device_port=int(args.adb_port),
-        runs_dir=old_root.parent,
-        targets=options['targets'],
-        strategy=options.get('strategy', 'baseline'),
-        failure_limit=options.get('failure_limit', 25),
-        mei_breaks=options.get('mei_breaks'),
-        with_ramonu=options.get('with_ramonu') is True,
-        early_skill_allowlist=options.get('early_skill_allowlist', []),
-        arc_policy=options.get('arc_policy'),
-        larc_policy=options.get('larc_policy'),
-        task_mode='career',
-        mid_skill_learning=options.get('mid_skill_learning'),
-        support_profile=options.get('support_profile'),
-        race_retry=options.get('race_retry'),
-        running_style=options.get('running_style'),
-        race_running_styles=options.get('race_running_styles'),
-        custom_races=options.get('custom_races'),
-    )
-    new_progress = json.loads((new_root / 'progress.json').read_text(encoding='utf-8-sig'))
-    save_ordinary_setup(new_root, new_progress, setup)
-    ai_path = old_root / 'session/ai_decision.json'
-    connection = json.loads(ai_path.read_text(encoding='utf-8-sig')).get('connection', {}) if ai_path.is_file() else {}
-    save_new_run(new_root, f'127.0.0.1:{args.adb_port}', options, connection)
-
-    store = _store_for(old_root)
-    if store is not None:
-        batch = store.data.get('career_batch')
-        if isinstance(batch, dict) and isinstance(batch.get('runs'), list) and batch['runs']:
-            batch['runs'][-1] = {'run_id': new_root.name, 'run_root': str(new_root), 'status': 'created'}
-            batch['current_run_id'] = new_root.name
-            store.bind(new_root)
-            store.data.update(active_node=store.document['run_graph']['entry'], status='running')
-            store.advance_controls()
-            store.save()
-        else:
-            from copy import deepcopy
-            from scripts.career_workflow_runtime import WorkflowState
-
-            new_store = WorkflowState(new_root, document=deepcopy(store.document), endpoint=f'127.0.0.1:{args.adb_port}')
-            new_store.bind(new_root)
-            new_store.save()
-
-    limit = int(options.get('max_actions', getattr(args, 'max_actions', 72)) or 72)
-    argv = build_argv(
-        new_root,
-        limit,
-        device_port=int(args.adb_port),
-        retain_training=getattr(args, 'training_records', 'discard') == 'keep',
-        career_options=options,
-    )
-    args.__dict__.update(vars(parse_args(argv)))
-    args._run_control = control
-    args._keep_run_control = True
-    return {'ok': True, 'reason': 'mei_unlock_restarted', 'new_run_root': str(new_root), 'route': route}
-
-
 def make_larc_runner_factory(run=None, *, umaa_root=None,control_factory=None,lease=None,state_dir=None):
     def factory(profile, port):
         from scripts.larc_autonomous_run import parse_args, run as run_career
@@ -178,7 +70,6 @@ def make_larc_runner_factory(run=None, *, umaa_root=None,control_factory=None,le
             args._keep_run_control = True
         remaining = args.max_actions
         resume_history = []
-        mei_restarts = 0
         heartbeat = None
         try:
             try:
@@ -226,21 +117,6 @@ def make_larc_runner_factory(run=None, *, umaa_root=None,control_factory=None,le
                                         automatic_recovery=recovered)
                                     code = 2
                             automatic_resume = recovered is not None and recovered.get('ok') is True
-                            from core.career_access import advanced_available
-                            if (args.execute and args.confirm_token == 'LARC_AUTONOMY_TEST'
-                                    and getattr(args, 'ordinary_career_opening', False) is True
-                                    and not getattr(args, '_cut_farming_hook', None)
-                                    and report.get('stop_reason') == 'mei_unlock_failed' and advanced_available()):
-                                mei_restart = _restart_after_mei_unlock_failure(args, report, control, mei_restarts)
-                                if mei_restart.get('ok') is True:
-                                    mei_restarts += 1
-                                    remaining = args.max_actions
-                                    resume_history.clear()
-                                    args._player_live_takeover = False
-                                    continue
-                                report = dict(report, stop_reason=mei_restart['reason'], mei_unlock_restart=mei_restart)
-                                code = 2
-                                break
                             if not automatic_resume and (not resume_current_page
                                     or report.get("stop_reason") != "player_resume_current_page"):
                                 break

@@ -105,16 +105,14 @@ def scenario_id(build):
 
 
 def _mode_catalog():
-    """One capability observation per response keeps templates and rows consistent."""
-    from core.career_access import advanced_available
-    advanced = advanced_available()
-    modes = [{'id': key, 'name': label} for key, label in BUILTIN_MODES if advanced or key in CAREER_PURPOSES]
+    # Archived records participate in migration, never in the list of runnable plans.
+    modes = [{'id': key, 'name': label} for key, label in BUILTIN_MODES if key in CAREER_PURPOSES]
     templates = _all_templates()
-    return advanced, modes, {m['id']: templates[m['id']] for m in modes}
+    return modes, {m['id']: templates[m['id']] for m in modes}
 
 
 def visible_modes() -> list[dict]:
-    return _mode_catalog()[1]
+    return _mode_catalog()[0]
 
 
 def _all_templates():
@@ -129,7 +127,7 @@ def _all_templates():
 
 def builtin_templates() -> dict[str, dict]:
     """Expose templates only for visible purposes, preserving the underlying route."""
-    return _mode_catalog()[2]
+    return _mode_catalog()[1]
 
 
 def default_mode_settings() -> dict[str, dict]:

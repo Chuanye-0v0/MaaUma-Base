@@ -324,11 +324,11 @@ class PacerHost:
             record=record, closing=self.closing, realtime_luck=luck)
 
     def start(self, request, *, sieve_document=None):
-        from core.career_execution_guard import require_advanced, require_run, require_mode
+        from core.career_execution_guard import reject_unsupported, require_run, require_mode
         state = self.service.snapshot()['state'] if self.service else 'idle'
         mode = request.get('mode', self.mode if state in ACTIVE else 'career')
-        if mode == 'cut' or sieve_document is not None:
-            require_advanced()
+        if mode != 'career' or sieve_document is not None:
+            reject_unsupported()
         options = request.get('options') or {}
         purpose = request.get('purpose_id', options.get('purpose_id'))
         require_mode(request.get('mode_id', purpose or 'direct_career'),
@@ -397,17 +397,9 @@ class PacerHost:
             continuation = normalize(continuation)
             if continuation['enabled'] and not feature_available(self.root):
                 raise ValueError('当前安装版本未包含续养执行功能；稳定版不会自动启用。')
-            if mode == 'cut':
-                options = {**options, 'cut': {**(options.get('cut') or {}),
-                    'continuation': continuation if continuation['enabled'] else None}}
-            else:
-                options = {**options, 'continuation': continuation}
-                if continuation['enabled'] and any_restart_requested(continuation):
-                    raise ValueError('自动回刷切需要已有刷切批次及次数预算；普通育成请选择暂停保留。')
-        if mode == 'cut':
-            if sieve_document is not None:
-                return PacerHost.start_cut(self, request, endpoint, options, sieve_document=sieve_document)
-            return self.start_cut(request, endpoint, options)
+            options = {**options, 'continuation': continuation}
+            if continuation['enabled'] and any_restart_requested(continuation):
+                raise ValueError('当前育成仅支持暂停保留，请调整检查点设置。')
         connection={}
         if self.immutable_career_settings:
             if career_resume:
@@ -531,22 +523,13 @@ class PacerHost:
         endpoint = request.get('endpoint')
         if endpoint not in ENDPOINTS or not request.get('run_root'):
             raise ValueError('请指定已手动结束的原育成记录和同一设备。')
-        from core.career_execution_guard import current_sieve_attempt
         path = Path(request['run_root']).resolve(strict=True)
-        sieve = current_sieve_attempt(path, root=self.root, endpoint=endpoint)
-        # The batch owns the controller, but only its current attempt owns the handoff.
-        if sieve is not None:
-            attempt, owner_root, _ = sieve
-            mode = 'cut'
-            if path != attempt or request.get('mode', 'career') not in {'career', 'cut'}:
-                raise ValueError('请指定当前批次实际交接的育成记录。')
-        else:
-            mode, owner_root = 'career', path
-            progress = read_json(path / 'progress.json')
-            if (request.get('mode', 'career') != mode or path.parent != self.root / 'runs'
-                    or not path.name.startswith('larc_panel_') or progress.get('run_session_id') != path.name
-                    or progress.get('device') != endpoint):
-                raise ValueError('原任务或设备已改变，请刷新后重新选择。')
+        mode, owner_root = 'career', path
+        progress = read_json(path / 'progress.json')
+        if (request.get('mode', 'career') != mode or path.parent != self.root / 'runs'
+                or not path.name.startswith('larc_panel_') or progress.get('run_session_id') != path.name
+                or progress.get('device') != endpoint):
+            raise ValueError('原任务或设备已改变，请刷新后重新选择。')
         if self.mode != mode or self.run_root != owner_root or self.endpoint != endpoint:
             raise ValueError('原任务或设备已改变，请刷新后重新选择。')
         from core.auto_trainer.larc_manual_handoff import snapshot as manual_snapshot
@@ -580,9 +563,8 @@ class PacerHost:
         endpoint = request.get('endpoint')
         if endpoint not in ENDPOINTS or not request.get('run_root'):
             raise ValueError('请指定原局记录和同一设备。')
-        from core.career_execution_guard import current_sieve_attempt, require_run
-        sieve = current_sieve_attempt(request['run_root'], root=self.root, endpoint=endpoint)
-        path = sieve[0] if sieve is not None else self.checked_run(request['run_root'], endpoint)
+        from core.career_execution_guard import require_run
+        path = self.checked_run(request['run_root'], endpoint)
         require_run(path)
         from core.auto_trainer.larc_manual_handoff import snapshot as manual_snapshot, acknowledge
         manual = manual_snapshot(path)
@@ -590,7 +572,7 @@ class PacerHost:
             raise ValueError('仅首次凯旋门或育成日期的待确认交接可以继续。')
         state = self.service.snapshot() if self.service else {'state': 'idle', 'tap_in_flight': False}
         if state['state'] == 'paused':
-            mode, owner_root = ('cut', sieve[1]) if sieve is not None else ('career', path)
+            mode, owner_root = 'career', path
             if self.mode != mode or self.run_root != owner_root or self.endpoint != endpoint:
                 raise ValueError('请继续原来的同局同设备任务。')
             if state.get('tap_in_flight') is not False:
@@ -602,7 +584,7 @@ class PacerHost:
             raise ValueError('请等待原后台完成暂停或停止。')
         if state.get('tap_in_flight') is not False:
             raise ValueError('请等待后台确认停止且没有输入在途。')
-        busy = self.snapshot(endpoint, 'cut' if sieve is not None else 'career')
+        busy = self.snapshot(endpoint, 'career')
         if busy['device_owner'] or busy['daily_pending'] or request.get('daily_running') is True:
             raise ValueError('同设备仍被其他任务占用，请先等待原任务停止。')
         cold = self.service is None and self.run_root is None and getattr(self, '_center_enabled', False)
@@ -610,15 +592,11 @@ class PacerHost:
             # Recheck the current pointer and attempt on the user's request, never
             # acknowledge a stale confirmation from before another career started.
             waiting = busy.get('manual_handoff') or {}
-            if (busy.get('run_root') != str(sieve[1] if sieve else path)
+            if (busy.get('run_root') != str(path)
                     or waiting.get('run_session_id') != path.name or waiting.get('status') != 'waiting'
                     or waiting.get('pause_id') != request.get('pause_id')):
                 raise ValueError('当前交接记录已改变，请刷新后确认原局。')
         acknowledge(path, endpoint, explicit=True, pause_id=request.get('pause_id'))
-        if sieve is not None:
-            from scripts.career_workflow_host import _start_sieve
-            return _start_sieve(self, {'action': 'start', 'mode': 'cut', 'endpoint': endpoint,
-                'run_root': str(sieve[1]), 'request_id': request['request_id']}, sieve[2])
         if cold:
             # Keep the ordinary multi-career runner and its frozen workflow.
             from scripts.career_workflow_host import dispatch
@@ -628,55 +606,8 @@ class PacerHost:
                            'run_root': str(path), 'options': self.settings(path)})
 
     def start_cut(self, request, endpoint, options, *, sieve_document=None):
-        from core.career_execution_guard import require_advanced
-        require_advanced()
-        from scripts.larc_umaa_cut import (checked_batch, create_batch,
-            create_cut_control_service, cut_options, resume_status)
-        strategy, _ = parse_strategy_options(options.get('strategy', 'baseline'), 25)
-        if request.get('run_root'):
-            path, data, config = checked_batch(request['run_root'], root=self.root, endpoint=endpoint)
-            if bool(data.get('ss_sieve_cycle')) != (sieve_document is not None):
-                raise ValueError('请在对应的原工作流中续跑SS筛局记录。')
-            can_resume, reason = resume_status(path, data, config)
-            if not can_resume:
-                raise ValueError('这批刷切不能续跑：' + str(reason))
-            if sieve_document is not None:
-                from core.auto_trainer.larc_manual_handoff import snapshot as manual_snapshot
-                manual = manual_snapshot(Path(data['attempts'][-1]['run_root']))
-                if manual['terminal'] or manual['status'] == 'waiting':
-                    raise ValueError('本局已交还用户，普通继续不会确认人工交接。')
-            # Resuming uses the saved batch configuration, never edits its
-            # resource budgets, character or target while reusing old progress.
-            template = read_json(path / 'cut_panel_options.json').get('template_root')
-            resume = True
-        elif sieve_document is not None:
-            from scripts.career_sieve_cycle import create_sieve_batch
-            path, config = create_sieve_batch(self.root, endpoint, sieve_document)
-            template, resume = None, False
-        else:
-            requested_policy=options.get('larc_policy')
-            if requested_policy is None and strategy!='baseline':requested_policy={'variant':strategy}
-            strategy='baseline'
-            config, template = cut_options(options.get('cut'), endpoint=endpoint, strategy=strategy, root=self.root)
-            path = create_batch(self.root, config, template=template,
-                shared_skill_lists=options.get('shared_skill_lists'),
-                decision_preferences=(options.get('cut') or {}).get('decision_preferences'),
-                ai_options=(options.get('cut') or {}).get('ai_options'),larc_policy=requested_policy,support_profile=options.get('support_profile'),
-                mid_skill_learning=options.get('mid_skill_learning'),
-                early_skill_allowlist=options.get('early_skill_allowlist',[]),race_retry=options.get('race_retry'),
-                running_style=options.get('running_style'),race_running_styles=options.get('race_running_styles'),
-                custom_races=options.get('custom_races'))
-            resume = False
-        if self.service:
-            self.service.close()
-        self.run_root, self.endpoint, self.mode = path, endpoint, 'cut'
-        port = int(endpoint.rsplit(':', 1)[1])
-        self.service = (self.cut_service_factory or create_cut_control_service)(
-            self.root / 'runs/umaa-panel-control' / str(port), {'current': {
-                'batch_root': str(path), 'config': config.public_dict(),
-                'template_root': template, 'resume': resume}}, umaa_root=self.umaa_root, lease=self.lease)
-        submit_button(self.service, 'start', request_id=request['request_id'], profile_id='current')
-        return self.snapshot()
+        from core.career_execution_guard import reject_unsupported
+        reject_unsupported()
 
     def dispatch(self, request):
         action = request.get('action')
@@ -717,7 +648,7 @@ class PacerHost:
             return {'available':feature_available(), 'defaults':DEFAULTS,'tuning_schema':schema()}
         if action == 'validate_decision_preferences':
             from core.auto_trainer.larc_user_preferences import feature_available,normalize
-            if not feature_available():raise ValueError('高级评分设置仅在测试版可用。')
+            if not feature_available():raise ValueError('当前暂不支持此评分设置。')
             if 'profile' in request:
                 from desktop.scoring_exchange import checked_profile
                 if 'preferences' in request:raise ValueError('请提供完整评分方案或本机设置，不要同时提供两份。')

@@ -5,7 +5,7 @@ import re
 
 from core.auto_trainer.cut_farming import atomic_json
 from core.career_workflow import ace_cycle_node, normalize, schema, ss_sieve_node, templates, validate_start_document
-from core.career_execution_guard import require_advanced, require_document, require_mode, require_run
+from core.career_execution_guard import reject_unsupported, require_document, require_mode, require_run
 from core.career_workflow_library import LibraryStore, SCHEMA as LIBRARY_SCHEMA
 from core.career_workflow_library_v2 import (
     visible_modes,
@@ -46,16 +46,10 @@ def _workflow_resume_status(host, store, root, endpoint, sieve, ace):
         run_root = Path(store.data.get('attempt_root', root)).resolve()
         check_resume_view(store.document, root, run_root)
         if sieve or ace:
-            from scripts.larc_umaa_cut import checked_batch, resume_status
-            batch, data, config = checked_batch(root, root=host.root, endpoint=endpoint)
-            return resume_status(batch, data, config)
-        from scripts.career_workflow_runtime import checkpoint_restart_permission, checkpoint_restart_record
-        restart_permission = checkpoint_restart_permission(store, run_root)
-        if (store.node['kind'] == 'restart' and checkpoint_restart_record(store, run_root) is not None
-                and restart_permission is None and status != 'manual_career'):
-            return False, '原局配置或重开授权已改变，或上次提交尚未确认，请先处理原记录。'
-        if restart_permission is not None:
-            return True, None
+            reject_unsupported()
+        from scripts.career_workflow_runtime import checkpoint_restart_permission
+        if checkpoint_restart_permission(store, run_root) is not None:
+            reject_unsupported()
         from core.career_panel_presets import RUN_MARKER, record_for_path
         if (run_root != root and (run_root / RUN_MARKER).is_file()) or (
                 run_root == root and not (root / 'cut_farming.json').is_file()):
@@ -75,13 +69,7 @@ def _workflow_resume_status(host, store, root, endpoint, sieve, ace):
                         return True, None
                     return False, '该工作流已完成，不会重复执行。'
             return False, rec.get('resume_reason') or '当前记录不能续跑。'
-        from scripts.larc_umaa_cut import checked_batch, resume_status
-        batch, data, config = checked_batch(root, root=host.root, endpoint=endpoint)
-        data_copy = deepcopy(data)
-        if (data_copy.get('status') == 'handoff' and (data_copy.get('stop') or {}).get('reason') == 'continuation_hold'
-                and not data_copy.get('pending_action') and store.data.get('waiting_on')):
-            data_copy['status'] = 'stopped'
-        return resume_status(batch, data_copy, config)
+        reject_unsupported()
     except (ValueError, OSError, KeyError, TypeError) as error:
         return False, str(error)
 
@@ -153,20 +141,9 @@ def cold_handoff(snapshot, current, workflow):
     attempt = Path(state['attempt_root'])
     if state.get('run_id') != attempt.name:
         return None
-    if snapshot['mode'] == 'cut':
-        cut = current.get('cut') or {}
-        if (workflow['document'].get('template_id') not in {'ss_sieve_cycle', 'ace_career_cycle'}
-                or current['path'] != workflow['root'] or cut.get('current_attempt_root') != str(attempt)
-                or attempt.parent != Path(workflow['root']) / 'attempts'):
-            return None
-        from core.auto_trainer.larc_manual_handoff import PAUSE_STATE, STATE as LEGACY, snapshot as manual_snapshot
-        if not ((attempt / PAUSE_STATE).is_file() or (attempt / LEGACY).is_file()):
-            return None
-        manual = manual_snapshot(attempt)
-    else:
-        if current['path'] != str(attempt):
-            return None
-        manual = current.get('manual_handoff') or {}
+    if snapshot['mode'] != 'career' or current['path'] != str(attempt):
+        return None
+    manual = current.get('manual_handoff') or {}
     if (manual.get('status') != 'waiting' or manual.get('stage') not in {'first_arc', 'date'}
             or not manual.get('can_resume') or manual.get('device') != endpoint
             or manual.get('run_session_id') != attempt.name):
@@ -177,26 +154,6 @@ def cold_handoff(snapshot, current, workflow):
             or binding.get('state_root') != workflow['root']):
         return None
     return manual
-
-
-def _start_sieve(host, payload, document):
-    require_advanced()
-    require_document(document)
-    from scripts.larc_umaa_host import PacerHost
-
-    original = host.cut_service_factory
-    def create(directory, profiles, **kwargs):
-        from scripts.larc_umaa_cut import create_cut_control_service
-        batch = next(iter(profiles.values()))['batch_root']
-        atomic_json(_endpoint_pointer(host.root, payload.get('endpoint')), {'root': batch, 'endpoint': payload['endpoint']})
-        return (original or create_cut_control_service)(directory, profiles, **kwargs)
-    try:
-        host.cut_service_factory = create
-        result = PacerHost.start(host, payload, sieve_document=document)
-    finally:
-        host.cut_service_factory = original
-    result['workflow'] = snapshot(host)
-    return result
 
 
 def _legacy_execution_document(root, request):
@@ -306,7 +263,7 @@ def dispatch(host, request, *, endpoint):
             raise ValueError('旧任务尚未结束或已切换到其他任务，未开始新工作流；当前配置保留。')
         # Resume is bound to the current task, never the newly edited document.
         if host.mode == 'cut':
-            require_advanced()
+            reject_unsupported()
         require_run(host.run_root)
         result = PacerHost.start(host, {'action': 'start', 'mode': host.mode,
             'request_id': identifier, 'endpoint': endpoint})
@@ -333,46 +290,16 @@ def dispatch(host, request, *, endpoint):
         if store.data.get('status') == 'completed':
             raise ValueError('该工作流已完成，不会重复执行。')
         if ss_sieve_node(document) is not None or ace_cycle_node(document) is not None:
-            return _start_sieve(host, {'action': 'start', 'mode': 'cut', 'endpoint': endpoint,
-                'request_id': identifier, 'run_root': str(root)}, document)
+            reject_unsupported()
         run_root = Path(store.data.get('attempt_root', root)).resolve()
-        from scripts.career_workflow_runtime import checkpoint_restart_permission, checkpoint_restart_record
-        restart_permission = checkpoint_restart_permission(store,run_root)
-        if (store.node['kind'] == 'restart' and checkpoint_restart_record(store,run_root) is not None
-                and restart_permission is None and store.data.get('status') != 'manual_career'):
-            raise ValueError('原局配置或重开授权已改变，或上次提交尚未确认，请先处理原记录。')
-        from core.career_panel_presets import RUN_MARKER, save_cut_handoff
-        if store.node['kind'] in {'continue_current', 'career'} and not (run_root / RUN_MARKER).is_file() and run_root != root:
-            require_advanced()
-            from scripts.larc_umaa_cut import checked_batch
-            batch, data, config = checked_batch(root, root=host.root, endpoint=endpoint)
-            origin = {'batch_root': str(batch), 'attempt_id': run_root.name, 'status_at_handoff': data['status']}
-            save_cut_handoff(run_root, endpoint, origin, config, data['attempts'][-1], host.settings(run_root), root=host.root)
-            if store.node['kind'] == 'continue_current':
-                store.choose('next', evidence={'same_attempt': run_root.name, 'resumed_transfer': True})
-            store.bind(run_root)
-        if restart_permission is not None:
-            require_advanced()
-            from core.auto_trainer.cut_farming import CutSession, CutFarmingConfig
-            from scripts.career_workflow_runtime import prepare_checkpoint_restart
-            saved = read(root/'cut_farming.json')
-            session = CutSession(root,CutFarmingConfig.from_dict(saved['config']))
-            if prepare_checkpoint_restart(session,run_root,{'stop_reason':'continuation_gate_failed'}) is not True:
-                raise ValueError('原局重开授权与待处理步骤不一致。')
-            mode, original = 'cut', root
-        elif run_root != root and (run_root / RUN_MARKER).is_file() or run_root == root and not (root / 'cut_farming.json').is_file():
-            mode, original = 'career', run_root
-        else:
-            mode, original = 'cut', root
-            require_advanced()
-            batch = read(root / 'cut_farming.json')
-            if (batch.get('status') == 'handoff' and batch.get('stop', {}).get('reason') == 'continuation_hold'
-                    and not batch.get('pending_action') and store.data.get('waiting_on')):
-                batch['status'] = 'stopped'
-                atomic_json(root / 'cut_farming.json', batch)
-        options = host.settings(original) if mode == 'career' else {}
-        payload = {'action': 'start', 'mode': mode, 'endpoint': endpoint, 'run_root': str(original),
-                   'request_id': identifier, 'options': options}
+        from scripts.career_workflow_runtime import checkpoint_restart_permission
+        from core.career_panel_presets import RUN_MARKER
+        if (checkpoint_restart_permission(store, run_root) is not None
+                or run_root != root and not (run_root / RUN_MARKER).is_file()
+                or (root / 'cut_farming.json').is_file()):
+            reject_unsupported()
+        payload = {'action': 'start', 'mode': 'career', 'endpoint': endpoint, 'run_root': str(run_root),
+                   'request_id': identifier, 'options': host.settings(run_root)}
     else:
         if request.get('document') is not None:
             if any(request.get(key) is not None for key in ('mode_id', 'build_id', 'profile_id')):
@@ -388,62 +315,39 @@ def dispatch(host, request, *, endpoint):
         if not start_check['ok']:
             raise ValueError('；'.join(start_check['errors']))
         if ss_sieve_node(document) is not None or ace_cycle_node(document) is not None:
-            return _start_sieve(host, {'action': 'start', 'mode': 'cut', 'endpoint': endpoint,
-                'request_id': identifier}, document)
+            reject_unsupported()
         nodes = document['run_graph']['nodes']
-        mode = 'cut' if any(node['kind'] in {'cut', 'restart'} for node in nodes) else 'career'
-        by_id={node['id']:node for node in nodes}
-        initial=by_id[document['run_graph']['entry']]
-        while initial['kind']=='entry':
-            target=next(edge['to'] for edge in document['run_graph']['edges']
-                if edge['from']==initial['id'] and edge['outcome']=='next')
-            initial=by_id[target]
-        policy = document['policies'][initial.get('policy','default')]
-        options = deepcopy(policy.get('cut_options' if mode == 'cut' else 'career_options', {}))
-        if mode == 'career' and isinstance(options.get('continuation'), dict):
+        career = next(node for node in nodes if node['kind'] == 'career')
+        policy = document['policies'][career.get('policy', 'default')]
+        options = deepcopy(policy.get('career_options', {}))
+        if isinstance(options.get('continuation'), dict):
             from core.auto_trainer.larc_continuation import enforce_pause_only
             options['continuation'] = enforce_pause_only(options['continuation'])
-        if mode == 'cut' and (options.get('cut') or {}).get('discard_found_for_validation'):
-            raise ValueError('工作流找到切后不支持耐久测试弃养。')
-        if mode=='cut':
-            from core.auto_trainer.larc_continuation import defaults
-            continuation=defaults();continuation['enabled']=True
-            continuation['junior']['mode']=continuation['inheritance']['mode']='observe'
-            options['cut']={**(options.get('cut') or {}),'continuation':continuation}
-        payload = {'action': 'start', 'mode': mode, 'endpoint': endpoint,
+        payload = {'action': 'start', 'mode': 'career', 'endpoint': endpoint,
                    'request_id': identifier, 'options': options,
                    'purpose_id': document.get('purpose_id', document.get('id'))}
-        if mode == 'cut':
-            payload.update(new_cycle=True, take_over_current=True)
-    original_career, original_cut = host.service_factory, host.cut_service_factory
-    def wrap(factory, cut):
-        def create(directory, profiles, **kwargs):
-            settings = next(iter(profiles.values()))
-            if cut:
-                root = Path(settings['batch_root'])
-                if not (root / DOCUMENT).is_file():
-                    atomic_json(root / DOCUMENT, document)
-                    store = WorkflowState(root, document, endpoint=endpoint); store.save()
-            else:
-                argv = settings if isinstance(settings, list) else settings.get('argv', [])
-                root = Path(argv[argv.index('--run-root') + 1])
-                if not (root / DOCUMENT).is_file():
-                    atomic_json(root / DOCUMENT, document)
-                    store = WorkflowState(root, document, endpoint=endpoint); store.bind(root)
-                    from scripts.career_batch_runtime import ensure_batch
-                    ensure_batch(store, root)
-            state_root = Path(read(root / 'session/career_workflow_context.json').get('state_root', root))
-            atomic_json(_endpoint_pointer(host.root, endpoint), {'root': str(state_root), 'endpoint': endpoint})
-            if not cut:
-                from scripts.career_workflow_runtime import run_career
-                kwargs['run'] = run_career
-            return factory(directory, profiles, **kwargs)
-        return create
+    original_career = host.service_factory
+
+    def create(directory, profiles, **kwargs):
+        settings = next(iter(profiles.values()))
+        argv = settings if isinstance(settings, list) else settings.get('argv', [])
+        root = Path(argv[argv.index('--run-root') + 1])
+        if not (root / DOCUMENT).is_file():
+            atomic_json(root / DOCUMENT, document)
+            store = WorkflowState(root, document, endpoint=endpoint)
+            store.bind(root)
+            from scripts.career_batch_runtime import ensure_batch
+            ensure_batch(store, root)
+        state_root = Path(read(root / 'session/career_workflow_context.json').get('state_root', root))
+        atomic_json(_endpoint_pointer(host.root, endpoint), {'root': str(state_root), 'endpoint': endpoint})
+        from scripts.career_workflow_runtime import run_career
+        kwargs['run'] = run_career
+        return original_career(directory, profiles, **kwargs)
+
     try:
-        host.service_factory = wrap(original_career, False)
-        host.cut_service_factory = wrap(original_cut, True)
+        host.service_factory = create
         result = PacerHost.start(host, payload)
     finally:
-        host.service_factory, host.cut_service_factory = original_career, original_cut
+        host.service_factory = original_career
     result['workflow'] = snapshot(host)
     return result

@@ -143,15 +143,13 @@ public sealed partial class UmaWorkflowLibraryView
     internal void SetHostedMode(bool hosted) { hostedMode = hosted; showEquipmentButton.IsVisible = !hosted; if (hosted) { tabs.IsVisible = false; Children.Remove(polishSaveBar); } }
     private void ShowPage(string id,bool commitPending=true)
     {
-        if(id=="advanced" && !ShowAdvanced)id="plan";
         if(customWeightsPage){OpenStrategy(commitPending:false);return;}
         if(commitPending&&!CommitOrdinary())return;
         CaptureEditor();
         if(id=="equipment"&&(ConfigurationRequested!=null||OrdinarySettingsRequested!=null)){OpenConfiguration();return;}
-        selectedPage=id;page.Content=null;strategyPanel.Children.Remove(editor);advancedFlowPanel.Children.Remove(editor);
+        selectedPage=id;page.Content=null;strategyPanel.Children.Remove(editor);
         if(id=="equipment")page.Content=ConfigurationPage;
         else if(id=="strategy")OpenStrategy(commitPending);
-        else if(id=="advanced") {advancedFlowPanel.Children.Add(editor);page.Content=advancedFlowPanel;editor.ShowAdvancedFlow();}
         else {selectedPage="plan";page.Content=editor;editor.ShowPlan(OpenStrategyAt,()=>ShowPage("equipment"));}
     }
     public JObject ReadSelectedDocument()

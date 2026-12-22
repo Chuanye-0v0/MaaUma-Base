@@ -268,8 +268,7 @@ public static partial class UmaWorkflowLibraryModel
 
     public static bool IsPublicPurpose(string? id) => id is "direct_career" or "parent_career";
     public static readonly (string Id, string Name)[] PublicVisibleModes = BuiltinModes.Where(m=>IsPublicPurpose(m.Id)).ToArray();
-    public static (string Id, string Name)[] VisibleModes(bool advanced=false) =>
-        (advanced ? BuiltinModes : PublicVisibleModes).ToArray();
+    public static (string Id, string Name)[] VisibleModes() => PublicVisibleModes.ToArray();
 
     public static void MigrateLegacySsSieveIntoAce(JObject library)
     {

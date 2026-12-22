@@ -13,7 +13,7 @@ namespace MFAAvalonia.Helper;
 public sealed class MaaUmaNotificationSettingsView : UserControl
 {
     private readonly Func<JObject,Task<JObject>> request;
-    private readonly Func<bool> privateEvents;
+    private readonly Func<bool> careerEventsAvailable;
     private readonly Func<Task>? refreshCapabilities;
     private readonly TextBox token=new(){Name="MaaUmaNotificationToken",PasswordChar='●',Watermark="填写 PushPlus token；保存后隐藏"};
     private readonly TextBlock status=new(){Name="MaaUmaNotificationStatus",TextWrapping=Avalonia.Media.TextWrapping.Wrap};
@@ -22,9 +22,9 @@ public sealed class MaaUmaNotificationSettingsView : UserControl
     private bool busy;
     public MaaUmaNotificationSettingsView() : this(MaaUmaNotifications.Request,
         ()=>Directory.Exists(Path.Combine(AppContext.BaseDirectory,"pacer"))) { }
-    public MaaUmaNotificationSettingsView(Func<JObject,Task<JObject>> request,Func<bool>? privateEvents=null,Func<Task>? refreshCapabilities=null)
+    public MaaUmaNotificationSettingsView(Func<JObject,Task<JObject>> request,Func<bool>? careerEventsAvailable=null,Func<Task>? refreshCapabilities=null)
     {
-        Name="MaaUmaPushPlusSettings";this.request=request;this.privateEvents=privateEvents??(()=>true);this.refreshCapabilities=refreshCapabilities;
+        Name="MaaUmaPushPlusSettings";this.request=request;this.careerEventsAvailable=careerEventsAvailable??(()=>true);this.refreshCapabilities=refreshCapabilities;
         var body=new StackPanel {Spacing=10,Children={
             new TextBlock {Text="PushPlus",FontSize=18},token,
             new TextBlock {Text="全局统一保存；无需选择模拟器。测试只使用已保存的令牌。",TextWrapping=Avalonia.Media.TextWrapping.Wrap}}};
@@ -36,8 +36,7 @@ public sealed class MaaUmaNotificationSettingsView : UserControl
         body.Children.Add(actions);body.Children.Add(status);
         body.Children.Add(new TextBlock {Text="事件通知",FontSize=16});
         foreach(var row in new[]{("task_completed","任务完成"),("task_failed","任务失败"),("seed_factor_hit","种马因子命中"),
-            ("cut_hit","刷切命中"),("manual_takeover","等待人工接管"),("career_completed","育成完成"),("career_stopped","育成异常停止")}) {
-            if(row.Item1=="cut_hit" && !MaaUmaWindowTitle.IsPersonalPanel)continue;
+            ("manual_takeover","等待人工接管"),("career_completed","育成完成"),("career_stopped","育成异常停止")}) {
             var check=new CheckBox {Name="MaaUmaNotifyEvent_"+row.Item1,Content=row.Item2,IsChecked=true};events[row.Item1]=check;body.Children.Add(check);
         }
         var saveEvents=new Button {Name="MaaUmaSaveNotificationEvents",Content="保存事件开关"};
@@ -49,7 +48,7 @@ public sealed class MaaUmaNotificationSettingsView : UserControl
     }
     private void UpdateCapabilities()
     {
-        var available=privateEvents();foreach(var row in events)
+        var available=careerEventsAvailable();foreach(var row in events)
             row.Value.IsVisible=row.Key is "task_completed" or "task_failed" or "seed_factor_hit"||available;
     }
     private async Task RefreshCapabilities()

@@ -1,4 +1,4 @@
-"""Public/private panel adapter for the same local parent library.
+"""Panel adapter for the local parent library.
 
 No Pacer authorization, device calls, file pickers or arbitrary request paths.
 The UI owns import/export files; this adapter exchanges JSON values only.

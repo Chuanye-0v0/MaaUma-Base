@@ -90,7 +90,7 @@ def decide(policy,*,day=None,vitality=None,date_basis=None,vitality_basis=None):
 
 
 def help_text():
-    return '''庸医扎针设置（测试版）
+    return '''庸医扎针设置
 
 入口：事件设置 → 庸医扎针设置…
 当前默认：第5项“不太放心，还是算了吧”，拒绝针灸。

@@ -48,24 +48,24 @@ MESSAGES = {
     'candidate_not_released': '此更新包尚未通过发布准备检查，已停止安装。',
     'package_integrity_failed': '下载包不完整或已被改动，请重新下载。',
     'wrong_product': '更新包属于另一个产品，已停止更新。',
-    'activation_required': '请先在更新页激活邀请码。',
-    'access_revoked': '此邀请码的访问权限已停用，请联系维护者。',
+    'activation_required': '当前组件无法单独更新，请从主程序检查更新。',
+    'access_revoked': '当前更新服务不可用，请从主程序检查更新。',
     'release_not_available': '当前通道尚未发布可用更新。',
     'backend_running': '后台尚未退出，已停止安装；请稍后重试。',
     'download_timeout': '下载等待超过两小时，已停止等待；当前程序未替换，可检查网络后重试或使用维护者提供的小更新包。',
     'download_stalled': '下载连接长时间没有响应，已停止等待；当前程序未替换，可以重试。',
     'unmanaged_file_collision': '更新包与未登记的本地文件冲突，尚未替换程序；请把错误码交给维护者。',
-    'service_origin_mismatch': '服务地址与激活信息不一致，请重新激活。',
-    'device_binding_required': '授权需要绑定本机，请在更新页重新激活原邀请码。',
-    'device_already_bound': '此邀请码已绑定另一台电脑，请联系维护者解绑换机。',
-    'device_key_mismatch': '本机授权密钥与绑定记录不同，请联系维护者解绑后重新激活。',
-    'device_signature_invalid': '本机授权验证失败，请重新激活或联系维护者。',
+    'service_origin_mismatch': '更新服务地址不匹配，已停止更新。',
+    'device_binding_required': '当前组件无法验证本机，请从主程序检查更新。',
+    'device_already_bound': '此组件的配置来自其他设备，请使用完整安装包。',
+    'device_key_mismatch': '本机密钥与记录不匹配，已停止更新。',
+    'device_signature_invalid': '本机签名验证失败，已停止更新。',
     'device_clock_skew': '请同步 Windows 时间后重试授权。',
     'device_request_replayed': '授权请求已过期或重复，请重试。',
     'device_identity_unavailable': '无法读取本机授权组件，请安装完整更新包后重试。',
-    'device_credentials_unreadable': '授权无法在当前电脑或 Windows 用户解密，请重新激活；换机需先解绑。',
-    'device_key_unreadable': '本机授权密钥无法解密，请联系维护者解绑后重新激活。',
-    'device_changed': '授权来自另一台电脑，请联系维护者解绑后重新激活。',
+    'device_credentials_unreadable': '当前 Windows 用户无法读取更新凭据，请从主程序检查更新。',
+    'device_key_unreadable': '无法读取本机密钥，请从主程序检查更新。',
+    'device_changed': '设备信息已变更，请从主程序检查更新。',
     'service_redirect_rejected': '授权服务返回了不支持的跳转，请检查服务地址或联系维护者。',
     'service_unavailable': '暂时无法连接授权服务，请检查网络后重试。',
 }
@@ -183,12 +183,11 @@ def newer(candidate, installed):
 
 def manifest_channel(manifest):
     declared=manifest.get('release_channel')
-    if declared is not None:return declared if declared in ('stable','preview') else None
-    return {'private-preview':'preview','private-stable':'stable'}.get(str(manifest.get('distribution')))
+    return declared if declared in ('stable','preview') else None
 
 
 def channel_switch(installed,candidate):
-    """Explicit private channel selection can replace a newer test build."""
+    """An explicit channel change may select an older stable build."""
     before=manifest_channel(installed);after=candidate.get('channel')
     return (installed.get('product_id') in {'uma-cut','uma-career'}
             and before in ('stable','preview') and after in ('stable','preview') and before!=after)
@@ -274,8 +273,7 @@ def service_auth(root, url, product=None):
     except (SupportError,DeviceIdentityError) as error:raise UpdateError(str(error)) from None
     return {'authorization':'Bearer '+auth['access_token'],
             'device_headers':headers,
-            'allow_loopback':urlsplit(base).scheme=='http',
-            'allow_private_preview':config.get('channel')=='preview' and auth.get('allow_preview') is True}
+            'allow_loopback':urlsplit(base).scheme=='http'}
 
 
 class HttpsRedirects(HTTPRedirectHandler):
@@ -422,7 +420,7 @@ def download_package(feed, source, target, *, context=None, progress=None, timeo
         raise
 
 
-def inspect_archive(archive_path, expected, *, local_test=False, allow_private_preview=False):
+def inspect_archive(archive_path, expected, *, local_test=False):
     with ZipFile(_native_path(archive_path)) as archive:
         rows = archive.infolist()
         if len(rows) > MAX_FILES or sum(row.file_size for row in rows) > MAX_UNPACKED:
@@ -443,10 +441,7 @@ def inspect_archive(archive_path, expected, *, local_test=False, allow_private_p
             raise UpdateError('package_identity_mismatch')
         if manifest.get('release_channel') is not None and manifest['release_channel']!=expected.get('channel'):
             raise UpdateError('package_channel_mismatch')
-        private_preview=(allow_private_preview and expected.get('channel')=='preview'
-                         and manifest.get('product_id') in {'uma-cut','uma-career'}
-                         and manifest.get('distribution')=='private-preview')
-        if not local_test and not private_preview and (manifest.get('publication_ready') is not True or manifest.get('release_holds')):
+        if not local_test and (manifest.get('publication_ready') is not True or manifest.get('release_holds')):
             raise UpdateError('candidate_not_released')
         if set(files) != set(manifest['files']) | {names[0]}:
             raise UpdateError('package_inventory_mismatch')
@@ -542,15 +537,14 @@ def prepare_update(root, *, feed_file=None, build_helper=True, progress=None, do
         context=service_auth(root,feed['package']['url'],installed['product_id']) if source is None and config.get('private_service') is True else {}
         download_package(feed, source, archive,context=context,progress=progress)
         _progress(progress,'verifying')
-        new_name, new = inspect_archive(archive, feed, local_test=source is not None,allow_private_preview=context.get('allow_private_preview') is True)
+        new_name, new = inspect_archive(archive, feed, local_test=source is not None)
         if switch and new.get('release_channel')!=feed['channel']:raise UpdateError('package_channel_mismatch')
         if name != new_name:
             raise UpdateError('manifest_name_changed')
         ticket = dict(schema_version='uma.prepared_update.v1', product_id=installed['product_id'],
                       from_version=installed['version'], version=feed['version'], manifest=name,
                       sha256=feed['package']['sha256'], size_bytes=feed['package']['size_bytes'],
-                      local_test=source is not None,channel=feed['channel'],channel_switch=switch,
-                      allow_private_preview=context.get('allow_private_preview') is True)
+                      local_test=source is not None,channel=feed['channel'],channel_switch=switch)
         write_json(stage / 'ticket.json', ticket)
         _progress(progress,'preparing')
         executable, script = make_helper(root, stage) if build_helper else ('', '')
@@ -824,8 +818,7 @@ def apply_update(root, ticket_path, *, parent_pid=None, wait_timeout=90):
         with archive_path.open('rb') as stream:
             if hashlib.file_digest(stream, 'sha256').hexdigest() != ticket['sha256']:
                 raise UpdateError('package_integrity_failed')
-        new_name, new = inspect_archive(archive_path, ticket, local_test=ticket.get('local_test') is True,
-                                         allow_private_preview=ticket.get('allow_private_preview') is True)
+        new_name, new = inspect_archive(archive_path, ticket, local_test=ticket.get('local_test') is True)
         if switch and new.get('release_channel')!=ticket['channel']:raise UpdateError('package_channel_mismatch')
         if name != new_name or ticket.get('manifest') != name:
             raise UpdateError('manifest_name_changed')

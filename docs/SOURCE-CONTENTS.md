@@ -1,21 +1,18 @@
-# 源码交付范围
+# 源码范围
 
-本仓库包含以下普通客户端源码；基准与整理记录见[来源说明](PROVENANCE.md)和 [SOURCE-ORIGIN.json](../SOURCE-ORIGIN.json)。源码交付范围按组件列出，各组件使用相应构建入口。
+本仓库提供 MaaUma 社区客户端及配套的构建、离线验证工具。[来源说明](PROVENANCE.md)和 [SOURCE-ORIGIN.json](../SOURCE-ORIGIN.json) 记录来源与上游许可。当前文件清单见 [SOURCE-CONTENTS.json](../SOURCE-CONTENTS.json)。
 
-| 部分 | 仓库位置与说明 |
+| 部分 | 位置与用途 |
 | --- | --- |
-| 普通 GUI | `gui/MFAAvalonia/`，以及其仓库内项目引用 |
-| 兄弟项目 | `gui/SukiUI/`、Markdown 与 ColorDocument/ColorTextBlock 项目、`gui/LazyStaticGenerator/`；保留独立上游通知 |
-| 普通 Python 后端与代理 | `backend/`、`agent/`；只包括本次公开的普通客户端代码和应用自定义配置 |
-| 桌面启动与客户端工具 | `gui/`、`tools/` 中对应源码；构建入口包括 Desktop、Identity、PublicCheck 目标 |
-| 构建入口 | `scripts/build.py`；依赖版本见各项目文件和 `requirements.txt` |
-| 应用配置与资源接口 | 根应用配置、`config/`、`resource/` 中公开的应用定义，及 `resources/required-inputs.json` |
-| 许可与署名 | 根 `LICENSE`、`NOTICE.md`、`licenses/` |
+| 桌面界面 | `gui/MFAAvalonia/` 与其引用的界面项目 |
+| 育成中心 | `pacer/backend/`，包括常规育成、历战种马、方案兼容和[凯旋门策略](LARC-OPEN.md) |
+| 日常任务 | `backend/` 与 `agent/`，包括技能清单、收菜和社团任务 |
+| 启动与检查 | `gui/MaaUma.Entry/`、`tools/` 和 `scripts/` |
+| 运行输入 | `config/`、`resource/` 和 [外部资源清单](../resources/required-inputs.json) |
+| 许可与署名 | [LICENSE](../LICENSE)、[NOTICE.md](../NOTICE.md) 和 `licenses/` |
 
-运行资源、模型、游戏数据、预编译运行环境及个人状态不是这份 Git 源码的组成部分。缺少运行输入时，某项功能不能直接使用；需要单独准备来源和许可明确的输入。
+旧配置的字段会为迁移和查看历史记录保留。当前能启动的育成方案是常规育成和历战种马。UAF 支持资料查询与保存预设。
 
-验证时先执行源码布局检查，再按 [BUILD.md](BUILD.md) 构建三个客户端目标。组装运行目录是另一个步骤，须显式提供外部运行环境。验证记录应区分构建成功、离线检查通过及真实设备验收；本仓库不对最后一项作自动承诺。
+请先运行 `python scripts/check_source.py` 检查文件和项目引用，再按[构建指南](BUILD.md)编译。运行功能还需按[资源说明](RESOURCES.md)准备相关输入。
 
-## 0.6.25 公开预览源码
-
-本版包含通用 Pacer 后端与公开配置。游戏图像、生成的运行数据、私有策略包和实机记录仍由独立发行范围管理，不进入此源码快照。
+核对干净的源码快照时，加上 `--verify-inventory` 可检查文件清单是否有遗漏、多余或重复项。请在加入本地资源之前执行这项检查。

@@ -86,7 +86,7 @@ public partial class MaaProcessor
             }
             token.ThrowIfCancellationRequested();
             if (process.ExitCode == 78)
-                throw new InvalidOperationException("日活启动检查与当前组件不匹配，请使用配套的双路面板。未启动任务。");
+                throw new InvalidOperationException("日活组件与面板版本不匹配，未启动任务。请重新安装同一版本的完整包。");
         }
         else
             await process.WaitForExitAsync(token);
@@ -156,7 +156,7 @@ public partial class MaaProcessor
             Instances.VersionUpdateSettingsUserControlModel.ResourceVersion = version;
 
             // 首次初始化时，根据资源版本自动设置更新来源
-            // 优先级：内测(Alpha=0) > 公测(Beta=1) > 稳定(Stable=2)
+            // 更新通道优先级为 Alpha(0) > Beta(1) > Stable(2)
             // 只有当资源版本的优先级高于当前设置时才修改
             if (!ConfigurationManager.Current.GetValue(ConfigurationKeys.ResourceUpdateChannelInitialized, false))
             {

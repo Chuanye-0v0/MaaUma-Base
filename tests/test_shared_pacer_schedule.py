@@ -205,15 +205,16 @@ def test_calendar_g1_takes_precedence_over_interval(api, folder, monkeypatch):
     assert ledger["trigger_reasons"] == ["race:2-04-first:" + race_id, "interval"]
 
 
-def test_cut_recipe_without_common_binding_preserves_dates_and_legacy_list(api, monkeypatch):
-    from core import career_access
-    monkeypatch.setattr(career_access, "advanced_available", lambda: True)
+def test_archived_recipe_preserves_dates_and_legacy_list(api):
     from core.auto_trainer.larc_strategy_versions import CURRENT_REVISION
     cfg = options()
     recipe = {"setup": {"character_id":"101001","character_name":"大树快车","support_deck":7},
               "larc_policy":{"variant":"baseline","revision":CURRENT_REVISION},
               "early_skill_allowlist": ["弧线大师"], "mid_skill_learning": cfg}
-    doc = api.compiler.compile_v2_document(dict(id="abc",name="example",recipe=recipe), "cut_preserve")
+    archived = dict(id="abc", name="example", recipe=recipe)
+    with pytest.raises(ValueError):
+        api.compiler.compile_v2_document(archived, "cut_preserve")
+    doc = api.compiler._preview_document(archived, "cut_preserve")
     saved = doc["policies"]["default"]["cut_options"]
     assert saved["mid_skill_learning"]["dates"][0]["skill_list"]["through"] == 2
     extracted, _, _ = api.recipes._extract_cut_phase_recipe_and_params(saved)

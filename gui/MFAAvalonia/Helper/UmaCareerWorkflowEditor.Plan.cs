@@ -41,12 +41,6 @@ public sealed partial class UmaCareerWorkflowEditor
         catch(Exception error) {status.Text=error.Message;status.IsVisible=true;}
     }
 
-    /// <summary>Uses the existing graph view and keeps its saved layout selection untouched.</summary>
-    public void ShowAdvancedFlow()
-    {
-        planMode=false;ShowFlow();
-    }
-
     public string PlanRouteSummary()=>PlanPath(document.Obj("run_graph").Str("entry"));
     public string PlanStrategySummary(string nodeId)=>Node(nodeId) is JObject node?PlanPolicySummary(node):"当前培养步骤未指定";
 
@@ -70,7 +64,7 @@ public sealed partial class UmaCareerWorkflowEditor
                 if(planOpenStrategy!=null)planOpenStrategy(id);else SelectPolicy(id);
             }));strategies.Children.Add(row);
         }
-        if(cultivation.Length==0)strategies.Children.Add(Note("此模式没有自动培养步骤；原流程完整保留，可在高级流程编辑中查看。"));
+        if(cultivation.Length==0)strategies.Children.Add(Note("原流程已保留，没有可编辑的育成步骤。"));
         panel.Children.Add(PlanCard(strategies));
         var checks=new StackPanel{Spacing=12};
         checks.Children.Add(new TextBlock{Text="检查点与后续处理",FontSize=18,FontWeight=FontWeight.SemiBold});
@@ -140,7 +134,7 @@ public sealed partial class UmaCareerWorkflowEditor
             &&((string?)other["policy"]??"default")==((string?)node["policy"]??"default")).ToArray();
         return version+" · "+(enabled?"分段安排已启用":"分段安排未启用")
             +(stages?.Count>0?"（"+stages.Count+"段）":"")+"；修改仅作用于当前命名配置。"
-            +(shared.Length==0?"":" 与"+string.Join("、",shared.Select(other=>"「"+StepLabel(other)+"」"))+"共用策略，修改会同时影响这些培养步骤。需要独立时：高级流程编辑 → 步骤属性 → 复制为本块独立策略。");
+            +(shared.Length==0?"":" 与"+string.Join("、",shared.Select(other=>"「"+StepLabel(other)+"」"))+"共用策略，修改会同时影响这些培养步骤。");
     }
 
     private Control PlanCheckpoint(JObject node)
@@ -192,7 +186,7 @@ public sealed partial class UmaCareerWorkflowEditor
     private string PlanBranch(JObject node,string outcome)
     {
         var edges=Edges.Where(e=>(string?)e["from"]==(string?)node["id"]&&(string?)e["outcome"]==outcome).ToArray();
-        return edges.Length==1?PlanPath((string?)edges[0]["to"]):edges.Length==0?"未连接（原样保留）":"多条连接，详见高级流程";
+        return edges.Length==1?PlanPath((string?)edges[0]["to"]):edges.Length==0?"未连接（原样保留）":"原流程含多个分支";
     }
 
     private string PlanPath(string? cursor)
@@ -204,7 +198,7 @@ public sealed partial class UmaCareerWorkflowEditor
             var kind=(string?)node["kind"];if(kind!="entry")labels.Add(StepLabel(node));
             var outgoing=Edges.Where(e=>(string?)e["from"]==cursor).ToArray();
             if(kind is "cut" or "condition"){labels.Add("按检查结果分别处理");break;}
-            if(outgoing.Length!=1){if(outgoing.Length>1)labels.Add("分支详见高级流程");break;}
+            if(outgoing.Length!=1){if(outgoing.Length>1)labels.Add("原流程含多个分支");break;}
             cursor=(string?)outgoing[0]["to"];
         }
         return labels.Count==0?"当前没有可显示的执行路线，原文仍保留。":string.Join(" → ",labels);

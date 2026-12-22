@@ -1282,7 +1282,7 @@
         <value>正在解壓</value>
     </data>
     <data name="AlphaVersion" xml:space="preserve">
-        <value>內測版</value>
+        <value>Alpha 版</value>
     </data>
     <data name="UIUpdateChannel" xml:space="preserve">
         <value>UI 更新渠道</value>

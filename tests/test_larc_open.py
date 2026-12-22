@@ -41,20 +41,23 @@ def test_builtin_templates_are_isolated_and_have_no_replenishment(monkeypatch):
         from core.career_workflow_library_v2 import create_build_from_preset
         reg = extension.ensure_bootstrapped()
         assert len(reg.weight_presets) == 6 and len(reg.skill_ladder_presets) == 10
+        assert set(reg.unlocked_workflow_modes) == {"direct_career", "parent_career"}
         assert len(CATALOG["screening_presets"]) == 5
         assert not any(s["config"]["notify"] for s in CATALOG["screening_presets"])
         assert len(reg.build_presets) == 11
         for row in reg.build_presets:
             template = extension.get_build_preset(row["id"])
+            assert template["recipe"]["event_preferences"]["mei_unlock_policy"]["mode"] == "safe"
             assert template["recipe"]["setup"]["support_deck"] == 0
-            build = create_build_from_preset(template, preserve_support_deck=4)
-            assert build["recipe"]["setup"]["support_deck"] == 4
-            assert template["recipe"]["setup"]["support_deck"] == 0
-            assert build["mode_settings"]["direct_career"]["career_batch"]["max_careers"] == 1
             for mode_id in reg.unlocked_workflow_modes:
+                build = create_build_from_preset(
+                    {**template, "purpose_id": mode_id}, preserve_support_deck=4)
+                assert build["recipe"]["setup"]["support_deck"] == 4
+                assert template["recipe"]["setup"]["support_deck"] == 0
+                assert set(build["mode_settings"]) == {mode_id}
                 settings = build["mode_settings"][mode_id]
-                budget = settings.get("cycle_budget", settings.get("cut_params"))
-                if mode_id not in ("direct_career","parent_career"):
-                    assert budget["max_tp_items"] == budget["max_carrots"] == 0
-                    assert budget["max_attempts"] == 1
+                assert settings["career_batch"]["max_careers"] == 1
+                budget = settings.get("factor_plan") or {}
+                assert budget.get("tp_budget", 0) == budget.get("jewel_budget", 0) == 0
+                assert not any(budget.get("reroll_sources", {}).get(k) for k in ("tp", "jewel"))
                 assert not settings.get("continuation", {}).get("notify", False)

@@ -32,12 +32,8 @@ def feature_available(root):
         return root.name.casefold() != 'backend'  # Explicit source-tree development.
     try:
         manifest = json.loads(path.read_text(encoding='utf-8-sig'))
-        declared = manifest.get('release_channel')
-        channel = (declared if declared in ('stable', 'preview') else None) if declared is not None else {
-            'private-preview': 'preview', 'private-stable': 'stable',
-        }.get(manifest.get('distribution'))
         from desktop.cut_package_profile import continuation_dependencies_present
-        return (channel == 'preview' and manifest.get('features', {}).get('continuation_gates') is True
+        return (manifest.get('release_channel') == 'preview' and manifest.get('features', {}).get('continuation_gates') is True
                 and continuation_dependencies_present(package, manifest))
     except (OSError, ValueError, TypeError, AttributeError):
         return False

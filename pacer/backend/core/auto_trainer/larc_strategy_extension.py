@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 import sys
 from typing import Any, Callable
-from core.career_execution_guard import PUBLIC_PURPOSES, ADVANCED_PURPOSES
+from core.career_execution_guard import PUBLIC_PURPOSES
 
 
 class StrategyExtensionProvider:
@@ -316,7 +316,7 @@ class StrategyExtensionProvider:
         return False
 
 
-BUILTIN_WORKFLOW_MODE_IDS = PUBLIC_PURPOSES + ADVANCED_PURPOSES
+BUILTIN_WORKFLOW_MODE_IDS = PUBLIC_PURPOSES
 
 
 class StrategyExtensionRegistry:
@@ -342,12 +342,11 @@ class StrategyExtensionRegistry:
 
     @property
     def allow_custom_workflows(self) -> bool:
-        from core.career_access import advanced_mounted
-        return advanced_mounted()
+        return False
 
     @property
     def unlocked_workflow_modes(self) -> list[str]:
-        return list(BUILTIN_WORKFLOW_MODE_IDS if self.allow_custom_workflows else PUBLIC_PURPOSES)
+        return list(PUBLIC_PURPOSES)
 
     def register_workflow_modes(
         self,

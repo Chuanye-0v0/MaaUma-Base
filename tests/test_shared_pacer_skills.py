@@ -15,13 +15,13 @@ ENDPOINT = "127.0.0.1:16416"
 @pytest.fixture(scope="module")
 def api():
     with backend_imports(BACKEND):
-        from core import career_panel_presets, cut_panel_presets, shared_skill_list
-        from core.auto_trainer import (config, cut_farming, larc_strategy_versions, larc_support_skill_startup,
+        from core import career_panel_presets, shared_skill_list
+        from core.auto_trainer import (config, larc_strategy_versions, larc_support_skill_startup,
                                        larc_target_skills)
         from core import career_workflow_library_v2 as library
-        from scripts import (career_sieve_cycle, career_batch_runtime, career_workflow_runtime,
+        from scripts import (career_batch_runtime, career_workflow_runtime,
                              larc_d1_prerace_skill_worker, larc_panel_setup,
-                             larc_umaa_cut, larc_umaa_host, cut_farming as cut_runner)
+                             larc_umaa_host)
         yield SimpleNamespace(**locals())
 
 
@@ -52,21 +52,17 @@ def names(resolved):
     return [s for t in resolved["ladder"]["tiers"] for s in t["skills"]]
 
 
-@pytest.fixture
-def advanced(api, monkeypatch):
-    from core import career_access
-    monkeypatch.setattr(career_access,"advanced_available",lambda: True)
-    monkeypatch.setattr(career_access,"advanced_mounted",lambda: True)
-
-
 @pytest.mark.parametrize("mode", ["direct_career", "parent_career", "ss_sieve_cycle", "ace_career_cycle",
                                   "cut_preserve", "cut_then_career"])
-def test_v2_compile_keeps_all_stages_without_rewriting_recipe(api, mode, request):
-    if mode not in ("direct_career","parent_career"):
-        request.getfixturevalue("advanced")
+def test_v2_keeps_all_stages_without_rewriting_recipe(api, mode):
     src = build(api)
     before = deepcopy(src)
-    workflow = api.library.compile_v2_document(src, mode)
+    if mode in ("direct_career", "parent_career"):
+        workflow = api.library.compile_v2_document(src, mode)
+    else:
+        with pytest.raises(ValueError):
+            api.library.compile_v2_document(src, mode)
+        workflow = api.library._preview_document(src, mode)
     policy = workflow["policies"]["default"]
     if mode != "cut_preserve":
         options = policy["career_options"]
@@ -128,34 +124,6 @@ def assert_bound(api, root):
     assert names(driver.list_only_policy(driver.target_context({}, classic)["arc_policy"], year=2)) == names(classic)
 
 
-@pytest.mark.parametrize("mode", ["ace_career_cycle", "ss_sieve_cycle"])
-def test_restarted_attempts_read_same_batch_snapshot(api, tmp_path, mode, advanced):
-    doc = api.library.compile_v2_document(build(api), mode)
-    batch, cfg = api.career_sieve_cycle.create_sieve_batch(tmp_path, ENDPOINT, doc)
-    doc["policies"]["default"]["career_options"]["shared_skill_lists"]["terminal"]["through"] = 1
-    for _ in range(2):
-        session = api.cut_farming.CutSession(batch, cfg)
-        root = api.career_sieve_cycle._ordinary_attempt(session, ENDPOINT)
-        assert_bound(api, root)
-
-
-def test_cut_uses_only_selected_mid_list_and_ignores_old_templates(api, tmp_path, advanced):
-    options = api.library.compile_v2_document(build(api), "cut_preserve")["policies"]["default"]["cut_options"]
-    clean = api.cut_panel_presets.sanitize_settings(options, ENDPOINT)
-    cfg = api.cut_farming.CutFarmingConfig("101001", device_port=16416, support_deck=7)
-    batch = api.larc_umaa_cut.create_batch(tmp_path, cfg, mid_skill_learning=clean["mid_skill_learning"],
-                                          shared_skill_lists=clean["shared_skill_lists"])
-    session = api.cut_farming.CutSession(batch, cfg)
-    root = api.cut_runner.make_attempt(session)
-    goal = api.config.load_goal_config(root / "goal.json")
-    assert goal.skill_timing.early_skill_allowlist == ["cn:弧线大师"]
-    assert list(goal.skill_timing.arc_policy["shared_skill_lists"]) == ["mid"]
-    assert goal.skill_timing.mid_skill_learning["enabled"]
-    raw = json.loads((root / "goal.json").read_text(encoding="utf-8"))
-    api.shared_skill_list.bind_cut_skills(raw["skill_timing"], {})
-    assert "shared_skill_lists" not in raw["skill_timing"]
-
-
 def test_bound_empty_list_never_falls_back_to_old_list(api):
     data = build(api)["recipe"]
     for scope in data["shared_skill_lists"].values():
@@ -211,35 +179,6 @@ def test_invalid_cutoff_rejected_before_start(api):
     data["recipe"]["shared_skill_lists"]["mid"]["through"] = 9
     with pytest.raises(ValueError, match="skill_list_through_invalid"):
         api.library.compile_v2_document(data, "direct_career")
-
-
-def test_cut_transfer_and_resume_use_selected_stage_and_manual_finish(api, tmp_path, advanced):
-    source = build(api)
-    source["recipe"]["terminal_skills"] = False
-    doc = api.library.compile_v2_document(source, "cut_then_career")
-    cut = doc["policies"]["default"]["cut_options"]
-    cfg = api.cut_farming.CutFarmingConfig("101001", device_port=16416, support_deck=7)
-    batch = api.larc_umaa_cut.create_batch(tmp_path, cfg, mid_skill_learning=cut["mid_skill_learning"],
-                                           shared_skill_lists=cut["shared_skill_lists"])
-    store = api.career_workflow_runtime.WorkflowState(batch, doc, endpoint=ENDPOINT)
-    session = api.cut_farming.CutSession(batch, cfg)
-    root = api.cut_runner.make_attempt(session)
-    store.bind(root)
-    assert store.node["kind"] == "cut"
-    ctx = SimpleNamespace(root=root, run_id=root.name, terminal_skill_enabled=True)
-    api.career_workflow_runtime.apply_policy(ctx, store, store.node)
-    assert set(ctx.goal.skill_timing.arc_policy["shared_skill_lists"]) == {"mid"}
-    store.choose("matched")
-    store.choose("next")
-    assert store.node["kind"] == "career"
-    api.career_workflow_runtime.apply_policy(ctx, store, store.node)
-    assert not ctx.terminal_skill_enabled
-    assert_bound(api, root)
-    saved = (root / "goal.json").read_bytes()
-    resumed = SimpleNamespace(root=root, run_id=root.name, terminal_skill_enabled=True)
-    api.career_workflow_runtime.apply_policy(resumed, store, store.node)
-    assert not resumed.terminal_skill_enabled
-    assert (root / "goal.json").read_bytes() == saved
 
 
 def test_direct_batch_repeat_uses_frozen_options(api, tmp_path):

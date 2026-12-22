@@ -420,10 +420,4 @@ public sealed partial class UmaWorkflowLibraryView
         }
         finally{suppressDirty=prevSuppress;}
     }
-    private bool CanSaveBatchTopology(JObject draft)
-    {
-        if(careerBatchLimits==null||CareerCount(draft)==1||CanRepeatCareer(draft))return true;
-        status.Text="当前流程只支持单局。请在配置管理点“恢复单局育成”后再保存流程。";
-        return false;
-    }
 }

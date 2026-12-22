@@ -201,11 +201,8 @@ def import_plan(build):
 
 
 def preserve_hidden(candidate, existing):
-    """An editor without the extension may not see all records in the prior library."""
+    """Keep archived records intact when the editor only sends supported plans."""
     if not existing or not isinstance(candidate, dict) or not isinstance(candidate.get("builds"), list):
-        return candidate
-    from core.career_access import advanced_available
-    if advanced_available():
         return candidate
     result = deepcopy(candidate)
     for field in ("builds", "custom_modes"):
@@ -218,7 +215,7 @@ def preserve_hidden(candidate, existing):
             if isinstance(row, dict) and row.get("id") in hidden:
                 prior = hidden.pop(row["id"])
                 if field == "builds" and row.get("purpose_id") != prior.get("purpose_id"):
-                    raise ValueError("请另存为新方案，已有内部方案不能改作其他用途。")
+                    raise ValueError("请另存为新方案，旧方案不能改作其他用途。")
                 rows[i] = deepcopy(prior)
         rows.extend(deepcopy(list(hidden.values())))
     return result

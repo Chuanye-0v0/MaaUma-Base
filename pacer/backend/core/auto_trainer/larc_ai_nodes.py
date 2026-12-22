@@ -33,7 +33,7 @@ def run_ai_scope(args):
     if options['mode']=='local' or not getattr(args,'execute',False):
         with bind_larc_ai(None):yield None
         return
-    if not feature_available():raise ValueError('本版本未启用AI决策，请使用支持AI的测试版。')
+    if not feature_available():raise ValueError('当前未启用 AI 决策。')
     # Tests can inject a fake client; production credentials remain solely in
     # the installation's encrypted configuration, never the run snapshot.
     client=getattr(args,'_ai_client',None)

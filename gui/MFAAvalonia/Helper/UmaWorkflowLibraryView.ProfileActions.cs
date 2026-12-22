@@ -65,7 +65,7 @@ public sealed partial class UmaWorkflowLibraryView
         if(Mode() is not JObject m||Profile()==null)return;
         var draft=ReadSelectedDocument();
         if(m.Obj("document") is not JObject document || !UmaWorkflowLibraryModel.SameTopology(document,draft)) {
-            status.Text="流程结构有修改。请到高级流程编辑应用到当前模式或另存为新模式。当前配置草稿已保留。";return;
+            status.Text="当前模式不能修改流程结构。草稿已保留，请还原流程后再保存。";return;
         }
         var candidateV1=(JObject)library.DeepClone();
         var modesArr=(isV2?candidateV1["custom_modes"]:candidateV1["modes"]) as JArray??new JArray();
@@ -243,50 +243,6 @@ public sealed partial class UmaWorkflowLibraryView
         } catch(Exception error) {
             status.Text="另存失败，当前草稿已保留。"+error.Message;
         } finally{SetBusy(false);}
-    }
-    private void CopyMode()
-    {
-        if(!CommitOrdinary())return;
-        var draft=ReadSelectedDocument();
-        if(!CanSaveBatchTopology(draft))return;
-        if(v2BuiltinMode) {
-            var desiredName=modeName.Text?.Trim();
-            var baseName=!string.IsNullOrWhiteSpace(desiredName)&&desiredName!=SelectedModeLabel?desiredName:SelectedModeLabel+" 自定义副本";
-            var stubMode=new JObject{["id"]=modeId,["name"]=SelectedModeLabel,["document"]=draft.DeepClone()};
-            var stubProf=new JObject{["id"]="custom_1",["name"]=SelectedConfigurationLabel};
-            var copy=UmaWorkflowLibraryModel.CopyMode(stubMode,stubProf,draft,baseName);
-            var customArr=(library["custom_modes"] as JArray)??(JArray)(library["custom_modes"]=new JArray());
-            customArr.Add(copy);
-            modeId=(string)copy["id"]!;profileId=(string)copy["selected_profile_id"]!;
-            library["selected_mode_id"]=modeId;
-            LoadSelection();MarkDirty();
-            status.Text="已创建自定义流程模式草稿。可在高级流程编辑中命名，再点顶部“保存”写入。";
-            return;
-        }
-        if(Mode() is not JObject m||Profile() is not JObject p)return;
-        var desired=modeName.Text?.Trim();
-        var copyV1=UmaWorkflowLibraryModel.CopyMode(m,p,draft,!string.IsNullOrWhiteSpace(desired)&&desired!=(string?)m["name"]?desired:((string?)m["name"]??"工作流")+" 副本");
-        var list=((isV2?library["custom_modes"]:library["modes"]) as JArray)??(JArray)(library[isV2?"custom_modes":"modes"]=new JArray());
-        list.Add(copyV1);modeId=(string)copyV1["id"]!;profileId=(string)copyV1["selected_profile_id"]!;library["selected_mode_id"]=modeId;LoadSelection();MarkDirty();
-        status.Text="已创建新模式草稿。可在高级流程编辑中命名，再点顶部“保存配置”写入。";
-    }
-    private void SaveMode()
-    {
-        if(v2BuiltinMode) {
-            status.Text="内置育成模式流程结构固定；若修改了流程图，请点「另存为新模式」保存为自定义流程。";
-            return;
-        }
-        if(!CommitOrdinary()||Mode() is not JObject m)return;CaptureEditor();
-        var draft=ReadSelectedDocument();
-        if(!CanSaveBatchTopology(draft))return;
-        if(careerBatchLimits!=null&&!CanRepeatCareer(draft)&&(m["profiles"] as JArray??new()).OfType<JObject>()
-            .Any(profile=>(string?)profile["id"]!=profileId&&CareerCount(UmaWorkflowLibraryModel.Resolve(m,profile))>1)) {
-            status.Text="此模式的其他配置仍设置了连续育成。请先将它们恢复为单局，或另存为新模式。";return;
-        }
-        var rebased=UmaWorkflowLibraryModel.RebaseMode(m,draft,drafts);
-        drafts.Clear();foreach(var pair in rebased)drafts[pair.Key]=pair.Value;
-        editor.LoadDocument(drafts.TryGetValue(Key,out var current)?current:UmaWorkflowLibraryModel.Resolve(m,Profile()!));
-        MarkDirty();SelectionChanged?.Invoke();status.Text="本模式流程已应用到草稿，尚未保存。其他配置参数保留；最后请点底部保存条写入。";
     }
     public void DiscardDraft()
     {

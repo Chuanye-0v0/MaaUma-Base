@@ -31,13 +31,6 @@ public sealed partial class UmaWorkflowLibraryView
         preferences.ShowBaseWeightsOnly(false);
         ShowPage("strategy",commitPending:false);
     }
-    public void OpenAdvancedFlowTab()
-    {
-        if(!ShowAdvanced)return;
-        customWeightsPage=false;tabs.IsVisible=!hostedMode;weightsTitle.IsVisible=false;weightsHelp.IsVisible=false;
-        preferences.ShowBaseWeightsOnly(false);
-        ShowPage("advanced",commitPending:false);
-    }
     public void SetCustomWeightsPage(bool visible)
     {
         if(customWeightsPage==visible)return;
@@ -59,7 +52,7 @@ public sealed partial class UmaWorkflowLibraryView
         if(commitPending&&!CommitOrdinary())return;
         CaptureEditor();
         if(!customWeightsPage)selectedPage="strategy";
-        page.Content=null;strategyPanel.Children.Remove(editor);advancedFlowPanel.Children.Remove(editor);
+        page.Content=null;strategyPanel.Children.Remove(editor);
         var choices=editor.ReadPolicyChoices().OfType<JObject>().Select(item=>new LibraryChoice((string)item["node_id"]!,
             $"{(string?)item["phase"]} · {(string?)item["label"]}")).ToArray();
         var remembered=strategySelections.TryGetValue(Key,out var nodeId)?nodeId:null;

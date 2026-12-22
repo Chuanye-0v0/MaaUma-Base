@@ -1294,7 +1294,7 @@
         <value>正在解压</value>
     </data>
     <data name="AlphaVersion" xml:space="preserve">
-        <value>内测版</value>
+        <value>Alpha 版</value>
     </data>
     <data name="UIUpdateChannel" xml:space="preserve">
         <value>UI 更新渠道</value>

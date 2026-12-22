@@ -16,9 +16,6 @@ public sealed partial class EventPreferenceEditor
     private readonly ComboBox breakChainCombo;
     private string? customBreakChainValue;
     private readonly ToggleSwitch meiGamble;
-    private readonly NumericUpDown meiThreshold;
-    private readonly StackPanel meiThresholdRow;
-    private bool meiSupported;
     private readonly string[] withChars;
     private readonly List<string> withPriorityList;
     private readonly StackPanel withListPanel;
@@ -171,7 +168,4 @@ public sealed partial class EventPreferenceEditor
         };
     }
 
-    private void RefreshMeiThreshold() {
-        meiThreshold.IsEnabled=meiThresholdRow.IsEnabled=meiSupported&&meiGamble.IsChecked==true;
-    }
 }

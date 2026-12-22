@@ -1,4 +1,4 @@
-"""LOH boundary shared by private batches and the public current-account worker."""
+"""LOH task adapter for the current account."""
 import json
 from pathlib import Path
 

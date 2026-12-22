@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.6.7'
+VERSION = json.loads((ROOT / 'maauma-suite.json').read_text(encoding='utf-8-sig'))['base_version']
 PROJECTS = {'gui': 'gui/MFAAvalonia.Desktop/MFAAvalonia.Desktop.csproj',
     'identity': 'tools/MaaUmaIdentity/MaaUmaIdentity.csproj',
     'check': 'tools/UmaPublicCheck/UmaPublicCheck.csproj'}
