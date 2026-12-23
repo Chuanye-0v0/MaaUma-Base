@@ -735,6 +735,11 @@ def test_upgrade_without_public_settings_uses_community_defaults(api,monkeypatch
     assert request.full_url==api.s.COMMUNITY_COS+'/public/community/preview/catalog.json'
     assert not request.has_header('Authorization')
     assert not (api.root/api.s.PUBLIC_CONFIG).exists()
+    api.s.configure(api.root,api.s.COMMUNITY_ORIGIN,'stable','auto','cn')
+    opener.open.return_value=io.BytesIO(json.dumps(dict(ok=True,schema_version='maauma.public_catalog.v1',
+                                                       components=[],base=None)).encode())
+    assert api.s.public_catalog(api.root)['base'] is None
+    assert opener.open.call_args.args[0].full_url==api.s.COMMUNITY_COS+'/public/community/stable/catalog.json'
     api.s.configure(api.root,api.s.COMMUNITY_ORIGIN,'preview','origin','overseas')
     assert api.s.config(api.root)['download_source']=='origin'
     assert read(api.root/api.s.CONFIG)['base_url']=='https://old.invalid'

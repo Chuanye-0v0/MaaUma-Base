@@ -8,6 +8,7 @@
 | 育成中心 | `pacer/backend/`，包括常规育成、历战种马、方案兼容和[凯旋门策略](LARC-OPEN.md) |
 | 日常任务 | `backend/` 与 `agent/`，包括技能清单、收菜和社团任务 |
 | 启动与检查 | `gui/MaaUma.Entry/`、`tools/` 和 `scripts/` |
+| 更新分发 | `backend/desktop/` 和 [Mirror 酱完整包预检与联调](MIRRORCHYAN.md) |
 | 运行输入 | `config/`、`resource/` 和 [外部资源清单](../resources/required-inputs.json) |
 | 许可与署名 | [LICENSE](../LICENSE)、[NOTICE.md](../NOTICE.md) 和 `licenses/` |
 

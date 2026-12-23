@@ -1,11 +1,11 @@
 {
   "interface_version": 2,
   "name": "MaaUma 普通版",
-  "version": "0.8.13",
-  "mirrorchyan_rid": "MaaUma-Base",
-  "mirrorchyan_multiplatform": true,
+  "version": "0.8.14",
   "rid": "umaa-public",
   "icon": "resource/umaa-hishi-miracle.png",
+  "mirrorchyan_rid": "MaaUma-Base",
+  "mirrorchyan_multiplatform": true,
   "controller": [
     {
       "name": "本机 Android 模拟器",

@@ -25,6 +25,11 @@ PUBLIC_CONFIG='config/public-update.json'
 COMMUNITY_ORIGIN='https://maauma-community-updates.2234198378.workers.dev'
 COMMUNITY_COS='https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com'
 COMMUNITY_PREVIEW_CATALOG=COMMUNITY_COS+'/public/community/preview/catalog.json'
+COMMUNITY_STABLE_CATALOG=COMMUNITY_COS+'/public/community/stable/catalog.json'
+COMMUNITY_CATALOGS={
+    '/v1/public/catalog?channel=preview': COMMUNITY_PREVIEW_CATALOG,
+    '/v1/public/catalog?channel=stable': COMMUNITY_STABLE_CATALOG,
+}
 CONFIG='config/private-service.json'
 AUTH='config/private-service-auth.json'
 RECEIPT='config/distribution-receipt.json'
@@ -286,7 +291,7 @@ def public_wire(root,path,*,timeout=45,binary=False,download_source=None):
     cfg=config(root)
     if cfg['base_url']==COMMUNITY_ORIGIN:
         origins=(COMMUNITY_ORIGIN,)
-        if not binary and path=='/v1/public/catalog?channel=preview':
+        if not binary and path in COMMUNITY_CATALOGS:
             origins=((COMMUNITY_ORIGIN, COMMUNITY_COS) if cfg.get('api_transport')=='overseas'
                      else (COMMUNITY_COS, COMMUNITY_ORIGIN))
     else:
@@ -302,9 +307,9 @@ def _public_wire_origin(root,base,path,*,timeout=45,binary=False,download_source
     headers={'Accept':'application/octet-stream' if binary else 'application/json','User-Agent':'MaaUma-Suite/1'}
     if binary:headers['X-MaaUma-Download-Source']=_download_source(cfg['download_source'] if download_source is None else download_source)
     if base==COMMUNITY_COS:
-        if binary or path!='/v1/public/catalog?channel=preview':
+        if binary or path not in COMMUNITY_CATALOGS:
             raise ServiceError('invalid_public_service_path')
-        url=COMMUNITY_PREVIEW_CATALOG
+        url=COMMUNITY_CATALOGS[path]
     else:
         url=base+path
     request=Request(url,headers=headers,method='GET')
@@ -465,6 +470,17 @@ def patch_catalog(root,*,kind,from_version,to_version,base_version):
     return value['patch']
 
 
+def mirrorchyan_route(cfg):
+    """Older update helpers contain only the core updater modules."""
+    try:
+        from desktop.mirrorchyan import route_for
+    except ModuleNotFoundError as exc:
+        if exc.name != 'desktop.mirrorchyan':
+            raise
+        return None
+    return route_for(cfg)
+
+
 def info(root):
     from desktop.maauma_components import last_update_result, pending_rollback_ticket, retryable_ticket
     if community_installation(root):
@@ -475,6 +491,7 @@ def info(root):
             cfg={}
         ready, version = prepared_update(root, cfg)
         return dict(ok=True,status='service_info',edition='community',
+                    mirrorchyan_available=mirrorchyan_route(cfg) is not None,
                     configured=bool(cfg) and contained(root,PUBLIC_CONFIG).is_file(),
                     base_url=cfg.get('base_url'),channel=cfg.get('channel','preview'),
                     download_source=cfg.get('download_source','auto'),api_transport=cfg.get('api_transport','cn'),
@@ -633,6 +650,11 @@ def dispatch(root,value,*,progress=None):
     if action=='catalog':return catalog(root)
     if action=='license':return license_check(root,value.get('product_id','umaa-public'))
     from desktop import maauma_components as components
+    if action=='prepare_update':
+        cdk=value.get('mirrorchyan_cdk')
+        if isinstance(cdk,str) and cdk.strip() and community_installation(root):
+            return components.prepare(root,mode='update',progress=progress,mirrorchyan_cdk=cdk.strip(),
+                                      mirrorchyan_prefer_full=value.get('mirrorchyan_prefer_full') is True)
     if action in {'prepare_pacer','prepare_update'}:return components.prepare(root,mode='pacer' if action=='prepare_pacer' else 'update',progress=progress)
     if action=='install':return components.launch_install(root,value.get('ticket'),parent_pid=value.get('parent_pid'))
     if action=='apply':return components.apply_prepared(root,value.get('ticket'),parent_pid=value.get('parent_pid'))

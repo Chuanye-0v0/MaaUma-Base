@@ -24,17 +24,25 @@ public static class MaaUmaWindowTitle
     private static string? Text(JObject? value, string key) =>
         value?[key] is JValue { Type: JTokenType.String } item ? item.Value<string>() : null;
 
+    internal static bool IsReleaseVersion(string? text)
+    {
+        if (text is not { Length: > 0 and <= 40 }) return false;
+        if (Version.TryParse(text, out _)) return true;
+        return System.Text.RegularExpressions.Regex.IsMatch(text,
+            @"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-beta\.[1-9][0-9]*\z");
+    }
+
     private static string? VersionText(JObject? value, string key)
     {
         var text = Text(value, key)?.Trim();
-        return text is { Length: <= 40 } && Version.TryParse(text, out _) ? text : null;
+        return IsReleaseVersion(text) ? text : null;
     }
 
     public static string Resolve(string packageRoot, string? productTitle = null)
     {
         var product = string.IsNullOrWhiteSpace(productTitle) ? "MaaUma Pacer版" : productTitle.Trim();
         var suffix = product.LastIndexOf(" v", StringComparison.OrdinalIgnoreCase);
-        if (suffix > 0 && Version.TryParse(product[(suffix + 2)..], out _))
+        if (suffix > 0 && IsReleaseVersion(product[(suffix + 2)..]))
             product = product[..suffix];
 
         var manifest = ReadObject(Path.Combine(packageRoot, "public-package-manifest.json"));

@@ -35,6 +35,23 @@ public sealed partial class MaaUmaActivationView : UserControl
     private readonly TextBox address = new() { Name="MaaUmaServiceUrl", Text=DefaultServiceUrl, Watermark="维护者预置的 HTTPS 服务地址" };
     private readonly ComboBox channel = new() { Name="MaaUmaChannel", ItemsSource=new[]{"稳定版","预览版"}, SelectedIndex=1 };
     private readonly ComboBox downloadSource = new() { Name="MaaUmaDownloadSource", ItemsSource=new[]{"自动（国内优先）","国内下载（腾讯云）","原下载通道"}, SelectedIndex=0 };
+    private readonly Expander mirrorOption = new() {
+        Name="MaaUmaMirrorOption", Header="Mirror 酱下载加速（可选）", IsVisible=false,
+        HorizontalAlignment=HorizontalAlignment.Stretch, HorizontalContentAlignment=HorizontalAlignment.Stretch
+    };
+    private readonly TextBox mirrorCdk = new() {
+        Name="MaaUmaMirrorCdk", PasswordChar='●', IsUndoEnabled=false, MaxLength=256,
+        Watermark="输入 Mirror 酱 CDK，留空使用免费更新"
+    };
+    private readonly CheckBox mirrorFull = new() {
+        Name="MaaUmaMirrorFull", Content="仅本次优先用 Mirror 酱下载完整包（可能消耗下载次数）",
+        IsChecked=false, IsEnabled=false
+    };
+    private readonly TextBlock mirrorNotice = new() {
+        Name="MaaUmaMirrorNotice", FontSize=13, TextWrapping=TextWrapping.Wrap, IsVisible=false
+    };
+    private readonly bool communityUpdates;
+    private bool mirrorAvailable;
     private readonly Button chooseMigration = new() { Name="MaaUmaChooseMigration", Content="从旧版导入本地设置…" };
     private readonly Button applyMigration = new() { Name="MaaUmaApplyMigration", Content="确认导入", IsVisible=false };
     private readonly TextBlock migrationStatus = new() { Name="MaaUmaMigrationPreview", TextWrapping=TextWrapping.Wrap, IsVisible=false };
@@ -116,10 +133,33 @@ public sealed partial class MaaUmaActivationView : UserControl
         foreach(var button in new[]{prepare,install})PacerPolishTheme.Primary(button);
         foreach(var button in new[]{refresh,prepare,install,retryApply,repairRollback,feedback,announcement,networkCheck}){button.Margin=new Thickness(0,0,12,8);actions.Children.Add(button);}
         var updateBody=new StackPanel {Spacing=8,Children={actions, BuildInstallNotice()}};
-        if (!StrategyPackCatalog.IsSessionLaunch && IsCommunityPackage())
+        communityUpdates=!StrategyPackCatalog.IsSessionLaunch && IsCommunityPackage();
+        if (communityUpdates)
         {
             actions.Children.Add(inspectAttempt);
             updateBody.Children.Add(BuildAttemptDetails());
+            PacerPolishTheme.Bind(mirrorCdk,TextBox.BackgroundProperty,PacerPolishTheme.Panel2);
+            PacerPolishTheme.Bind(mirrorCdk,TextBox.BorderBrushProperty,PacerPolishTheme.Line);
+            PacerPolishTheme.Bind(mirrorCdk,TextBox.ForegroundProperty,PacerPolishTheme.Text);
+            PacerPolishTheme.Bind(mirrorNotice,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+            mirrorOption.Content=new StackPanel { Spacing=6, Children={
+                PacerPolishTheme.TextBlock("MaaUma 免费使用，CDK 只用于完整包加速。默认优先使用免费增量包。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub),
+                mirrorCdk,
+                mirrorFull,
+                PacerPolishTheme.TextBlock("填好后点「检查并准备更新」。面板不保存 CDK，收起即清空。加速失败会自动切回免费渠道。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub)
+            }};
+            mirrorCdk.TextChanged+=(_,_)=>{
+                mirrorFull.IsEnabled=!string.IsNullOrWhiteSpace(mirrorCdk.Text);
+                if(!mirrorFull.IsEnabled)mirrorFull.IsChecked=false;
+            };
+            mirrorOption.PropertyChanged+=(_,change)=>{
+                if(change.Property==Expander.IsExpandedProperty && !mirrorOption.IsExpanded){
+                    mirrorCdk.Clear();
+                    mirrorFull.IsChecked=false;
+                }
+            };
+            updateBody.Children.Add(mirrorOption);
+            updateBody.Children.Add(mirrorNotice);
         }
         foreach (var control in new Control[]{progress,downloadProgress,message,lastUpdateStatus,startupMaintenanceStatus,cacheCleanupStatus,pacerCleanupStatus})
             updateBody.Children.Add(control);
@@ -182,7 +222,7 @@ public sealed partial class MaaUmaActivationView : UserControl
 
             await RefreshInfo();
         };
-        Unloaded += (_, _) => timer.Stop();
+        Unloaded += (_, _) => {timer.Stop();ClearMirrorSelection();};
         timer.Tick += async (_, _) =>
         {
             try
@@ -321,6 +361,22 @@ public sealed partial class MaaUmaActivationView : UserControl
     private string SelectedChannel=>channel.SelectedIndex==1 ? "preview" : "stable";
     private string SelectedDownloadSource=>downloadSource.SelectedIndex switch {1=>"cos",2=>"origin",_=>"auto"};
     private bool SettingsSaved=>SelectedChannel==savedChannel && SelectedDownloadSource==savedDownloadSource && (address.Text??"").Trim()==savedAddress;
+    private void ClearMirrorSelection()
+    {
+        mirrorFull.IsChecked=false;
+        mirrorCdk.Clear();
+        mirrorOption.IsExpanded=false;
+        mirrorNotice.IsVisible=false;
+        mirrorNotice.Text=null;
+    }
+
+    private void ApplyInfo(JObject result)
+    {
+        mirrorAvailable=communityUpdates && !StrategyPackCatalog.IsSessionLaunch
+            && result["ok"] is JValue {Value:true} && result["mirrorchyan_available"] is JValue {Value:true};
+        Apply(result);
+    }
+
     private void Buttons()
     {
         UpdateAttemptButtons();
@@ -328,6 +384,9 @@ public sealed partial class MaaUmaActivationView : UserControl
         applyMigration.IsEnabled = !busy && currentIdle && migrationSource != null;
         configure.IsEnabled=refresh.IsEnabled=!busy;networkCheck.IsEnabled=!busy&&SettingsSaved;
         prepare.IsEnabled=!StrategyPackCatalog.IsSessionLaunch && !busy && SettingsSaved;
+        mirrorOption.IsVisible=mirrorAvailable && !StrategyPackCatalog.IsSessionLaunch && SettingsSaved && SelectedDownloadSource=="auto";
+        mirrorOption.IsEnabled=!busy;
+        if(!mirrorOption.IsVisible && (mirrorOption.IsExpanded || mirrorNotice.IsVisible))ClearMirrorSelection();
         address.IsEnabled=channel.IsEnabled=downloadSource.IsEnabled=!busy;
         saveStorageRetention.IsEnabled=storageRetention.IsEnabled=!busy&&storagePolicyAvailable;
         var canInstall=!StrategyPackCatalog.IsSessionLaunch && !busy && currentIdle && SettingsSaved;
@@ -342,7 +401,17 @@ public sealed partial class MaaUmaActivationView : UserControl
         progress.IsVisible=busy&&!downloadProgress.IsActive;
         prepare.Content=downloadProgress.HasFailed?"重新尝试下载":"检查并准备更新";
     }
-    private void Busy(bool value){if(value)++idleRevision;busy=value;Buttons();}
+    private void Busy(bool value)
+    {
+        if(value)
+        {
+            ++idleRevision;
+            mirrorNotice.IsVisible=false;
+            mirrorNotice.Text=null;
+        }
+        busy=value;
+        Buttons();
+    }
 
     internal static string? FormatLastUpdateFailure(JObject? lastResult)
     {
@@ -366,7 +435,7 @@ public sealed partial class MaaUmaActivationView : UserControl
     private void SetPrepared(string? path,string? version)
     {
         ticket=string.IsNullOrWhiteSpace(path)?null:path;
-        preparedVersion=ticket!=null && Version.TryParse(version,out _)?version:null;
+        preparedVersion=ticket!=null && MaaUmaWindowTitle.IsReleaseVersion(version)?version:null;
     }
 
     private void Apply(JObject result,bool displayMessage=true)

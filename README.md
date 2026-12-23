@@ -2,15 +2,17 @@
 
 MaaUma 是面向《闪耀！优俊少女》国服的 Windows 桌面工具，支持日常任务、常规育成和历战种马。
 
-**社区预览版 v0.8.13**　[国内完整包](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.13/maauma-community-0.8.13-windows-x64.zip) · [GitHub 完整包](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.13/maauma-community-0.8.13-windows-x64.zip) · [更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.13) · [SHA-256 校验](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.13/SHA256SUMS.txt)
+**社区版 v0.8.14**　[国内完整包](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.14/maauma-community-0.8.14-windows-x64.zip) · [GitHub 完整包](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.14/maauma-community-0.8.14-windows-x64.zip) · [更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.14) · [SHA-256 校验](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.14/SHA256SUMS.txt)
 
 ## 安装与更新
+
+GitHub 和国内下载继续免费提供。0.8.14 新增[Mirror 酱下载加速入口](docs/MIRRORCHYAN.md)，CDK 可留空。镜像未同步时会自动回退到免费渠道。
 
 | 当前情况 | 操作 |
 | --- | --- |
 | 第一次使用，或版本早于 0.8.0 | 下载 Windows x64 完整包，解压到新的可写目录，双击 `打开MaaUma.cmd`。迁移前请保留旧目录。 |
-| 已安装 0.8 系列社区版 | 停止任务，在「系统设置 → 更新与反馈」检查更新，再点「安装并重开」。可以直接升到 0.8.13。 |
-| 查询增量更新失败 | 先退出任务和面板。下载[国内更新工具](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.13/MaaUma-CN-Update-0.8.13.zip)，将其中的 CMD 和文件夹一起解压到 `MFAAvalonia.exe` 所在目录，双击 `MaaUma-Update-0.8.13.cmd`。 |
+| 已安装 0.8 系列社区版 | 停止任务，在「系统设置 → 更新与反馈」检查更新，再点「安装并重开」。可先检查目标版本和本次下载方式。 |
+| 无法在线更新 | 请从上方下载相同版本的 Windows 完整包，解压到新目录后导入本地设置。 |
 
 从旧目录迁移时，在「系统设置 → 更新与反馈」选择「从旧版导入本地设置…」，先预览再导入。升级后核对模拟器、当前方案和资源使用设置。请勿将源码包或增量包直接解压覆盖安装目录。
 
