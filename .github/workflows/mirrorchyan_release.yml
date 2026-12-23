@@ -20,24 +20,13 @@ jobs:
             arch: x64
             filename: 'maauma-community-*-windows-x64.zip'
     steps:
-      - name: Read release channel
-        id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.event.release.tag_name }}
-        run: |
-          gh release view "$TAG" --repo Chuanye-0v0/MaaUma-Base --json assets,isPrerelease \
-            --jq 'select(any(.assets[]; .name | startswith("maauma-community-") and endswith("-windows-x64.zip"))) | if .isPrerelease then "channel=beta" else "channel=stable" end' >> "$GITHUB_OUTPUT"
-
-      - if: steps.release.outputs.channel != ''
-        uses: MirrorChyan/uploading-action@v1
+      - uses: MirrorChyan/uploading-action@v1
         with:
           filetype: latest-release
           filename: ${{ matrix.filename }}
           os: ${{ matrix.os }}
           arch: ${{ matrix.arch }}
           tag: ${{ inputs.tag || github.event.release.tag_name }}
-          channel: ${{ steps.release.outputs.channel }}
           mirrorchyan_rid: MaaUma-Base
           owner: Chuanye-0v0
           repo: MaaUma-Base
