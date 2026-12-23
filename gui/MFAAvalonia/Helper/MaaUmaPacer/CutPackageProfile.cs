@@ -16,11 +16,15 @@ internal sealed record CutPackageProfile(string Channel,bool ContinuationAssessm
         try {
             var data=JObject.Parse(File.ReadAllText(Path.Combine(root,"product-package-manifest.json")));
             var channel=(string?)data["release_channel"];
+            var embeddedStable=channel=="stable" && (string?)data["product_id"]=="uma-cut"
+                && (string?)data["edition"]=="community" && (string?)data["embedded_edition"]=="community"
+                && (string?)data["distribution"]=="open-source";
+            var supportsPlan=channel=="preview" || embeddedStable;
             channel=channel is "stable" or "preview" ? channel : "stable";
             var enabled=data.Obj("features").Bool("continuation_assessment") ?? (string?)data["version"]=="10.20.0-preview.11";
-            return new(channel,channel=="preview" && enabled,
-                channel=="preview" && data.Obj("features").Bool("decision_preferences")==true,
-                (string?)data["product_id"]=="uma-cut" && channel=="preview" && data.Obj("features").Bool("pacer_center")==true);
+            return new(channel,supportsPlan && enabled,
+                supportsPlan && data.Obj("features").Bool("decision_preferences")==true,
+                (string?)data["product_id"]=="uma-cut" && supportsPlan && data.Obj("features").Bool("pacer_center")==true);
         } catch {return new("stable",false);}
     }
 }

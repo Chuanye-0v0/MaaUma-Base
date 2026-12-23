@@ -119,8 +119,8 @@ public sealed partial class MaaUmaActivationView
         if(busy)return;Busy(true);
         cacheCleanupStatus.Text="更新缓存：正在检查旧更新暂存…";cacheCleanupStatus.IsVisible=true;
         try {
-            var result=await request(new JObject {["action"]="info",["maintenance"]=true});Apply(result);
-        }catch{message.Text="版本信息读取未完成，可以重试；当前程序与任务未修改。";cacheCleanupStatus.Text="更新缓存：未取得本次清理结果，是否完成尚未确认。";}
+            var result=await request(new JObject {["action"]="info",["maintenance"]=true});ApplyInfo(result);
+        }catch{mirrorAvailable=false;message.Text="版本信息读取未完成，可以重试；当前程序与任务未修改。";cacheCleanupStatus.Text="更新缓存：未取得本次清理结果，是否完成尚未确认。";}
         finally{Busy(false);await UpdateIdle();}
     }
     public async Task Configure()
@@ -129,9 +129,9 @@ public sealed partial class MaaUmaActivationView
         try {
             var result=await request(new JObject {["action"]="configure",["base_url"]=(address.Text??"").Trim(),["channel"]=SelectedChannel,["download_source"]=SelectedDownloadSource});
             Apply(result);
-            if((bool?)result["ok"]==true)Apply(await request(new JObject {["action"]="info"}));
+            if((bool?)result["ok"]==true)ApplyInfo(await request(new JObject {["action"]="info"}));
         }
-        catch{message.Text="设置保存未确认，请检查后重试。";}finally{Busy(false);await UpdateIdle();}
+        catch{mirrorAvailable=false;message.Text="设置保存未确认，请检查后重试。";}finally{Busy(false);await UpdateIdle();}
     }
     public async Task CheckConnectivity()
     {
@@ -148,8 +148,39 @@ public sealed partial class MaaUmaActivationView
         SetPrepared(null,null);
         preparedMissing=false;
         message.Text="正在准备更新，可切换到其它页面。";
-        try {Apply(await RequestPreparation(new JObject {["action"]="prepare_update"}));}
-        catch{message.Text="更新准备未确认，可以重试；当前安装未被替换。";}finally{Busy(false);await UpdateIdle();}
+        var input=new JObject {["action"]="prepare_update"};
+        var requestedMirror=mirrorAvailable && mirrorOption.IsVisible && mirrorOption.IsExpanded
+            && !string.IsNullOrWhiteSpace(mirrorCdk.Text);
+        if(requestedMirror){
+            input["mirrorchyan_cdk"]=mirrorCdk.Text!.Trim();
+            if(mirrorFull.IsChecked==true)input["mirrorchyan_prefer_full"]=true;
+        }
+        ClearMirrorSelection();
+        try
+        {
+            var result=await RequestPreparation(input);
+            Apply(result);
+            if(requestedMirror && mirrorOption.IsVisible && result["ok"] is JValue {Value:true})
+                ShowMirrorResult(result);
+        }
+        catch{message.Text="更新准备未确认，可以重试；当前安装未被替换。";}
+        finally{input.Remove("mirrorchyan_cdk");Busy(false);await UpdateIdle();}
+    }
+
+    private void ShowMirrorResult(JObject result)
+    {
+        mirrorNotice.Text=result.Str("mirrorchyan_status") switch {
+            "used"=>"已通过 Mirror 酱下载并校验完整包。",
+            "not_needed"=>"本次已是最新版、复用缓存或使用免费增量，未使用 Mirror 酱。",
+            "fallback"=>result.Str("mirrorchyan_reason") switch {
+                "credential"=>"Mirror 酱 CDK 无效或已过期，已切回免费渠道。",
+                "limit"=>"Mirror 酱下载次数已用完，已切回免费渠道。",
+                "mismatch"=>"Mirror 酱更新包与当前版本要求不符，已切回免费渠道。",
+                _=>"Mirror 酱暂不可用，已切回免费渠道。"
+            },
+            _=>null
+        };
+        mirrorNotice.IsVisible=mirrorNotice.Text!=null;
     }
     private void DrainPreparationProgress()
     {
@@ -321,6 +352,7 @@ public sealed partial class MaaUmaActivationView
                 using var timeout=new CancellationTokenSource(TimeSpan.FromHours(2));
                 var response=MaaUmaUpdateProgressPipe.ReadResponseAsync(process.StandardOutput,process.StandardError,progress,timeout.Token);
                 await process.StandardInput.WriteAsync(input.ToString(Formatting.None));process.StandardInput.Close();
+                input.Remove("mirrorchyan_cdk"); // No need to retain the value while the worker downloads.
                 try
                 {
                     await process.WaitForExitAsync(timeout.Token);

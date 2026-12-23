@@ -110,7 +110,7 @@ def _verify_prepared_base(root, stage, ticket, patch, progress):
         patches.close([plan])
 
 
-def prepare(root,*,mode=None,progress=None):
+def prepare(root,*,mode=None,progress=None,mirrorchyan_cdk=None,mirrorchyan_prefer_full=False):
     updates.require_primary_update()
     community=updates.community_installation(root)
     if mode is None:mode='update' if community else 'pacer'
@@ -120,8 +120,12 @@ def prepare(root,*,mode=None,progress=None):
     root,name,installed=updates.installation(root)
     if installed['product_id']!='umaa-public':_error('wrong_product')
     candidate = None
+    mirror = None
     if community:
         source_config = service.config(root)
+        if mirrorchyan_cdk and (route := service.mirrorchyan_route(source_config)):
+            from desktop.mirrorchyan import FullDownload
+            mirror = FullDownload(route, mirrorchyan_cdk, prefer_full=mirrorchyan_prefer_full)
         original_manifest, candidate = begin_preparation(root, name, source_config)
     cleanup_staged_updates(root)
     current={'components':{}} if community else state(root)
@@ -151,6 +155,7 @@ def prepare(root,*,mode=None,progress=None):
             warning={'status':'failed','code':str(error) if isinstance(error,(service.ServiceError,updates.UpdateError))
                      else 'pacer_prepare_failed'}
     context={'public_base':not private_required}
+    if mirror is not None:context['mirrorchyan_status']='not_needed'
     if warning:context['pacer_warning']=warning
     if mode=='update' and not base_entry and component_entry and has_pacer:
         installed_component=current['components']['pacer']
@@ -196,7 +201,7 @@ def prepare(root,*,mode=None,progress=None):
         if base_entry:
             row,plan=patches.prepare_transfer(root,stage,kind='base',full=base_entry,
                 source_version=installed['version'],trace_id=None,public=not private_required,progress=progress,
-                community_patches=catalog.get('patches') if community else None,selection=selection)
+                community_patches=catalog.get('patches') if community else None,selection=selection,mirror=mirror)
             ticket['entries'].append(row);plans.append(plan)
             if plan['manifest_name']!=name:_error('manifest_name_changed')
             if progress is not None:progress.complete_item()
@@ -228,7 +233,7 @@ def prepare(root,*,mode=None,progress=None):
                 row,plan=patches.prepare_transfer(root,stage,kind=kind,full=previous_row['entry'],
                     source_version=previous_row['from_version'],trace_id=ticket['trace_id'],
                     public=kind=='base' and not private_required,progress=progress,
-                    force_full=True,fallback_reason='local_state_mismatch')
+                    force_full=True,fallback_reason='local_state_mismatch',mirror=mirror)
                 ticket['entries'][index]=row;plans[index]=plan
                 if progress is not None:progress.complete_item()
         if not ticket['entries']:return {'ok':True,'status':'current','version':installed['version'],**context}
@@ -237,6 +242,9 @@ def prepare(root,*,mode=None,progress=None):
         prepared=True
         if community:
             remember_prepared(root, stage, ticket, source_config, original_manifest)
+        if mirror is not None:
+            context['mirrorchyan_status']=mirror.status
+            if mirror.reason:context['mirrorchyan_reason']=mirror.reason
         return {'ok':True,'status':'prepared','ticket':str(stage/'ticket.json'),'version':target_version,
                 'components':['pacer'] if component_entry else [],'requires_exit':True,**context}
     finally:

@@ -110,12 +110,39 @@ try
     var legacy=JObject.Parse("""{"schema_version":"maauma.suite.v1","base_product_id":"umaa-public","component_id":"pacer","component_product_id":"uma-cut"}""");
     selfCheck(inventory,legacy,tasks);
     Console.WriteLine("PASS legacy self-test registration");
+    var profileReader = typeof(UmaPublicRuntime).Assembly.GetType("UmaCutPanel.CutPackageProfile", true)!;
+    var readProfile = profileReader.GetMethod("Read", BindingFlags.Public | BindingFlags.Static)!;
+    bool CheckCenter(string stage,string edition){
+        var manifest=new JObject {["product_id"]="uma-cut",["edition"]=edition,["embedded_edition"]=edition,
+            ["distribution"]="open-source",["release_channel"]=stage,
+            ["features"]=new JObject {["pacer_center"]=true,["continuation_assessment"]=true,["decision_preferences"]=true}};
+        File.WriteAllText(Path.Combine(root,"product-package-manifest.json"),manifest.ToString());
+        var state=readProfile.Invoke(null,new object[]{root});
+        return new[]{"PacerCenter","DecisionPreferences","ContinuationAssessment"}.All(k=>
+            (bool)profileReader.GetProperty(k)!.GetValue(state)!);
+    }
+    Check(CheckCenter("stable","community") && CheckCenter("preview","community") &&
+          !CheckCenter("unknown","community") && !CheckCenter("stable","other"),
+          "stable community retains Pacer and preserves older channel rules");
+    File.Delete(Path.Combine(root,"product-package-manifest.json"));
     File.WriteAllText(Path.Combine(root,"public-package-manifest.json"), """{"version":"0.8.0"}""");
     File.WriteAllText(Path.Combine(root,"maauma-edition.json"),
         """{"edition":"community","version":"0.8.0","base_version":"0.8.0","release_notes":{"version":"0.8.0","community":["社区版公告内容"]}}""");
     Check(MaaUmaWindowTitle.Resolve(root)=="MaaUma v0.8.0","community title");
     var announcement=MaaUmaUpdateAnnouncement.CreateWindow(root);
     Check(ControlByName<TextBlock>(announcement,"MaaUmaAnnouncementStandardNotes").Text=="社区版公告内容","community notes");
+    var betaRoot=Path.Combine(root,"beta-check");
+    Directory.CreateDirectory(Path.Combine(betaRoot,"updates"));
+    File.WriteAllText(Path.Combine(betaRoot,"maauma-edition.json"), """{"edition":"community"}""");
+    File.WriteAllText(Path.Combine(betaRoot,"public-package-manifest.json"), """{"version":"0.8.14-beta.2"}""");
+    File.WriteAllText(Path.Combine(betaRoot,"updates","maauma-suite-state.json"),
+        """{"phase":"installed","base_version":"0.8.14-beta.2"}""");
+    Check(MaaUmaWindowTitle.Resolve(betaRoot)=="MaaUma v0.8.14-beta.2" &&
+          MaaUmaUpdateAnnouncement.RuntimeVersion(betaRoot)=="0.8.14-beta.2" &&
+          MaaUmaUpdateAnnouncement.IsSuccessfulUpgrade(betaRoot),"beta title and installed announcement");
+    File.WriteAllText(Path.Combine(betaRoot,"public-package-manifest.json"), """{"version":"0.8.14-beta.02"}""");
+    Check(MaaUmaWindowTitle.Resolve(betaRoot)=="MaaUma" && !MaaUmaUpdateAnnouncement.IsSuccessfulUpgrade(betaRoot),
+        "invalid beta suffix excluded");
     var file = Path.Combine(root, "manifest.json");
     File.WriteAllText(file, """
         {"schema_version":"maauma.strategy_pack.v1","pack_id":"probe","default_revision":"2.3.5",

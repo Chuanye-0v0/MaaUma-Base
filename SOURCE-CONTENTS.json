@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.13",
+  "based_on_version": "0.8.14",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -311,6 +311,7 @@
     "backend/desktop/mfa_retry_lock.py",
     "backend/desktop/mfa_strongest_team.py",
     "backend/desktop/mfa_strongest_team_public.py",
+    "backend/desktop/mirrorchyan.py",
     "backend/desktop/notifications.py",
     "backend/desktop/notifications_cli.py",
     "backend/desktop/parent_compatibility_api.py",
@@ -364,6 +365,7 @@
     "docs/BUILD.md",
     "docs/LARC-OPEN.md",
     "docs/LICENSING.md",
+    "docs/MIRRORCHYAN.md",
     "docs/PARENT-PLANNING-DATA-SOURCES.md",
     "docs/PROVENANCE.md",
     "docs/RESOURCES.md",
@@ -2684,6 +2686,7 @@
     "resources/required-inputs.json",
     "scripts/build.py",
     "scripts/check_larc_workflows.py",
+    "scripts/check_mirrorchyan_release.py",
     "scripts/check_source.py",
     "scripts/community-source-fixtures.json",
     "tests/_backend_isolation.py",
@@ -2806,6 +2809,8 @@
     "tests/test_legend_transition_refactor.py",
     "tests/test_mei_return_0717.py",
     "tests/test_mid_skill_limits.py",
+    "tests/test_mirrorchyan_release.py",
+    "tests/test_mirrorchyan_update.py",
     "tests/test_nemu_ipc_display_id.py",
     "tests/test_overnight_cycle_six_fixes.py",
     "tests/test_owned_support.py",
@@ -2920,7 +2925,7 @@
   "build_recipe": "scripts/build.py",
   "resource_contract": "resources/required-inputs.json",
   "bit_identical_binary_rebuild_claimed": false,
-  "latest_ordinary_source_update": "0.8.13",
+  "latest_ordinary_source_update": "0.8.14",
   "ordinary_updates": [
     {
       "version": "0.4.10",
@@ -6414,7 +6419,7 @@
   "edition": "community",
   "local_preparation_only": false,
   "based_on_tag": "v0.8.13",
-  "source_tag": null,
+  "source_tag": "v0.8.14",
   "source_repository": "https://github.com/Chuanye-0v0/MaaUma-Base",
-  "parent_source_commit": "bdffbbee47451ea56b7efba69c65b189608cb7dd"
+  "parent_source_commit": "21561543812862a59e9c41dd108855c6b996a1f9"
 }

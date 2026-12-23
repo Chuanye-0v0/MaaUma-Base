@@ -376,7 +376,7 @@ def select_transfer(root, *, kind, full, source_version, community, force_full=F
 
 def prepare_transfer(root, stage, *, kind, full, source_version, trace_id, public,
                      progress=None, force_full=False, fallback_reason=None, community_patches=None,
-                     selection=None):
+                     selection=None, mirror=None):
     from desktop import maauma_components as components
     item = 'base' if kind == 'base' else 'authorized_extension'
     community = kind == 'base' and public and updates.community_installation(root)
@@ -385,6 +385,14 @@ def prepare_transfer(root, stage, *, kind, full, source_version, trace_id, publi
                                     community=community, force_full=force_full,
                                     fallback_reason=fallback_reason, community_patches=community_patches)
     entry, reason = selection
+    # One explicit choice may prefer the mirror before transferring a valid
+    # incremental. Keep that incremental ready for a free fallback.
+    mirrored = False
+    if entry is not None and community and mirror is not None and mirror.prefer_full:
+        components._public_download_url(full, 'umaa-public')
+        if progress is not None:progress.transfer(item,'full',full['size_bytes'])
+        mirrored = mirror.try_download(full,Path(stage)/(kind+'.zip'),progress)
+        if mirrored:entry = None
     if entry is not None:
         if progress is not None:progress.transfer(item,'file_patch',entry['size_bytes'] if kind=='base' else None)
         path=Path(stage)/(kind+'-patch.zip')
@@ -403,10 +411,15 @@ def prepare_transfer(root, stage, *, kind, full, source_version, trace_id, publi
             reason='patch_unusable'
         # Only a locally unusable patch selects this one full fallback. Network,
         # service/receipt authorization and filesystem errors propagate unchanged.
-    if progress is not None:progress.transfer(item,'full',full['size_bytes'] if kind=='base' else None,reason)
+    if not mirrored and progress is not None:progress.transfer(item,'full',full['size_bytes'] if kind=='base' else None,reason)
     path=Path(stage)/(kind+'.zip')
-    components.download(root,full,path,product='umaa-public' if kind=='base' else 'uma-cut',
-                        public=public,progress=progress,item_id=item)
+    # Never request another signed URL during a fallback.
+    if not mirrored and community and mirror is not None and mirror.status=='not_needed':
+        components._public_download_url(full, 'umaa-public')
+        mirrored = mirror.try_download(full,path,progress)
+    if not mirrored:
+        components.download(root,full,path,product='umaa-public' if kind=='base' else 'uma-cut',
+                            public=public,progress=progress,item_id=item)
     plan=full_plan(path,full,kind=kind,trace_id=trace_id,
                    verify=lambda receipt:service.verify_receipt(root,receipt),progress=progress)
     row={'kind':kind,'file':path.name,'entry':full,'from_version':source_version,'trace_id':trace_id}
