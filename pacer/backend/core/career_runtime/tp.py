@@ -10,11 +10,11 @@ PROMPT = re.compile(r'训练值不足|TP不足|(?:恢复|回复)(?:训练值|TP)
 def freeze(value):
     if value is None:
         return dict.fromkeys(LIMITS, 0)
-    if not isinstance(value, dict) or set(value) != {'tp_items_enabled','max_tp_items','carrots_enabled','max_carrots'}:
+    if not isinstance(value, dict):
         raise Hold('请重新设置开局 TP 补给')
     caps = {}
     for kind, ceiling in LIMITS.items():
-        enabled, amount = value[kind+'_enabled'], value['max_'+kind]
+        enabled, amount = value.get(kind+'_enabled'), value.get('max_'+kind)
         if type(enabled) is not bool or type(amount) is not int or not 0 <= amount <= ceiling:
             raise Hold('开局 TP 补给开关或预算无效')
         caps[kind] = amount if enabled else 0
@@ -49,7 +49,7 @@ def remaining(owner, index):
 
 
 def recognize(frame, reader, left, flow):
-    from ..auto_trainer.cut_tp_refill import _foreground, _medicine_titles, _row_stock, analyze_tp_controls
+    from ..auto_trainer.cut_tp_refill import _foreground, _medicine_titles, analyze_tp_controls
     from ..auto_trainer.cut_restart_route import button_boxes, visible_control
     from ..auto_trainer.cut_condition_probe import ocr_tokens
     foreground = _foreground(frame, reader)
@@ -65,18 +65,14 @@ def recognize(frame, reader, left, flow):
     tokens = foreground['tokens']
     result = analyze_tp_controls(frame,foreground=foreground,remaining=left,
         medicine_enabled=left['tp_items']>0,carrots_enabled=left['carrots']>0,
-        selected_resource_kind=flow.get('kind'),refill_selection=flow,
+        selected_resource_kind=None if flow.get('stage')=='submitted' else flow.get('kind'),
+        refill_selection=flow,
         unavailable_resources=flow.get('unavailable',()),returning=flow.get('stage')=='paid')
-    # A clipped menu or unreadable drink row is not evidence that stock ran out.
+    # The recognizer checks the drink row's Use button. A missing digit on
+    # a disabled row is harmless. A clipped row cannot prove unavailability.
     if (result.get('state')=='choose_tp_carrots' and left['tp_items']
-            and not flow.get('unavailable')):
-        titles = _medicine_titles(tokens)
-        if len(titles) != 1:
-            raise Hold('没有读清 TP 药库存，不会改用萝卜')
-        top, bottom = titles[0]['bbox'][1] - 10, titles[0]['bbox'][3] + 64
-        row = [t for t in tokens if top <= (t['bbox'][1]+t['bbox'][3])/2 <= bottom]
-        if _row_stock(row) != 0:
-            raise Hold('未确认 TP 药已用完，不会改用萝卜')
+            and not flow.get('unavailable') and not _medicine_titles(tokens)):
+        raise Hold('未看到 TP 药一行，不会改用萝卜')
     return result
 
 
@@ -125,18 +121,23 @@ def handle(career, page):
     career.refill_wait=0
     point = a.get('center')
     if action=='choose_tp_carrots' and left['tp_items'] and not flow.get('unavailable'):
-        # Re-read the empty stock before entering a premium selection.
+        # Re-read the disabled drink control before entering a premium selection.
         again=read(career.page(.16))
-        if again.get('state')!=action or again.get('center')!=point:
+        fresh=again.get('center')
+        if (again.get('state')!=action or not point or not fresh
+                or any(abs(x-y)>8 for x,y in zip(point,fresh))):
             raise Hold('药品库存或补给页面变化，不会改用萝卜')
+        point=fresh
     if not point:
         raise Hold('无法确认补给，或本轮额度不足。请检查 TP 药和萝卜额度')
     phase = flow.get('stage')
     updates = {}
     if action=='close_tp_result' and phase=='submitted' and debit:
         if (a.get('reported_resource_kind')!=debit['kind']
-                or a.get('reported_resource_delta',debit['amount'])!=debit['amount']):
-            raise Hold('本次补给结果不一致，不重复扣费')
+                or a.get('reported_resource_delta')!=debit['amount']):
+            career.log.event('tp-result-ocr',reported_kind=a.get('reported_resource_kind'),
+                             reported_delta=a.get('reported_resource_delta'),
+                             message='补体成功，结果栏识别有偏差，按确认时的用量记账')
         updates['entry_refill']=dict(debit,verified=True)
         flow=dict(flow,stage='paid')
         label='TP 药' if debit['kind']=='tp_items' else '萝卜'

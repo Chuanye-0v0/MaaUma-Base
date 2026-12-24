@@ -1,0 +1,188 @@
+"""Offline UAF event, animation, receipt and relocation regressions."""
+import json
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+from _backend_isolation import backend_imports
+
+
+@pytest.fixture
+def api():
+    with backend_imports(Path(__file__).resolve().parents[1]/'pacer/backend'):
+        from core.career_runtime import mid_skills, series
+        from core.career_runtime.device import Log
+        from core.career_runtime.screen import Page, Hold
+        from core.uaf_cn import events, training
+        yield NS(**locals())
+
+
+def scene(api, *labels):
+    return api.Page(None, dict(tokens=[dict(text=s, bbox=[150,y-4,356,y+4],confidence=.99)
+                                       for s,y in labels]))
+
+
+def event_case(api, monkeypatch, tmp_path, known):
+    p=scene(api,('我会注意转角处的！',260),('上',710),('下',830),('选项效果',945))
+    c=NS(assets=tmp_path/'uaf', plan=dict(uma_id=100101,deck=[dict(card_id=10001)]),
+         log=Mock(), tap=Mock(), page=Mock(), state={},policy=NS(profile={}))
+    monkeypatch.setattr(api.events,'lookup',lambda *_: known)
+    monkeypatch.setattr(api.events,'vitality',lambda *_:(51,100,None))
+    monkeypatch.setattr(api.events,'button_points',lambda _:[(310,710),(310,830)])
+    return c,p
+
+
+def test_local_effect_text_and_manual_override(api,monkeypatch,tmp_path):
+    known=dict(story_id='123',options=[{'effect_text':'体力 -10'},'速度+10'])
+    c,p=event_case(api,monkeypatch,tmp_path,known)
+    assert api.events.Events.handle_options(c,p)
+    assert c.tap.call_args.args[1]==(310,830)
+    c.plan['event_choices']={'123':1}
+    assert api.events.Events.handle_options(c,p)
+    assert c.tap.call_args.args[1]==(310,710)
+    c.page.assert_not_called()
+
+
+def test_local_support_uses_matched_deck_and_all_branches(api,monkeypatch,tmp_path):
+    known=dict(story_id='123',support_ids=['10001'],usable_for_action=False,
+               options=[dict(index=i,text_ja='label') for i in (1,2)])
+    c,p=event_case(api,monkeypatch,tmp_path,known)
+    path=tmp_path/'support_knowledge/cn_larc_end/support_library.json'
+    path.parent.mkdir(parents=True)
+    rows=[dict(index=i,branches=[dict(effects=[dict(kind='energy',op='add',value=v)])])
+          for i,v in [(1,-10),(2,10)]]
+    path.write_text(json.dumps(dict(events=[dict(story_id='123',support_card_id='10001',
+                                               is_choice=True,options=rows)])))
+    assert api.events.Events.handle_options(c,p)
+    assert c.tap.call_args.args[1]==(310,830)
+    c.page.assert_not_called()
+    c.plan['deck']=[]
+    assert not api.events.local_effects(c.assets,known,c.plan,2)
+
+
+@pytest.mark.parametrize('known',[None,dict(story_id='3',options=['速度+5',''])])
+def test_missing_effects_wait_three_frames(api,monkeypatch,tmp_path,known):
+    c,p=event_case(api,monkeypatch,tmp_path,known)
+    c.page.side_effect=[scene(api),scene(api),scene(api,('选项',302),('关闭',912)),p]
+    monkeypatch.setattr(api.events,'_bar',lambda _:None)
+    monkeypatch.setattr(api.events,'effects',lambda *_:['','耐力+15'])
+    assert api.events.Events.handle_options(c,p)
+    assert [v.args[0] for v in c.tap.call_args_list]==['event-effects','hide-effects','event-830']
+    assert api.events.rank_effect('纯剧情',3,70,[1]*5)==0
+
+
+def test_event_stays_safe_without_dialog(api,monkeypatch,tmp_path):
+    c,p=event_case(api,monkeypatch,tmp_path,None)
+    c.page.return_value=scene(api)
+    with pytest.raises(api.Hold):
+        api.events.Events.handle_options(c,p)
+    assert c.page.call_count==3 and c.tap.call_count==1
+
+
+def test_delayed_hud_and_detail_return(api):
+    p=NS(im=np.zeros((1280,720,3),np.uint8))
+    c=NS(eyes=Mock(),dev=Mock(),log=Mock(),tap=Mock(),state={'turn':12},page=Mock(return_value=p))
+    hud=dict(turn=12,vital=64,totals=[126,135,140])
+    c.eyes.hud.side_effect=[dict(turn=None)]*5+[hud]
+    assert api.training.Training.inspect_home(c,p)==(p,hud)
+    assert c.page.call_count==5
+    c.eyes.detail.return_value=[[3]*5]*3
+    c.eyes.read.side_effect=[['','']]*3+[['养成','训练']]
+    assert api.training.Training.read_detail(c,hud)==[[3]*5]*3
+    assert c.tap.call_count==2 and c.eyes.read.call_count==4
+
+
+@pytest.mark.parametrize('risk',[9,10])
+def test_final_risk_still_applies_with_stat_noise(api,risk):
+    row=dict(risk=risk,stats=[1,2,3,4,999],gain=[],color=2,level_gain=1,consults=1)
+    c=NS(log=Mock(),tap=Mock(),plan={'max_risk':9},mark_action=Mock(),wait_preview=Mock(return_value=(None,row)))
+    entry=dict(decision={'index':0,'action':'train'},board=dict(turn=5,stats=[1,2,3,4,9],cards=[]),tabs=[row]*5)
+    if risk>9:
+        with pytest.raises(api.Hold):
+            api.training.Training.execute_choice(c,entry,{'slot':0})
+        c.tap.assert_not_called()
+    else:
+        api.training.Training.execute_choice(c,entry,{'slot':0})
+        c.tap.assert_called_once()
+
+
+@pytest.mark.parametrize('balance',[None,18,180])
+def test_mid_return_uses_worker_receipt_once(api,tmp_path,balance):
+    date=dict(year_index=1,month=9,half='first')
+    pending=dict(phase='return',date=date,turn=16,key='run',race_day=False,learned=['007'],selected=1,remaining=180)
+    state=dict(mid_pending=pending,key='run',turn=16)
+    c=NS(log=Mock(root=tmp_path),state=state,save=state.update,calendar_date=lambda _:date,
+         restored_menu=Mock(return_value=dict(skill_pt=balance)))
+    worker=Mock()
+    assert api.mid_skills.resume(c,None,worker=worker)
+    assert not api.mid_skills.resume(c,None,worker=worker)
+    assert state['mid_ledger']['owned_skill_ids']==['007']
+    worker.assert_not_called()
+
+
+def test_moved_series_uses_current_folder_and_rejects_wrong_key(api,tmp_path):
+    base=tmp_path/'new'/'episode'
+    serial='offline'
+    log=api.Log(base)
+    def open_series(resume):
+        return api.series.PortraitSeries(log,serial,{},None,resume=resume)
+    owner=open_series(False)
+    state=dict(done=True,key='session',owner_plan_key=owner.key,endpoint=serial,final_page='home')
+    log.save('state.json',state)
+    owner.finish(owner._seal(base,state))
+    row=log.load('series.json')
+    row['career_batch']['runs'][0]['run_root']='old/path/episode'
+    log.save('series.json',row)
+    marker=log.load('complete.json')
+    marker['output']='old/path/episode/complete.json'
+    log.save('complete.json',marker)
+    resumed=open_series(True)
+    assert resumed.batch['runs'][0]['run_root']==str(base)
+    assert resumed._receipt(base)['output']==str(base/'complete.json')
+    log.save('complete.json',dict(marker,state_key='other'))
+    with pytest.raises(ValueError):
+        open_series(True)
+
+
+def test_structured_trainee_effects_do_not_need_popup(api,monkeypatch,tmp_path):
+    known=dict(story_id='501106513',usable_for_action=False,options=[
+        dict(index=1,reference_effects=[['po','+20']],text_ja='A'),
+        dict(index=2,reference_effects=[['gu','+20']],text_ja='B')])
+    c,p=event_case(api,monkeypatch,tmp_path,known)
+    c.policy.profile={'weights':[1,1,.5,1.5,1]}
+    assert api.events.Events.handle_options(c,p)
+    c.page.assert_not_called()
+    c.tap.assert_called_once()
+    assert c.tap.call_args.args[1]==(310,830)
+    event=c.log.event.call_args.kwargs
+    assert event['source']=='本地事件库' and event['visible_effects']==[]
+    assert event['scores']==[10,30]
+    assert event['local_effects']==['力量+20','毅力+20']
+
+
+def test_unknown_code_or_count_mismatch_falls_back(api,tmp_path):
+    event=dict(story_id='123',options=[dict(index=1,reference_effects=[['en','+20']]),
+                                      dict(index=2,reference_effects=[['po','+20'],['unknown']])])
+    assert api.events.local_effects(tmp_path,event,{},2)==[]
+    assert api.events.local_effects(tmp_path,event,{},3)==[]
+    event['options'][1]['reference_effects']=[['5s','+2'],['pt','+15']]
+    assert api.events.local_effects(tmp_path,event,{},2)==[
+        '体力+20','速度+2耐力+2力量+2毅力+2智力+2技能点数+15']
+    event['options'][1]['index']=1
+    assert api.events.local_effects(tmp_path,event,{},2)==[]
+
+
+def test_duplicate_title_unresolved_without_deck(api,tmp_path):
+    path=tmp_path/'cn_uaf_end/events.json'
+    path.parent.mkdir()
+    path.write_text(json.dumps(dict(entries=[
+        dict(name='重名事件',trainee_ids=[],support_ids=[str(i)],story_id=str(i),
+             options=[dict(index=1),dict(index=2)]) for i in [1,2]])))
+    p=scene(api,('重名事件',265))
+    plan=dict(uma_id=110601)
+    assert api.events.lookup(tmp_path/'uaf',p,plan,2) is None
+    plan['deck']=[dict(card_id=1)]
+    assert api.events.lookup(tmp_path/'uaf',p,plan,2)['story_id']=='1'

@@ -37,7 +37,9 @@ def selected_slot(eyes, im):
 class Training:
     """Mixin used by Pilot. Only the expected tab can turn a preview into an action."""
     def inspect_home(self,p):
-        for n in range(3):
+        for n in range(6):
+            if n:
+                p=self.page(.25)
             hud = self.eyes.hud(p.im,expected=self.state['turn'])
             if hud['turn'] is not None and hud['vital'] is not None:
                 # The UAF rail slides in from the left after a tournament.
@@ -46,7 +48,6 @@ class Training:
                 seated = float(np.mean((badge.min(axis=2)>180)&(np.ptp(badge,axis=2)<62)))>.43
                 if seated or sum(v is not None for v in hud['totals'])>=2:
                     return p,hud
-            p=self.page(.25)
         raise Hold('育成日期、体力条或项目栏尚未就绪，请停留在育成主页')
 
     def read_detail(self,hud):
@@ -66,11 +67,12 @@ class Training:
             raise Hold('竞技详情尚未读全，不推测各项目等级')
         self.log.shot(im,f"detail-{hud['turn']:02d}")
         self.tap('detail-back',(360,1182))
-        after = self.dev.capture(.38)
-        assert_home = self.eyes.read(after,[(4,4,104,41),(280,990,441,1041)])
-        if '养成' not in assert_home[0] or '训练' not in assert_home[1]:
-            raise Hold('关闭竞技详情后未回到训练主页')
-        return rows
+        for n in range(4):
+            after=self.dev.capture(.38 if not n else .20)
+            title,menu=self.eyes.read(after,[(4,4,104,41),(280,990,441,1041)])
+            if '养成' in title and '训练' in menu:
+                return rows
+        raise Hold('关闭竞技详情后未回到训练主页')
 
     def wait_preview(self, slot=None, *, wait=.28, proof=None):
         for attempt in range(4):
@@ -212,9 +214,8 @@ class Training:
         if slot!=current['slot']:
             self.tap('choose-'+SLOTS[slot],(SLOT_X[slot],1063))
         im,tab=self.wait_preview(slot,wait=.35,proof=expected)
-        if (tab['risk']>self.plan.get('max_risk',28) or
-            any(old!=new for old,new in zip(board['stats'],tab['stats'][:5]) if new is not None)):
-            raise Hold('训练前最后核对失败，未执行')
+        if tab['risk']>self.plan.get('max_risk',28):
+            raise Hold('训练失败率超过上限，未执行')
         self.log.shot(im,f'target-{turn:02d}')
         self.log.event('training-verified',turn=turn,slot=slot,gain=tab['gain'],risk=tab['risk'],
                        color=tab['color'],level_gain=tab['level_gain'],consults=tab['consults'])

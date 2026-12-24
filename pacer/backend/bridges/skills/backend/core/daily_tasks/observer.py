@@ -231,7 +231,7 @@ def observe(raw, tokens):
         if (find(bloom, (155, 180, 565, 435))
                 and (has('可使用兑换的碎片进行才能开花', (40, 700, 680, 1030))
                      or has('可进行才能开花的养成优俊少女', (0, 240, 710, 510)))
-                and not any(has(label) for label in ('兑换确认', '支付', '购买确认', '确定', '取消'))):
+                and not any(has(label) for label in ('兑换确认', '支付', '购买确认'))):
             button('close_shop_bloom', '关闭', (260, 790, 460, 1110))
         return result
     if has('秋川理事长', (20, 890, 330, 1010)):

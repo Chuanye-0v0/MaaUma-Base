@@ -20,6 +20,7 @@ def tp():
 
 def test_disabled_and_caps(tp):
     assert tp.freeze(None) == {'tp_items': 0, 'carrots': 0}
+    assert tp.freeze(dict(PREF, extension=True)) == tp.freeze(PREF)
     assert tp.freeze(dict(PREF, carrots_enabled=False)) == {'tp_items': 1, 'carrots': 0}
     assert tp.freeze(dict(PREF, max_tp_items=0)) == {'tp_items': 0, 'carrots': 10}
     for bad in [dict(PREF, max_carrots=-1), dict(PREF, tp_items_enabled=1),
@@ -116,20 +117,43 @@ def test_refill_needs_actual_entry(tp):
         tp.handle(c,p)
     c.tap.assert_not_called()
 
-@pytest.mark.parametrize("stock,expected", [(None,False),(3,False),(0,True)])
-def test_fallback_needs_proof_of_empty_stock(tp,monkeypatch,stock,expected):
-    from core.auto_trainer import cut_tp_refill as reader
-    tokens=[dict(text="能量饮料30",bbox=[155,262,265,288])]
-    if stock is not None:
-        tokens += [dict(text="持有数",bbox=[171,309,245,333]),
-                   dict(text=str(stock),bbox=[279,309,300,333])]
-    monkeypatch.setattr(reader,"_foreground",lambda *_:dict(tokens=tokens))
-    monkeypatch.setattr(reader,"analyze_tp_controls",lambda *a,**kw:stage("choose_tp_carrots"))
-    if expected:
-        assert tp.recognize(None,None,tp.freeze(PREF),{})["state"]=="choose_tp_carrots"
-    else:
+@pytest.mark.parametrize('enabled', [True, False])
+def test_drink_button_not_tiny_count_controls_fallback(tp,monkeypatch,enabled):
+    from core.auto_trainer import cut_tp_refill as reader, cut_restart_route as route
+    from test_tp_refill_rows import menu
+    image, foreground, boxes = menu(stock=False)
+    monkeypatch.setattr(reader, '_foreground', lambda *_:foreground)
+    monkeypatch.setattr(route, 'button_boxes', lambda _:boxes)
+    monkeypatch.setattr(reader, '_use_enabled', lambda _,center,boxes: enabled or center[1] < 250)
+    answer=tp.recognize(image,None,tp.freeze(PREF),{})
+    assert answer['state']==('choose_tp_item' if enabled else 'choose_tp_carrots')
+
+
+@pytest.mark.parametrize('drift', [1,8,9])
+def test_carrot_selection_uses_fresh_center(tp,monkeypatch,drift):
+    c,page=run(tp)
+    seq=[stage('choose_tp_carrots'),dict(state='choose_tp_carrots',center=(525+drift,894))]
+    monkeypatch.setattr(tp,'recognize',Mock(side_effect=seq))
+    if drift>8:
         with pytest.raises(tp.Hold):
-            tp.recognize(None,None,tp.freeze(PREF),{})
+            tp.handle(c,page)
+        c.tap.assert_not_called()
+    else:
+        assert tp.handle(c,page)
+        assert c.tap.call_args.args[1]==(525+drift,894)
+
+
+@pytest.mark.parametrize('echo',[{},dict(reported_resource_kind='carrots',reported_resource_delta=10)])
+def test_disputed_receipt_still_closes_and_charges_original(tp,monkeypatch,echo):
+    c,page=run(tp)
+    c.state.update(refill_flow=dict(stage='submitted',kind='tp_items'),
+                   entry_refill=dict(verified=False,kind='tp_items',amount=1))
+    monkeypatch.setattr(tp,'recognize',Mock(return_value=stage('close_tp_result',**echo)))
+    assert tp.handle(c,page)
+    assert c.tap.call_args.args[0]=='close_tp_result'
+    assert c.state['refill_flow']['stage']=='paid'
+    assert c.state['entry_refill']==dict(verified=True,kind='tp_items',amount=1)
+    assert c.log.event.call_args_list[0].args[0]=='tp-result-ocr'
 
 
 def test_confirmation_must_match_preview_cost(tp):

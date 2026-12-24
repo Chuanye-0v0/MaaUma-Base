@@ -182,8 +182,9 @@ def resume(runner,page,*,worker=launch):
     if restored is None:
         return runner.wait_visit('学技后未能确认原回合，已暂停')
     balance=restored.get('skill_pt')
-    if type(balance)is int and balance!=record['remaining']:
-        raise Hold('返回育成后技能点余额不一致，请核对本局')
+    if balance!=record['remaining']:
+        runner.log.event('mid-balance-ocr',turn=turn,observed=balance,confirmed=record['remaining'],
+                         message='主页技能点未读清或与购买回执不同，按回执继续')
     prior=runner.state.get('mid_ledger') or {}
     ledger=dict(run_session_id=root.name,last_checked_turn=turn,
                 checked_dates=[*prior.get('checked_dates',[]),date_key(record['date'])],

@@ -115,12 +115,18 @@ class PortraitSeries:
             raise ValueError('连续育成进度不一致，已保留本轮')
         for i,row in enumerate(rows,1):
             root=self._folder(i)
-            if (root.resolve()!=root or row.get('run_id')!=root.name or row.get('run_root')!=str(root)
+            if (root.resolve()!=root or row.get('run_id')!=root.name
                     or row.get('status') not in ('running','created','stopped','completed')
                     or (i<len(rows) and row['status']!='completed')):
                 raise ValueError('连续育成目录或状态不一致')
-            if row['status']=='completed' and self._receipt(root) is None:
-                raise ValueError('找不到本轮已完成的结算回执')
+            # Run identity is stable when the enclosing installation moves.
+            # Never follow a saved path into a different installation.
+            row['run_root']=str(root)
+            if row['status']=='completed':
+                if self._receipt(root) is None:
+                    raise ValueError('找不到本轮已完成的结算回执')
+                if isinstance(row.get('completion'),dict):
+                    row['completion']['output']=str(root/'complete.json')
 
     def _save(self):
         if any((self.plan.get('tp_budget') or {}).values()):
@@ -144,12 +150,12 @@ class PortraitSeries:
         doc=json.loads(marker.read_bytes())
         state=json.loads((root/'state.json').read_bytes())
         if (doc.get('plan_key')!=self.key or doc.get('run_session_id')!=root.name
-                or doc.get('endpoint')!=self.serial or doc.get('final_page')!='home' or doc.get('output')!=str(marker)
+                or doc.get('endpoint')!=self.serial or doc.get('final_page')!='home'
                 or doc.get('career_complete') is not True or state.get('done') is not True
                 or state.get('pending') or not state.get('key') or doc.get('state_key')!=state['key']
                 or state.get('owner_plan_key')!=self.key or state.get('endpoint')!=self.serial or state.get('final_page')!='home'):
             raise ValueError('本次结算未确认，停止连开')
-        return doc
+        return dict(doc,output=str(marker))
 
     def current(self):
         return self.batch

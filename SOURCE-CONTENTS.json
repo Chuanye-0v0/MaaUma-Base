@@ -2976,6 +2976,7 @@
     "tests/test_trainee_outfit_title.py",
     "tests/test_trainee_portrait_fast_selection.py",
     "tests/test_training_failure_race_day_and_partial_arc.py",
+    "tests/test_uaf_transitions.py",
     "tests/test_uaf_w2_career.py",
     "tests/test_updater_bootstrap_allowlist.py",
     "tests/test_user_date_race_skills.py",

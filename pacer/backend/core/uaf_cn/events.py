@@ -47,18 +47,122 @@ def lookup(assets, page, plan, size):
                     options[row['story_id']] = row
     if len(options)>1:
         linked = {k:v for k,v in options.items() if set(map(str,v.get('support_ids',[]))).intersection(
-                  str(c['card_id']) for c in plan['deck'])}
+                  str(c['card_id']) for c in plan.get('deck',[]))}
         if len(linked)==1:
             return next(iter(linked.values()))
     return next(iter(options.values())) if len(options)==1 else None
 
 
+_EFFECT_LABELS = {
+    'speed':'速度', 'stamina':'耐力', 'power':'力量', 'guts':'毅力', 'wit':'智力',
+    'energy':'体力', 'max_energy':'体力最大值', 'mood':'干劲', 'bond':'友情槽',
+    'skill_points':'技能点数', 'skill_hint':'启发等级',
+}
+
+
+_REWARD_CODES = {
+    'sp':'speed', 'st':'stamina', 'po':'power', 'gu':'guts', 'in':'wit',
+    'en':'energy', 'me':'max_energy', 'mo':'mood', 'bo':'bond',
+    'pt':'skill_points', 'sk':'skill_hint',
+}
+
+
+def _reward_text(items):
+    # These are estimates for scoring visible buttons, never control IDs or tap positions.
+    if not isinstance(items,list) or not items:
+        return ''
+    parts=[]
+    for item in items:
+        if not isinstance(item,list) or not item or not isinstance(item[0],str):
+            return ''
+        code=item[0]
+        if code in ('ee','no') and len(item)==1:
+            parts.append('事件结束' if code=='ee' else '无数值收益')
+            continue
+        if (len(item) not in (2,3) or (len(item)==3 and code not in ('bo','sk'))
+                or not re.fullmatch(r'[+-][0-9]{1,3}',str(item[1]))):
+            return ''
+        if code=='5s':
+            parts.extend(_EFFECT_LABELS[key]+item[1] for key in ('speed','stamina','power','guts','wit'))
+        elif code in _REWARD_CODES:
+            parts.append(_EFFECT_LABELS[_REWARD_CODES[code]]+item[1])
+        else:
+            # Unknown/conditional rewards must not be partially summed.
+            return ''
+    return ' '.join(parts)
+
+
+def _support_effects(option):
+    outcomes=[]
+    for branch in option.get('branches',[]):
+        if branch.get('unknown_rewards') or branch.get('effect_basis')=='outcome_unknown':
+            return ''
+        parts=[]
+        for effect in branch.get('effects',[]):
+            kind=effect.get('kind')
+            value=effect.get('value')
+            if kind in _EFFECT_LABELS and effect.get('op')=='add' and type(value) is int:
+                parts.append(f"{_EFFECT_LABELS[kind]}{value:+d}")
+            elif kind=='outing_unlock' and value:
+                parts.append('开启外出')
+            elif kind=='chain_end' and value:
+                parts.append('事件结束')
+            else:
+                return ''
+        if not parts:
+            return ''
+        outcomes.append(' '.join(parts))
+    return ' '.join(f'分支{i} {text}' for i,text in enumerate(outcomes,1)) if len(outcomes)>1 else ''.join(outcomes)
+
+
+@lru_cache(maxsize=2)
+def _support_index(path):
+    if not path.is_file():
+        return {}
+    rows=json.loads(path.read_bytes())['events']
+    return {(str(r['story_id']),str(r['support_card_id'])):r['options']
+            for r in rows if r.get('is_choice') and r.get('usable_for_action') is not False}
+
+
+def local_effects(assets, known, plan, count):
+    if not known or len(known.get('options') or [])!=count:
+        return []
+    # The CN catalogue is a title/estimate index. A lookup alone cannot pick
+    # a button. Only score a complete set aligned with this frame's options.
+    texts=[]
+    for idx,option in enumerate(known['options'],1):
+        if isinstance(option,dict):
+            if option.get('index',idx)!=idx:
+                return []
+            text=option.get('effect_text') or option.get('effects')
+            if not isinstance(text,str) or not text.strip():
+                text=_reward_text(option.get('reference_effects'))
+        else:
+            text=option
+        if not isinstance(text,str) or not text.strip():
+            break
+        texts.append(norm(text))
+    if len(texts)==count:
+        return texts
+    # The UAF title index also links into the local structured support-event library.
+    cards=set(map(str,known.get('support_ids') or []))
+    matches=cards.intersection(str(c['card_id']) for c in plan.get('deck',[]))
+    if len(matches)!=1:
+        return []
+    index=_support_index(assets.parent/'support_knowledge/cn_larc_end/support_library.json')
+    options=index.get((str(known['story_id']),matches.pop()),[])
+    if [o.get('index') for o in options]!=list(range(1,count+1)):
+        return []
+    texts=[_support_effects(o) for o in options]
+    return texts if all(texts) else []
+
+
 def rank_effect(text, mood, hp, weights, cap=100):
-    """Only actual visible reward text influences an unreviewed CN event."""
+    """Score local effect descriptions and visible OCR with the same weights."""
     if re.search('一起外出|可以.*外出|开启外出|外出变得可', text):
         return 500.
     if not text.strip():
-        raise Hold('选项效果缺失，不能按零分处理')
+        return 0.0
     outcomes = [v.strip() for v in re.split(r'分[歧岐支]\s*[1-9]',text) if v.strip()]
     if len(outcomes)>1:
         values=[rank_effect(v,mood,hp,weights,cap) for v in outcomes]
@@ -117,7 +221,6 @@ class Events:
         title = next((s for s,x,y in p.labels if 239<=y<=282 and 74<=x<542), '')
         extra=resolve_additional_training(title,len(points),{})
         names = [''.join(s for s,_,yy in p.labels if abs(yy-y)<39) for x,y in points]
-        opts=[]
         source='仅一个可选项'
         forced = self.plan.get('event_choices',{}).get(str(known['story_id'])) if known else None
         if acupuncture_title([title]) and len(points)==2:
@@ -136,10 +239,16 @@ class Events:
             forced=5
         if forced is not None and (type(forced)is not int or not 1<=forced<=len(points)):
             raise Hold('指定事件选项不在当前可选范围')
-        if len(points)>1 and forced is None and not extra and (button:=p.point('选项效果',790,1185)):
+        evaluate=len(points)>1 and forced is None and not extra and not any('攻击BOSS' in s for s in names)
+        from_library=local_effects(self.assets,known,self.plan,len(points)) if evaluate else []
+        opts=from_library
+        if evaluate and not opts and (button:=p.point('选项效果',790,1185)):
             self.tap('event-effects',button)
-            detail=self.page(.5)
-            if not detail.has('^选项$') or not (back:=detail.point('^关闭$',680)):
+            for attempt in range(3):
+                detail=self.page(.5 if not attempt else .22)
+                if detail.has('^选项$') and (back:=detail.point('^关闭$',680)):
+                    break
+            else:
                 raise Hold('未打开选项效果，停止推进')
             self.log.shot(detail.im,'effects')
             more=[]
@@ -150,6 +259,10 @@ class Events:
                     raise Hold('选项效果未完整显示，禁止按半页内容选项')
                 self.dev.swipe('scroll-effects',473,757,473,540,500)
                 tail=self.page(.60)
+                for _ in range(2):
+                    if tail.has('^选项$') and tail.has('^关闭$'):
+                        break
+                    tail=self.page(.20)
                 if not tail.has('^选项$') or not tail.has('^关闭$'):
                     raise Hold('滚动后未能确认选项效果框')
                 self.log.shot(tail.im,'effects-more')
@@ -181,11 +294,12 @@ class Events:
             idx,scores=select_effects(opts,self.state.get('mood',3),self.state.get('hp',70) if hp is None else hp,
                                       self.policy.profile.get('weights',[1.,1.25,1.,.85,1.]),cap or 100,
                                       self.plan.get('conserve_energy',True))
-            source='游戏内选项效果'
+            source='本地事件库' if from_library else '游戏内选项效果'
         elif len(points)>1:
             raise Hold('选项和收益没有逐项对应，已停止跳过')
         self.log.event('event',title=title,story_id=known and known['story_id'],options=names,
-                       visible_effects=opts,scores=scores,chosen=idx+1,source=source,
+                       visible_effects=[] if from_library else opts,local_effects=from_library,
+                       scores=scores,chosen=idx+1,source=source,
                        message=f'事件 {title[:19]} · 第 {idx+1} 项 · {source}')
         self.tap('event-'+str(points[idx][1]),points[idx],limit=2)
         self.log.wait(.37)

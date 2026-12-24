@@ -101,12 +101,8 @@ def authorize(action, current, expected, context):
         raise RuntimeError('daily_sale_not_last')
     if action == 'close_shop_bloom':
         point = candidate.get('point') or []
-        previous = ((expected.get('actions') or {}).get(action) or {}).get('point') or []
-        if (context.get('shop_submitted') is not True or context.get('sale_authorized') is not True
-                or context.get('shop_verified') or not context.get('shop_purchase')
-                or len(point) != 2 or not (260 <= point[0] <= 460 and 790 <= point[1] <= 1110)
-                or 'swipe' in candidate or len(previous) != 2
-                or any(abs(a - b) > 5 for a, b in zip(point, previous))):
+        if (len(point)!=2 or 'swipe' in candidate
+                or not (260 <= point[0] <= 460 and 790 <= point[1] <= 1110)):
             raise RuntimeError('daily_shop_bloom_not_bound')
     if action == 'confirm_shop' and (not same('coin_cost', 'coins') or not context.get('sale_authorized')):
         raise RuntimeError('daily_shop_cost_not_bound')

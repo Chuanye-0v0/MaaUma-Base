@@ -40,13 +40,28 @@ def test_shop_bloom_only_close(api):
     ctx = dict(sale_authorized=True, shop_submitted=True, shop_purchase=dict(cost=50, before=250))
     check = api.live.authorize
     assert check('close_shop_bloom', state, state, ctx)['point'] == [360, 919]
-    for bad in ({}, dict(ctx, shop_verified=True), dict(ctx, shop_submitted=False), dict(ctx, sale_authorized=False)):
+    bleed=api.observe(raw,popup+[token('确定',[300,1030,405,1090]),token('取消',[120,1020,188,1080])])
+    assert bleed['actions']==state['actions']
+    for label in ('支付','购买确认','兑换确认'):
+        assert not api.observe(raw,popup+[token(label,[220,36,412,68])])['actions']
+    for stale in ({},dict(ctx,shop_verified=True),dict(ctx,shop_submitted=False),dict(ctx,sale_authorized=False)):
+        assert check('close_shop_bloom',state,dict(state,actions={}),stale)['point']==[360,919]
+    for candidate in [dict(point=[170,905]),dict(point=[360,919],swipe=[1,2,3,4])]:
         with pytest.raises(RuntimeError):
-            check('close_shop_bloom', state, state, bad)
+            check('close_shop_bloom',dict(state,actions={'close_shop_bloom':candidate}),state,{})
     with pytest.raises(RuntimeError):
         check('exchange_shop', state, state, ctx)
-    with pytest.raises(RuntimeError):
-        check('close_shop_bloom', state, dict(state, actions={}), ctx)
+
+
+def test_residual_bloom_only_closes_and_returns_home(api):
+    calls=[]
+    def step(action,stop,before):
+        calls.append(action)
+        return dict(source_page=before['page'],observation=dict(page='home'))
+    run=api.runner(SimpleNamespace(context={},step=step),lambda _:None,Event())
+    run.current=dict(page='shop_bloom')
+    run._home()
+    assert calls==['close_shop_bloom']
 
 
 @pytest.mark.parametrize('notices', [

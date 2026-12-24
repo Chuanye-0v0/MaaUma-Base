@@ -271,7 +271,11 @@ class DailyTasksRunner:
         raise RuntimeError('daily_shop_result_unverified')
 
     def _home(self):
-        self._sale()
+        if self.current['page']=='shop_bloom':
+            # A notice left open before this run is not a new sale.
+            self._act('close_shop_bloom', {'limited_shop', 'shop_menu', 'home'})
+        else:
+            self._sale()
         self._navigate_home()
 
     def _navigate_home(self):
@@ -647,7 +651,7 @@ class DailyTasksRunner:
                 self.previous_page = 'race_ready'
                 self._wait({'race_rewards', 'selection', 'daily_races', 'daily_details', 'limited_sale', 'limited_shop', 'home'} if pending_rewards else {'limited_shop'} if self.device.context['stage'] == 'open_limited_shop' else {'race_resume', 'race_ready', 'race_grid', 'animation', 'race_result', 'race_rewards', 'limited_sale'})
             else:
-                self._wait({'home', 'daily_races', 'selection', 'daily_details', 'missions', 'mission_dialog'} if resume_from is not None else {'home', 'gifts', 'missions', 'arena', 'races'})
+                self._wait({'home', 'daily_races', 'selection', 'daily_details', 'missions', 'mission_dialog'} if resume_from is not None else {'home', 'gifts', 'missions', 'arena', 'races', 'shop_bloom'})
             if resume_from is not None:
                 if self.current['page'] in {'selection', 'daily_details'} and any((self.current.get(key) != context.get(key) or context.get(key) is None for key in ('course', 'difficulty'))):
                     raise RuntimeError('daily_navigation_resume_course_changed')
