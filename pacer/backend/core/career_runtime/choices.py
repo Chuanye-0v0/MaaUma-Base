@@ -1,0 +1,92 @@
+"""Read common option controls and stitch scrolled in-game effect panels."""
+from __future__ import annotations
+import cv2
+import numpy as np
+from .screen import Hold
+from ..auto_trainer.event_options import (
+    detect_event_option_layout, event_option_rows_ready, single_story_event_option_point,
+)
+
+
+def option_layout(image, visible_text=None, *, detector=detect_event_option_layout,
+                  single=single_story_event_option_point):
+    result=detector(image,visible_text=visible_text)
+    if result.get('points'):
+        return result
+    point=single(image)
+    if point is None:
+        return {**result,'option_count':0,'ordered_points':[]}
+    return {'points':{'top':point},'ordered_points':[point],'option_count':1}
+
+
+def button_points(p):
+    if not event_option_rows_ready(p.im):
+        return []
+    points = option_layout(p.im).get('ordered_points') or []
+    if not p.has('选项效果',790,1185) and not (p.has('事件|^养成$|^训练$',0,315)
+             and p.has('记录|跳过|缩短版',1170) and all(400<y<910 for x,y in points)):
+        return []
+    return [(int(x),int(y)) for x,y in points]
+
+
+def _bar(p):
+    pixels=p.im[378:851,694:699]
+    lum=pixels.mean(axis=2)
+    idx=np.flatnonzero(((lum>65)&(lum<181)&(np.ptp(pixels,axis=2)<50)).sum(axis=1)>=2)
+    if len(idx)>55:
+        return int(idx[0]),int(idx[-1])
+    return None
+
+
+def _content(p):
+    return p.im[380:845,26:688]
+
+
+def _offset(old,new):
+    """Align the two overlapping views, ignoring the fixed header, rail and footer."""
+    prev,current=_content(old),_content(new)
+    a,b=_bar(old),_bar(new)
+    if a is None or b is None or b[0]<=a[0]:
+        raise Hold('选项效果没有滚动，未选择')
+    expected=round((b[0]-a[0])*len(prev)/(a[1]-a[0]+1))
+    lo=max(1,expected-25)
+    hi=min(len(prev)-52,expected+25)
+    if hi<lo:
+        raise Hold('选项效果分页缺少重叠')
+    crop=current[4:len(prev)-hi-4]
+    scores=cv2.matchTemplate(prev[4+lo:len(prev)-4],crop,cv2.TM_CCOEFF_NORMED)
+    score,(_,shift)=cv2.minMaxLoc(scores)[1::2]
+    if score<.80:
+        raise Hold('无法核对选项效果分页，未选择')
+    return lo+shift
+
+
+def effects(p, more=()):
+    if not p.has('^选项$') or not p.has('^关闭$'):
+        return []
+    view=[_content(p)]
+    labels=[]
+    offset=0
+    boundary=0
+    for prior,new in zip([p,*more],more):
+        shift=_offset(prior,new)
+        start=offset+len(_content(p))-shift//2
+        labels.extend((s,y-380+offset) for s,x,y in prior.labels
+                      if boundary <= y-380+offset < start and 27<=x<687)
+        boundary=start
+        view.append(_content(new)[-shift:])
+        offset+=shift
+    last=more[-1] if more else p
+    labels.extend((s,y-380+offset) for s,x,y in last.labels
+                  if 380<=y<845 and 27<=x<687 and y-380+offset>=boundary)
+    combined=np.vstack(view)
+    h,s,v=cv2.split(cv2.cvtColor(combined,cv2.COLOR_BGR2HSV))
+    green = ((h>=28)&(h<74)&(s>72)&(v>150))[:,50:670]
+    idx=np.flatnonzero(green.mean(axis=1)>.48)
+    bands=[g for g in np.split(idx,np.where(np.diff(idx)>2)[0]+1) if g.size>7]
+    titles=[(int(g[0]),int(g[-1])) for g in bands if len(g)<43]
+    result=[]
+    for i,(top,bottom) in enumerate(titles):
+        end = titles[i+1][0] if i+1<len(titles) else len(combined)
+        result.append(' '.join(s for s,y in labels if bottom<y<end))
+    return result

@@ -19,6 +19,17 @@ public sealed partial class EventPreferenceEditor
     private readonly string[] withChars;
     private readonly List<string> withPriorityList;
     private readonly StackPanel withListPanel;
+    private readonly StackPanel withCard;
+    private readonly List<Control> larcEventControls = new();
+    private bool useLarcEvents = true;
+
+    internal void SetLarcEventRules(bool enabled)
+    {
+        useLarcEvents = enabled;
+        foreach (var control in larcEventControls) control.IsVisible = enabled;
+        automaticBody.IsVisible = enabled;
+    }
+
     private readonly Button withClearBtn;
     private readonly ComboBox withAddCombo;
     private readonly TextBox withCustomInput;
@@ -43,9 +54,11 @@ public sealed partial class EventPreferenceEditor
     {
         withPriorityList.Clear();
         if(src?["with_priority"] is JArray arr)
+        {
             foreach(var v in arr)
                 if(v.Type==JTokenType.String&&!string.IsNullOrWhiteSpace((string?)v)&&!withPriorityList.Contains(((string)v!).Trim()))
                     withPriorityList.Add(((string)v!).Trim());
+        }
         else if(src?["with_target"] is JValue lv&&!string.IsNullOrWhiteSpace((string?)lv))
             withPriorityList.Add(((string)lv!).Trim());
     }

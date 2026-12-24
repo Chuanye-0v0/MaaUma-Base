@@ -178,22 +178,28 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
     {
         var baselinePolicyId=((options.Parent as JProperty)?.Parent?.Parent as JProperty)?.Name;
         var baselineTargets=baselinePolicyId==null?null:visualBaseline.Obj("policies").Obj(baselinePolicyId).Obj(kind=="cut"?"cut_options":"career_options").Obj("targets");
+        var uaf=(string?)document["scenario_id"]=="uaf";
+        var parent=(string?)document["purpose_id"]=="parent_career";
+        var defaults=UafRunOptions.DefaultGoals(parent);
         var editor=new UmaAttributeGoalEditor(()=>options["targets"] as JObject,()=>options["larc_policy"] as JObject,(targets,weights)=> {
             var policyForWeights=weights.Count>0?PolicyForAttributeEdit(options):null;
             if(targets.Count>0) {
                 var values=Object(options,"targets");
                 // The workflow target contract requires all five entries. Materialize
                 // the displayed defaults only on an explicit target edit.
-                foreach(var pair in new[]{("speed",1550),("stamina",1200),("power",1200),("guts",1200),("wisdom",1200)})
-                    if(values[pair.Item1]==null||values[pair.Item1]!.Type==JTokenType.Null)values[pair.Item1]=pair.Item2;
-                foreach(var property in targets.Properties())values[property.Name]=property.Value.Type==JTokenType.Null?(property.Name=="speed"?1550:1200):property.Value.DeepClone();
+                int Default(string key)=>uaf?(int)defaults[key]!:(key=="speed"?1550:1200);
+                foreach(var key in UafRunOptions.StatKeys)
+                    if(values[key]==null||values[key]!.Type==JTokenType.Null)values[key]=Default(key);
+                foreach(var property in targets.Properties())
+                    values[property.Name]=property.Value.Type==JTokenType.Null?Default(property.Name):property.Value.DeepClone();
             }
             if(weights.Count>0) {
                 var values=Object(policyForWeights!,"attribute_weights");
                 foreach(var property in weights.Properties())if(property.Value.Type==JTokenType.Null)values.Remove(property.Name);else values[property.Name]=property.Value.DeepClone();
             }
             Emit();
-        },value=>{var policy=PolicyForAttributeEdit(options);if(value==null)policy.Remove("after_target_credit");else policy["after_target_credit"]=value.DeepClone();Emit();},prefix,()=>AttributePriorityNotice(options,settings,kind),compactCards,baselineTargets??new JObject());
+        },value=>{var policy=PolicyForAttributeEdit(options);if(value==null)policy.Remove("after_target_credit");else policy["after_target_credit"]=value.DeepClone();Emit();},prefix,()=>uaf?(parent?"W2-Parent 会兼顾因子门槛和这里填写的目标。":"W2 按目标缺口评估训练。留空恢复该项的策略默认值。")
+            :AttributePriorityNotice(options,settings,kind),compactCards,baselineTargets??new JObject(),uaf?defaults:null);
         editor.PendingChanged+=()=>{if(!building)PendingChanged?.Invoke();};attributeEditors.Add(editor);return editor;
     }
     private JObject PolicyForAttributeEdit(JObject options)

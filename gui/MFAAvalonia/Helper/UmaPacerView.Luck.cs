@@ -38,17 +38,17 @@ public sealed partial class UmaPacerView
     private readonly Image realtimeLuckMascot = new() {
         Name="PacerRealtimeLuckMascot",Width=LuckMascotDipSize,Height=LuckMascotDipSize,
         Stretch=Stretch.Uniform,UseLayoutRounding=true,VerticalAlignment=VerticalAlignment.Top,
-        IsVisible=false,Effect=new DropShadowEffect{BlurRadius=8,OffsetX=0,OffsetY=2,Opacity=.22}
+        Clip=new RectangleGeometry(new Rect(0,0,LuckMascotDipSize,LuckMascotDipSize),23,23),
+        IsVisible=false,Effect=new DropShadowEffect{BlurRadius=6,OffsetX=0,OffsetY=2,Opacity=.14}
     };
     private readonly Canvas realtimeLuckGaugeCanvas=new(){Name="PacerLuckGauge",Height=26,IsHitTestVisible=false};
     private readonly Border realtimeLuckGaugeMarker=new(){Name="PacerLuckGaugeMarker",Width=3,Height=24,CornerRadius=new CornerRadius(1),IsHitTestVisible=false};
     private double realtimeLuckGaugeScore;
-    private readonly Dictionary<string,Bitmap?> realtimeLuckIcons=new();
+    private string mascotExpression="idle";
     private readonly Dictionary<string,Bitmap?> realtimeLuckCrispIcons=new();
     private Control? realtimeLuckCard;
     private TopLevel? realtimeLuckWatchedTopLevel;
     private bool realtimeLuckHasScore=true;
-    private string? realtimeLuckMood="steady";
     private string? realtimeLuckRenderedMood;
     private int realtimeLuckRenderedPixels;
     private JObject? cachedRecordedLuck,cachedDailyBest,cachedDailyWorst;
@@ -84,6 +84,7 @@ public sealed partial class UmaPacerView
             null or "idle"=>"idle",
             _ when score>=10=>"positive",_ when score<=-10=>"negative",_=>"steady"
         };
+        mascotExpression=key;
         realtimeLuckBubble.Text=LuckBubbleCopy[key];
     }
     private static Border BuildDailyExtremumBadge(string name,string caption,TextBlock valueBlock,string tip)
@@ -196,7 +197,6 @@ public sealed partial class UmaPacerView
         realtimeLuckScore.Text = isLive ? "本局胡度 0.0 · 开局准备中（0.0 为理论期望均线）" : "本局胡度 0.0 · 待开局（0.0 为理论期望均线）";
         realtimeLuckJudgment.Text = realtimeLuckCardJudgment.Text = "";
         realtimeLuckJudgment.IsVisible = realtimeLuckCardJudgment.IsVisible = false;
-        realtimeLuckMood = isLive ? "warming_up" : "steady";
     }
 
     private void RenderRealtimeLuck(JObject? snapshot)
@@ -300,8 +300,6 @@ public sealed partial class UmaPacerView
         realtimeLuckCardJudgment.Text = realtimeLuckJudgment.Text;
         realtimeLuckCardJudgment.IsVisible = realtimeLuckJudgment.IsVisible;
 
-        var mood = (string?)displayLuck["mood"];
-        realtimeLuckMood = mood is "warming_up" or "rough" or "steady" or "lucky" ? mood : "steady";
         SetRealtimeLuckVisible(true);
         RenderRealtimeLuckMascot(realtimeLuckCard?.IsVisible == true);
     }
@@ -316,9 +314,9 @@ public sealed partial class UmaPacerView
 
     private void RenderRealtimeLuckMascot(bool showSideLuck)
     {
-        var key = showSideLuck ? realtimeLuckMood : null;
+        var key = showSideLuck ? mascotExpression : null;
         var scaling = TopLevel.GetTopLevel(realtimeLuckMascot)?.RenderScaling ?? IconHelper.GetSystemScale();
-        var targetPx = Math.Clamp((int)Math.Round(LuckMascotDipSize * scaling), 32, 192);
+        var targetPx = Math.Clamp((int)Math.Round(LuckMascotDipSize * scaling), 32, 272);
         if (realtimeLuckRenderedMood == key && realtimeLuckRenderedPixels == targetPx) return;
         realtimeLuckRenderedMood = key;
         realtimeLuckRenderedPixels = targetPx;
@@ -329,25 +327,8 @@ public sealed partial class UmaPacerView
             var cacheKey = $"{key}:{targetPx}";
             if (!realtimeLuckCrispIcons.TryGetValue(cacheKey, out crisp))
             {
-                if (!realtimeLuckIcons.TryGetValue(key, out var raw))
-                {
-                    var path = Path.Combine(AppContext.BaseDirectory, "resource", "umaa-hishi-miracle.png");
-                    if(!File.Exists(path))path=Path.Combine(AppContext.BaseDirectory,"resource","pacer","luck-mascot",key+".png");
-                    try
-                    {
-                        if (File.Exists(path))
-                        {
-                            using var fs = File.OpenRead(path);
-                            raw = UmaIconRendering.LoadBestBitmap(fs);
-                        }
-                    }
-                    catch (Exception) { /* The readout remains useful without this local image. */ }
-                    realtimeLuckIcons[key] = raw;
-                }
-                if (raw is not null)
-                {
-                    crisp = UmaIconRendering.ScaleCrisp(raw, targetPx, 0.56);
-                }
+                var raw=QibaoPortraits.Get(key);
+                crisp=UmaIconRendering.ScaleCrisp(raw,targetPx,0.36);
                 realtimeLuckCrispIcons[cacheKey] = crisp;
             }
         }

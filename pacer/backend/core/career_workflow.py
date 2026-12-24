@@ -396,7 +396,7 @@ def normalize(document):
                 options['race_running_styles'] = normalize_race_running_styles(options['race_running_styles'])
             if options.get('custom_races') is not None:
                 from core.auto_trainer.larc_custom_race_catalog import normalize_custom_races
-                options['custom_races'] = normalize_custom_races(options['custom_races'])
+                options['custom_races'] = normalize_custom_races(options['custom_races'],scenario=result.get('scenario_id','larc'))
             if 'targets' in options:parse_targets(options['targets'])
             parse_strategy_options(options.get('strategy','baseline'), options.get('failure_limit',25))
             if 'larc_policy' in options:

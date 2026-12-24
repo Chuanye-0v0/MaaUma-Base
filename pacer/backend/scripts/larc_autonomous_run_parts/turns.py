@@ -26,17 +26,18 @@ def run_turns(career):
     else:
         career.source, career.reason = hooks._route_to_menu(ctx, output / "entry", summary, save_summary,
                                         observe_only=ctx.expected is not None)
-    while career.source is not None:
-        if process_turn(career, TurnAttempt(ctx.progress["next_turn"])) is TurnFlow.STOP:
-            break
+    from core.career_runtime.flow import run_attempts
+    run_attempts(career, ready=lambda c: c.source is not None,
+                 new_attempt=lambda c: TurnAttempt(c.ctx.progress["next_turn"]),
+                 handlers=(process_turn,), stop=TurnFlow.STOP)
     if summary["status"] == "running":
         hooks._stop(summary, career.reason)
 
 
 def process_turn(career, turn):
-    for handle in (home.read_home, home.screen_home, home.check_home_targets, preparation.prepare_home,
-                   preparation.run_custom_race, outing.prepare_turn, pipeline.execute_pipeline,
-                   pipeline.resolve_pipeline):
-        outcome = handle(career, turn)
-        if outcome is not None:
-            return outcome
+    from core.career_runtime.flow import first_result
+    return first_result(career, turn, (
+        home.read_home, home.screen_home, home.check_home_targets, preparation.prepare_home,
+        preparation.run_custom_race, outing.prepare_turn, pipeline.execute_pipeline,
+        pipeline.resolve_pipeline,
+    ))

@@ -33,7 +33,7 @@ def action_kind(observed, action):
     from core.location_navigation import SETTLEMENT_ROUTES
     if page in SETTLEMENT_ROUTES and SETTLEMENT_ROUTES[page] == action:
         return 'presentation'
-    if (page, action) in {('champions_round_reward', 'advance_round_reward'), ('champions_round_reward', 'continue_round_reward'), ('champions_claim_receipt', 'close_claim'), ('promotion', 'skip_promotion'), ('story_unlock', 'close_story'), ('login_reward', 'continue_login_reward'), ('claim_success', 'close_claim'), ('multi_rewards', 'close_multi_rewards'), ('race_rewards', 'next_rewards'), ('shop_success', 'close_shop_success'), ('race_result', 'next_result'), ('results', 'continue_results'), ('summary', 'next'), ('story', 'close_story'), ('high_score', 'dismiss_high_score')}:
+    if (page, action) in {('champions_round_reward', 'advance_round_reward'), ('champions_round_reward', 'continue_round_reward'), ('champions_claim_receipt', 'close_claim'), ('promotion', 'skip_promotion'), ('story_unlock', 'close_story'), ('login_reward', 'continue_login_reward'), ('claim_success', 'close_claim'), ('multi_rewards', 'close_multi_rewards'), ('race_rewards', 'next_rewards'), ('shop_success', 'close_shop_success'), ('shop_bloom', 'close_shop_bloom'), ('race_result', 'next_result'), ('results', 'continue_results'), ('summary', 'next'), ('story', 'close_story'), ('high_score', 'dismiss_high_score')}:
         return 'presentation'
     horse_selection = observed.get('page') == 'selection' and action.startswith('horse_') and action[6:].isdigit()
     result_view = action in {'view_result', 'view_results', 'resume_view_result'} and observed.get('page') == 'race_ready'

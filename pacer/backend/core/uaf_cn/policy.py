@@ -1,0 +1,222 @@
+"""Fit current UAF observations to the bundled W2 recommendation API."""
+from __future__ import annotations
+
+import json
+from collections import Counter
+from copy import deepcopy
+from pathlib import Path
+from time import perf_counter
+
+from ..uaf.feature_encoder import build_legal_mask
+from .assets import DIGESTS, load_strategy
+from .projection import Forecast, BASE_CAPS, cumulative_wins
+from .vision import COLORS, CLOCKS
+
+
+def _consensus(candidates):
+    values = Counter(v for v in candidates if v is not None)
+    if not values:
+        return None
+    value, hits = values.most_common(1)[0]
+    return value if hits*2 > sum(values.values()) else None
+
+
+def assemble_board(plan, state, hud, tabs, grid):
+    """Keep raw observations immutable; attach all live approximations to the model copy."""
+    if len(tabs) != 5 or [t['slot'] for t in tabs] != list(range(5)):
+        raise ValueError('尚未取得五个训练预览')
+    turn = hud['turn']
+    if not 0 <= turn < 78 or turn in state.get('uaf_fixed',plan['goals']):
+        raise ValueError('当前回合不是自由训练日')
+    if hud['vital'] is None or hud['max_vital'] is None:
+        raise ValueError('体力条未确认')
+    if not grid or len(grid) != 3 or any(not row or len(row) != 5 or None in row for row in grid):
+        raise ValueError('竞技等级缺失，需重新查看详情')
+    stats = [_consensus([o['stats'][i] for o in [hud, *tabs]]) for i in range(6)]
+    if None in stats:
+        raise ValueError('未能读全五维与技能点数')
+    estimates = {'vital': '按当前体力条宽度折算', 'max_vital': '由体力上限条估算',
+                 'consult_previews': '基于同回合可见预览和项目等级估算转色后属性、Pt、体力及联动'}
+    mood = hud.get('mood')
+    if not mood:
+        mood = state.get('mood') or 3
+        estimates['mood'] = '上次心情或普通'
+    consult = _consensus([hud.get('consultation_remaining')] + [t.get('consults') for t in tabs])
+    if consult is None:
+        consult = 0
+        estimates['consultation_remaining'] = '未见可用次数，本回合停用商量'
+    heat = [v or 0 for v in hud['heat_remaining']]
+    if None in hud['heat_remaining']:
+        estimates['heat_remaining'] = '未见触发标志的颜色按未激活处理'
+    risk_limit = plan.get('max_risk', 28)
+    if type(risk_limit) is not int or not 0 <= risk_limit <= 100:
+        raise ValueError('最大失败率须在 0 到 100 之间')
+    trainings, safe = [], []
+    cards = deepcopy(plan['deck'])
+    for idx, card in enumerate(cards):
+        card.update(trainings=[], shining_trainings=[], hint=False)
+        cached = state.get('bonds', {}).get(str(card['card_id']))
+        if cached is not None:
+            card['bond'] = cached
+            estimates[f'cards[{idx}].bond'] = '最近一次可见羁绊条的估值'
+    for i, t in enumerate(tabs):
+        if t['color'] not in COLORS or t['risk'] is None:
+            raise ValueError('训练颜色或失败率无法确认')
+        safe.append(t['risk'] <= risk_limit)
+        # Unread values are explicit only in this NN input copy. They are never
+        # written back to the HUD, the trajectory, or any confirmed receipt.
+        gains = list(t['gain'])
+        for k, value in enumerate(gains):
+            if value is None:
+                estimates[f'trainings[{i}].gains[{k}]'] = '本项未读清，模型不计此收益'
+                gains[k] = 0
+        if t['level_gain'] is None:
+            estimates[f'trainings[{i}].level_gain'] = '本项增量未读清；转色估算使用卡组与上一手信息'
+        level = grid[COLORS.index(t['color'])][i]
+        row = dict(color=t['color'], gains=gains, failure_rate=t['risk'], selected_level=level,
+                   level_gain=t['level_gain'] or 0, shining=any(p['shining'] for p in t['cards']))
+        if isinstance(t.get('hp_delta'), int):
+            row.update(vital_delta=t['hp_delta'], vital_delta_estimated=True)
+        trainings.append(row)
+        for p in t['cards']:
+            n = p['card_slot']
+            if n is None:
+                continue
+            card = cards[n]
+            if card['card_id'] != p['card_id']:
+                raise ValueError('预览头像与当前支援卡组不一致')
+            card['trainings'].append(i)
+            card['hint'] |= bool(p['hint'])
+            card['bond'] = max(card.get('bond', 0), int(p['bond_estimate']))
+            estimates[f'cards[{n}].bond'] = '可见羁绊条的估值'
+            if p['shining']:
+                card['shining_trainings'].append(i)
+    uses = state.get('outings', 0)
+    has_ryoka = any(c['card_id'] in (10104,30188) for c in cards)
+    unlocked = has_ryoka and bool(hud.get('friend_badge') or state.get('unlocked'))
+    # Index 51 only represents Ryoka while an available friend marker is
+    # actually visible. In camp that control is replaced by a joint rest.
+    available = bool(unlocked and uses < 5 and hud.get('friend_badge')
+                     and not (36 <= turn <= 39 or 60 <= turn <= 63))
+    board = dict(turn=turn, uma_id=plan['uma_id'], goal_turns=sorted(plan['goals']),
+                 stats=stats[:5], skill_pt=stats[5], vital=hud['vital'], max_vital=hud['max_vital'],
+                 mood=mood, race_streak=state.get('race_streak', 0),
+                 bad_skin=bool(state.get('bad_skin')), ryoka_unlocked=unlocked,
+                 ryoka_outings_completed=uses, consultation_remaining=consult,
+                 uaf_target_level=10*(1+sum(turn >= t for t in CLOCKS)),
+                 discipline_levels=grid, heat_remaining=heat, trainings=trainings, cards=cards,
+                 last_action=state.get('last_action'), estimated_fields=estimates,
+                 legal_controls=dict(train=safe, consultation=consult > 0 and plan.get('consult', True)
+                                     and turn!=state.get('converted_turn') and not state.get('conversion'),
+                                     rest=not available, outing=available,
+                                     race=False, infirmary=False))
+    wins = state.get('wins', [])
+    ceilings = []
+    for i in range(5):
+        values = [z.get('stat_caps',[None]*5)[i] for z in tabs]
+        reported = _consensus(values)
+        if reported is not None and values.count(reported)>=2 and stats[i]<=reported<=2500:
+            ceilings.append(reported)
+        else:
+            default=plan.get('cap_reference',BASE_CAPS)
+            ceilings.append(max(stats[i],state.get('stat_caps',default)[i]))
+            estimates[f'stat_caps[{i}]'] = '沿用上次可读上限或开局参考值'
+    board['stat_caps'] = ceilings
+    board['goal_turns'] = list(state.get('uaf_fixed',plan['goals']))
+    board['scheduled'] = sorted(int(k) for k in state.get('uaf_schedule',plan['schedule']))
+    if plan['mode']=='parent':
+        board['uaf_fixed'] = list(state.get('uaf_fixed',plan['goals']))
+        board['uaf_elective'] = sorted(int(k) for k in state.get('uaf_schedule',plan['schedule']))
+    board['wins_by_color'] = cumulative_wins(state.get('wins_by_color',[]),grid,turn,wins)
+    board['ryoka_contacted'] = bool(state.get('ryoka_contacted') or unlocked)
+    if len(wins) == sum(turn >= t for t in CLOCKS) and all(n == 15 for n in wins):
+        board['tournament_color_wins'] = [5*len(wins)]*3
+    return board
+
+
+
+class Policy:
+    def __init__(self,assets,plan):
+        self.assets=Path(assets)
+        self.branch=plan['mode']
+        self.strategy_id=plan['strategy_id']
+        self.engine,rule,self.digest=load_strategy(self.branch,self.strategy_id)
+        self.purpose=rule['purpose']
+        self.variant=rule['variant']
+        self.version=rule['name']
+        if plan['strategy']!=self.version or plan['variant']!=self.variant:
+            raise ValueError('策略名称或分支与运行记录不一致')
+        self.parent=self.branch=='parent'
+        self.max_risk=plan['max_risk']
+        self.profile=dict(plan['profile'],name=self.strategy_id,mode='parent' if self.parent else 'cm')
+        self.rule=self.version+'/'+self.variant
+        self.parent_goals=sorted(plan['goals'])
+        self.parent_races=sorted(map(int,plan['schedule']))
+        self.initial_unique=1
+        self.forecast=Forecast(self.assets)
+
+    def snapshot(self):
+        return dict(model=self.version,strategy_id=self.strategy_id,variant=self.variant,
+                    sha256=self.digest,rule=self.rule,branch=self.branch,max_risk=self.max_risk,
+                    profile=deepcopy(self.profile),inputs=dict(DIGESTS),
+                    fixed=self.parent_goals,elective=self.parent_races,extra_races=False)
+
+    def current_menu(self, board, wins):
+        controls = dict(board,training_colors=[x['color'] for x in board['trainings']])
+        # Parent races are owned by the scenario host. The general legality
+        # checker only needs the race-vs-training purpose, not a model head.
+        mask,names = build_legal_mask(controls,self.profile)
+        mask = mask.tolist()
+        if mask[52] or mask[53]:
+            raise ValueError('尚未开放自主加赛和保健室')
+        caps = board.get('stat_caps',BASE_CAPS)
+        obs = self.forecast.offers(board,mask,wins,caps)
+        turn = board['turn']
+        goals = set(board['goal_turns']) | set(board.get('scheduled',self.parent_races))
+        if turn in goals:
+            raise ValueError('已排赛日无自由行动')
+        if self.parent:
+            fixed=set(board.get('uaf_fixed',self.parent_goals))
+            elective=set(board.get('uaf_elective',self.parent_races))
+            goals=fixed|elective
+            if fixed & elective or turn in goals:
+                raise ValueError('已排赛日不能送入自由行动评分器')
+            # Estimate only. Never treat the projected rating as a result.
+            level=self.initial_unique+sum(turn>day for day in (49,53,70))
+            obs.update(fixed=sorted(fixed),elective=sorted(elective),skill_pt=board['skill_pt'],
+                       unique=170*level)
+        levels = board['discipline_levels']
+        obs.update(turn=turn, goals=sorted(goals), stats=board['stats'], caps=caps[:],
+                   vital=board['vital'], max_vital=board['max_vital'], mood=board['mood'],
+                   bad_skin=board['bad_skin'], heat=board['heat_remaining'], levels=levels,
+                   colors=list(map(sum,levels)), consults=board['consultation_remaining'],
+                   uaf_wins=list(wins), free_left=sum(i not in goals for i in range(turn,78)),
+                   races_left=0, mask=mask, actions=names, races=[], streak=board['race_streak'],
+                   **{k:self.profile[k] for k in ('target','floor','weights')})
+        return obs
+
+    def decide(self,board,wins=()):
+        # The scorer recommends an index only. The host still owns the visible menu,
+        # action budget, race routing, control recognition and dispatch.
+        start=perf_counter()
+        obs=self.current_menu(board,wins)
+        scores=self.engine.decide(obs,purpose=self.purpose,risk_limit=self.max_risk,
+                                  variant=self.variant,detail=True)
+        if scores.get('execution_allowed') is not False or scores.get('variant')!=self.variant:
+            raise ValueError('UAF 策略返回格式不匹配')
+        i = scores['pick']
+        if type(i) is not int or not 0<=i<52 or not obs['mask'][i] or scores.get('action')!=obs['actions'][i]:
+            raise ValueError('W2 返回了不可用的动作')
+        names = obs['actions']
+        estimates = dict(board['estimated_fields'],training_cost='按卡片效果及联动数推算，失败率使用画面值')
+        if 'stat_caps' not in board:
+            estimates['caps']='开局参考上限'
+        if self.parent:
+            estimates['unique']=f"固有技能按每级 170 分估算，当前估算 {obs['unique']} 分"
+        return dict(turn=board['turn'],index=i,action=names[i],raw_index=i,raw_action=names[i],
+                    strategy_id=self.strategy_id,variant=self.variant,applied_rule=self.rule,
+                    legal=[j for j,ok in enumerate(obs['mask']) if ok],
+                    top3=[(x['action'],x['total']) for x in scores['choices'][:3]],
+                    estimated_fields=estimates,inference_ms=round((perf_counter()-start)*1000,3),
+                    sha256=self.digest,option=obs['options'].get(i),scores=scores,
+                    forecast_options=obs['options'])

@@ -133,6 +133,71 @@ def _complete_entries_agree(parser, entries: list[dict[str, Any]]) -> bool:
     return all((parser._partial_agrees_with_complete(entry, canonical) and parser._partial_agrees_with_complete(canonical, entry) for entry in entries[1:]))
 
 
+def _prefer_clear_reobservations(parser, entries, paths):
+    """Use a fully verified row on the next page when the footer obscured its price.
+
+    No values are spliced between observations. Require an exact name and
+    tier, matching title pixels, consistent controls and independent price
+    evidence. Never discard contradictory prices, hints or complete rows.
+    """
+    if len(paths)<2:
+        return entries
+    groups = {}
+    for i,row in enumerate(entries):
+        groups.setdefault(_dedupe_key(row),[]).append(i)
+    omitted=set()
+    for pair in groups.values():
+        if len(pair)!=2:
+            continue
+        i,j=pair
+        old,new=entries[i],entries[j]
+        reasons=set(old.get('unknown_reason') or [])
+        if ('cost_unreadable' not in reasons or reasons-{'cost_unreadable','row_partially_visible'}
+                or old.get('cost') is not None or new.get('unknown_reason')!=[]
+                or type(new.get('cost')) is not int or new['cost']<=0
+                or not new.get('name') or new.get('rarity') in (None,'unknown')
+                or new.get('acquired') is not False or new.get('plus_available') is not True
+                or new.get('minus_state')!='disabled'
+                or any(old.get(k)!=new.get(k) for k in ('name','rarity','frame','acquired','plus_available',
+                                                          'minus_state','hint_level','discount_percent'))):
+            continue
+        desc=''.join((old.get('description') or '').split())
+        if (not desc or not new.get('description') or
+                (_description_key(desc)!=_description_key(new['description']) and
+                 not ('row_partially_visible' in reasons and any(k in desc for k in ('默认','显示说明','升序'))))):
+            continue
+        if (min((row.get('field_confidence') or {}).get('name') or 0 for row in (old,new))<.90
+                or any(((new.get('field_confidence') or {}).get(k) or 0)<.90
+                       for k in ('cost','structure','description'))):
+            continue
+        a,b=(r.get('source_evidence') or [] for r in (old,new))
+        if len(a)!=1 or len(b)!=1 or a[0].get('fragment_only') or b[0].get('fragment_only'):
+            continue
+        left,right=a[0],b[0]
+        p=left.get('page_index')
+        if (type(p) is not int or not 0<=p<len(paths)-1 or right.get('page_index')!=p+1
+                or left.get('source_page')!=str(paths[p]) or right.get('source_page')!=str(paths[p+1])):
+            continue
+        boxes=[x.get('normalized_row_bbox') for x in (left,right)]
+        if not all(isinstance(r,list) and len(r)==4 and all(type(v) is int for v in r) for r in boxes):
+            continue
+        prev,full=boxes
+        if (prev[::2]!=full[::2] or not 1010<=prev[3]<=parser.LIST_VIEWPORT[3]
+                or not 75<=prev[3]-prev[1]<=parser.ROW_HEIGHT
+                or full[3]-full[1]!=parser.ROW_HEIGHT or full[1]<480 or full[3]>940
+                or not 0<prev[1]-full[1]<=parser.MAX_SKILL_OVERLAP_SHIFT):
+            continue
+        # Read the two declared capture paths, never a path supplied by OCR.
+        images=[parser._normalize_image(parser._read_image(paths[k]))[0] for k in (p,p+1)]
+        if any(img.shape[:2]!=(1280,720) for img in images):
+            continue
+        title=cv2.cvtColor(images[0][prev[1]+8:prev[1]+44,140:382],cv2.COLOR_BGR2GRAY)
+        area=cv2.cvtColor(images[1][full[1]-6:full[1]+58,138:384],cv2.COLOR_BGR2GRAY)
+        if title.std()>12 and cv2.matchTemplate(area,title,cv2.TM_CCOEFF_NORMED).max()>=.95:
+            omitted.add(i)
+    return [row for i,row in enumerate(entries) if i not in omitted]
+
+
 def deduplicate_skill_entries(parser, entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Merge duplicate rows while retaining every source evidence item."""
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -432,7 +497,7 @@ def parse_skill_acquisition_pages(parser, page_paths: Iterable[str | Path], *, o
     current_skill_points = point_counts.most_common(1)[0][0] if point_counts else None
     if len(point_counts) > 1:
         warnings.append('current_skill_points_inconsistent_across_pages')
-    skills = parser.deduplicate_skill_entries(all_entries)
+    skills = parser.deduplicate_skill_entries(_prefer_clear_reobservations(parser,all_entries,paths))
     manifest = {'schema_version': parser.SCHEMA_VERSION, 'parser_mode': 'offline_review_only', 'ocr_backend': effective_backend, 'requested_ocr_backend': ocr_backend, 'ocr_runtime': {'executable': str(runtime.executable) if runtime is not None else None, 'tessdata_dir': str(runtime.tessdata_dir) if runtime is not None else None, 'available_languages': sorted(runtime.available_languages) if runtime is not None else [], 'missing_requested_languages': [language for language in ('chi_sim', 'eng') if runtime is None or language not in runtime.available_languages], 'tesseract': None if runtime is None else {'executable': str(runtime.executable), 'tessdata_dir': str(runtime.tessdata_dir)}, 'rapidocr': {'available': rapidocr_available, 'used_for_names': effective_backend == 'rapidocr'}}, 'assume_continuous_scroll': assume_continuous_scroll, 'current_skill_points': current_skill_points, 'pages': page_results, 'skills': skills, 'warnings': warnings, 'planner_interface': {'available_skills_source': 'skills', 'adapter': 'build_skill_planner_observation', 'requires_manual_name_to_skill_id_mapping': True, 'purchase_execution_allowed': False}}
     if destination is not None:
         parser._write_review_pack(manifest, destination)

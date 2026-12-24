@@ -38,7 +38,7 @@ def run(args, *, loader=None):
             def close_completed(self, *args, **kwargs):
                 raise RuntimeError('continuation_inventory_forbidden_close')
 
-        device = ReadOnlyDevice(args.endpoint, None, output / 'capture', expected_endpoint=args.endpoint)
+        device = ReadOnlyDevice(args.endpoint, getattr(args,'adb_path',None), output / 'capture', expected_endpoint=args.endpoint)
         device.connect()
         before = device.capture()
         if (before.get('page') != 'skills' or before.get('endpoint') != args.endpoint
@@ -76,6 +76,7 @@ def main():
         parser.add_argument('--' + name, required=True, type=Path)
     parser.add_argument('--catalog-dir', default='')
     parser.add_argument('--endpoint', required=True)
+    parser.add_argument('--adb-path')
     parser.add_argument('--execute-readonly', action='store_true')
     report = run(parser.parse_args())
     print(json.dumps({'ok': report['ok'], 'reason': report['reason'], 'purchase_executed': False}))

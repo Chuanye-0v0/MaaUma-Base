@@ -551,14 +551,14 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         }
 
         if(section is "custom_races") {
-        var raceEditor=new UmaCustomRaceCalendarEditor(options,kind,prefix,Emit){Name=prefix+"RaceCalendar"};
+        var raceEditor=new UmaCustomRaceCalendarEditor(options,kind,prefix,Emit,(string?)document["scenario_id"]=="uaf"){Name=prefix+"RaceCalendar"};
         body.Children.Add(raceEditor);
         }
     }
 
     private Control ContinuationSettings(JObject run,bool allowRestart,string prefix,bool ordinary=false,bool aceCycle=false)
     {
-        var continuation=new UmaContinuationOptions{Name=prefix+"Continuation"};
+        var continuation=new UmaContinuationOptions((string?)document["scenario_id"]=="uaf"){Name=prefix+"Continuation"};
         // SetMode can reset failure choices, so apply it before loading the original draft.
         continuation.SetMode(allowRestart,aceCycle);continuation.Load(run["continuation"] as JObject);
         var continuationProjection=continuation.ReadDraft();
@@ -567,7 +567,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         if(!JToken.DeepEquals(savedContinuation,run["continuation"] as JObject)){
             // Project the saved values through the same defaults without
             // altering the live editor's hidden picker selections.
-            var savedEditor=new UmaContinuationOptions();
+            var savedEditor=new UmaContinuationOptions((string?)document["scenario_id"]=="uaf");
             savedEditor.SetMode(allowRestart,aceCycle);savedEditor.Load(savedContinuation);
             savedProjection=savedEditor.ReadDraft();
         }

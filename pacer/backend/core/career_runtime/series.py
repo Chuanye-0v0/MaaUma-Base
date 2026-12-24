@@ -1,0 +1,232 @@
+"""Shared career-series lifecycle. No ADB calls or scenario-specific page names."""
+from copy import deepcopy
+from hashlib import sha256
+import json
+from pathlib import Path
+
+from core.career_batch import normalize
+
+
+def make_batch(root, limit):
+    limit=normalize({'max_careers':limit})['max_careers']
+    root=Path(root).resolve()
+    return dict(max_careers=limit,started=1,completed=0,current_run_id=root.name,
+                runs=[dict(run_id=root.name,run_root=str(root),status='created')],
+                tp_items_used=0,carrots_used=0,refill_policy='ordinary_opening_no_automatic_refill')
+
+
+def completed_once(batch, report):
+    row=batch['runs'][-1]
+    if row['run_id']!=report.get('run_session_id'):
+        raise ValueError('结算记录与当前育成不匹配')
+    if row['status']!='completed':
+        row.update(status='completed',completion={'reason':report.get('stop_reason'),
+                    'output':report.get('output'),'run_id':row['run_id']})
+        batch['completed']+=1
+
+
+def stopped_early(batch):
+    return (type(batch.get('stopped_after')) is int and 0<batch['stopped_after']==batch['completed']
+            and batch['runs'][-1]['status']=='completed')
+
+
+def drive_series(owner):
+    """A stop, a technical failure and an acknowledged completion are distinct."""
+    report={}
+    while True:
+        batch=owner.current()
+        if batch['completed']==batch['max_careers'] or stopped_early(batch):
+            return {**report,'status':'completed','career_complete':True,
+                    'stop_reason':'stop_after_current' if stopped_early(batch) else 'career_batch_completed',
+                    'career_batch':deepcopy(batch)},0
+        owner.checkpoint(batch)
+        before=batch['completed']
+        owner.prepare()
+        batch=owner.current()
+        if batch['completed']==batch['max_careers'] or stopped_early(batch):
+            continue
+        row=batch['runs'][-1]
+        if row['status']=='completed':
+            if batch['completed']<=before:
+                raise ValueError('下一局的开局记录尚未建立')
+            continue
+        run_id=row['run_id']
+        owner.mark('running')
+        try:
+            report,code=owner.run(Path(row['run_root']))
+        except Exception:
+            if owner.current()['runs'][-1]['status']!='completed':
+                owner.mark('stopped')
+            raise
+        if code or not (report.get('career_complete') is True or report.get('status')=='completed'):
+            if owner.current()['runs'][-1]['status']!='completed':
+                owner.mark('stopped')
+            return {**report,'career_batch':deepcopy(owner.current())},code
+        if report.get('run_session_id')!=run_id:
+            raise ValueError('育成结果不属于当前局')
+        owner.finish(report)
+        if owner.current()['completed']<=before:
+            raise ValueError('育成完成凭据没有写入，禁止重复开局')
+
+
+def plan_key(plan,serial):
+    body=json.dumps([serial,plan],sort_keys=True,ensure_ascii=False,separators=(',',':'),allow_nan=False)
+    return sha256(body.encode()).hexdigest()
+
+
+class PortraitSeries:
+    """Adapter for scenarios using the portrait runtime. A plan is immutable per series."""
+    def __init__(self,log,serial,plan,play,*,resume):
+        self.log,self.serial,self.play=log,serial,play
+        self.root=log.root.resolve()
+        self.plan=deepcopy(plan)
+        self.key=plan_key(plan,serial)
+        self.limit=normalize(plan.get('career_batch'))['max_careers']
+        exists=(self.root/'series.json').exists()
+        if not resume:
+            if exists or (self.root/'state.json').exists():
+                raise ValueError('请通过继续按钮恢复当前育成')
+            self.batch=make_batch(self.root,self.limit)
+            log.save('plan.json',self.plan)
+            self._save()
+        elif exists:
+            state=log.load('series.json')
+            if (state.get('schema')!='maauma.career.series.v1' or state.get('endpoint')!=serial
+                    or state.get('plan_key')!=self.key):
+                raise ValueError('原局与控制器或本轮方案不匹配')
+            self.batch=state['career_batch']
+            self._verify()
+        elif self.limit==1 and (self.root/'state.json').exists():
+            # Old single-career snapshots remain single. Never recompile from the new UI.
+            self.batch=make_batch(self.root,1)
+            self.batch['runs'][0]['status']='stopped'
+        else:
+            raise ValueError('没有本轮运行记录')
+
+    def _folder(self,index):
+        return self.root if index==1 else self.root/f'round-{index:04d}'
+
+    def _verify(self):
+        batch=self.batch
+        rows=batch.get('runs') or []
+        if (not 1<=len(rows)<=self.limit or batch.get('started')!=len(rows)
+                or batch.get('max_careers')!=self.limit or batch.get('current_run_id')!=rows[-1].get('run_id')
+                or batch.get('completed')!=sum(row.get('status')=='completed' for row in rows)):
+            raise ValueError('连续育成进度不一致，已保留本轮')
+        for i,row in enumerate(rows,1):
+            root=self._folder(i)
+            if (root.resolve()!=root or row.get('run_id')!=root.name or row.get('run_root')!=str(root)
+                    or row.get('status') not in ('running','created','stopped','completed')
+                    or (i<len(rows) and row['status']!='completed')):
+                raise ValueError('连续育成目录或状态不一致')
+            if row['status']=='completed' and self._receipt(root) is None:
+                raise ValueError('找不到本轮已完成的结算回执')
+
+    def _save(self):
+        if any((self.plan.get('tp_budget') or {}).values()):
+            self.batch['refill_policy']='budgeted_opening'
+            used={'tp_items':0,'carrots':0}
+            for index in range(1,self.batch['started']+1):
+                state=self._folder(index)/'state.json'
+                if not state.is_file():
+                    continue
+                debit=json.loads(state.read_bytes()).get('entry_refill')
+                if debit and debit.get('verified') is True:
+                    used[debit['kind']]+=debit['amount']
+            self.batch.update(tp_items_used=used['tp_items'],carrots_used=used['carrots'])
+        self.log.save('series.json',dict(schema='maauma.career.series.v1',endpoint=self.serial,
+                      plan_key=self.key,career_batch=self.batch))
+
+    def _receipt(self,root):
+        marker=root/'complete.json'
+        if not marker.exists():
+            return None
+        doc=json.loads(marker.read_bytes())
+        state=json.loads((root/'state.json').read_bytes())
+        if (doc.get('plan_key')!=self.key or doc.get('run_session_id')!=root.name
+                or doc.get('endpoint')!=self.serial or doc.get('final_page')!='home' or doc.get('output')!=str(marker)
+                or doc.get('career_complete') is not True or state.get('done') is not True
+                or state.get('pending') or not state.get('key') or doc.get('state_key')!=state['key']
+                or state.get('owner_plan_key')!=self.key or state.get('endpoint')!=self.serial or state.get('final_page')!='home'):
+            raise ValueError('本次结算未确认，停止连开')
+        return doc
+
+    def current(self):
+        return self.batch
+
+    def checkpoint(self,batch):
+        self.log.check()
+
+    def prepare(self):
+        batch=self.batch
+        n=batch['started']
+        root=self._folder(n)
+        if batch['runs'][-1]['status']!='completed':
+            receipt=self._receipt(root)
+            if receipt:
+                self.finish(receipt)
+            elif (root/'state.json').exists():
+                state=json.loads((root/'state.json').read_bytes())
+                if state.get('done'):
+                    # A crash between returning home and writing complete.json.
+                    if (state.get('endpoint')!=self.serial or state.get('owner_plan_key')!=self.key
+                            or state.get('final_page')!='home' or state.get('pending')):
+                        raise ValueError('上局结算证据不足，已停止连开')
+                    self.finish(self._seal(root,state))
+        if self._stop_after_current() or batch['completed']>=self.limit or batch['runs'][-1]['status']!='completed':
+            return
+        self.log.check()
+        root=self._folder(n+1)
+        if root.exists():
+            raise ValueError('下一局目录已存在，不会覆盖或重复执行')
+        batch.update(started=n+1,current_run_id=root.name)
+        batch['runs'].append(dict(run_id=root.name,run_root=str(root),status='created'))
+        self._save()
+
+    def mark(self,status):
+        self.batch['runs'][-1]['status']=status
+        self._save()
+
+    def _seal(self,root,state):
+        if (state.get('done') is not True or state.get('pending') or not state.get('key')
+                or state.get('final_page')!='home' or state.get('endpoint')!=self.serial
+                or state.get('owner_plan_key')!=self.key):
+            raise ValueError('尚未确认结算并返回主页，不计入已完成局数')
+        from .device import atomic_write,dumps
+        doc=dict(schema='maauma.career.completed.v1',run_session_id=root.name,endpoint=self.serial,plan_key=self.key,
+                 state_key=state['key'],final_page='home',career_complete=True,stop_reason='home_verified',
+                 output=str(root/'complete.json'))
+        atomic_write(root/'complete.json',dumps(doc).encode('utf-8'))
+        return doc
+
+    def run(self,root):
+        self.log.check()
+        n=self.batch['started']
+        if root!=self._folder(n) or root.resolve()!=root:
+            raise ValueError('运行目录与本轮不一致')
+        self.log.event('career-start',index=n,total=self.limit,message=f'第 {n}/{self.limit} 局 · 核对本局进度')
+        state=self.play(root,deepcopy(self.plan),not (root/'state.json').exists(),n)
+        return self._seal(root,state),0
+
+    def _stop_after_current(self):
+        if self.batch['runs'][-1]['status']!='completed' or not (self.root/'stop-after.flag').is_file():
+            return False
+        self.batch['stopped_after']=self.batch['completed']
+        self._save()
+        return True
+
+    def finish(self,report):
+        completed_once(self.batch,report)
+        self._stop_after_current()
+        self._save()
+        self.log.event('career-complete',completed=self.batch['completed'],total=self.limit,
+                       message=f"已完成 {self.batch['completed']}/{self.limit} 局")
+
+
+def unfinished(folder):
+    """Used before acquiring a new run on an already locked endpoint."""
+    def read(name):return json.loads((folder/name).read_bytes())
+    if (folder/'series.json').is_file():
+        batch=read('series.json')['career_batch']
+        return not stopped_early(batch) and batch['completed']!=batch['max_careers']
+    return (folder/'state.json').is_file() and read('state.json').get('done') is not True

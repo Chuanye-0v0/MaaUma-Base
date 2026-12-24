@@ -51,6 +51,11 @@ public sealed partial class MaaUmaActivationView : UserControl
         Name="MaaUmaMirrorNotice", FontSize=13, TextWrapping=TextWrapping.Wrap, IsVisible=false
     };
     private readonly bool communityUpdates;
+    private readonly MirrorSubscription mirrorStore;
+    private readonly Button saveMirror = new() {Name="MaaUmaMirrorSave", Content="保存到本机"};
+    private readonly Button forgetMirror = new() {Name="MaaUmaMirrorForget", Content="清除已保存的 CDK"};
+    private readonly CheckBox useSavedMirror = new() {Name="MaaUmaMirrorUseSaved",Content="使用已保存的 CDK"};
+    private readonly TextBlock mirrorStorage = new() {Name="MaaUmaMirrorStorage",FontSize=13,TextWrapping=TextWrapping.Wrap};
     private bool mirrorAvailable;
     private readonly Button chooseMigration = new() { Name="MaaUmaChooseMigration", Content="从旧版导入本地设置…" };
     private readonly Button applyMigration = new() { Name="MaaUmaApplyMigration", Content="确认导入", IsVisible=false };
@@ -134,6 +139,10 @@ public sealed partial class MaaUmaActivationView : UserControl
         foreach(var button in new[]{refresh,prepare,install,retryApply,repairRollback,feedback,announcement,networkCheck}){button.Margin=new Thickness(0,0,12,8);actions.Children.Add(button);}
         var updateBody=new StackPanel {Spacing=8,Children={actions, BuildInstallNotice()}};
         communityUpdates=!StrategyPackCatalog.IsSessionLaunch && IsCommunityPackage();
+        // Injected test transports have an isolated user directory and cannot access the desktop CDK.
+        mirrorStore=new MirrorSubscription(!communityUpdates ? null :
+            service==null && progressService==null ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+            : Path.Combine(root,"mock-user"));
         if (communityUpdates)
         {
             actions.Children.Add(inspectAttempt);
@@ -142,16 +151,24 @@ public sealed partial class MaaUmaActivationView : UserControl
             PacerPolishTheme.Bind(mirrorCdk,TextBox.BorderBrushProperty,PacerPolishTheme.Line);
             PacerPolishTheme.Bind(mirrorCdk,TextBox.ForegroundProperty,PacerPolishTheme.Text);
             PacerPolishTheme.Bind(mirrorNotice,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+            PacerPolishTheme.Bind(mirrorStorage,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+            PacerPolishTheme.Secondary(saveMirror);
+            PacerPolishTheme.Secondary(forgetMirror);
             mirrorOption.Content=new StackPanel { Spacing=6, Children={
                 PacerPolishTheme.TextBlock("MaaUma 免费使用，CDK 只用于完整包加速。默认优先使用免费增量包。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub),
                 mirrorCdk,
+                new WrapPanel{Children={saveMirror,forgetMirror}},
+                mirrorStorage,
+                useSavedMirror,
                 mirrorFull,
-                PacerPolishTheme.TextBlock("填好后点「检查并准备更新」。面板不保存 CDK，收起即清空。加速失败会自动切回免费渠道。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub)
+                PacerPolishTheme.TextBlock("直接检查更新只用本次输入。保存后下次自动使用，完整包优先选项仅本次有效。加速失败自动切回免费渠道。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub)
             }};
-            mirrorCdk.TextChanged+=(_,_)=>{
-                mirrorFull.IsEnabled=!string.IsNullOrWhiteSpace(mirrorCdk.Text);
-                if(!mirrorFull.IsEnabled)mirrorFull.IsChecked=false;
-            };
+            mirrorCdk.TextChanged+=(_,_)=>RefreshMirrorControls();
+            useSavedMirror.IsCheckedChanged+=(_,_)=>RefreshMirrorStorage();
+            saveMirror.Click+=(_,_)=>SaveMirrorCode();
+            forgetMirror.Click+=(_,_)=>ForgetMirrorCode();
+            useSavedMirror.IsChecked=mirrorStore.Exists;
+            RefreshMirrorStorage();
             mirrorOption.PropertyChanged+=(_,change)=>{
                 if(change.Property==Expander.IsExpandedProperty && !mirrorOption.IsExpanded){
                     mirrorCdk.Clear();
@@ -361,6 +378,58 @@ public sealed partial class MaaUmaActivationView : UserControl
     private string SelectedChannel=>channel.SelectedIndex==1 ? "preview" : "stable";
     private string SelectedDownloadSource=>downloadSource.SelectedIndex switch {1=>"cos",2=>"origin",_=>"auto"};
     private bool SettingsSaved=>SelectedChannel==savedChannel && SelectedDownloadSource==savedDownloadSource && (address.Text??"").Trim()==savedAddress;
+    private void RefreshMirrorControls()
+    {
+        var typed=!string.IsNullOrWhiteSpace(mirrorCdk.Text);
+        saveMirror.IsEnabled=typed && mirrorStore.Supported;
+        useSavedMirror.IsEnabled=!typed;
+        mirrorFull.IsEnabled=typed || (useSavedMirror.IsChecked==true && useSavedMirror.IsVisible);
+        if(!mirrorFull.IsEnabled)mirrorFull.IsChecked=false;
+    }
+
+    private void RefreshMirrorStorage(string? notice=null)
+    {
+        var saved=mirrorStore.Exists;
+        mirrorOption.Header=saved && useSavedMirror.IsChecked==true
+            ?"Mirror 酱下载加速 · 已保存":"Mirror 酱下载加速（可选）";
+        forgetMirror.IsVisible=useSavedMirror.IsVisible=saved;
+        saveMirror.Content=saved?"替换本机 CDK":"保存到本机";
+        mirrorCdk.Watermark=saved?"输入其他 CDK 可临时使用，也可点替换":"输入 Mirror 酱 CDK，留空使用免费更新";
+        mirrorStorage.Text=notice??(!mirrorStore.Supported?"当前环境仅支持本次使用。":
+            saved?"已为当前 Windows 用户加密保存。清除后可继续免费更新。":"保存后仅供当前 Windows 用户使用。");
+        RefreshMirrorControls();
+    }
+
+    private void SaveMirrorCode()
+    {
+        if(busy || !mirrorOption.IsVisible || !mirrorOption.IsExpanded)return;
+        var value=mirrorCdk.Text?.Trim()??"";
+        if(!MirrorSubscription.Valid(value)){
+            mirrorStorage.Text="请检查 CDK，去掉空格和换行后重试。";
+            return;
+        }
+        if(!mirrorStore.Save(value)){
+            mirrorStorage.Text="保存失败，仍可临时输入 CDK。";
+            return;
+        }
+        mirrorCdk.Clear();
+        useSavedMirror.IsChecked=true;
+        RefreshMirrorStorage();
+    }
+
+    private void ForgetMirrorCode()
+    {
+        if(busy || !mirrorOption.IsVisible || !mirrorOption.IsExpanded)return;
+        if(!mirrorStore.Forget()){
+            mirrorStorage.Text="未能清除已保存的 CDK，请重试。";
+            return;
+        }
+        useSavedMirror.IsChecked=false;
+        mirrorCdk.Clear();
+        mirrorFull.IsChecked=false;
+        RefreshMirrorStorage("已清除本机 CDK，将使用免费更新。");
+    }
+
     private void ClearMirrorSelection()
     {
         mirrorFull.IsChecked=false;

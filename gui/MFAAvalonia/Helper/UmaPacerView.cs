@@ -188,7 +188,7 @@ public sealed partial class UmaPacerView : UserControl
             ov.PuritySummary,
             OverviewTargetsSummary(),
             $"{evScope} · 已指定 {evManual} 项事件",
-            $"同行角色优先：{withStr}");
+            workflowLibrary.HasCompanionEvent ? $"同行角色优先：{withStr}" : null);
         var record=snapshot.Obj("record");var runtime=snapshot.Obj("control").Obj("runtime");
         UpdateOverviewProgressBars(record,runtime,record.Obj("last_turn").Obj("before").Obj("current_stats"));
     }

@@ -214,5 +214,73 @@ internal static class UpdateInstallProbe
         info["download_source"]="cos";
         await view.RefreshInfo();
         Expect(!option.IsVisible,"explicit source is never overridden");
+        if (!OperatingSystem.IsWindows()) return;
+        info["download_source"]="auto";
+        await view.RefreshInfo();
+        option.IsExpanded=true;
+        cdk.Text="  "+sample+"  ";
+        var beforeSave=received.Count;
+        Named<Button>(view,"MaaUmaMirrorSave").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var path=Path.Combine(root,"mock-user","MaaUma","Updates","mirror-v1.dat");
+        var bytes=File.ReadAllBytes(path);
+        Expect(bytes.Length>sample.Length && !System.Text.Encoding.ASCII.GetString(bytes).Contains(sample)
+            && received.Count==beforeSave && string.IsNullOrEmpty(cdk.Text),
+            "explicit encrypted save clears text without a network request");
+        var reopened=new MaaUmaActivationView(root,Service,()=>Task.FromResult(true));
+        await reopened.RefreshInfo();
+        var stored=Named<CheckBox>(reopened,"MaaUmaMirrorUseSaved");
+        var expanded=Named<Expander>(reopened,"MaaUmaMirrorOption");
+        var input=Named<TextBox>(reopened,"MaaUmaMirrorCdk");
+        var full=Named<CheckBox>(reopened,"MaaUmaMirrorFull");
+        response=new JObject {["ok"]=true,["status"]="current",["mirrorchyan_status"]="not_needed"};
+        Expect(stored.IsChecked==true && !expanded.IsExpanded && string.IsNullOrEmpty(input.Text)
+               && !received.Last().ContainsKey(field),"remembered code stays out of the UI and info request");
+        await reopened.PrepareUpdate();
+        Expect((string?)received.Last()[field]==sample && !received.Last().ContainsKey("mirrorchyan_prefer_full"),
+            "reopened view uses saved code without requesting a full download");
+        expanded.IsExpanded=true;
+        input.Text="temporary";
+        full.IsChecked=true;
+        await reopened.PrepareUpdate();
+        Expect((string?)received.Last()[field]=="temporary" && (bool?)received.Last()["mirrorchyan_prefer_full"]==true,
+            "one-shot input overrides remembered value");
+        await reopened.PrepareUpdate();
+        Expect((string?)received.Last()[field]==sample && full.IsChecked!=true
+            && !received.Last().ContainsKey("mirrorchyan_prefer_full"),"one-shot code and full preference expire together");
+        expanded.IsExpanded=true;
+        stored.IsChecked=false;
+        await reopened.PrepareUpdate();
+        Expect(!received.Last().ContainsKey(field) && File.Exists(path),"ordinary update can opt out without deleting saved code");
+        stored.IsChecked=true;
+        expanded.IsExpanded=true;
+        input.Text="invalid key";
+        Named<Button>(reopened,"MaaUmaMirrorSave").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Expect(File.ReadAllBytes(path).SequenceEqual(bytes),"invalid replacement preserves old subscription");
+        input.Text="replacement";
+        Named<Button>(reopened,"MaaUmaMirrorSave").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await reopened.PrepareUpdate();
+        Expect((string?)received.Last()[field]=="replacement","replacement persists without exposing old value");
+        info["download_source"]="cos";
+        await reopened.RefreshInfo();
+        await reopened.PrepareUpdate();
+        Expect(!received.Last().ContainsKey(field),"an explicit free route never receives a remembered code");
+        info["download_source"]="auto";
+        info["mirrorchyan_available"]=false;
+        await reopened.RefreshInfo();
+        await reopened.PrepareUpdate();
+        Expect(!received.Last().ContainsKey(field),"unavailable mirror never receives a remembered code");
+        info["mirrorchyan_available"]=true;
+        await reopened.RefreshInfo();
+        File.WriteAllBytes(path, new byte[]{1,2,3});
+        await reopened.PrepareUpdate();
+        Expect(!received.Last().ContainsKey(field) && Named<TextBlock>(reopened,"MaaUmaMirrorNotice").IsVisible,
+            "unreadable ciphertext falls back without passing data");
+        expanded.IsExpanded=true;
+        Named<Button>(reopened,"MaaUmaMirrorForget").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await reopened.PrepareUpdate();
+        Expect(!File.Exists(path) && !stored.IsVisible && !received.Last().ContainsKey(field),
+            "forget restores the ordinary update path");
+        Expect(received.All(r=>!r.ContainsKey(field) || (string?)r["action"]=="prepare_update"),
+            "all non-download service calls exclude the subscription");
     }
 }

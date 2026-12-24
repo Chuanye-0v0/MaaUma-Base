@@ -44,6 +44,35 @@ def skill_overlap_shell(*, reverse=False, travel_px=SKILL_OVERLAP_TRAVEL_PX):
 MAX_SKILL_NUDGE_PX = 220
 
 
+def reviewed_list_displacement(source, live):
+    """Signed shift of printed text, for scroll direction only.
+
+    Full-page swipes accumulate drift in long lists. Match only the shared
+    band of text: the icon, discount, cart and controls may animate or repeat.
+    No match here, including an exact match, can identify an item for purchase.
+    """
+    if source is None or live is None or source.shape != (1280,720,3) or live.shape != source.shape:
+        return None
+    def ink(im):
+        mono = cv2.cvtColor(im[475:1026,145:464],cv2.COLOR_BGR2GRAY)
+        return (mono<135).astype(np.float32)
+    a,b = ink(source),ink(live)
+    n = len(a)
+    dots = cv2.matchTemplate(np.pad(b,((n-1,n-1),(0,0))),a,cv2.TM_CCORR).ravel()
+    offsets = np.arange(1-n,n)
+    left = np.r_[0,np.cumsum(a.sum(1))]
+    right = np.r_[0,np.cumsum(b.sum(1))]
+    na = left[np.minimum(n,n-offsets)]-left[np.maximum(0,-offsets)]
+    nb = right[np.minimum(n,n+offsets)]-right[np.maximum(0,offsets)]
+    usable = (np.minimum(na,nb)>=240) & (np.abs(offsets)<=460)
+    score = np.where(usable,2*dots/(na+nb+1),0)
+    best = int(np.argmax(score))
+    dy = int(offsets[best])
+    if score[best]<.76 or score[best]-np.max(score[np.abs(offsets-dy)>5])<.04:
+        return None
+    return dy
+
+
 def skill_nudge_shell(*, reverse=False, travel_px=140):
     """Micro-nudge the list smoothly to uncover an edge-clipped row."""
     if type(reverse) is not bool or type(travel_px) is not int or (not 12 <= travel_px <= MAX_SKILL_NUDGE_PX):

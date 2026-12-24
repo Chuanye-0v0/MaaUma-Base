@@ -307,6 +307,34 @@ def _selectable_target_inventory(inventory, primary_evidence):
     return {**inventory, "allowed_action_ids": selectable}
 
 
+def _unpriced_terminal_targets(inventory, parser_manifest):
+    """Keep an uncertain price from invalidating a whole cart at promotion.
+
+    The merged OCR manifest may include a price from one page and an
+    unresolved price on another. Use the same source evidence, not a name
+    comparison. Exclusions here last only for this captured inventory.
+    """
+    def location(row):
+        if not isinstance(row,dict) or not isinstance(row.get("source_page"),str):
+            return None
+        box=row.get("row_bbox")
+        if (type(row.get("row_index")) is not int or not isinstance(box,list)
+                or len(box)!=4 or any(type(x) is not int for x in box)):
+            return None
+        return row["source_page"],row["row_index"],tuple(box)
+
+    uncertain=set()
+    for row in parser_manifest.get("skills",[]):
+        if isinstance(row,dict) and "cost_unreadable" in (row.get("unknown_reason") or []):
+            uncertain.update(location(item) for item in row.get("source_evidence",[]))
+    uncertain.discard(None)
+    if not uncertain:
+        return set()
+    return {row["skill_id"] for row in inventory.get("candidates",[])
+            if isinstance(row.get("skill_id"),str)
+            and any(location(item) in uncertain for item in row.get("evidence",[]))}
+
+
 def apply_race_preference(api, prepared, output, context, preference_path):
     """Reuse the captured inventory; changing preferences must not scan again."""
     manifest = _read(prepared["capture_manifest_path"])
@@ -324,6 +352,13 @@ def apply_race_preference(api, prepared, output, context, preference_path):
     excluded_ids = sorted({str(s) for s in (context.get("excluded_skill_ids") or ()) if isinstance(s, str) and s})
     if target_enabled or legacy_timing:
         inventory = _read(prepared["inventory_path"])
+        if target_enabled and context.get("terminal_build") and prepared.get("planner_report_path"):
+            source_report = _read(prepared["planner_report_path"])
+            unpriced = _unpriced_terminal_targets(inventory,source_report.get("parser_manifest") or {})
+            if unpriced:
+                excluded_ids=sorted(set(excluded_ids)|unpriced)
+                (output/"unpriced_this_scan.json").write_text(
+                    json.dumps(sorted(unpriced),ensure_ascii=False),encoding="utf-8")
         if excluded_ids:
             excluded_set = set(excluded_ids)
             inventory = {

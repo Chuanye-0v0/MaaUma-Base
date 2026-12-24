@@ -149,11 +149,18 @@ public sealed partial class MaaUmaActivationView
         preparedMissing=false;
         message.Text="正在准备更新，可切换到其它页面。";
         var input=new JObject {["action"]="prepare_update"};
-        var requestedMirror=mirrorAvailable && mirrorOption.IsVisible && mirrorOption.IsExpanded
-            && !string.IsNullOrWhiteSpace(mirrorCdk.Text);
-        if(requestedMirror){
-            input["mirrorchyan_cdk"]=mirrorCdk.Text!.Trim();
-            if(mirrorFull.IsChecked==true)input["mirrorchyan_prefer_full"]=true;
+        bool requestedMirror=false, unreadable=false;
+        if(mirrorAvailable && mirrorOption.IsVisible && SelectedDownloadSource=="auto"){
+            var code=mirrorOption.IsExpanded?mirrorCdk.Text?.Trim():null;
+            if(string.IsNullOrEmpty(code) && useSavedMirror.IsVisible && useSavedMirror.IsChecked==true){
+                code=mirrorStore.Load();
+                unreadable=code==null;
+            }
+            if(!string.IsNullOrEmpty(code)){
+                input["mirrorchyan_cdk"]=code;
+                requestedMirror=true;
+                if(mirrorOption.IsExpanded && mirrorFull.IsChecked==true)input["mirrorchyan_prefer_full"]=true;
+            }
         }
         ClearMirrorSelection();
         try
@@ -162,6 +169,10 @@ public sealed partial class MaaUmaActivationView
             Apply(result);
             if(requestedMirror && mirrorOption.IsVisible && result["ok"] is JValue {Value:true})
                 ShowMirrorResult(result);
+            else if(unreadable && mirrorOption.IsVisible){
+                mirrorNotice.Text="无法读取已保存的 CDK，本次使用免费渠道。可重新保存或清除。";
+                mirrorNotice.IsVisible=true;
+            }
         }
         catch{message.Text="更新准备未确认，可以重试；当前安装未被替换。";}
         finally{input.Remove("mirrorchyan_cdk");Busy(false);await UpdateIdle();}

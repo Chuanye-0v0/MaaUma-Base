@@ -1,3 +1,4 @@
+using System.IO;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -68,21 +69,49 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
         // A rebuilt configuration owns a new editor. A response for the removed
         // editor must not be replayed into the same named configuration later.
         DetachedFromVisualTree+=(_,_)=>toolboxEditEpoch++;
-        var previewUaf=(string?)document["scenario_id"]=="uaf";
-        try {characters=(previewUaf ? UmaTraineePicker.LoadUafPreview(AppContext.BaseDirectory)
-            : UmaTraineePicker.Load(AppContext.BaseDirectory)).ToArray();}
-        catch (Exception failure)
+        if(section is null or "ordinary" or "deck" or "equipment")
         {
-            LoggerHelper.Warning($"Could not load the trainee catalog for the configuration editor: {failure.Message}");
-        }
-        try {supports=(previewUaf ? UmaSupportPicker.LoadUafPreview(AppContext.BaseDirectory)
-            : UmaSupportPicker.Load(AppContext.BaseDirectory)).ToArray();}
-        catch (Exception failure)
-        {
-            LoggerHelper.Warning($"Could not load the support catalog for the configuration editor: {failure.Message}");
+            try {
+                (characters,supports)=LoadRoster(AppContext.BaseDirectory,(string?)document["scenario_id"]=="uaf");
+            }
+            catch(Exception failure){
+                LoggerHelper.Warning($"Could not load career choices: {failure.Message}");
+            }
         }
         BuildEditors();
     }
+    // Only cache immutable catalog projections. Inventory, presets, draft
+    // values, user settings and controls are never shared across scenarios.
+    private static readonly Dictionary<bool,(string Root,long Stamp,UmaTraineeChoice[] Trainees,UmaSupportChoice[] Supports)> LastRoster=new();
+    private static (UmaTraineeChoice[],UmaSupportChoice[]) LoadRoster(string root,bool uaf)
+    {
+        var repo=File.Exists(Path.Combine(root,"local_backend.json"))?
+            (string?)MaaUmaPortableCatalogConfig.Config(root)["repo"]:null;
+        var backend=repo??Path.Combine(root,"backend");
+        var stamp=new HashCode();
+        stamp.Add(backend);
+        void Include(string path){
+            var info=new FileInfo(path);
+            stamp.Add(info.Exists?info.LastWriteTimeUtc.Ticks:0);
+            stamp.Add(info.Exists?info.Length:-1L);
+        }
+        Include(Path.Combine(root,"interface.json"));
+        Include(Path.Combine(backend,"core","autonomous_training","plant_roster.json"));
+        Include(Path.Combine(backend,"runs","support-card-library","catalog.json"));
+        if(uaf)foreach(var dir in new[]{"pacer/backend","backend"})
+            foreach(var file in new[]{"roster.json","supports.json"})
+                Include(Path.Combine(root,dir,"data","cn_uaf_end",file));
+        var revision=stamp.ToHashCode();
+        lock(LastRoster){
+            if(LastRoster.TryGetValue(uaf,out var cached)&&cached.Root==root&&cached.Stamp==revision)
+                return (cached.Trainees,cached.Supports);
+            var trainees=(uaf?UmaTraineePicker.LoadUafPreview(root):UmaTraineePicker.Load(root)).ToArray();
+            var cards=(uaf?UmaSupportPicker.LoadUafPreview(root):UmaSupportPicker.Load(root)).ToArray();
+            LastRoster[uaf]=(root,revision,trainees,cards);
+            return (trainees,cards);
+        }
+    }
+
     private void BuildEditors()
     {
         building=true;
@@ -108,6 +137,53 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
         finally { building=false; }
         RefreshDirtyIndicators();
     }
+    private Control TpRefillControls(JObject options,string prefix)
+    {
+        var initial=options["tp_refill"] as JObject;
+        var stored=CareerRunSettings.RefillSettings(options);
+        var panel=new StackPanel { Name=prefix+"TpRefill",Spacing=10 };
+        panel.Children.Add(Heading("开局 TP 补给"));
+        panel.Children.Add(Note("只在开局缺 TP 时使用。先用 30 TP 药，再按授权使用萝卜。上限按整轮累计，继续本轮不会重置。"));
+        var hint=Note("");
+        void Update()
+        {
+            if(building)return;
+            if(initial==null && JToken.DeepEquals(stored,CareerRunSettings.RefillSettings(new JObject())))
+                options.Remove("tp_refill");
+            else options["tp_refill"]=stored.DeepClone();
+            hint.Text=CareerRunSettings.RefillSummary(options);
+            Emit();
+        }
+        void Add(string key,string label,string unit,int maximum)
+        {
+            var enabled=new CheckBox {Name=prefix+key+"_enabled",Content=label,IsChecked=(bool)stored[key+"_enabled"]!};
+            var cap=new NumericUpDown {Name=prefix+"max_"+key,Minimum=0,Maximum=maximum,Increment=1,
+                FormatString="0",Width=106,Value=(int)stored["max_"+key]!,IsEnabled=enabled.IsChecked==true};
+            enabled.IsCheckedChanged+=(_,_)=>{
+                cap.IsEnabled=enabled.IsChecked==true;
+                stored[key+"_enabled"]=cap.IsEnabled;
+                Update();
+            };
+            cap.ValueChanged+=(_,_)=>{
+                var value=cap.Value??0;
+                stored["max_"+key]=value==decimal.Truncate(value)?(int)value:0;
+                Update();
+            };
+            var row=new Grid {ColumnDefinitions=new("*,Auto,Auto,Auto"),ColumnSpacing=10};
+            row.Children.Add(enabled);
+            var title=Note("本轮最多");title.VerticalAlignment=VerticalAlignment.Center;
+            var suffix=Note(unit);suffix.VerticalAlignment=VerticalAlignment.Center;
+            Grid.SetColumn(title,1);Grid.SetColumn(cap,2);Grid.SetColumn(suffix,3);
+            row.Children.Add(title);row.Children.Add(cap);row.Children.Add(suffix);
+            panel.Children.Add(row);
+        }
+        Add("tp_items","自动使用 TP 药","瓶",1000);
+        Add("carrots","允许消耗萝卜补体","个",9999);
+        hint.Text=CareerRunSettings.RefillSummary(options);
+        panel.Children.Add(hint);
+        return PacerPolishTheme.Card(panel,14);
+    }
+
     private void Emit(){if(building)return;toolboxEditEpoch++;foreach(var editor in attributeEditors)editor.RefreshContext();foreach(var refresh in refreshSummaries)refresh();RefreshDirtyIndicators();var value=(JObject)document.DeepClone();RestoreReadScaffolds(value);changed(value);}
     private void RestoreReadScaffolds(JObject value)
     {
@@ -152,7 +228,13 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
         {
             if((string?)document["scenario_id"]=="uaf")
             {
+                var parent=(string?)document["purpose_id"]=="parent_career";
+                Children.Add(SettingsCard(prefix+"GoalsCard",AttributeGoals(options,settings,kind,prefix,compactCards:true)));
                 Children.Add(SettingsCard(prefix+"TargetCourseCard",TargetCourse(options,prefix)));
+                Children.Add(SettingsCard(prefix+"StrategyCard",new StackPanel{Spacing=6,Children={
+                    Heading("基础策略　"+UafRunOptions.StrategyTitle(parent)),
+                    Note((parent?"历战种马":"常规育成")+"   ·   "+UafRunOptions.StrategyId(parent)+"   ·   随方案类型切换")
+                }}));
                 return;
             }
             var strategyCardBody=new StackPanel{Spacing=12};
@@ -233,6 +315,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
         {
             var cycleStack=new StackPanel{Spacing=12};
             cycleStack.Children.Add(Heading("本轮安排"));
+            var Uaf=(string?)document["scenario_id"]=="uaf";
             var modeGuideText = node["ss_sieve"] is JObject
                 ? "当前模式「SS筛局循环（旧版）」：第1年末未达指定五人SS次数自动放弃重开。"
                 : hasAceCycle
@@ -244,7 +327,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                             : "当前模式「自动育成」：接管已有凯旋门育成或按当前培养方案开新局并养完（支持多节点胡度/条件监控，未达标仅暂停保留）。";
             var modeGuide=Note("设置本模式的育成次数、重赛与人工停点。");
             modeGuide.Name=prefix+"ModeGuideBanner";
-            ToolTip.SetTip(modeGuide,modeGuideText+"\n恢复官方策略不会改动连开局数、停点计划与预算设置。");
+            if(Uaf)modeGuide.Text="优先使用现有 TP 和自有种马。未确认结算或触发暂停时不会继续开局。";
+            ToolTip.SetTip(modeGuide,Uaf?"补体按本轮预算执行，不使用重赛闹钟。":modeGuideText+"\n恢复官方策略不会改动连开局数、停点计划与预算设置。");
             cycleStack.Children.Add(modeGuide);
             if(useExtraCycle&&extraCycleControl!=null)
             {
@@ -253,6 +337,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                 else if(extraCycleControl.Parent is Decorator prevDec)prevDec.Child=null;
                 cycleStack.Children.Add(extraCycleControl);
             }
+            if(Uaf&&kind=="career")cycleStack.Children.Add(TpRefillControls(options,prefix));
             if(kind=="career" && (string?)document["purpose_id"]=="parent_career")
                 cycleStack.Children.Add(ParentFactorSettings(options,prefix));
             if(node["ss_sieve"] is JObject cycleSieve)cycleStack.Children.Add(SsSieve(cycleSieve,policy,prefix));
@@ -291,7 +376,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                 cycleStack.Children.Add(ManualHandoff(careerOpts,prefix));
             }
             else cycleStack.Children.Add(CommonGroup(prefix+"ManualHandoff","人工交接",()=>"出切即停机保留",Note("此模式为刷切保留（出切即停机），无需设置后期人工交接。")));
-            cycleStack.Children.Add(RaceRetry(options,settings,kind,prefix));
+            if(!Uaf)cycleStack.Children.Add(RaceRetry(options,settings,kind,prefix));
             if(kind=="cut")cycleStack.Children.Add(ContinuationSettings(settings,true,prefix,ordinary:true));
             else if(hasAceCycle)cycleStack.Children.Add(ContinuationSettings(options,true,prefix,ordinary:true,aceCycle:true));
             else if(kind=="career")cycleStack.Children.Add(ContinuationSettings(options,false,prefix,ordinary:true,aceCycle:false));
@@ -303,7 +388,13 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                     Text(options,"max_actions","最多推进回合",prefix,
                         description:"单局防死循环的最大推进回合上限；留空使用默认 72 回合",width:110,watermark:"默认 72")
                 }};
-                cycleStack.Children.Add(CommonGroup(prefix+"RunThresholds","单局保护阈值",()=>{
+                if(Uaf){
+                    limits.Children.RemoveAt(1);
+                    var field=limits.GetLogicalDescendants().OfType<TextBox>().FirstOrDefault(x=>x.Name==prefix+"failure_limit");
+                    if(field!=null)field.Watermark=(string?)document["purpose_id"]=="parent_career"?"默认 9":"默认 28";
+                    cycleStack.Children.Add(limits);
+                }
+                else cycleStack.Children.Add(CommonGroup(prefix+"RunThresholds","单局保护阈值",()=>{
                     var failure=options["failure_limit"]?.ToString();
                     var actions=options["max_actions"]?.ToString();
                     return "失败率上限 "+(string.IsNullOrWhiteSpace(failure)?"随策略":failure+"%")+

@@ -359,6 +359,14 @@ public sealed partial class UmaWorkflowLibraryView
         if(!initialized||!HasValidSelection())return;
         commitOrdinary=null;
         RefreshCareerBatch(ResolveCurrentDocument());
+        // The hosted center has its own pages. Never instantiate the hidden
+        // all-in-one editor and register a second set of pending writers.
+        if(hostedMode && !ConfigurationPage.IsLoaded){
+            configurationEditor.Content=null;
+            activeSectionCommits.Remove("ordinary");
+            polishPendingReaders.Remove("ordinary");
+            return;
+        }
         configurationEditor.Content=ConfigurationPanel(null);
     }
     private void RefreshCareerBatch(JObject draft)
@@ -388,6 +396,14 @@ public sealed partial class UmaWorkflowLibraryView
     public void ShowOrdinarySettings() => OpenConfiguration();
     private void RefreshSettingsPage(ContentControl host,string section)
     {
+        // A detached tab will read the latest document on Loaded. Do not parse
+        // its catalogs, create controls or commit values from the previous plan.
+        if(hostedMode&&!host.IsLoaded){
+            activeSectionCommits.Remove(section);
+            polishPendingReaders.Remove(section);
+            host.Content=null;
+            return;
+        }
         if(!initialized)
         {
             if (!busy && !string.IsNullOrWhiteSpace(lastInitError))

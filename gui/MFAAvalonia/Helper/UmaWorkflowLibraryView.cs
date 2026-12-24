@@ -71,6 +71,9 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
     private readonly Button deleteProfile;
     private readonly CheckBox saveAsPurify = new() { Name="WorkflowSaveAsPurify", Content="另存副本时恢复官方纯净权重（清除自定义倍率和高级评分）", IsChecked=false };
     private readonly PacerPurityBadge purityBadge = new();
+    private readonly TextBlock uafStrategyBadge = new(){Name="UafHeaderStrategy",IsVisible=false,Margin=new Thickness(8,0),
+        VerticalAlignment=VerticalAlignment.Center,FontWeight=FontWeight.SemiBold};
+    private bool compactSelector;
     private readonly Dictionary<string, JObject> purityUndo = new();
     private readonly Border saveStateBadge = new()
     {
@@ -211,6 +214,7 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
         ToolTip.SetTip(copyWithStandardStrategy,"仅替换副本中无法使用的策略版本。保留原方案、配卡、权重和补给设置。");
         rightPicks.Children.Add(copyWithStandardStrategy);
         rightPicks.Children.Add(purityBadge);
+        rightPicks.Children.Add(uafStrategyBadge);
         InitializePolishSaveBar();
 
         var topRowGrid = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 10, RowSpacing = 6 };
@@ -226,7 +230,9 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
             var narrow = PacerLayoutGuard.NextNarrow(w, 940, lastTopNarrow, 28);
             if (lastTopNarrow == narrow) return;
             lastTopNarrow = narrow;
-            purityBadge.IsVisible=!narrow;
+            compactSelector=narrow;
+            purityBadge.IsVisible=!narrow&&!IsUaf;
+            uafStrategyBadge.IsVisible=!narrow&&IsUaf;
             topRowGrid.ColumnDefinitions = new(narrow ? "*" : "*,Auto");
             topRowGrid.RowDefinitions = new(narrow ? "Auto,Auto" : "Auto");
             Grid.SetColumn(rightPicks, narrow ? 0 : 1);

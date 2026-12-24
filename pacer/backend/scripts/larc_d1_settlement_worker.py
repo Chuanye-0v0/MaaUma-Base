@@ -208,7 +208,7 @@ def _factor_summary(plan, state):
     }
 
 
-def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
+def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False, adb_path=None, factors_only=False):
     report = {"schema_version": "larc_terminal_settlement.v1", "ok": False,
         "reason": "dry_run_no_device_actions", "endpoint": endpoint, "records": []}
     if not execute:
@@ -232,6 +232,9 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
             raise ValueError("settlement_finish_or_device_not_bound")
         if output == root or not output.is_relative_to(root) or output.is_relative_to(d1):
             raise ValueError("settlement_output_outside_run")
+        if factors_only and (finish.get("scope")!="factors" or not finish.get("factor_plan")
+                or not finish.get("owner_plan_key") or finish.get("owner_plan_key")!=progress.get("owner_plan_key")):
+            raise ValueError("factor_stage_not_bound")
         state_path = root / "session/larc_terminal_settlement.json"
         if state_path.exists():
             state = _read(state_path)
@@ -244,7 +247,12 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
             if (saved.get("run_session_id") != root.name or saved.get("endpoint") != endpoint
                     or saved.get("turn_index") != progress["next_turn"]):
                 raise ValueError("settlement_report_context_mismatch")
-            if state.get("status") == "complete" and saved.get("ok") is True and saved.get("final_page") == "home":
+            if saved.get("scope","settlement")!=("factors" if factors_only else "settlement"):
+                raise ValueError("settlement_scope_changed")
+            if factors_only and (saved.get("owner_plan_key")!=progress.get("owner_plan_key") or
+                                 saved.get("factor_plan")!=finish.get("factor_plan")):
+                raise ValueError("factor_plan_changed")
+            if state.get("status") == "complete" and saved.get("ok") is True and saved.get("final_page") == ("factors_committed" if factors_only else "home"):
                 return saved
             if saved.get("factor_plan") != finish.get("factor_plan"):
                 raise ValueError("settlement_factor_plan_changed")
@@ -282,12 +290,29 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
             output.mkdir(parents=True, exist_ok=False)
             if finish.get("factor_plan"):
                 report["factor_plan"] = deepcopy(finish["factor_plan"])
+        if factors_only:
+            report.update(scope="factors",owner_plan_key=progress["owner_plan_key"])
         destination = output / "report.json"
         report.update(run_session_id=root.name, turn_index=progress["next_turn"], reason="in_progress")
         save()
         state = {"run_session_id": root.name, "device": endpoint, "turn_index": progress["next_turn"],
             "status": "pending", "report_path": str(destination)}
         _write(state_path, state)
+        def finish_factors():
+            if not factors_only or not report["records"]:
+                return False
+            last=report["records"][-1]
+            receipt=last.get("receipt") or {}
+            if (last.get("action_id")!="confirm_factor_choice" or last.get("status")!="completed"
+                    or receipt.get("performed") is not True or receipt.get("endpoint",endpoint)!=endpoint):
+                return False
+            report.update(ok=True,reason="factor_choice_complete",final_page="factors_committed")
+            save()
+            state["status"]="complete"
+            _write(state_path,state)
+            return True
+        if finish_factors():
+            return report
         api = _load_api(d1, endpoint=endpoint)
         # No profile on the verified finish receipt means normal settlement,
         # even if a daily preset or a newer panel configuration now exists.
@@ -330,7 +355,7 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
                 if action not in SETTLEMENT_ACTIONS:
                     raise ValueError("settlement_action_forbidden:" + action)
                 return super().step(action, stop_event)
-        device = ResultOnlyDevice(endpoint, None, output / "capture", expected_endpoint=endpoint)
+        device = ResultOnlyDevice(endpoint, adb_path, output / "capture", expected_endpoint=endpoint)
         device.connect()
         device.context.update(mode="harvest", harvest_active=True,
             completion_submitted=True, harvest_update_team=False)
@@ -363,11 +388,21 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
             observed = device.capture()
             if observed.get("endpoint") != endpoint:
                 raise ValueError("settlement_capture_device_mismatch")
+            if preset and observed.get('page')=='factor_result' and (observed.get('factor_observation') or {}).get('coverage'):
+                from core.factor_pages import whole_list
+                observed=whole_list(device,observed)
             page = observed.get("page")
             report["last_observation"] = observed
             controls = page, tuple(sorted(observed.get("actions", {})))
             wait_budget.observe(key=controls, phase=_settlement_wait_phase(wait_policy, observed))
             action = _settlement_action(observed, api.result_actions)
+            if factors_only:
+                if page not in {"factor_result","factor_reroll_confirm","factor_confirm","unknown","loading"}:
+                    raise ValueError("factor_stage_unexpected_page:"+str(page))
+                if page=="factor_confirm" and not device.context.get("factors_requested"):
+                    raise ValueError("factor_stage_unowned_confirmation")
+                if page in {"unknown","loading"}:
+                    action=None
             if page in {"designation_offer","designation_pass","designation_choices"}:
                 # An ordinary settlement without a plan may only take the
                 # explicit "finish without designation" action.
@@ -422,6 +457,11 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
                 record["designation_target"] = observed.get("designation_target")
             if factor_decision is not None:
                 device.context["factor_selection"] = factor_decision
+                if action=="factor_reroll":
+                    device.context["expected_reroll_cost"]=deepcopy(observed.get("factor_reroll_cost"))
+                    packet=observed.get("factor_observation") or {}
+                    device.context["expected_reroll_rows"]=packet.get("visible_signature") or [
+                        (r["key"],r["stars"]) for r in packet.get("rows",[])]
                 record["factor_roll"] = factor_decision["rolls"]
                 if action in {"factor_reroll", "confirm_factor_reroll", "cancel_factor_reroll"}:
                     record["observed_cost"] = observed.get("factor_reroll_cost")
@@ -467,6 +507,8 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False):
             save()
             if receipt.get("performed") is not True:
                 raise ValueError("settlement_input_not_confirmed")
+            if finish_factors():
+                break
             last_source = action, observed.get("frame_sha256")
             wait_budget.reset()
         else:
@@ -483,6 +525,8 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--adb-path")
+    parser.add_argument("--factors-only",action="store_true")
     report = run_settlement(**vars(parser.parse_args()))
     print(json.dumps(report, ensure_ascii=False))
     return 0 if report["ok"] or report["reason"] == "dry_run_no_device_actions" else 2

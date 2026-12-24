@@ -68,7 +68,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
 
         var selectableMatchCount = matches.Count(m => m.LarcSelectable);
         filterSummaryText.Text = includeConflicts
-            ? $"共 {matches.Length} 场（其中 {selectableMatchCount} 场可在凯旋门加赛）"
+            ? $"共 {matches.Length} 场（其中 {selectableMatchCount} 场可安排加赛）"
             : $"共 {matches.Length} 场可选重赏（点击「+ 排入」同步定位左侧日历）";
 
         raceListPanel.Children.Clear();
@@ -257,6 +257,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
                 Padding = new Thickness(6, 2),
                 FontSize = 11.5,
             };
+            turnStyleCombo.IsVisible=!uaf;
             turnStyleCombo.SelectionChanged += (_, _) =>
             {
                 if (suppressEvents || turnStyleCombo.SelectedIndex < 0 || turnStyleCombo.SelectedIndex >= PerRaceRunningStyles.Length)

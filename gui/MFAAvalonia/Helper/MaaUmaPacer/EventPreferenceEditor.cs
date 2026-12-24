@@ -165,7 +165,7 @@ public sealed partial class EventPreferenceEditor:Expander
         var withAddRow=new WrapPanel {Orientation=Orientation.Horizontal};
         withAddCombo.Margin=new Thickness(0,0,6,4);withCustomInput.Margin=new Thickness(0,0,6,4);withAddBtn.Margin=new Thickness(0,0,0,4);
         withAddRow.Children.Add(withAddCombo);withAddRow.Children.Add(withCustomInput);withAddRow.Children.Add(withAddBtn);
-        var withCard=new StackPanel {Name="EventInlineWithCard",Spacing=6,Children={withHeaderGrid,withListPanel,withAddRow}};
+        withCard=new StackPanel {Name="EventInlineWithCard",Spacing=6,Children={Divider(),withHeaderGrid,withListPanel,withAddRow}};
         PacerPolishTheme.Secondary(withAddBtn);withAddBtn.FontSize=13;
         TextBlock SectionHeading(string title) {
             var block=PacerPolishTheme.TextBlock(title,PacerPolishTheme.SectionSize);block.FontWeight=FontWeight.SemiBold;return block;
@@ -187,8 +187,11 @@ public sealed partial class EventPreferenceEditor:Expander
             PacerPolishTheme.TextBlock("当前方案不支持失败后重开。请关闭旧设置并保存后再启动。",12.5,PacerPolishTheme.Warn)}};
         void RefreshLegacyMei() => meiSection.IsVisible=meiGamble.IsEnabled=meiGamble.IsChecked==true;
         RefreshLegacyMei();
-        var guardCard=PacerPolishTheme.Card(new StackPanel {Spacing=9,Children={SectionHeading("特殊事件"),needleRow,
-            Divider(),withCard,meiSection,Divider(),SectionHeading("自动取舍"),conserve,preserve,breakChainRow}},14);
+        var special=new StackPanel {Name="LarcSpecialEvents",Spacing=9,Children={
+            SectionHeading("特殊事件"),needleRow,withCard,meiSection,Divider()}};
+        larcEventControls.AddRange(new Control[]{special,withCard,preserve,breakChainRow});
+        var guardCard=PacerPolishTheme.Card(new StackPanel {Spacing=9,Children={
+            special,SectionHeading("自动取舍"),conserve,preserve,breakChainRow}},14);
         guardCard.Name="EventInlineGuardsCard";guardCard.VerticalAlignment=VerticalAlignment.Top;
 
         var tips=PacerPolishTheme.TextBlock("你的事件指定优先于自动策略 ⓘ",13,PacerPolishTheme.Sub);

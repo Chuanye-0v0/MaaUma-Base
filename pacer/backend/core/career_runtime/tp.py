@@ -1,0 +1,180 @@
+"""Budgeted entry TP only. A unit covers at most one ordinary career start."""
+import json
+import re
+from .screen import Hold
+
+LIMITS = {'tp_items': 1000, 'carrots': 9999}
+PROMPT = re.compile(r'训练值不足|TP不足|(?:恢复|回复)(?:训练值|TP)|训练值(?:不够|已耗尽)')
+
+
+def freeze(value):
+    if value is None:
+        return dict.fromkeys(LIMITS, 0)
+    if not isinstance(value, dict) or set(value) != {'tp_items_enabled','max_tp_items','carrots_enabled','max_carrots'}:
+        raise Hold('请重新设置开局 TP 补给')
+    caps = {}
+    for kind, ceiling in LIMITS.items():
+        enabled, amount = value[kind+'_enabled'], value['max_'+kind]
+        if type(enabled) is not bool or type(amount) is not int or not 0 <= amount <= ceiling:
+            raise Hold('开局 TP 补给开关或预算无效')
+        caps[kind] = amount if enabled else 0
+    return caps
+
+
+def remaining(owner, index):
+    """Reconstruct debits from verified preceding runs, including after resume."""
+    caps = owner.plan.get('tp_budget', dict.fromkeys(LIMITS, 0))
+    if (not isinstance(caps, dict) or caps.keys()!=LIMITS.keys()
+            or any(type(v) is not int or not 0 <= v <= LIMITS[k] for k,v in caps.items())):
+        raise Hold('本轮 TP 补给预算不完整')
+    left = caps.copy()
+    if not any(left.values()):
+        return left
+    if index != owner.batch['started'] or index != owner.batch['completed']+1:
+        raise Hold('本轮 TP 补给进度不一致')
+    for i in range(1,index):
+        root = owner._folder(i)
+        if not owner._receipt(root):
+            raise Hold('上一局结算记录不完整')
+        state = json.loads((root/'state.json').read_bytes())
+        debit = state.get('entry_refill')
+        if debit is None:
+            continue
+        key, amount = debit.get('kind'), debit.get('amount')
+        if (debit.get('verified') is not True or key not in left or type(amount) is not int
+                or not 0 < amount <= left[key]):
+            raise Hold('本轮补给消费记录不完整')
+        left[key] -= amount
+    return left
+
+
+def recognize(frame, reader, left, flow):
+    from ..auto_trainer.cut_tp_refill import _foreground, _medicine_titles, _row_stock, analyze_tp_controls
+    from ..auto_trainer.cut_restart_route import button_boxes, visible_control
+    from ..auto_trainer.cut_condition_probe import ocr_tokens
+    foreground = _foreground(frame, reader)
+    if not foreground:
+        tokens = ocr_tokens(frame, reader)
+        text = ''.join(t['text'] for t in tokens)
+        if (not flow and re.search('训练值不足|TP不足|是否恢复训练值|是否回复训练值',text)
+                and not re.search('竞技值|RP不足|支付|购买|充值|宝石|萝卜|道具|消耗',text)):
+            point = visible_control(tokens,button_boxes(frame),{'回复','恢复','确定','OK'})
+            if point and point[1] > 590:
+                return dict(state='open_tp_refill',center=point)
+        return {}
+    tokens = foreground['tokens']
+    result = analyze_tp_controls(frame,foreground=foreground,remaining=left,
+        medicine_enabled=left['tp_items']>0,carrots_enabled=left['carrots']>0,
+        selected_resource_kind=flow.get('kind'),refill_selection=flow,
+        unavailable_resources=flow.get('unavailable',()),returning=flow.get('stage')=='paid')
+    # A clipped menu or unreadable drink row is not evidence that stock ran out.
+    if (result.get('state')=='choose_tp_carrots' and left['tp_items']
+            and not flow.get('unavailable')):
+        titles = _medicine_titles(tokens)
+        if len(titles) != 1:
+            raise Hold('没有读清 TP 药库存，不会改用萝卜')
+        top, bottom = titles[0]['bbox'][1] - 10, titles[0]['bbox'][3] + 64
+        row = [t for t in tokens if top <= (t['bbox'][1]+t['bbox'][3])/2 <= bottom]
+        if _row_stock(row) != 0:
+            raise Hold('未确认 TP 药已用完，不会改用萝卜')
+    return result
+
+
+def debit_for(action, flow, left):
+    kind, amount = action.get('resource_kind'), action.get('resource_amount')
+    if (kind not in left or kind != flow.get('kind') or flow.get('stage') not in ('minimum','one')
+            or action.get('selected_units') != 1 or type(amount) is not int or not 0 < amount <= left[kind]
+            or (kind=='tp_items' and amount!=1)):
+        raise Hold('补给数量或预算核对失败')
+    if 'preview_resource_before' in action and action['preview_resource_before']-action['preview_resource_after']!=amount:
+        raise Hold('补给前后数量与单次消耗不一致')
+    return dict(kind=kind,amount=amount,verified=False)
+
+
+def handle(career, page):
+    state = career.state
+    flow = state.get('refill_flow') or {}
+    if not flow and not PROMPT.search(page.text):
+        return False
+    left = getattr(career,'tp_left',{})
+    if not (career.allow_start and state.get('entry_pending') and state.get('checked_deck')
+            and not state.get('entered') and state.get('spent_tp') in (15,30) and any(left.values())):
+        raise Hold('开局 TP 不足，未启用补给或本轮额度已用完')
+    debit = state.get('entry_refill')
+    if flow.get('stage')=='paid' and career.ready_to_spend(page,career.plan):
+        if not debit or debit.get('verified') is not True:
+            raise Hold('补给结果未确认')
+        # Clear only the failed entry intent. The ordinary double-check must
+        # still verify the trainee, scenario, deck and price before submission.
+        career.save(entry_pending=False,spent_tp=0,refill_flow=None)
+        return True
+    if debit and not flow:
+        raise Hold('本局已补体一次，不重复消耗')
+    if page.has('购买|充值|支付|商城|放弃|租借|删除|竞技值不足|RP不足'):
+        raise Hold('补给页面包含其他消费或操作，已暂停')
+    def read(p):
+        return recognize(p.im,lambda im:career.eyes.engine(im,use_cls=False)[0],left,flow)
+    a = read(page)
+    action = a.get('state')
+    if action=='wait' or (not a and flow and not PROMPT.search(page.text)):
+        if getattr(career,'refill_wait',0)>=5:
+            raise Hold('补给结果未确认，不重复使用')
+        career.refill_wait=getattr(career,'refill_wait',0)+1
+        career.log.wait(.45)
+        return True
+    career.refill_wait=0
+    point = a.get('center')
+    if action=='choose_tp_carrots' and left['tp_items'] and not flow.get('unavailable'):
+        # Re-read the empty stock before entering a premium selection.
+        again=read(career.page(.16))
+        if again.get('state')!=action or again.get('center')!=point:
+            raise Hold('药品库存或补给页面变化，不会改用萝卜')
+    if not point:
+        raise Hold('无法确认补给，或本轮额度不足。请检查 TP 药和萝卜额度')
+    phase = flow.get('stage')
+    updates = {}
+    if action=='close_tp_result' and phase=='submitted' and debit:
+        if (a.get('reported_resource_kind')!=debit['kind']
+                or a.get('reported_resource_delta',debit['amount'])!=debit['amount']):
+            raise Hold('本次补给结果不一致，不重复扣费')
+        updates['entry_refill']=dict(debit,verified=True)
+        flow=dict(flow,stage='paid')
+        label='TP 药' if debit['kind']=='tp_items' else '萝卜'
+        career.log.event('tp-refill',message=f"本局已使用 {label} × {debit['amount']}，本轮该项剩余额度 {left[debit['kind']]-debit['amount']}")
+    elif action=='close_tp_menu' and phase=='paid' and debit and debit.get('verified'):
+        pass
+    elif debit:
+        raise Hold('已有补给提交记录，未重复执行')
+    elif action=='open_tp_refill' and not flow:
+        flow={'stage':'open'}
+    elif action in ('choose_tp_item','choose_tp_carrots') and phase in (None,'open'):
+        kind='tp_items' if action=='choose_tp_item' else 'carrots'
+        if not left[kind]:
+            raise Hold('该项补给没有可用预算')
+        flow=dict(flow,kind=kind,stage='selected')
+    elif (action=='dismiss_tp_unavailable' and a.get('unavailable_resource_kind')=='tp_items'
+          and a.get('reason')=='tp_resource_unavailable' and flow.get('kind')=='tp_items' and left['carrots']):
+        flow=dict(stage='open',unavailable=['tp_items'])
+    elif action=='minimize_tp_refill' and phase=='selected':
+        flow=dict(flow,stage='minimum')
+    elif action=='select_one_tp_refill' and phase=='minimum':
+        flow=dict(flow,stage='one')
+    elif action=='confirm_tp_refill':
+        charge=debit_for(a,flow,left)
+        check=career.page(.18)
+        if check.has('充值|购买|支付|商城|竞技值不足|RP不足'):
+            raise Hold('补给确认页面发生变化')
+        second=read(check)
+        if (second.get('state')!=action or debit_for(second,flow,left)!=charge
+                or not second.get('center') or any(abs(x-y)>5 for x,y in zip(point,second['center']))):
+            raise Hold('两次补给核对不一致，未消耗')
+        point=second['center']
+        updates['entry_refill']=charge
+        flow=dict(flow,stage='submitted')
+    else:
+        raise Hold('补给步骤不一致，请人工确认')
+    career.log.check()
+    career.save(refill_flow=flow,**updates)
+    career.tap(action,point,limit=1)
+    career.log.wait(.7)
+    return True

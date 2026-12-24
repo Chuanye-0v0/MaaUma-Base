@@ -470,7 +470,7 @@ def summarize_run_skill_pt(run_root, *, current_pt=None) -> dict:
                     senior_arc += spent
 
     terminal = 0
-    term_state = _safe_json(root / "session/larc_terminal_skills.json")
+    term_state = _safe_json(root / "session/terminal_skills.json") or _safe_json(root / "session/larc_terminal_skills.json")
     term_report = None
     if isinstance(term_state, dict) and term_state.get("report_path"):
         _, rp = _norm_key(term_state["report_path"])

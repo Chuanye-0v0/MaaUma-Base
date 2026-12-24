@@ -1,0 +1,560 @@
+"""Shared Pacer terminal skill session. Never start, finish or reroll a career."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+from typing import Any
+
+from core.skill_acquisition_parser import resolve_tesseract_runtime
+from scripts.ug_parent_one_turn_pipeline import _atomic_write_json
+from scripts.larc_d1_prerace_skill_worker import skill_ocr_environment, valid_endpoint
+from core.auto_trainer.controlled_process import run_controlled_process
+from scripts.larc_d1_skill_worker import (
+    _merge_prior_finish_identity, confirmed_return_state, readonly_prepare_failure_state,
+)
+
+
+def freeze_terminal_stage(root, *, scenario, endpoint, turn, skill_list, target=None, rules=None):
+    """Create one skill-only run directory. Never overwrite a pending run or its policy."""
+    from core.shared_skill_list import normalize_skill_list
+    from core.auto_trainer.larc_target_skills import list_only_policy, policy_from_timing
+    root = Path(root).resolve()
+    if (not isinstance(scenario, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,30}", scenario)
+            or not valid_endpoint(endpoint) or type(turn) is not int or turn < 0):
+        raise ValueError('invalid_terminal_stage_binding')
+    timing = {"arc_policy": {"enabled": bool(skill_list), "mode": "tiered_ladder",
+                             "final_target": target or {}, "ladder": rules or {}}}
+    if skill_list is not None:
+        timing["shared_skill_lists"] = {"terminal": normalize_skill_list(skill_list)}
+    stage = list_only_policy(policy_from_timing(timing), terminal=True)
+    progress = dict(run_session_id=root.name, scenario_id=scenario, device=endpoint, next_turn=turn)
+    goal = dict(skill_timing=timing)
+    root.mkdir(parents=True, exist_ok=True)
+    files = ((root/"progress.json",progress),(root/"goal.json",goal))
+    if any(p.exists() for p,_ in files):
+        if not all(p.is_file() and json.loads(p.read_text(encoding="utf-8-sig"))==data
+                   for p,data in files):
+            raise ValueError('terminal_stage_binding_changed')
+    else:
+        if any(root.iterdir()):
+            raise ValueError('terminal_stage_not_empty')
+        (root/"session").mkdir()
+        for path,data in files:
+            _atomic_write_json(path,data)
+    return stage
+
+
+def run_listed_terminal(root, *, scenario, endpoint, turn, skill_list, adb_path, target=None, rules=None,
+                        observed_identity=None, on_batch=None, retry_unconfirmed=False):
+    """Use the same D1 scan, planner, purchase checks and receipts as ordinary Pacer.
+
+    The caller owns the controller lock and must already be on the terminal HUD.
+    This function never chooses an evolution branch, spends TP or ends a career.
+    """
+    root = Path(root).resolve()
+    freeze_terminal_stage(root, scenario=scenario, endpoint=endpoint, turn=turn,
+                          skill_list=skill_list, target=target, rules=rules)
+    backend = Path(__file__).resolve().parents[1]
+    return run_terminal_skills(run_root=root, output_dir=root/"skills",
+                               d1_root=backend/"bridges/skills/backend",
+                               external_skill_db_path=backend/"data/skill_database.json",
+                               adb_port=int(endpoint.rsplit(":",1)[1]), adb_path=adb_path,
+                               scenario=scenario, observed_identity=observed_identity, on_batch=on_batch,
+                               retry_unconfirmed=retry_unconfirmed)
+
+
+def _unconfirmed_retry(saved, original, root, state, identity):
+    """Explicit retry after a cleared cart. Recheck the balance before any input."""
+    worker_path = Path(saved.get("final_worker_report_path", "")).resolve(strict=True)
+    if (not identity or saved.get("finish_identity")!=identity
+            or saved.get("ready_reason")!="degraded_terminal_skill_selection_skipped"
+            or saved.get("diagnostics") or saved.get("ready_to_finish") is not True
+            or saved.get("batches",[])[-1:]!=[str(worker_path)]
+            or state.get("worker_report_path")!=str(worker_path)
+            or worker_path.parent.parent!=original.parent or worker_path.name!="worker_report.json"
+            or not worker_path.is_relative_to(root) or (worker_path.parent/"transaction"/"confirmation").exists()):
+        raise ValueError("unconfirmed_retry_missing_return")
+    worker = json.loads(worker_path.read_bytes())
+    left = saved.get("remaining_skill_points")
+    turn = saved["turn_index"]
+    if (worker.get("ok") is not False or worker.get("stage")!="learning_pending"
+            or worker.get("turn_id")!=f"{root.name}_turn{turn}_terminal_{worker_path.parent.name}"
+            or worker.get("run_root")!=str(root) or worker.get("output_dir")!=str(worker_path.parent)
+            or worker.get("run_session_id")!=root.name or worker.get("turn_index")!=turn
+            or worker.get("endpoint")!=saved["device"] or worker.get("finish_identity")!=identity
+            or worker.get("reason")!=saved.get("degraded_reason")
+            or "race_skill_confirmation_not_opened:" not in str(worker.get("reason"))
+            or worker.get("purchase_executed") is not False or worker.get("confirmation_opened") is not False
+            or worker.get("returned_after_unconfirmed_selection") is not True
+            or type(left) is not int or left<=0 or worker.get("after_return_points")!=left
+            or worker.get("before",{}).get("current_skill_points")!=left):
+        raise ValueError("unconfirmed_retry_unverified")
+    return left
+
+
+def _untouched_identity_probe(worker_path, worker, root, report, turn_id, identity):
+    """Allow a new scan only if a pre-input identity check is the entire prior batch."""
+    folder = worker_path.parent
+    if (not identity or worker_path.name != "worker_report.json" or not folder.is_relative_to(root)
+            or not re.fullmatch(r"batch_\d{3,}", folder.name)
+            or worker.get("stage") != "loading" or worker.get("ok") is not False
+            or worker.get("input_may_have_occurred") is not False
+            or worker.get("reason") != "ValueError:terminal_identity_unverified"
+            or worker.get("schema_version") != "larc_d1_skill_batch.v1"
+            or worker.get("run_session_id") != root.name or worker.get("run_root") != str(root)
+            or worker.get("endpoint") != report["device"] or worker.get("turn_id") != turn_id
+            or worker.get("turn_index") != report["turn_index"] or worker.get("output_dir") != str(folder)
+            or any(k in worker for k in ("purchase_executed", "confirmation_opened", "transaction", "before"))
+            or {p.name for p in folder.iterdir()} != {"capture", "worker_report.json"}):
+        return False
+    capture = folder / "capture"
+    if capture.resolve() != capture or not capture.is_dir():
+        return False
+    records = sorted(capture.glob("*.json"))
+    if not records or set(capture.iterdir()) != set(records) | {p.with_suffix(".png") for p in records}:
+        return False
+    balances = set()
+    for record in records:
+        frame = record.with_suffix(".png")
+        if record.resolve() != record or frame.resolve() != frame:
+            return False
+        obs = json.loads(record.read_bytes())
+        if (obs.get("endpoint") != report["device"] or obs.get("screenshot_path") != str(frame)
+                or hashlib.sha256(frame.read_bytes()).hexdigest() != obs.get("frame_sha256")
+                or type(obs.get("current_skill_points")) is not int
+                or _merge_prior_finish_identity(obs, identity) != identity):
+            return False
+        balances.add(obs["current_skill_points"])
+    return len(balances) == 1
+
+
+def _selection_retry_exclusions(report: dict[str, Any]) -> list[str]:
+    """Restore only exclusions already recorded by this run's retry ledger."""
+    return list(dict.fromkeys(
+        entry["excluded_skill_id"]
+        for entry in report.get("selection_retry_batches", [])
+        if isinstance(entry, dict) and isinstance(entry.get("excluded_skill_id"), str)
+        and entry["excluded_skill_id"]
+    ))
+
+
+def _finish_degraded_terminal_skills(
+    report: dict[str, Any],
+    destination: Path,
+    state_path: Path,
+    state: dict[str, Any],
+    root: Path,
+    worker: dict[str, Any],
+    worker_path: Path,
+    *,
+    ready_reason: str,
+    identity: Any,
+    excluded_skill_ids: list[str],
+    summarize_run_skill_pt: Any,
+) -> tuple[dict[str, Any], int]:
+    degraded_pts = worker.get("after_return_points")
+    if type(degraded_pts) is not int:
+        degraded_pts = (worker.get("before") or {}).get("current_skill_points")
+    if type(degraded_pts) is not int:
+        degraded_pts = report.get("remaining_skill_points")
+    report.update(
+        ready_to_finish=True,
+        stop_reason="terminal_skills_ready",
+        ready_reason=ready_reason,
+        degraded_reason=worker.get("reason"),
+        excluded_skill_ids=list(excluded_skill_ids),
+        remaining_skill_points=degraded_pts,
+        finish_identity=worker.get("finish_identity") or identity,
+        final_worker_report_path=str(worker_path),
+    )
+    _atomic_write_json(destination, report)
+    if type(degraded_pts) is int:
+        report["skill_pt_ledger"] = summarize_run_skill_pt(root, current_pt=degraded_pts)
+        _atomic_write_json(destination, report)
+    _atomic_write_json(state_path, dict(state, status="ready"))
+    return report, 0
+
+
+def _mark_terminal_skip(report, reason):
+    message = {
+        "arc_skills_disabled": "未启用技能清单，终局不购买技能，继续结算。",
+        "skipped_by_stage_policy": "已设置终局跳过学技，继续结算。",
+        "skill_list_empty": "终局没有可购买的清单项，不再学技，继续结算。",
+    }[reason]
+    report.update(status="skipped", skip_reason=reason, ready_reason=reason,
+                  message=message + "未用技能点会作废。", ready_to_finish=True, stop_reason="terminal_skills_ready")
+    # Skipping before the D1 scan gives us no new reading of the balance.
+    report.setdefault("remaining_skill_points", None)
+
+
+def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path, adb_port,
+                        adb_path=None, scenario, process_runner=None, resolve_runtime=None,
+                        ocr_environment=None, observed_identity=None, on_batch=None, retry_unconfirmed=False):
+    """Own the complete skill session, leaving career settlement to the caller.
+
+    Both callers provide an immutable goal snapshot and real endpoint/turn in
+    progress.json. The historical report/state names remain readable by old
+    Pacer sessions. UAF and other scenarios use their own per-run identity.
+    """
+    if not isinstance(scenario, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,30}", scenario):
+        raise ValueError("invalid_scenario")
+    process_runner = process_runner or run_controlled_process
+    resolve_runtime = resolve_runtime or resolve_tesseract_runtime
+    ocr_environment = ocr_environment or skill_ocr_environment
+    root, output = Path(run_root).resolve(), Path(output_dir).resolve()
+    report = {"schema_version": "larc_terminal_skills.v1" if scenario=="larc" else "maauma.terminal-skills.v1",
+              "scenario": scenario, "run_session_id": root.name,
+              "device": f"127.0.0.1:{adb_port}", "ready_to_finish": False,
+              "stop_reason": "terminal_skills_not_started", "batches": []}
+    destination = None
+    pending_return = None
+    completed_worker = None
+    readonly_recovery = None
+    identity_retry = False
+    retry_balance = None
+    try:
+        progress = json.loads((root / "progress.json").read_text(encoding="utf-8"))
+        if (type(adb_port) is not int or not valid_endpoint(f"127.0.0.1:{adb_port}") or progress.get("run_session_id") != root.name
+                or progress.get("device") != report["device"]):
+            raise ValueError("terminal_skill_run_device_mismatch")
+        if progress.get("scenario_id", "larc") != scenario:
+            raise ValueError("terminal_skill_scenario_mismatch")
+        report["turn_index"] = progress["next_turn"]
+        state_path = root / "session" / ("larc_terminal_skills.json" if scenario=="larc" else "terminal_skills.json")
+        if state_path.exists():
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            if (state.get("run_session_id") != root.name or state.get("device") != report["device"]
+                    or state.get("turn_index") != report["turn_index"]):
+                raise ValueError("terminal_skill_session_mismatch")
+            if state.get("status") != "ready":
+                worker_path = Path(state.get("worker_report_path", "")).resolve()
+                expected_turn_id = f"{root.name}_turn{report['turn_index']}_terminal_{worker_path.parent.name}"
+                candidate = json.loads(worker_path.read_text(encoding="utf-8")) if worker_path.is_file() else {}
+                if (candidate.get("ok") is True and candidate.get("stage") == "complete"
+                        and worker_path.is_relative_to(root)
+                        and candidate.get("run_session_id") == root.name
+                        and candidate.get("endpoint") == report["device"]
+                        and candidate.get("turn_id") == expected_turn_id
+                        and candidate.get("output_dir") == str(worker_path.parent)):
+                    completed_worker = candidate
+                elif state.get("status") == "pending" and _untouched_identity_probe(
+                        worker_path, candidate, root, report, expected_turn_id, observed_identity):
+                    readonly_recovery = worker_path
+                    identity_retry = True
+                elif confirmed_return_state(worker_path, run_root=root, endpoint=report["device"],
+                        turn_id=expected_turn_id) is None:
+                    if readonly_prepare_failure_state(worker_path,run_root=root,endpoint=report['device'],
+                            turn_id=expected_turn_id) is None:
+                        report["stop_reason"] = "terminal_skill_pending_requires_review"
+                        return report, 2
+                    readonly_recovery=worker_path
+                if readonly_recovery is None:pending_return = worker_path.parent
+            original = Path(state["report_path"]).resolve(strict=True)
+            if not original.is_relative_to(root):
+                raise ValueError("terminal_skill_report_outside_run")
+            saved = json.loads(original.read_text(encoding="utf-8"))
+            if ((pending_return is None and readonly_recovery is None and saved.get("ready_to_finish") is not True)
+                    or saved.get("scenario", "larc") != scenario or saved.get("run_session_id") != root.name
+                    or saved.get("device") != report["device"] or saved.get("turn_index") != report["turn_index"]):
+                raise ValueError("terminal_skill_ready_report_mismatch")
+            if retry_unconfirmed and state.get("status")=="ready" and saved.get("degraded_reason"):
+                retry_balance = _unconfirmed_retry(saved,original,root,state,observed_identity)
+            if pending_return is None and readonly_recovery is None and retry_balance is None:
+                return saved, 0
+            report=saved
+            if retry_balance is not None:
+                output=root/f"s{len(report['batches'])+1}"
+                report.setdefault('unconfirmed_recoveries',[]).append(dict(
+                    report=str(original),worker=report.pop('final_worker_report_path'),
+                    reason=report.pop('degraded_reason'),points=retry_balance))
+                report.pop('ready_reason',None)
+                report.pop('skill_pt_ledger',None)
+                report.update(ready_to_finish=False,stop_reason='rechecking_unspent_points')
+            elif readonly_recovery is not None:
+                output=root/f"s{len(report['batches'])+1}"
+                if identity_retry and (report.get("batches", [])[-1:] != [str(readonly_recovery)]
+                        or original.parent != readonly_recovery.parent.parent
+                        or report.get("finish_identity", observed_identity) != observed_identity
+                        or report.get("ready_to_finish") is not False):
+                    raise ValueError("terminal_identity_retry_binding_mismatch")
+                key = "identity_scan_recoveries" if identity_retry else "readonly_prepare_recoveries"
+                report.setdefault(key,[]).append({
+                    'prior_worker':str(readonly_recovery),'prior_report':str(original),'purchase_replayed':False})
+            else:output=original.parent
+        if (os.name=='nt' and len(str(output))>180 and pending_return is None
+                and readonly_recovery is None and retry_balance is None):
+            output=root/'s'
+        d1 = Path(d1_root).resolve() if d1_root is not None else None
+        if output == root or not output.is_relative_to(root) or (d1 is not None and output.is_relative_to(d1)):
+            raise ValueError("terminal_skill_output_outside_run")
+        from core.auto_trainer.larc_target_skills import list_only_policy, policy_from_run, summarize_run_skill_pt
+        purchase_policy = list_only_policy(policy_from_run(root), terminal=True)
+        # Existing receipts take precedence. A pending return must be reconciled
+        # even when the corresponding legacy policy no longer permits purchases.
+        if not purchase_policy["enabled"] and pending_return is None and readonly_recovery is None:
+            output.mkdir(parents=True, exist_ok=False)
+            destination = output / "report.json"
+            report["report_path"] = str(destination)
+            _mark_terminal_skip(report, purchase_policy["skip_reason"])
+            _atomic_write_json(destination, report)
+            _atomic_write_json(state_path, dict(run_session_id=root.name, device=report["device"],
+                turn_index=report["turn_index"], status="ready", report_path=str(destination)))
+            return report, 0
+        if d1 is None:
+            raise ValueError("terminal_skill_root_missing")
+        catalogs = (Path(__file__).resolve().parents[1] / "data/skills/cn_larc_end" if purchase_policy["enabled"]
+                    else d1 / "data/skills/cn-20260916")
+        resolver, planner = (catalogs / name for name in (
+            "cn_skill_resolver_catalog.json", "cn_skill_planner_catalog.json"))
+        database = Path(external_skill_db_path).resolve(strict=True)
+        if not all(path.is_file() for path in (resolver, planner, database)):
+            raise ValueError("terminal_skill_catalog_missing")
+        runtime = resolve_runtime()
+        child_env = ocr_environment(os.environ, executable=runtime.executable)
+        child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        if pending_return is None:
+            output.mkdir(parents=True, exist_ok=False)
+        destination = output / "report.json"
+        report["report_path"] = str(destination)
+        previous_points = report.get("remaining_skill_points")
+        identity = report.get("finish_identity") or observed_identity
+        excluded_skill_ids = _selection_retry_exclusions(report)
+        while True:
+            batch = pending_return or output / f"batch_{len(report['batches']) + 1:03d}"
+            if on_batch:
+                on_batch(batch.name, previous_points)
+            turn_id = f"{root.name}_turn{report['turn_index']}_terminal_{batch.name}"
+            state = {"run_session_id": root.name, "device": report["device"],
+                     "turn_index": report["turn_index"], "status": "pending",
+                     "report_path": str(destination), "worker_report_path": str(batch / "worker_report.json")}
+            _atomic_write_json(state_path, state)
+            _atomic_write_json(destination, report)
+            argv = [sys.executable, "-B", str(Path(__file__).with_name("larc_d1_skill_worker.py").resolve()),
+                "--d1-root", str(d1), "--run-root", str(root), "--output-dir", str(batch),
+                "--turn-id", turn_id, "--resolver-catalog", str(resolver), "--planner-catalog", str(planner),
+                "--external-skill-db-path", str(database), "--endpoint", report["device"], "--execute"]
+            if adb_path is not None:
+                argv.extend(["--adb-path", str(adb_path)])
+            for excluded_id in excluded_skill_ids:
+                argv.extend(["--exclude-skill-id", excluded_id])
+            if identity is not None:
+                argv.extend(["--prior-identity-json", json.dumps(identity, ensure_ascii=False)])
+            if retry_balance is not None:
+                argv.extend(["--expected-unspent-points",str(retry_balance)])
+            if pending_return is not None:
+                argv.append("--resume-confirmed-return")
+            if readonly_recovery is not None and not identity_retry:
+                argv.extend(["--resume-readonly-prepare", str(readonly_recovery)])
+            worker_path = batch / "worker_report.json"
+            if completed_worker is not None:
+                worker, child_code = completed_worker, 0
+                completed_worker = None
+                report["completed_pending_worker_reused"] = str(worker_path)
+            else:
+                process_path = output / f"{batch.name}_process.json"
+                if pending_return is not None and process_path.is_file():
+                    _atomic_write_json(output / f"{batch.name}_process.before_resume_{time.time_ns()}.json",
+                        json.loads(process_path.read_text(encoding="utf-8")))
+                child_kwargs = dict(
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=child_env,
+                    startup_timeout=35.0,
+                    startup_probe=lambda: worker_path.is_file() or (batch.is_dir() and any(batch.iterdir())),
+                    total_timeout=360.0,
+                    diagnostics_dir=output,
+                )
+                child = process_runner(argv, **child_kwargs)
+                child_code = child.returncode
+                proc_payload = {
+                    "returncode": child.returncode,
+                    "stdout": child.stdout,
+                    "stderr": child.stderr,
+                    "startup_stalled": bool(getattr(child, "startup_stalled", False)),
+                    "timed_out": bool(getattr(child, "timed_out", False)),
+                    "diagnostics_path": getattr(child, "diagnostics_path", None),
+                }
+                _atomic_write_json(output / f"{batch.name}_process.json", proc_payload)
+                if not worker_path.is_file() and pending_return is None and (not batch.exists() or not any(batch.iterdir())):
+                    _atomic_write_json(output / f"{batch.name}_process.attempt1.json", proc_payload)
+                    child = process_runner(argv, **child_kwargs)
+                    child_code = child.returncode
+                    proc_payload = {
+                        "returncode": child.returncode,
+                        "stdout": child.stdout,
+                        "stderr": child.stderr,
+                        "startup_stalled": bool(getattr(child, "startup_stalled", False)),
+                        "timed_out": bool(getattr(child, "timed_out", False)),
+                        "diagnostics_path": getattr(child, "diagnostics_path", None),
+                    }
+                    _atomic_write_json(output / f"{batch.name}_process.json", proc_payload)
+                if not worker_path.is_file():
+                    stalled = bool(getattr(child, "startup_stalled", False))
+                    raise ValueError(f"terminal_skill_worker_missing_report:rc={child_code}:stalled={stalled}")
+                worker = json.loads(worker_path.read_text(encoding="utf-8"))
+                if child_code and pending_return is not None:
+                    # A failed return attempt never replaces the confirmed transaction.
+                    # Use its diagnostic only for display, never as purchase evidence.
+                    diagnostic = batch / "worker_report.return_recovery.json"
+                    if diagnostic.is_file():
+                        try:
+                            attempted = json.loads(diagnostic.read_bytes())
+                            if (isinstance(attempted, dict) and attempted.get("turn_id") == turn_id
+                                    and attempted.get("run_session_id") == root.name
+                                    and attempted.get("endpoint") == report["device"]
+                                    and attempted.get("ok") is False):
+                                worker["reason"] = attempted.get("reason", worker.get("reason"))
+                        except (OSError, ValueError):
+                            pass  # The original receipt still owns the recovery decision.
+            if str(worker_path) not in report["batches"]:
+                report["batches"].append(str(worker_path))
+            if (child_code or worker.get("ok") is not True or worker.get("stage") != "complete"):
+                safe_unconfirmed = (
+                    worker.get("purchase_executed") is False
+                    and worker.get("confirmation_opened") is False
+                    and worker.get("returned_after_unconfirmed_selection") is True
+                    and "race_skill_confirmation_not_opened" in str(worker.get("reason", ""))
+                )
+                if safe_unconfirmed:
+                    reason_text = f"{worker.get('reason', '')} {(worker.get('selection_result') or {}).get('stop_reason', '')}"
+                    mismatch = re.search(r"planned_row_identity_mismatch:([^\s]+)", reason_text)
+                    mismatched_id = mismatch.group(1) if mismatch else None
+                    retries = report.setdefault("selection_retry_batches", [])
+                    if len(retries) < 2:
+                        # A missed live row does not mean the skill is absent.
+                        # The worker has returned with no purchase confirmed;
+                        # first allow one fresh inventory/plan using ADB. Only
+                        # a repeat miss for the same identity may exclude it.
+                        repeated_mismatch = mismatched_id is not None and any(
+                            isinstance(entry, dict) and (
+                                entry.get("mismatched_skill_id") == mismatched_id
+                                or entry.get("excluded_skill_id") == mismatched_id
+                            ) for entry in retries
+                        )
+                        excluded_id = mismatched_id if repeated_mismatch else None
+                        if excluded_id and excluded_id not in excluded_skill_ids:
+                            excluded_skill_ids.append(excluded_id)
+                        retries.append({
+                            "batch": str(worker_path),
+                            "reason": worker.get("reason"),
+                            "selection_result": worker.get("selection_result"),
+                            "mismatched_skill_id": mismatched_id,
+                            "excluded_skill_id": excluded_id,
+                            "retry_action": ("exclude_after_repeat" if excluded_id else
+                                             "rescan_same_skill" if mismatched_id else "rescan"),
+                        })
+                        _atomic_write_json(destination, report)
+                        child_env["UMA_CUT_CAPTURE_BACKEND"] = "adb"
+                        pending_return = None
+                        readonly_recovery = None
+                        continue
+                    return _finish_degraded_terminal_skills(
+                        report,
+                        destination,
+                        state_path,
+                        state,
+                        root,
+                        worker,
+                        worker_path,
+                        ready_reason="degraded_terminal_skill_selection_skipped",
+                        identity=identity,
+                        excluded_skill_ids=excluded_skill_ids,
+                        summarize_run_skill_pt=summarize_run_skill_pt,
+                    )
+                prepare_result = worker.get("prepare_result")
+                safe_readonly_prepare = (
+                    worker.get("purchase_executed") is False
+                    and worker.get("confirmation_opened") is False
+                    and worker.get("returned_after_unconfirmed_selection") is True
+                    and "race_skill_prepare_failed" in str(worker.get("reason", ""))
+                    and (
+                        not isinstance(prepare_result, dict)
+                        or (
+                            prepare_result.get("purchase_executed") is False
+                            and prepare_result.get("tap_count", 0) == 0
+                        )
+                    )
+                )
+                if safe_readonly_prepare:
+                    prep_retries = report.setdefault("prepare_retry_batches", [])
+                    if len(prep_retries) < 1:
+                        prep_retries.append({
+                            "batch": str(worker_path),
+                            "reason": worker.get("reason"),
+                        })
+                        child_env["UMA_CUT_CAPTURE_BACKEND"] = "adb"
+                        pending_return = None
+                        readonly_recovery = None
+                        continue
+                    pts = worker.get("after_return_points")
+                    if type(pts) is not int:
+                        pts = (worker.get("before") or {}).get("current_skill_points")
+                    if type(pts) is not int:
+                        pts = previous_points
+                    if previous_points is not None and type(pts) is int and pts < 100:
+                        return _finish_degraded_terminal_skills(
+                            report,
+                            destination,
+                            state_path,
+                            state,
+                            root,
+                            worker,
+                            worker_path,
+                            ready_reason="degraded_terminal_skill_prepare_low_pt_skipped",
+                            identity=identity,
+                            excluded_skill_ids=excluded_skill_ids,
+                            summarize_run_skill_pt=summarize_run_skill_pt,
+                        )
+                raise ValueError("terminal_skill_worker_failed:" + str(worker.get("reason")))
+            readonly_recovery=None
+            proof = Path(worker.get("return_proof_path", "")).resolve()
+            if (worker.get("run_session_id") != root.name or worker.get("endpoint") != report["device"]
+                    or worker.get("turn_id") != turn_id or worker.get("output_dir") != str(batch)
+                    or not proof.is_relative_to(batch) or not proof.is_file()):
+                raise ValueError("terminal_skill_worker_context_mismatch")
+            before = worker.get("before", {}).get("current_skill_points")
+            after = worker.get("after", {}).get("current_skill_points")
+            no_purchase = worker.get("reason") == "no_purchase_return_verified"
+            if (type(before) is not int or type(after) is not int or after < 0
+                    or not worker.get("finish_identity")
+                    or worker.get("reason") not in {"no_purchase_return_verified",
+                        "harvest_skill_learning_verified", "race_skill_learning_verified"}):
+                raise ValueError("terminal_skill_points_or_identity_mismatch")
+            diagnostics = {}
+            if previous_points is not None and before != previous_points:
+                diagnostics["previous_points_reading"] = {"previous":previous_points,"current":before}
+            if identity is not None and worker["finish_identity"] != identity:
+                diagnostics["finish_identity_reading_changed"] = True
+            if (after != before if no_purchase else after >= before):
+                diagnostics["points_reading_did_not_decrease"] = {"before":before,"after":after}
+            if diagnostics:
+                report.setdefault("diagnostics", []).append(diagnostics)
+            report.update(remaining_skill_points=after, finish_identity=worker["finish_identity"],
+                          final_worker_report_path=str(worker_path), after=worker["after"])
+            pending_return = None
+            small_remainder = after < 60
+            if not purchase_policy["enabled"] or no_purchase or small_remainder or "points_reading_did_not_decrease" in diagnostics:
+                report.update(ready_to_finish=True, stop_reason="terminal_skills_ready",
+                              ready_reason=("no_purchase" if no_purchase else
+                                  "zero_points" if after == 0 else "confirmed_learning_remainder_retained"
+                                  if "points_reading_did_not_decrease" in diagnostics else "small_remainder_retained"))
+                if not purchase_policy["enabled"]:
+                    _mark_terminal_skip(report, purchase_policy["skip_reason"])
+                _atomic_write_json(destination, report)
+                report["skill_pt_ledger"] = summarize_run_skill_pt(root, current_pt=after)
+                _atomic_write_json(destination, report)
+                _atomic_write_json(state_path, dict(state, status="ready"))
+                return report, 0
+            previous_points, identity = after, worker["finish_identity"]
+            retry_balance = None
+    except Exception as exc:
+        report["stop_reason"] = f"terminal_skill_stopped:{type(exc).__name__}:{exc}"
+    if destination is not None:
+        _atomic_write_json(destination, report)
+    return report, 2

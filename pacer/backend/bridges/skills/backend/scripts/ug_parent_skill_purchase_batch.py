@@ -245,6 +245,52 @@ class _LiveBatchAdapter:
         self._last_skill_points = None
         self._rewound_to_top = False
 
+    def align_reviewed_page(self, *, items, expected_points):
+        """Restore forward list alignment before parsing the group, without selecting.
+
+        Accept only this transaction's recorded inventory page. The driver
+        still has to parse and verify every live row and the exact balance.
+        """
+        from core.skill_scroll import reviewed_list_displacement, MAX_SKILL_NUDGE_PX
+        import cv2
+        import numpy as np
+        if (not items or self._reverse_shifts is not None or
+                not callable(getattr(self.adb,'swipe_skill_nudge',None))):
+            return 0
+        folder = self.screenshot_dir.resolve().parents[1]/'prepare'/'capture'
+        paths = {item.get('source_page') for item in items}
+        if len(paths)!=1 or not isinstance(items[0].get('source_page'),str):
+            return 0
+        source = Path(items[0]['source_page']).resolve()
+        if (source.parent!=folder or not source.name.startswith('page_')
+                or source.suffix!='.png' or not source.is_file()):
+            return 0
+        template = cv2.imdecode(np.frombuffer(source.read_bytes(),dtype=np.uint8),cv2.IMREAD_COLOR)
+        # Let inertia settle. Only a motion observed *before* a plus tap may
+        # be corrected. A post-tap read must never issue another gesture.
+        time.sleep(.22)
+        corrected = 0
+        previous = None
+        for _ in range(4):
+            path,image = self._capture_raw_frame()
+            self._reverse_pending_frame = (path,image)
+            dy = reviewed_list_displacement(template,image)
+            if dy is None or abs(dy)<=19 or corrected>=3:
+                break
+            if previous is not None and abs(dy)>=abs(previous)-6:
+                break
+            nav = self.session.capture(path,active_item_ids=set(),navigation_only=True)
+            if (nav.get('fresh') is not True or nav.get('page_kind')!='skill_acquisition'
+                    or nav.get('currency_scope')!='skill_points_only' or nav.get('dangerous_resource_flags')!=[]
+                    or nav.get('current_skill_points')!=expected_points):
+                break
+            previous = dy
+            travel = min(MAX_SKILL_NUDGE_PX,round(abs(dy)/.82))
+            if self.nudge_scroll(reverse=dy<0,travel_px=travel) is not True:
+                break
+            corrected += 1
+        return corrected
+
     def capture_page(self, active_item_ids: tuple[str, ...]) -> dict[str, Any]:
         if active_item_ids:
             self._correct_reverse_target()

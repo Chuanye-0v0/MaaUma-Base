@@ -99,7 +99,9 @@ public sealed partial class EventPreferenceEditor
         hintFields.Children.Add(hintList);
         hintFields.Children.Add(ignoredSummary);
         var body = new StackPanel { Spacing = 9, Children = { row, hintExplanation, hintFields } };
-        eventColumn.Children.Add(PacerPolishTheme.Card(body,16));
+        var hintCard=PacerPolishTheme.Card(body,16);
+        larcEventControls.Add(hintCard);
+        eventColumn.Children.Add(hintCard);
         priorityCard.VerticalAlignment = ignoredCard.VerticalAlignment = VerticalAlignment.Top;
         customHints.ColumnDefinitions = new("*,*");
         Grid.SetColumn(ignoredCard, 1);

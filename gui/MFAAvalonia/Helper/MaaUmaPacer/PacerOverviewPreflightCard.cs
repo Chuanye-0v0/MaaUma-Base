@@ -83,7 +83,7 @@ public sealed class PacerOverviewPreflightCard : Border
         string puritySummary,
         string targets,
         string eventsHeadline,
-        string withSummary)
+        string? withSummary)
     {
         modeProfileText.Text = string.IsNullOrWhiteSpace(modeProfile) ? "未读取模式与配置" : modeProfile;
         equipmentBatchText.Text = string.IsNullOrWhiteSpace(equipmentBatch) ? "沿用当前角色 · 沿用当前卡组" : equipmentBatch;
@@ -97,7 +97,8 @@ public sealed class PacerOverviewPreflightCard : Border
         });
         targetsText.Text = string.IsNullOrWhiteSpace(targets) ? "未设置目标" : targets;
         eventsHeadlineText.Text = string.IsNullOrWhiteSpace(eventsHeadline) ? "事件偏好 · 已就绪" : eventsHeadline;
-        withSummaryText.Text = string.IsNullOrWhiteSpace(withSummary) ? "同行角色优先：自动选择" : withSummary;
+        withSummaryText.IsVisible = withSummary != null;
+        withSummaryText.Text = withSummary == null ? "" : string.IsNullOrWhiteSpace(withSummary) ? "同行角色优先：自动选择" : withSummary;
     }
 
     private static Control Tile(string caption, params Control[] children)

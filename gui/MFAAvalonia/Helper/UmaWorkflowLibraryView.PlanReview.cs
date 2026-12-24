@@ -22,8 +22,8 @@ public sealed partial class UmaWorkflowLibraryView
         var doc=ResolveCurrentDocument();
         var dirty=HasPolishUnsavedChanges;
         var name=$"{SelectedConfigurationLabel}〔{TypeLabel(modeId)}〕";
-        var title=IsUaf?"仅保存预设":dirty?"草稿 · 尚未保存":"下次启动";
-        var detail=IsUaf?"国服执行器尚未接入":dirty?"下列为草稿预览，启动前需确认。":"新开一轮时使用，续跑沿用原局。";
+        var title=dirty?"草稿 · 尚未保存":"下次启动";
+        var detail=IsUaf?"开局前可核对本局的马娘、卡组、赛程与收尾方式。":dirty?"下列为草稿预览，启动前需确认。":"新开一轮时使用，续跑沿用原局。";
         if(!string.IsNullOrWhiteSpace(MissingStrategy)){
             title="策略暂不可用";detail="请切换策略或复制为基础方案。";
         }
@@ -34,6 +34,12 @@ public sealed partial class UmaWorkflowLibraryView
             return new(title,name,detail,"请检查流程",true,[],[]);
         var opt=PrimaryPhaseOptions(doc,out var cut);
         var setup=opt.Obj(cut?"cut":"setup");
+        if(IsUaf){
+            bool parent=modeId==ParentPlan;
+            items.Add(new("策略",UafRunOptions.StrategyTitle(parent),1,[UafRunOptions.StrategyId(parent)]));
+            items.Add(new("目标属性",UafRunOptions.GoalLine(opt,parent),1));
+            items.Add(new("训练失败率",((string?)opt["failure_limit"]??(parent?"9":"28"))+"% 以内",2));
+        }
         var eq=EquipmentText(setup);
         var pos=eq.LastIndexOf(" · ",StringComparison.Ordinal);
         items.Add(new("育成马娘",pos<0?eq:eq[..pos],0));
@@ -43,7 +49,7 @@ public sealed partial class UmaWorkflowLibraryView
             var row=parents.Obj(side);
             return row.Str("character_name")??row.Str("name")??(row?["entry_id"]!=null?"已指定":"沿用游戏");
         }
-        items.Add(new("种马",ParentName("left")+" / "+ParentName("right"),0));
+        items.Add(new("种马",IsUaf?"沿用游戏内自有种马":ParentName("left")+" / "+ParentName("right"),0));
         var career=(doc.SelectToken("policies.default.career_options") as JObject)??opt;
         if(modeId!="cut_preserve")AddRaceReview(items,career,setup.Str("character_id"));
         var timing=opt.Obj("mid_skill_learning");
@@ -51,6 +57,11 @@ public sealed partial class UmaWorkflowLibraryView
         var mid=timing.Bool("enabled")==true && dates>0 ? $"指定 {dates} 个日期":"未指定日期";
         if(polishPendingReaders.TryGetValue("mid_skills",out var readMid) && readMid().Any(k=>k.Contains("dates")))
             mid="日期待完善";
+        if(IsUaf){
+            int stops=(opt.SelectToken("manual_handoff.dates") as JArray)?.OfType<JObject>().Count(v=>(bool?)v["enabled"]!=false)??0;
+            items.Add(new("人工交接",stops>0?$"{stops} 个日期":"未设置",2));
+            items.Add(new("条件监控",opt.SelectToken("continuation.enabled")?.Value<bool>()==true?"开启":"关闭",2));
+        }
         items.Add(new("中途学技",mid,4));
         if(modeId!="cut_preserve"){
             var auto=(bool?)career["terminal_skills"]!=false;
@@ -61,7 +72,7 @@ public sealed partial class UmaWorkflowLibraryView
                 && (string?)rule?.SelectToken("stage_policy.terminal.mode")!="skip";
             items.Add(new("育成结束",!auto?"手动收尾":!learn?"仅自动收尾":end??"按清单学习",4));
         }
-        if(IsUaf)return new(title,name,detail,"不执行",dirty,items.ToArray(),[]);
+
         var advanced=modeId is "ss_sieve_cycle" or "ace_career_cycle" or "cut_preserve" or "cut_then_career";
         if(advanced){
             var limits=doc.SelectToken("policies.default.cut_options.cut") as JObject;
@@ -74,6 +85,12 @@ public sealed partial class UmaWorkflowLibraryView
             items.Add(new("因子方案",label,2));
             cost.Add(new("因子重抽",RerollSummary(career),2));
         }
+        if(IsUaf){
+            cost.Insert(0,new("开局 TP","每局最多 30",2));
+            cost.Insert(1,new("整轮补给",CareerRunSettings.RefillSummary(career),2));
+            return new(title,name,detail,$"UAF · 连续 {CareerCount(doc)} 局 · "+(modeId==ParentPlan?RerollSummary(career):"保留初次因子"),
+                dirty,items.ToArray(),cost.ToArray());
+        }
         var retry=opt.Obj("race_retry");
         var clock=retry==null?(!cut?"沿用原设置 · 已开":setup.Bool("debut_clock_retry")==true?"出道重赛":"关闭"):
             retry.Bool("enabled")==true?$"最多 {retry["max_clock_uses"]??3} 个":"关闭";
@@ -83,16 +100,16 @@ public sealed partial class UmaWorkflowLibraryView
 
     private void AddRaceReview(List<PlanLine> items,JObject career,string? cardId)
     {
-        var races=IsUaf?UmaCustomRaceCalendarEditor.UafProjection(cardId):UmaCustomRaceCalendarEditor.LarcProjection(career);
+        var races=IsUaf?UmaCustomRaceCalendarEditor.UafProjection(cardId,career):UmaCustomRaceCalendarEditor.LarcProjection(career);
         if(races==null)
         {
             var reason=string.IsNullOrWhiteSpace(cardId)||cardId=="current"?"请先选择马娘":"暂无该衣装数据";
             items.Add(new("个人目标",$"待确认 · {reason}",0));
             return;
         }
-        int section=IsUaf?-1:5;
+        int section=5;
         items.Add(new("预计重赏",$"{races.Races.Length} 场 · G1 {races.G1} 场",section));
-        items.Add(new("重赏构成",IsUaf?$"个人目标 {races.Target} 场":$"目标 {races.Target} 场 · 自选 {races.Custom} 场",section));
+        items.Add(new("重赏构成",IsUaf?$"目标 {races.Target} 场 · 加赛 {races.Custom} 场":$"目标 {races.Target} 场 · 自选 {races.Custom} 场",section));
         if(races.Races.Length>0)
         {
             items.Add(new("场地",races.SurfaceText,section));
@@ -106,7 +123,7 @@ public sealed partial class UmaWorkflowLibraryView
             items.Add(new("个人目标明细",races.Pending?"部分待确认":"仅供预览",-1,races.Details));
     }
 
-    private static string RerollSummary(JObject options)
+    internal static string RerollSummary(JObject options)
     {
         if(options.Bool("terminal_skills")==false)return "手动收尾";
         if(options["factor_plan"] is not JObject plan || plan["factor_profile"] is not JObject)return "保留初次";

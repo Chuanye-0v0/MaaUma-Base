@@ -87,6 +87,16 @@ class ChampionsRegistrationRunner(LegendRaceRunner):
             route = routes.get(self.current.get('page'))
             if not route:
                 break
+            if route[0]=='open_champions' and not self.pending and not self.resume_from:
+                from core.event_menu import unavailable
+                if unavailable(self.current,'champions',self.device.endpoint):
+                    self.unavailable_observation=dict(self.current)
+                    self._act('return_from_closed_registration')
+                    self._wait({'home'},'home_not_observed')
+                    if self.current.get('endpoint')!=self.device.endpoint:
+                        raise RuntimeError('champions_home_not_verified')
+                    self._check_stop()
+                    return 'champions_registration_closed_home_verified'
             self._act(route[0])
             self._wait(route[1], 'champions_entry_unverified')
         self.already_registered = self.current.get('page') == 'champions_registered'
@@ -149,6 +159,9 @@ class ChampionsRegistrationRunner(LegendRaceRunner):
         self.resume_from = resume_from
         result = super().run()
         result.update(kind='champions_registration', registration=self.registration, already_registered=self.already_registered, last_observation=self.current)
+        if result.get('reason')=='champions_registration_closed_home_verified' and result.get('ok') is True:
+            result.update(complete=False,skipped=True,skip_reason='registration_not_available',
+                          game_task_complete=False,skip_verified=True,unavailable_observation=self.unavailable_observation)
         if resume_from is not None:
             result['resumed_from'] = str(Path(resume_from).resolve())
         if self.owns_journal:

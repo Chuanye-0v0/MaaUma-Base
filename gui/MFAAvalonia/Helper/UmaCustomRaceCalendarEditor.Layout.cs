@@ -22,7 +22,7 @@ namespace MFAAvalonia.Helper;
 
 public sealed partial class UmaCustomRaceCalendarEditor
 {
-    public UmaCustomRaceCalendarEditor(JObject options, string kind, string prefix, Action onChanged)
+    public UmaCustomRaceCalendarEditor(JObject options, string kind, string prefix, Action onChanged, bool uaf=false)
     {
         this.options = options;
         this.kind = kind;
@@ -32,7 +32,9 @@ public sealed partial class UmaCustomRaceCalendarEditor
         Spacing = 10;
         PacerPolishTheme.Install(this);
 
-        catalog = LoadCatalog(AppContext.BaseDirectory);
+        this.uaf=uaf;
+        fixedGoals=uaf?UafFixedGoals(options.SelectToken("setup.character_id")?.ToString()):LarcFixedGoals;
+        catalog=uaf?UafCatalog(fixedGoals):LoadCatalog(AppContext.BaseDirectory);
         byId = catalog.ToDictionary(r => r.RaceId, StringComparer.Ordinal);
         byOrdinal = catalog
             .GroupBy(r => r.LarcOrdinal)
@@ -42,8 +44,8 @@ public sealed partial class UmaCustomRaceCalendarEditor
                       .ThenByDescending(r => r.FanRequirement)
                       .ThenBy(r => r.NameZhCn, StringComparer.Ordinal)
                       .ToArray());
-        navigableOrdinals = Enumerable.Range(12, 55)
-            .Where(o => LarcFixedGoals.ContainsKey(o) || (byOrdinal.TryGetValue(o, out var list) && list.Any(r => r.LarcSelectable)))
+        navigableOrdinals = Enumerable.Range(12, uaf?60:55)
+            .Where(o => fixedGoals.ContainsKey(o) || (byOrdinal.TryGetValue(o, out var list) && list.Any(r => r.LarcSelectable)))
             .ToArray();
         presets = LoadPresets(AppContext.BaseDirectory);
         specialTargets = LoadSpecialTargets(AppContext.BaseDirectory);
@@ -154,6 +156,8 @@ public sealed partial class UmaCustomRaceCalendarEditor
         }
 
         styleCard.Child = styleWrap;
+        styleCard.IsVisible=!uaf;
+        if(uaf)Children.Add(new TextBlock{Text="按马娘的个人目标排赛。分支目标按游戏实际安排执行，跑法沿用游戏内设置。",TextWrapping=TextWrapping.Wrap});
 
         statusNote = Note("");
         statusNote.Name = prefix + "RaceEditorStatus";
@@ -217,7 +221,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
             PacerPolishTheme.Secondary(pastePresetBtn);
             pastePresetBtn.FontSize = 12;
             pastePresetBtn.Padding = new Thickness(8, 5);
-            ToolTip.SetTip(pastePresetBtn, "从种马规划器点击“复制 Pacer 参赛预设”后，点击此处直接导入参赛场次与默认跑法");
+            ToolTip.SetTip(pastePresetBtn, uaf ? "导入种马规划器中的加赛场次。跑法沿用游戏内设置。" : "从种马规划器点击“复制 Pacer 参赛预设”后，点击此处直接导入参赛场次与默认跑法");
 
             void RefreshPresetDesc()
             {
@@ -339,7 +343,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
         var legend = new WrapPanel { Name = prefix + "CalLegend", VerticalAlignment = VerticalAlignment.Center };
         legend.Children.Add(LegendItem("目标赛", new SolidColorBrush(Color.Parse("#7A2A2A"))));
         legend.Children.Add(LegendItem("已排 G1", G1BannerBrush));
-        legend.Children.Add(LegendItem("远征", null));
+        if(!uaf)legend.Children.Add(LegendItem("远征", null));
         legend.Children.Add(LegendItem("可加赛", null, dashed: true));
         footer.Children.Add(legend);
 
@@ -624,7 +628,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
         };
 
         Children.Add(splitGrid);
-        ToolTip.SetTip(splitGrid, "同一回合最多排一场加赛；国服凯旋门比赛不耗体力，未解锁或粉丝不足会自动返回继续训练。");
+        ToolTip.SetTip(splitGrid, uaf?"同一回合最多排一场加赛。个人目标优先，请注意体力和连战。":"同一回合最多排一场加赛，未解锁或粉丝不足会自动返回继续训练。");
         Children.Add(statusNote);
 
         RefreshAll();

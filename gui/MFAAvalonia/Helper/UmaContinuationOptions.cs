@@ -84,9 +84,13 @@ public sealed partial class UmaContinuationOptions : StackPanel
 
     private readonly CheckBox notify = new() { Name = "PacerContinuationNotify", Content = "检查点暂停时发送通知", IsChecked = true };
 
-    public UmaContinuationOptions()
+    private readonly bool uaf;
+    public UmaContinuationOptions():this(false){}
+    internal UmaContinuationOptions(bool uaf)
     {
+        this.uaf=uaf;
         PacerPolishTheme.Install(this);
+        if(uaf)notify.Content="检查点暂停时提醒我";
         PacerPolishTheme.Bind(this, BackgroundProperty, PacerPolishTheme.Bg);
         Spacing = 8;
         foreach (var check in new[] { enabled, distanceEnabled, inh2DistanceEnabled, notify })
@@ -112,9 +116,9 @@ public sealed partial class UmaContinuationOptions : StackPanel
         settings.Children.Add(validation);
         settings.Children.Add(recordHint);
 
-        juniorSection = new ConditionSectionEditor("条件", 1, true, "初级 12 月下");
-        preExpeditionSection = new ConditionSectionEditor("条件", 1, true, "首次远征前");
-        inheritance2Conditions = new ConditionSectionEditor("条件", 1, false, "第二次继承后");
+        juniorSection = new ConditionSectionEditor("条件", 1, true, "初级 12 月下", uaf);
+        preExpeditionSection = new ConditionSectionEditor("条件", 1, true, uaf?"首次合宿前":"首次远征前", uaf);
+        inheritance2Conditions = new ConditionSectionEditor("条件", 1, false, "第二次继承后", uaf);
         firstDistanceFields = DistanceFields(distance, rank);
         secondDistanceFields = DistanceFields(inh2Distance, inh2Rank);
 
@@ -125,8 +129,8 @@ public sealed partial class UmaContinuationOptions : StackPanel
             distanceEnabled, firstDistanceFields,
             Note("技能已学或可学即算命中。技能和适性满足其一即可通过。"),
             FailureRow(inheritanceMode, inheritanceFailure));
-        AddCheckpoint("pre_expedition", "经典 6 月下 · 远征前", Period(2, 6, "second"), preExpeditionSection);
-        AddCheckpoint("classic_arc", "经典 10 月 · 首次凯旋门后", Period(2, 10, "second"),
+        AddCheckpoint("pre_expedition", uaf?"经典 6 月下 · 首次合宿前":"经典 6 月下 · 远征前", Period(2, 6, "second"), preExpeditionSection);
+        if(!uaf)AddCheckpoint("classic_arc", "经典 10 月 · 首次凯旋门后", Period(2, 10, "second"),
             SettingRow("检查方式", classicArcMode),
             SettingRow("最终名次不低于", classicArcMaxRank),
             Note("填 1 要求夺冠，填 3 要求进入前三。以重赛后的最终名次为准。"),
@@ -142,7 +146,7 @@ public sealed partial class UmaContinuationOptions : StackPanel
         settings.Children.Add(BuildCheckpointPicker());
         templateSection = Section("筛选模板", BuildTemplateBar());
         templateSection.Name = "PacerContinuationTemplates";
-        settings.Children.Add(templateSection);
+        if(!uaf)settings.Children.Add(templateSection);
 
         distance.SelectedIndex = 2;
         rank.SelectedIndex = 7;
@@ -200,6 +204,7 @@ public sealed partial class UmaContinuationOptions : StackPanel
     public void RefreshTemplateChoices()
     {
         templateEntries.Clear();
+        if(uaf)return;
         foreach (var preset in StrategyPackCatalog.ScreeningPresets)
             templateEntries.Add((preset.Name, preset.Summary, preset.ConfigJson));
         templateEntries.Add((
@@ -307,7 +312,7 @@ public sealed partial class UmaContinuationOptions : StackPanel
                 ["conditions"] = new JArray(),
                 ["on_fail"] = _allowRestart ? "restart" : "pause",
             };
-        var section = new CustomDateSection(item);
+        var section = new CustomDateSection(item,uaf);
         section.SetMode(_allowRestart, _aceCycle);
         section.Removed += () =>
         {

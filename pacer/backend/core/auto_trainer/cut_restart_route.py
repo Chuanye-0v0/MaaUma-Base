@@ -507,12 +507,8 @@ class CutRestartRoute:
         if parent_selection and not stop_after_abandon:
             from core.auto_trainer.parent_picker import ParentPicker
             parent_picker = ParentPicker(parent_selection)
-        support_preparation=None
-        if self.session.config.support_deck or self.session.config.borrow_card_id:
-            from core.auto_trainer.cut_support_selection import SupportPreparation
-            support_preparation=SupportPreparation(self.session.config,
-                filter_cache=self.session.data.setdefault('support_filter_cache',{}),
-                plan=self.session.data.get('owned_support_plan'))
+        from core.career_runtime.support import prepare_support
+        support_preparation=prepare_support(self.session.config,self.session.data)
         friend_scans=0;home_entry_retries=0;abandon_confirmation_retries=0;home_popup_dismissals=0
         transition_budget=TransitionBudget(clock=self.clock);ordinary_reads=0
         setup_navigation_states={'continue_scenario','continue_trainee','continue_inheritance'}

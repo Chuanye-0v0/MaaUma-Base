@@ -19,6 +19,7 @@
         <Folder Include="Assets\Sound\" />
         <AvaloniaResource Include="Assets\logo.ico" Condition="Exists('Assets\logo.ico')" />
         <AvaloniaResource Include="Assets\MaaUmaPacerGuide\*.png" />
+        <AvaloniaResource Include="Assets\Qibao\*.png" />
         <AvaloniaResource Include="Assets\SkillLibrary\*.png" />
         <AvaloniaResource Include="Assets\SkillLibrary\catalog.json" />
         <AvaloniaResource Include="../../knowledge-tools/engine/vendor/kachi-uma-tools/uma-skill-tools/data/course_data.json" Link="Assets/SkillLibrary/course_data.json" />

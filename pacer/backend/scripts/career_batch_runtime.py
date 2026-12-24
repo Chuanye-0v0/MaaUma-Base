@@ -8,6 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from core.career_batch import normalize
+from core.career_runtime.series import make_batch, completed_once, drive_series
 
 
 def _read(path):
@@ -33,11 +34,7 @@ def ensure_batch(store, first_root):
     first_root = Path(first_root).resolve()
     batch = store.data.get('career_batch')
     if batch is None:
-        batch = {'max_careers': maximum, 'started': 1, 'completed': 0,
-                 'current_run_id': first_root.name, 'runs': [{'run_id': first_root.name,
-                    'run_root': str(first_root), 'status': 'created'}],
-                 'tp_items_used': 0, 'carrots_used': 0,
-                 'refill_policy': 'ordinary_opening_no_automatic_refill'}
+        batch = make_batch(first_root,maximum)
         store.data['career_batch'] = batch
         store.save()
     rows = batch.get('runs', [])
@@ -170,10 +167,7 @@ def record_completion(store, report, code=0):
         store.data['status'] = 'stopped'
         store.save()
         return
-    if row['status'] != 'completed':
-        row.update(status='completed', completion={'reason': report.get('stop_reason'),
-            'output': report.get('output'), 'run_id': row['run_id']})
-        batch['completed'] += 1
+    completed_once(batch,report)
     store.data['status'] = 'completed' if batch['completed'] == batch['max_careers'] else 'running'
     store.save()
 
@@ -197,32 +191,41 @@ def run_careers(args, single_runner):
         require_document(store.document)
     if store is None or normalize(store.document.get('career_batch'))['max_careers'] == 1:
         return single_runner(args)
-    batch = ensure_batch(store, store.root)
-    args._keep_run_control = True
-    while batch['completed'] < batch['max_careers']:
-        control = getattr(args, '_run_control', None)
+    args._keep_run_control=True
+    return drive_series(_LarcSeries(args,store,single_runner))
+
+
+class _LarcSeries:
+    """Adapt existing workflow storage and continue to honour old run receipts."""
+    def __init__(self,args,store,single):
+        self.args,self.store,self.single=args,store,single
+
+    def current(self):
+        return ensure_batch(self.store,self.store.root)
+
+    def checkpoint(self,batch):
+        control=getattr(self.args,'_run_control',None)
         if control is not None:
-            control.note = f"本轮育成 {batch['completed']}/{batch['max_careers']} 已完成"
-            control.checkpoint('career_batch_next' if batch['runs'][-1]['status'] == 'completed' else 'career_batch_current')
-        prepare_resume(store)
-        batch = ensure_batch(store, store.root)
-        if batch['completed'] == batch['max_careers']:
-            break
-        root = Path(batch['runs'][-1]['run_root'])
-        if Path(args.run_root).resolve() != root:
-            _adopt_run(args, root, store)
-        batch['runs'][-1]['status'] = 'running'
-        store.data['status'] = 'running'
-        store.save()
-        report, code = single_runner(args)
-        store = _store_for(root)
-        batch = ensure_batch(store, store.root)
-        if code != 0 or not (report.get('career_complete') is True or report.get('status') == 'completed'):
-            if batch['runs'][-1]['status'] != 'completed':
-                batch['runs'][-1]['status'] = 'stopped'
-                store.save()
-            return {**report, 'career_batch': deepcopy(batch)}, code
-        record_completion(store, report)
-        batch = ensure_batch(store, store.root)
-    return {**(locals().get('report') or {}), 'status': 'completed', 'career_complete': True,
-            'stop_reason': 'career_batch_completed', 'career_batch': deepcopy(batch)}, 0
+            control.note=f"本轮育成 {batch['completed']}/{batch['max_careers']} 已完成"
+            control.checkpoint('career_batch_next' if batch['runs'][-1]['status']=='completed' else 'career_batch_current')
+
+    def prepare(self):
+        prepare_resume(self.store)
+        batch=self.current()
+        if batch['completed']<batch['max_careers']:
+            root=Path(batch['runs'][-1]['run_root'])
+            if Path(self.args.run_root).resolve()!=root:
+                _adopt_run(self.args,root,self.store)
+
+    def mark(self,status):
+        self.current()['runs'][-1]['status']=status
+        self.store.data['status']=status
+        self.store.save()
+
+    def run(self,root):
+        report,code=self.single(self.args)
+        self.store=_store_for(root)
+        return report,code
+
+    def finish(self,report):
+        record_completion(self.store,report)

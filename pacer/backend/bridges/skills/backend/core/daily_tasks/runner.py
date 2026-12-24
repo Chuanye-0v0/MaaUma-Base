@@ -90,7 +90,7 @@ def current_race_receipts(receipts):
             result_shop = result_seen
         elif action == 'exchange_shop' and result_shop:
             shop_submitted = True
-        elif action == 'close_shop_success' and result_shop and shop_submitted:
+        elif action in {'close_shop_success', 'close_shop_bloom'} and result_shop and shop_submitted:
             closed = True
     return receipts[start:] if start is not None else []
 
@@ -246,14 +246,21 @@ class DailyTasksRunner:
                     return
                 raise RuntimeError('daily_shop_budget_or_selection_unverified')
             self._act('confirm_shop', {'shop_confirm'})
-            self._act('exchange_shop', {'shop_success'})
-            self._act('close_shop_success', {'limited_shop'})
+            self._act('exchange_shop', {'shop_success', 'shop_bloom'})
             self._verify_shop_result()
         self._act('return_home', {'home'})
 
     def _verify_shop_result(self):
         purchase = self.device.context['shop_purchase']
+        # An exchange can show both dialogs. A distinct close never supplies
+        # proof of payment; only the original balance and row checks do.
+        remaining = {'shop_success': 'close_shop_success', 'shop_bloom': 'close_shop_bloom'}
         for _ in range(8):
+            page = self.current.get('page')
+            if page in remaining:
+                action = remaining.pop(page)
+                self._act(action, {'limited_shop', *remaining})
+                continue
             if self.current.get('page') == 'limited_shop' and self.current.get('coins') == purchase['before'] - purchase['cost'] and (self.current.get('shop_empty') is True or self.current.get('shop_exchanged_rows', 0) > 0):
                 self.device.context['shop_verified'] = True
                 self.device.save_context()
@@ -574,10 +581,10 @@ class DailyTasksRunner:
                 pending_rewards = context.get('stage') == 'next_rewards' and report.get('reason') in {'game_stalled', 'daily_transition_timeout'} and (report.get('last_observation', {}).get('page') == 'race_rewards')
                 pending_continuation = report.get('pending_race') is True and context.get('pending') is True and (context.get('stage') in {'enter_race', 'confirm_portrait', 'run_race', 'skip_race', 'next_result', 'cancel_limited_sale', 'scroll_lineup_top', 'resume_race'} or pending_rewards or (context.get('stage') == 'open_limited_shop' and context.get('sale_authorized') is True and (report.get('reason') == 'daily_unexpected_page:limited_shop') and (report.get('last_observation', {}).get('page') == 'limited_shop') and (len(receipts) >= 2) and (receipts[-2].get('action_id') == 'next_result'))) and (context.get('race_cost') == 1) and (type(report.get('completed_races')) is int) and (report['completed_races'] >= 0) and (type(context.get('tickets')) is int) and (context['tickets'] > 0) and (context.get('tickets_after') == context['tickets'] - 1) and (context.get('course') == '月光奖') and bool(context.get('horse')) and (context.get('selection_confirmed') is True) and (context.get('result_seen') is pending_rewards) and (latest_race == 'enter_race') and ([r.get('action_id') for r in race_receipts if r.get('action_id') in {'enter_race', 'next_rewards', 'enter_multi', 'exchange_shop'}] in [['enter_race'] + ['next_rewards'] * n for n in ((1, 2) if pending_rewards else (0,))]) and bool(receipts) and (receipts[-1].get('action_id') == context.get('stage'))
                 settled_continuation = report.get('pending_race') is False and context.get('pending') is False and (context.get('result_seen') is True) and (type(context.get('tickets')) is int) and (context['tickets'] >= 0) and (context.get('course') == '月光奖') and (context.get('selection_confirmed') is False) and (report.get('last_observation', {}).get('page') == 'daily_races') and (report['last_observation'].get('tickets') == context['tickets']) and (latest_race == 'enter_race') and any((r.get('action_id') == 'next_rewards' for r in race_receipts))
-                settled_shop = context.get('shop_submitted') is True and context.get('shop_verified') is True and (report.get('pending_exchange') is False) and (sum((r.get('action_id') == 'exchange_shop' for r in receipts)) == 1) and (sum((r.get('action_id') == 'close_shop_success' for r in receipts)) == 1)
+                settled_shop = context.get('shop_submitted') is True and context.get('shop_verified') is True and (report.get('pending_exchange') is False) and (sum((r.get('action_id') == 'exchange_shop' for r in receipts)) == 1) and (sum(r.get('action_id') == 'close_shop_success' for r in receipts) <= 1) and (sum(r.get('action_id') == 'close_shop_bloom' for r in receipts) <= 1) and any(r.get('action_id') in {'close_shop_success', 'close_shop_bloom'} for r in receipts)
                 settled_continuation = settled_continuation or (report.get('reason') == 'stale_frame' and report.get('pending_race') is False and (context.get('pending') is False) and (type(context.get('tickets')) is int) and (context['tickets'] >= 0) and (context.get('result_seen') is True) and (context.get('selection_confirmed') is False) and (context.get('course') == '月光奖') and (context.get('stage') == 'open_selection') and (report.get('last_observation', {}).get('page') == 'selection') and bool(receipts) and (receipts[-1].get('action_id') == 'open_selection') and (latest_race in {'enter_race', 'enter_multi'}) and ([r.get('action_id') for r in race_receipts if r.get('action_id') in {'enter_race', 'next_rewards', 'enter_multi', 'close_multi_rewards', 'exchange_shop'}] == (['enter_race', 'next_rewards'] if latest_race == 'enter_race' else ['enter_multi', 'close_multi_rewards'])))
-                settled_continuation = settled_continuation or (report.get('pending_race') is False and context.get('pending') is False and (context.get('stage') in {'close_multi_rewards', 'open_missions', 'return_home'}) and (context.get('result_seen') is True) and (type(context.get('tickets')) is int) and (context['tickets'] >= 0) and (context.get('selection_confirmed') is False) and (context.get('course') == '月光奖') and (report.get('last_observation', {}).get('page') == 'daily_races' and report['last_observation'].get('tickets') == context['tickets'] or (context.get('stage') == 'open_missions' and report.get('last_observation', {}).get('page') == 'missions') or (context.get('stage') == 'return_home' and report.get('reason') in {'daily_home_not_verified', 'operator_stop', 'operator_stop_after_submit'} and (report.get('last_observation', {}).get('page') in {'home', 'unknown'}))) and (latest_race == 'enter_multi') and any((r.get('action_id') == 'close_multi_rewards' for r in race_receipts)) and bool(receipts) and (receipts[-1].get('action_id') == context.get('stage')) and all((r.get('action_id') in ({'return_home', 'open_missions', 'open_limited_shop', 'select_all_shop', 'confirm_shop', 'exchange_shop', 'close_shop_success', 'open_races', 'open_schedule', 'open_daily_races'} if settled_shop else {'return_home', 'open_missions'}) for r in race_receipts[next((i for i, r in enumerate(race_receipts) if r.get('action_id') == 'close_multi_rewards')) + 1:])))
-                pending_shop = context.get('stage') in {'exchange_shop', 'close_shop_success'} and context.get('shop_submitted') is True and (context.get('shop_verified') is not True) and (context.get('sale_authorized') is True) and bool(context.get('shop_purchase')) and (report.get('pending_exchange') is True) and (sum((r.get('action_id') == 'exchange_shop' for r in receipts)) == 1) and bool(receipts) and (receipts[-1].get('action_id') == context.get('stage'))
+                settled_continuation = settled_continuation or (report.get('pending_race') is False and context.get('pending') is False and (context.get('stage') in {'close_multi_rewards', 'open_missions', 'return_home'}) and (context.get('result_seen') is True) and (type(context.get('tickets')) is int) and (context['tickets'] >= 0) and (context.get('selection_confirmed') is False) and (context.get('course') == '月光奖') and (report.get('last_observation', {}).get('page') == 'daily_races' and report['last_observation'].get('tickets') == context['tickets'] or (context.get('stage') == 'open_missions' and report.get('last_observation', {}).get('page') == 'missions') or (context.get('stage') == 'return_home' and report.get('reason') in {'daily_home_not_verified', 'operator_stop', 'operator_stop_after_submit'} and (report.get('last_observation', {}).get('page') in {'home', 'unknown'}))) and (latest_race == 'enter_multi') and any((r.get('action_id') == 'close_multi_rewards' for r in race_receipts)) and bool(receipts) and (receipts[-1].get('action_id') == context.get('stage')) and all((r.get('action_id') in ({'return_home', 'open_missions', 'open_limited_shop', 'select_all_shop', 'confirm_shop', 'exchange_shop', 'close_shop_success', 'close_shop_bloom', 'open_races', 'open_schedule', 'open_daily_races'} if settled_shop else {'return_home', 'open_missions'}) for r in race_receipts[next((i for i, r in enumerate(race_receipts) if r.get('action_id') == 'close_multi_rewards')) + 1:])))
+                pending_shop = context.get('stage') in {'exchange_shop', 'close_shop_success', 'close_shop_bloom'} and context.get('shop_submitted') is True and (context.get('shop_verified') is not True) and (context.get('sale_authorized') is True) and bool(context.get('shop_purchase')) and (report.get('pending_exchange') is True) and (sum((r.get('action_id') == 'exchange_shop' for r in receipts)) == 1) and bool(receipts) and (receipts[-1].get('action_id') == context.get('stage'))
                 return_observation = report.get('last_observation', {})
                 outcome = report.get('action_outcome') or {}
                 zero_input_return = report.get('reason') == 'daily_page_not_bound' and outcome.get('execution_status') == 'not_executed' and (outcome.get('input_attempts') == 0) and (outcome.get('action_id') in {'return_home', 'cancel_limited_sale', 'close_details'}) and (return_observation.get('endpoint') == self.device.endpoint)
@@ -635,7 +642,7 @@ class DailyTasksRunner:
                 self._wait({'home', 'missions', 'gifts'} if reward_return else {'missions', 'claim_success'} if context.get('stage') == 'close_claim' else {'claim_success'})
             elif pending_multi:
                 self.previous_page = 'selection'
-                self._wait({'limited_shop', 'shop_success'} if pending_shop else {'multi_rewards'} if self.device.context['stage'] == 'enter_multi' else {'multi_rewards', 'selection', 'daily_races', 'daily_details', 'limited_sale', 'home'})
+                self._wait({'limited_shop', 'shop_success', 'shop_bloom'} if pending_shop else {'multi_rewards'} if self.device.context['stage'] == 'enter_multi' else {'multi_rewards', 'selection', 'daily_races', 'daily_details', 'limited_sale', 'home'})
             elif pending_continuation:
                 self.previous_page = 'race_ready'
                 self._wait({'race_rewards', 'selection', 'daily_races', 'daily_details', 'limited_sale', 'limited_shop', 'home'} if pending_rewards else {'limited_shop'} if self.device.context['stage'] == 'open_limited_shop' else {'race_resume', 'race_ready', 'race_grid', 'animation', 'race_result', 'race_rewards', 'limited_sale'})
@@ -652,8 +659,6 @@ class DailyTasksRunner:
             elif pending_multi:
                 remaining = self.device.context['tickets']
                 if pending_shop:
-                    if self.current['page'] == 'shop_success':
-                        self._act('close_shop_success', {'limited_shop'})
                     self._verify_shop_result()
                     self._act('return_home', {'home'})
                 elif self.current['page'] == 'multi_rewards':

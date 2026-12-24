@@ -1,0 +1,211 @@
+"""UAF's scenario adapter for the common CN portrait controller."""
+from pathlib import Path
+from ..career_runtime.portrait import PortraitCareer
+from .device import Hold, vivid
+from .opening import bright_green, setup_action, ready_to_spend
+from .policy import Policy
+from .presets import ExistingDeck, deck_page
+from .vision import Vision
+from .training import Training
+from .turn_hooks import TurnHooks
+from .events import Events
+from .races import Races, due_race
+from .finish import Finish
+
+def home_visible(p):
+    return (p.has('^养成$',0,54,0,140) and p.has('^训练$',970,1070,270,446)
+            and p.has('^技能$',960,1070,520,710)
+            and p.has('比赛|出赛|赛事',1080,1210,510,710) and not p.has('取消|确定|关闭|大赛开始|可商量!'))
+
+
+def training_visible(p):
+    return (p.has('^训练$',0,59,0,160) and p.has('^返回$',1165,1279,0,179)
+            and (p.has('失败率',880,1004) or p.has('决定|连携',1090,1190)))
+
+
+class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
+    scenario = 'uaf'
+    home_visible = staticmethod(home_visible)
+    ready_to_spend = staticmethod(ready_to_spend)
+    def setup_action(self,p,plan,assets,state):
+        if deck_page(p):
+            return self.verified_deck_action(p)
+        return setup_action(p,plan,assets,state)
+
+    def __init__(self,plan,assets,log,device,*,fresh=False):
+        policy=Policy(assets,plan)
+        initial={'wins':[],'strategy_id':plan['strategy_id']}
+        if fresh and plan.get('owned_ids'):
+            from .adapter import _owned
+            initial['owned_support_plan']=_owned(plan)
+        vision=Vision([],Path(assets)/'cardDB.json')
+        self.bind(plan,assets,log,device,policy,vision,fresh=fresh,initial=initial)
+        if self.state.get('locked_deck'):
+            self.bind_team(self.state['locked_deck'])
+        elif self.state.get('entered') or self.state.get('entry_pending'):
+            raise Hold('无法恢复本局卡组，请核对原记录')
+
+    def run_label(self):
+        return 'UAF · '+self.plan['name']+' · '+self.policy.version+' · '+self.policy.strategy_id
+
+    def entry(self,p,allow_start=False):
+        if self.plan.get('select_variant') and not self.state.get('entry_pending'):
+            if p.has('选择养成优俊少女|选择育成优俊少女',105,219):
+                from ..auto_trainer.ordinary_trainee_selection import OrdinaryTraineeSelection
+                if not hasattr(self,'selector'):
+                    bridge=Path(__file__).resolve().parents[2]/'bridges/skills/backend'
+                    self.selector=OrdinaryTraineeSelection(str(self.plan['uma_id']),bridge)
+                filename=self.log.shot(p.im,'trainee-candidate')
+                result=self.selector.analyze(self.log.shots/filename,p.im,p.info.get('tokens',[]))
+                if not result or result['state']=='unknown':
+                    raise Hold('当前列表未核实指定马娘和衣装，未继续开局')
+                kind=result['state']
+                if kind=='wait':
+                    self.log.wait(.4)
+                    return True
+                if kind=='continue_trainee':
+                    if result['trainee_observation'].get('selected_variant')!=str(self.plan['uma_id']):
+                        raise Hold('选择的衣装不一致')
+                    self.save(verified_variant=self.plan['uma_id'])
+                    self.log.shot(p.im,'trainee')
+                elif kind not in ('inspect_trainee','scroll_trainees'):
+                    raise Hold('选人指令未识别')
+                where=(*result['gesture'],result['duration_ms']) if result.get('gesture') else result['center']
+                self.tap(kind,where,limit=36 if kind=='scroll_trainees' else 12)
+                self.selector.submitted(result)
+                self.log.wait(.56)
+                return True
+            if p.has('最终确认',0,114) and (self.state.get('verified_variant')!=self.plan['uma_id'] or not self.state.get('locked_deck')):
+                raise Hold('缺少本局角色及衣装确认，未开局')
+        return super().entry(p,allow_start)
+
+    def before_settlement(self,state,action,observed_turn):
+        if action['action']=='ryoka_outing':
+            state['outings']=state.pop('outing_next')
+
+    def story(self,p):
+        if self.movie_skip(p):
+            return True
+        if p.has('^帮助$',1130,1276,476) and (pos:=p.point('^关闭$',1110,1260,180,480)):
+            self.tap('tutorial-help-close',pos)
+            return True
+        if p.has('可商量|次商量') and (pos:=p.point('^关闭$',775,1010,246,480)):
+            self.tap('consult-grant',pos)
+            return True
+        if p.has('缩短事件设置') and p.has('缩短所有事件'):
+            if vivid(p.im, (42,555,94,610),25,81)<.087:
+                self.tap('shorten-all',p.point('^缩短所有事件'))
+            elif bright_green(p.im,360,920):
+                self.tap('shorten-ok',(360,920))
+            else:
+                return False
+            return True
+        if (p.has('上一页|上页',1130,1270,0,220) or
+                p.has('可商量|商量次数|训练内容每回合|竞技等级|竞技训练|热情[进迸]发') and p.has('关闭',856)):
+            if pos:=p.point('^继续$|下一页',1130):
+                self.tap('tutorial-next',pos,limit=10)
+                return True
+            if pos:=p.point('^关闭$',886):
+                self.tap('tutorial-close',pos)
+                return True
+        if p.has('选项效果|^选项$'):
+            return False
+        if p.has('继承完毕|觉醒等级提升|技能点数提升|友情槽|体力回复|干劲|牵绊|提升了|降低了|减少了|触发了|消除状态|启发等级|外出后|体力恢复|训练员|优俊少女|热情高涨|友情训练|训练效果|本局目标|引发|获得了|共创') or p.has('^养成$|^训练$|U.A.F',0,100):
+            if (p.has('跳过|缩短版|记录',1190) and not p.has('^返回$|^确定$|^决定$|^取消$|^参赛$|^结束$|^比赛$|^训练$',920)
+                    and not p.has('商量内容确认|休息确认|外出确认|调查|因子选择|养成结束确认')):
+                # The screen bottom is non-spending, even when a story has just advanced.
+                signature=tuple(s for s,x,y in p.labels if 210<y<1160)
+                if getattr(self,'last_story',None)==signature:
+                    self.unchanged_story+=1
+                    if self.unchanged_story>7:
+                        raise Hold('剧情画面没有推进，保留现场')
+                    return True
+                self.last_story=signature
+                self.unchanged_story=0
+                if bright_green(p.im,230,1246):
+                    self.log.wait(.18)
+                    return True
+                self.tap('story-advance',(234,1247),limit=5)
+                return True
+        return False
+
+    def home(self,p):
+        p,hud=self.inspect_home(p)
+        turn=hud['turn']
+        self.advance(turn)
+        if self.state.get('pending'):
+            self.log.wait(.7)
+            return False
+        self.log.shot(p.im,f'home-{turn:02d}')
+        if self.state.get('race') or hud['race_day']:
+            raise Hold('参赛页面尚未确认，请检查当前赛程')
+        if turn in self.state.get('uaf_fixed',self.plan['goals']):
+            # Do not turn a genuine target race into a training action.
+            if (turn not in self.plan.get('branch_days',[]) or not p.has('^训练$',970,1065,250,465)):
+                raise Hold('请核对角色目标比赛日')
+            self.save(uaf_fixed=[x for x in self.state.get('uaf_fixed',self.plan['goals']) if x!=turn],
+                      uaf_schedule=self.state.get('uaf_schedule',self.plan['schedule']))
+        if self.before_action(p,turn,hud):
+            return True
+        route=self.plan
+        if 'uaf_fixed' in self.state:
+            route=dict(route,goals=self.state['uaf_fixed'],schedule=self.state['uaf_schedule'])
+        # A conditional fan race is visible in the preview and in future W2 menus.
+        # Never skip an explicitly selected race merely because a goal is complete.
+        if route.get('fan_race') and route['schedule'].get(str(turn))==route['fan_race']:
+            if p.has('目标达成|条件已达成|目标已达成',45,139):
+                updated=dict(route['schedule'])
+                updated.pop(str(turn))
+                self.save(uaf_schedule=updated,uaf_fixed=list(route['goals']))
+                route=dict(route,schedule=updated)
+                self.log.event('fan-goal-met',turn=turn,message='粉丝目标已达成，取消本次建议补赛')
+            elif not p.has('粉丝',45,139):
+                raise Hold('补赛前未能确认当前粉丝目标，请核对目标栏')
+        race=due_race(route,hud,p)
+        if race:
+            self.open_race(p,turn,race)
+            return True
+        entry,current=self.observe(hud)
+        self.execute_choice(entry,current)
+        return True
+
+    def route(self,p):
+        if (self.state['turn'] in (29,30,53,54) and p.has('跳过|缩短版',1180) and
+                (inherit:=p.point('^因子继承!?$',880,1150,224,480))):
+            self.log.shot(p.im,'inherit')
+            self.tap('inherit',inherit,limit=1)
+            return True
+        if self.state.get('outing_requested') is not None:
+            if p.has('^外出确认$') and p.has('是否外出') and p.has('消耗回合数') and bright_green(p.im,518,835):
+                if (self.state.get('pending') or {}).get('action')!='ryoka_outing':
+                    raise Hold('没有确认凉花外出节点')
+                self.tap('outing-confirm',(518,835),limit=1)
+                return True
+            if p.has('^外出$',250,424,220,540) and p.has('事件进度|都留岐[凉涼]花'):
+                fields = p.info['fields']
+                count = fields.get('凉花已完成次数')
+                number = fields.get('凉花可选节点')
+                if count is None or not number or count!=self.state.get('outings',0):
+                    raise Hold('外出列表箭头和已完成次数不一致')
+                if not p.has('都留岐[凉涼]花',365,498):
+                    raise Hold('外出首行不是都留岐凉花')
+                self.log.shot(p.im,f'ryoka-{number}')
+                self.state['outing_next']=number
+                self.mark_action(self.state['turn'],'ryoka_outing')
+                self.tap('select-ryoka',(311,450),limit=1)
+                return True
+        if self.meet_screen(p) or self.race_screen(p):
+            return True
+        if p.has('^商量$',0,112) and p.has('可商量次数') and not p.has('进行商量|商量内容确认') and not self.state.get('conversion'):
+            self.tap('consult-dismiss',(200,1182))
+            return True
+        if training_visible(p) and not self.state.get('pending'):
+            self.tap('preview-return',(81,1234))
+            return True
+        if p.has('^竞技项目详情$',0,120) and p.has('关闭',1120):
+            self.tap('detail-return',(361,1184))
+            return True
+        if self.state.get('pending',{} ) and self.state['pending']['action']=='rest' and p.has('休息确认|是否休息') and bright_green(p.im,518,835):
+            self.tap('rest-confirm',(518,835))
+            return True
+        return False

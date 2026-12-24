@@ -616,6 +616,7 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
                     adb_path: str | None = None, execute: bool = False,
                     current_speed: int | None = None,
                     prior_identity: dict | None = None,
+                    expected_unspent_points: int | None = None,
                     excluded_skill_ids: list[str] | tuple[str, ...] = (),
                     resume_confirmed_return: bool = False, resume_readonly_prepare: Path | None = None) -> dict:
     report = {"schema_version": "larc_d1_skill_batch.v1", "ok": False,
@@ -687,6 +688,10 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
         ocr_metrics = ocr_stack.enter_context(api.ocr_session())
 
         class SkillsOnlyDevice(api.Device):
+            # The immutable terminal run, not the directory of the bundled
+            # bridge, owns this worker's selection checkpoint.
+            skill_run_root = root
+
             def step(self, action_id, stop_event=None):
                 if action_id not in SKILL_STEPS:
                     raise RuntimeError("skill_worker_action_forbidden:" + str(action_id))
@@ -722,6 +727,11 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
             device, api, expected_endpoint=endpoint, prior_identity=prior_identity,
         )
         report.update(before=before, finish_identity=identity)
+        if expected_unspent_points is not None and (
+                type(expected_unspent_points) is not int or expected_unspent_points<=0
+                or before.get("current_skill_points")!=expected_unspent_points
+                or not prior_identity or identity!=prior_identity):
+            raise ValueError("unconfirmed_retry_terminal_changed")
         if not arc_policy["enabled"]:
             # A read-only prepare from an older build may have left the skills
             # page open. Its verified return is the whole recovery.
@@ -811,6 +821,7 @@ def main() -> int:
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--current-speed", type=int)
     parser.add_argument("--prior-identity-json")
+    parser.add_argument("--expected-unspent-points",type=int)
     parser.add_argument("--exclude-skill-id", action="append", dest="excluded_skill_ids", default=[])
     parser.add_argument("--resume-confirmed-return", action="store_true")
     parser.add_argument("--resume-readonly-prepare", type=Path)

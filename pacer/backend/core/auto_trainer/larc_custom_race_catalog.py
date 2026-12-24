@@ -129,7 +129,7 @@ def resolve_configured_running_style(
     return None, "unset"
 
 
-def normalize_custom_races(value: Any) -> list[str]:
+def normalize_custom_races(value: Any, *, scenario="larc") -> list[str]:
     if value is None:
         return []
     if not isinstance(value, list):
@@ -151,7 +151,9 @@ def normalize_custom_races(value: Any) -> list[str]:
         row = by_id.get(race_id)
         if row is None:
             raise ValueError(f"未找到指定的比赛：{race_id}")
-        if not row.get("larc_selectable"):
+        if scenario=="uaf" and not 12<=int(row["larc_ordinal"])<72:
+            raise ValueError("UAF 自选比赛超出育成日期")
+        if scenario!="uaf" and not row.get("larc_selectable"):
             reason = row.get("larc_conflict_reason") or "该回合不可自定义加赛"
             raise ValueError(f"{row['display_name_zh']}（{row['date_label_zh']}）不可选：{reason}")
         ordinal = int(row["larc_ordinal"])

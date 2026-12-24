@@ -8,6 +8,28 @@ from core.story_event.banner import WHITELIST, EXCLUDED_BANNERS
 def pending(context):
     return bool(context.get('pending_claim') is not None or context.get('pending_spin') or context.get('pending_setting') or context.get('action_outcome', {}).get('execution_status') == 'uncertain' or (context.get('execution_status') == 'uncertain'))
 
+def no_reward_activity_verified(result, endpoint):
+    """A closed, fully identified Home sweep can verify a normal empty day."""
+    scan=result.get('carousel_scan') or {}
+    observed=result.get('last_observation') or {}
+    dots=observed.get('carousel') or {}
+    count=scan.get('slot_count');slots=scan.get('slots')
+    return bool(result.get('ok') is True and result.get('skipped') is True
+        and result.get('reason')=='event_no_reward_activity_home_verified'
+        and result.get('activity_cycle_version')==1 and result.get('events')=={}
+        and result.get('entry_pending') is False and result.get('active_event_id') is None
+        and result.get('pending') is False and not result.get('pending_spin')
+        and not result.get('pending_setting') and not result.get('pending_claim')
+        and (result.get('action_outcome') or {}).get('execution_status')!='uncertain'
+        and scan.get('complete') is True and scan.get('unrecognized_slots')==[]
+        and type(count) is int and count>0 and isinstance(slots,dict)
+        and set(slots)=={str(n) for n in range(count)}
+        and all(value in {'excluded:'+name for name in EXCLUDED_BANNERS} for value in slots.values())
+        and observed.get('page')=='home' and observed.get('endpoint')==endpoint
+        and dots.get('slot_count')==count
+        and slots.get(str(dots.get('selected_slot')))=='excluded:'+str(observed.get('banner_excluded')))
+
+
 def read_resume(source, endpoint):
     source = Path(source).resolve()
     try:

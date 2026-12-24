@@ -483,6 +483,13 @@ def inspect_skill_multi_purchase_success_dialog(image: Any, *, confirmed_item_id
     status = _ocr_variants(image[735 + footer_delta:790 + footer_delta, 200:525], runtime=runtime)
     close = _ocr_variants(image[805 + footer_delta:860 + footer_delta, 270:450], runtime=runtime)
     title_ok = _supported_exact(title, '成功获得技能', minimum=0.9, count=2)
+    if (not title_ok and verified_selection and scrollable
+            and _supported_exact(title,'成功获得技能',minimum=.9,count=1)):
+        # In a tall cart one row of the green band leaks into the background.
+        # Require a second exact read from inside the band at the same threshold.
+        center = _rapid_confirmation_candidates(image[header_end-59:header_end-5,161:559])
+        title = title+center
+        title_ok = _supported_exact(center,'成功获得技能',minimum=.9,count=1)
     status_ok = _supported_exact(status, '已获得技能', minimum=0.85, count=4)
     close_ok = _supported_exact(close, '关闭', minimum=0.4, count=2)
     recognized_text = ' '.join((str(candidate['text']) for candidate in title + status + close))

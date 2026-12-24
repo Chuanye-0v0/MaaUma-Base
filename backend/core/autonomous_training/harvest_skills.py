@@ -140,7 +140,20 @@ def learn_harvest_skills(device: Any, output_dir: Path, build_context: dict, sto
 def complete_harvest_selection(device, output_dir, selection_root, selection, base, remaining, action_count, stop_event, expected_endpoint):
     if _stop_requested(stop_event):
         return {**base, 'reason': 'stop_requested', 'remaining_skill_points': remaining}
-    issued = _issue_final_confirmation(device, selection_root, selection, stop_event=stop_event)
+    # Installed Pacer runs can live outside the bundled D1 source tree.
+    # Only its dedicated worker supplies a verified run root. Narrow the
+    # contract further to the current batch, never to a drive or common parent.
+    scope = {}
+    run = getattr(device,'skill_run_root',None)
+    if isinstance(run,Path):
+        batch = Path(output_dir).resolve()
+        if (not batch.is_relative_to(run.resolve()) or batch.name!='transaction'
+                or selection_root.resolve().parent!=batch
+                or selection_root.name not in ('selection','selection_forward')
+                or (selection_root/'selection_checkpoint.json').resolve().parent!=selection_root.resolve()):
+            return {**base,'reason':'selection_outside_skill_batch','remaining_skill_points':remaining}
+        scope['project_root'] = selection_root.resolve()
+    issued = _issue_final_confirmation(device, selection_root, selection, stop_event=stop_event, **scope)
     if not isinstance(issued, Mapping) or not isinstance(issued.get('child_plan_path'), str):
         reason = issued.get('stop_reason') if isinstance(issued, Mapping) else None
         if reason == 'issuer_review_rows_invalid' and action_count == 1:
@@ -151,7 +164,7 @@ def complete_harvest_selection(device, output_dir, selection_root, selection, ba
     confirmation_inputs = issued.get('confirmation_inputs')
     if not isinstance(confirmation_inputs, Mapping):
         return {**base, 'reason': 'final_issuer_confirmation_inputs_invalid', 'remaining_skill_points': remaining}
-    confirmation = confirm_final_skill_learning(device=device, output_dir=confirmation_root, mode='live', execute=True, safety_token=SKILL_PURCHASE_SAFETY_TOKEN, expected_endpoint=expected_endpoint, **confirmation_inputs)
+    confirmation = confirm_final_skill_learning(device=device, output_dir=confirmation_root, mode='live', execute=True, safety_token=SKILL_PURCHASE_SAFETY_TOKEN, expected_endpoint=expected_endpoint, **confirmation_inputs, **scope)
     base = _include_report_actions(base, confirmation)
     final_report = _report_path(confirmation, confirmation_root / 'final_confirmation_report.json')
     if not (isinstance(confirmation, Mapping) and confirmation.get('stop_reason') in {'final_confirmation_probe_complete', 'batch_final_confirmation_probe_complete'} and (confirmation.get('final_confirmation_performed') is True) and (final_report is not None)):
@@ -243,7 +256,7 @@ def resume_completed_purchase_scan(device, previous, pending_skill, output, stop
         raise RuntimeError('completed_purchase_scan_return_unverified')
     return {**skill, 'return_after_learning_report_path': str(Path(output) / 'return_after_learning_report.json')}
 
-def _issue_final_confirmation(device: Any, selection_root: Path, selection: Mapping[str, Any], *, stop_event=None) -> dict[str, Any]:
+def _issue_final_confirmation(device: Any, selection_root: Path, selection: Mapping[str, Any], *, stop_event=None, project_root=None) -> dict[str, Any]:
     """Use the completed selection ledger, without rereading modal rows."""
     capture = getattr(device, 'capture', None)
     if not callable(capture):
@@ -285,7 +298,8 @@ def _issue_final_confirmation(device: Any, selection_root: Path, selection: Mapp
             return dict(stop_reason=reason, confirmation_capture_count=attempt + 1)
         if _stop_requested(stop_event):
             return {'stop_reason': 'stop_requested'}
-        result = issue_final_confirmation_artifacts(parent_plan_path=selection_root / 'promotion_plan.json', review_path=selection_root / 'promotion_review.json', promotion_evidence_path=selection_root / 'promotion_evidence.json', selection_checkpoint_path=selection_root / 'selection_checkpoint.json', selection_ledger_path=ledger_path, selection_ledger_frame_path=ledger_frame_path, top_frame_path=frame_path, current_frame_path=frame_path, detector_state=state, top_captured_at_unix_ms=captured_at, current_captured_at_unix_ms=captured_at, output_dir=selection_root / 'issued')
+        result = issue_final_confirmation_artifacts(parent_plan_path=selection_root / 'promotion_plan.json', review_path=selection_root / 'promotion_review.json', promotion_evidence_path=selection_root / 'promotion_evidence.json', selection_checkpoint_path=selection_root / 'selection_checkpoint.json', selection_ledger_path=ledger_path, selection_ledger_frame_path=ledger_frame_path, top_frame_path=frame_path, current_frame_path=frame_path, detector_state=state, top_captured_at_unix_ms=captured_at, current_captured_at_unix_ms=captured_at, output_dir=selection_root / 'issued',
+            **({} if project_root is None else {'project_root':project_root}))
         if attempt == 0 and result.get('stop_reason') == 'final_evidence_dialog_timing_invalid' and (int(time.time() * 1000) - captured_at > 30000):
             continue
         return {**result, 'confirmation_capture_count': attempt + 1}

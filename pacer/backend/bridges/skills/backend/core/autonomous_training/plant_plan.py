@@ -1,8 +1,8 @@
 """Preparation-only scenario and race-plan policy. Never starts training."""
 import re
 from pathlib import Path
-SCENARIOS = {'ura': 'URA', 'aoharu': '青春杯', 'climax': '巅峰杯', 'live': '偶像杯', 'masters': '女神杯', 'arc': '凯旋门'}
-SCENARIO_WORDS = {'ura': ('URA',), 'aoharu': ('青春杯',), 'climax': ('巅峰', 'Make'), 'live': ('闪耀舞台',), 'masters': ('女神杯',), 'arc': ('凯旋门',)}
+SCENARIOS = {'ura': 'URA', 'aoharu': '青春杯', 'climax': '巅峰杯', 'live': '偶像杯', 'masters': '女神杯', 'arc': '凯旋门', 'uaf': 'UAF'}
+SCENARIO_WORDS = {'ura': ('URA',), 'aoharu': ('青春杯',), 'climax': ('巅峰', 'Make'), 'live': ('闪耀舞台',), 'masters': ('女神杯',), 'arc': ('凯旋门',), 'uaf': ('UAF', '运动员闪耀时刻')}
 DEFAULTS = dict(scenario='arc', plan_source='default', plan_slot=1, local_plan='mile_middle_test', save_slot=0, overwrite_plan=False)
 TEST_RACES = [(0, 12, 0, ('朝日杯',)), (0, 12, 1, ('希望锦标赛', '希望')), (1, 4, 0, ('皋月奖',)), (1, 5, 0, ('广播协会', '英里杯')), (1, 6, 0, ('东京英里赛',)), (1, 10, 1, ('天王奖秋', '天皇奖')), (1, 11, 0, ('伊丽莎白女王杯', '伊丽莎白')), (1, 11, 1, ('英里冠军赛', '冠军赛')), (2, 3, 1, ('大阪杯',)), (2, 5, 0, ('维多利亚',)), (2, 6, 0, ('东京英里赛',)), (2, 6, 1, ('宝冢纪念', '宝家纪念'))]
 PAGES = {'plan_calendar', 'plan_races', 'plan_slots', 'plan_overwrite', 'plan_consecutive', 'plan_loaded'}
@@ -81,6 +81,31 @@ def reobserve_once(observed, context, capture, action=None):
                     missing = observed.get('plan_current_count') is None if storing else row.get('count') is None
     return capture() if missing else observed
 
+def scenario_on_screen(tokens, *, final=False):
+    """Read the active scenario banner, never the roster, footer or a past frame."""
+    import unicodedata
+    found=set()
+    for token in tokens:
+        if token.get('confidence',0)<.90:
+            continue
+        y=token['bbox'][1]
+        if final and not 90<y<190:
+            continue
+        text=unicodedata.normalize('NFKC',token['text']).replace(' ','')
+        for code,words in SCENARIO_WORDS.items():
+            if code=='uaf':
+                if not final and not 470<=y<=990:
+                    continue
+                # The stylised logo often loses a letter. Use the separate subtitle
+                # or the scenario name in the introductory paragraph as evidence.
+                key=re.sub(r'[.．。·・\s]', '',text.upper())
+                if re.search(r'(?:^|[^A-Z])UAF(?:READYGO|[^A-Z]|$)',key) or '运动员闪耀时刻' in key:
+                    found.add(code)
+            elif any(word in text for word in words):
+                found.add(code)
+    return next(iter(found)) if len(found)==1 else None
+
+
 def enrich(observed, image, tokens, context):
     """Derive controls only from a recognized preparation page and current OCR."""
     if 'plant_options' not in context:
@@ -101,11 +126,13 @@ def enrich(observed, image, tokens, context):
         if point:
             observed['actions'][name] = dict(point=point, **fields)
     if observed['page'] == 'scenario':
-        ids = [key for key, words in SCENARIO_WORDS.items() if any((w in t['text'] for w in words for t in good))]
-        observed['scenario_id'] = ids[0] if len(ids) == 1 else None
+        observed['scenario_id'] = scenario_on_screen(good)
         add('continue_scenario', find('继续', (150, 960, 590, 1160)))
         add('scenario_next', point=[691, 584])
-    if find('比赛预约成功', (150, 300, 600, 500), exact=True) and find('已载入我的参赛计划', (100, 500, 650, 750), exact=True):
+    if ((find('比赛预约成功',(150,300,600,500),exact=True)
+            or find('参加的赛事设定完成',(150,300,600,500),exact=True))
+            and (find('已载入我的参赛计划',(100,500,650,750),exact=True)
+                 or find('已读取我的参赛计划',(100,500,650,750),exact=True))):
         observed.update(page='plan_loaded', actions={})
         add('plan_dismiss_loaded', find('关闭', (150, 750, 600, 930), exact=True))
     elif find('覆盖并保存', (0, 0, 720, 400)):
@@ -200,8 +227,7 @@ def enrich(observed, image, tokens, context):
         add('plan_open_slots', find('我的参赛计划', (350, 1050, 710, 1140)))
         add('plan_close_calendar', find('关闭', (100, 1120, 620, 1260)))
     if observed['page'] == 'final_autonomous':
-        ids = [key for key, words in SCENARIO_WORDS.items() if any((w in t['text'] for w in words for t in good if 90 < t['bbox'][1] < 190))]
-        observed['scenario_id'] = ids[0] if len(ids) == 1 else None
+        observed['scenario_id'] = scenario_on_screen(good, final=True)
         add('plan_edit', find('编辑', (450, 250, 710, 970)))
         add('plan_cancel_final', find('取消', (0, 1100, 360, 1260)))
     if observed['page'] in ('support_deck', 'inheritance', 'trainee', 'exam_mode'):

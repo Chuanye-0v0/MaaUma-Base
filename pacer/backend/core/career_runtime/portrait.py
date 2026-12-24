@@ -1,0 +1,331 @@
+"""Common bounded CN portrait loop for new Pacer scenarios.
+
+A scenario supplies the vision and model objects, setup recognizer, calendar,
+home decision, event policy, settlement and optional modal handlers. Every
+step that consumes a turn must call mark_action before input, then advance only
+after another verified turn or a completed final result.
+"""
+from __future__ import annotations
+import hashlib
+import json
+from pathlib import Path
+import re
+
+from .flow import NEXT_HANDLER, REOBSERVE, PageRoute, save_consumption
+from .screen import Page, Hold, Halt, bright_green
+from .races import race_home
+from .support import advance_support, prepare_support, SupportRequest
+
+
+BLOCK = re.compile(r'确认支付|购买确认|购买宝石|确定购买|是否购买|购买通行证|充值|确认放弃|删除确认|'
+                   r'育成失败|养成失败|转移账号|[帐账]号.*(别处|其他设备|异地)|密码登录|登录过期|重新登录|'
+                   r'确认出售|回复训练值|使用道具确认|训练值不足|借用确认|网络连接错误')
+
+
+class PortraitCareer:
+    """A controller owns one frozen run. Subclasses supply facts, not round numbers."""
+    scenario: str
+
+    def bind(self, plan, assets, log, device, policy, vision, *, fresh, initial):
+        from .series import plan_key
+        self.owner_plan_key=plan_key(plan,device.serial)
+        self.log, self.dev, self.plan, self.assets = log,device,plan,Path(assets)
+        self.policy, self.eyes = policy,vision
+        signature = json.dumps(dict(plan=plan,serial=device.serial,policy=self.policy.snapshot()),
+                               sort_keys=True,ensure_ascii=False).encode('utf-8')
+        key = hashlib.sha256(signature).hexdigest()
+        state_path = self.log.root/'state.json'
+        if fresh:
+            if state_path.exists():
+                raise Hold('已有同名试跑，请使用续跑')
+            self.state = dict(initial, key=key, scenario=self.scenario, entered=False, turn=0, actions=[], version=1)
+            self.log.save('plan.json',plan)
+            self.log.save('policy.json',self.policy.snapshot())
+            self.save()
+        else:
+            self.state = self.log.load('state.json')
+            if self.state.get('key')!=key or self.state.get('scenario',self.scenario)!=self.scenario:
+                raise Hold('设备、方案或策略已变化，禁止沿用其他局记录')
+        if self.state.get('done'):
+            raise Hold('本局已完成')
+        self.support=None
+        self.prev = None
+        self.repeats = 0
+        self.unchanged_story = 0
+
+    def save(self, **updates):
+        candidate={**self.state,**updates}
+        self.log.save('state.json',candidate)
+        self.state=candidate
+
+    def page(self, wait=.35):
+        im=self.dev.capture(wait)
+        p=Page(im,self.eyes.scan(im))
+        protected=p.text
+        from .tp import PROMPT
+        if (self.state.get('entry_pending') and self.state.get('checked_deck')
+                and not self.state.get('entered') and getattr(self,'allow_start',False)
+                and any(getattr(self,'tp_left',{}).values()) and PROMPT.search(p.text)):
+            # Route only the scoped TP modal to the opening recognizer.
+            # Account, storefront, payment and deletion guards remain active.
+            protected=PROMPT.sub('',protected)
+            if self.state.get('refill_flow',{}):
+                protected=protected.replace('使用道具确认','')
+        if BLOCK.search(protected):
+            if PROMPT.search(p.text) and not BLOCK.search(PROMPT.sub('',p.text)):
+                raise Hold('开局 TP 不足或不允许补给，已暂停，未重复消费')
+            raise Halt('出现账号、资源或需要人工确认的页面，未继续操作')
+        return p
+
+    def tap(self, purpose, pos, *, limit=3):
+        self.repeats = self.repeats + 1 if purpose == self.prev else 1
+        if self.repeats > limit:
+            raise Hold('同一页面没有推进：'+purpose)
+        self.prev = purpose
+        if len(pos)==2:
+            self.dev.tap(purpose,*pos)
+        else:
+            self.dev.swipe(purpose,*pos)
+
+    def entry(self, p, allow_start=False):
+        """Called only before any in-career screen. TP is submitted once per run."""
+        if self.state.get('entry_pending'):
+            if (p.has('^最终确认$',0,114) and p.has('开始养成',1080)
+                    and not p.has('余额不足|购买|支付|训练值不足|回复训练值|网络错误')
+                    and getattr(self,'idle',0)<5):
+                # The accepted TP dialog may stay on screen behind the first
+                # loading animation. Only read again, never resubmit entry.
+                return None
+            if p.has('最终确认|确认执行|选择剧本|协助卡编成|开始养成|^主页$'):
+                raise Hold('本次开局已经提交，未确认结果，不会重复消耗 TP')
+            if p.has(r'缩短事件设置|参加初级新人战|初级出道前|继承完毕|养成优俊少女事件|跳过确认|初级新人战|觉醒等级提升'):
+                self.save(entered=True, entry_pending=False)
+                self.log.event('entered',message='已确认进入本局 '+self.scenario.upper())
+                return False
+            if self.movie_skip(p):
+                return True
+            return None
+        if p.has('最终确认',0,114):
+            if not self.ready_to_spend(p,self.plan) or not self.state.get('checked_deck'):
+                raise Hold('最终确认未核实剧本、角色、卡组或标准训练值，已停下')
+            if not allow_start:
+                raise Hold('已到最终确认，等待开始本局')
+            # Re-read the irreversible entry before consuming the only start receipt.
+            q=self.page(.16)
+            if not self.ready_to_spend(q,self.plan):
+                raise Hold('二次核对时开局状态变化')
+            price=int(re.search(r'消耗(\d{1,2})训练值开始养成',q.text)[1])
+            self.save(entry_pending=True, spent_tp=price, opening=self.log.shot(q.im,'final'))
+            self.tap('confirm-career',(517,1181),limit=1)
+            self.log.event('start',message=f'确认 {self.scenario.upper()} 开局，标准训练值 {price}，未开双倍')
+            self.log.wait(1.8)
+            return True
+        if (p.has('协助卡编成|支援卡编成|选择好友协助卡',0,217)
+                or self.state.get('support_settings') and p.has('显示设置',0,124)):
+            if self.support is None:
+                cfg=SupportRequest(support_deck=self.plan.get('support_deck',0),
+                                   borrow_card_id=self.plan.get('borrow_card_id',0),
+                                   borrow_min_level=self.plan.get('borrow_min_level',1),
+                                   borrow_min_break=self.plan.get('borrow_min_break',0))
+                self.support=prepare_support(cfg,self.state,ocr=self.eyes.engine)
+                if self.support and p.has('显示设置',0,124):
+                    self.support.context['support_filter_open']=True
+            decision=advance_support(self.support,p.im,p.info['tokens']) if self.support else None
+            if decision and decision['state']=='unknown':
+                raise Hold('协助卡选择暂停 · '+decision.get('message',decision.get('reason','请核对卡组')))
+            if decision and decision['state']=='wait':
+                self.log.wait(.7)
+                return None
+            if decision and decision.get('support_action'):
+                label=decision['support_action']
+                params=([*decision['gesture'],decision['duration_ms']] if decision.get('gesture')
+                        else decision['center'])
+                self.tap(label,params,limit=16 if label=='support_scroll' else 3)
+                self.support.submitted(label)
+                if label in ('support_settings','support_filter_apply'):
+                    self.save(support_settings=label=='support_settings')
+                self.log.wait(.56)
+                return True
+        route=self.setup_action(p,self.plan,self.assets,self.state)
+        if not route:
+            return None
+        label,where=route
+        if label in ('trainee','parents','review-deck','mode','scenario'):
+            self.log.shot(p.im,label)
+        if label=='review-deck':
+            self.save(checked_deck=True)
+        if label=='scroll-trainee':
+            self.save(trainee_scans=self.state.get('trainee_scans',0)+1)
+        self.tap('setup-'+label,where,limit=16 if label.startswith('scroll') else 2)
+        self.log.wait(.47)
+        return True
+
+    def movie_skip(self,p):
+        if p.has('跳过确认') and p.has('是否跳过|确定跳过') and p.has('取消') and bright_green(p.im,518,835):
+            self.tap('skip-film',(518,835))
+            return True
+        if self.state.get('entry_pending') and not p.has('取消|确认|购买|返回|主页|养成!'):
+            # Movie skip icon sits within a white circle at the bottom right.
+            if (p.im[1188:1254,644:706].min(axis=2)>222).mean()>.43 and not p.has('下载|加载'):
+                self.tap('film-control',(670,1222))
+                return True
+        return False
+
+    def run(self, *, allow_start=False, until_home=False, max_steps=1850):
+        self.log.event('run', message=self.run_label())
+        self.idle=0
+        self.allow_start=allow_start
+        self.until_home=until_home
+        def handler(fn):
+            def dispatch(ctx,page):
+                return ctx._acted() if fn(ctx,page) else NEXT_HANDLER
+            return dispatch
+        cls=type(self)
+        return PageRoute(
+            checkpoint=lambda ctx: ctx.log.check(),
+            observe=lambda ctx,index:ctx.page(),limit=max_steps,
+            handlers=(cls._loading, cls._opening, cls._mid_visit, cls._finish,
+                      cls._active_turn, handler(cls.route),
+                      handler(cls.handle_options),handler(cls.story)),
+            on_unknown=lambda ctx,p:ctx._wait('未识别到可安全推进的界面',7,.4),
+            on_limit=cls._limit,
+        ).run(self)
+
+    def _limit(self):
+        raise Hold('达到单次运行步数上限')
+
+    def _wait(self,msg,limit,seconds):
+        self.idle+=1
+        if self.idle>limit:
+            raise Hold(msg)
+        self.log.wait(seconds)
+        return REOBSERVE
+
+    def _acted(self):
+        self.idle=0
+        return None if self.state.get('done') else REOBSERVE
+
+    def _loading(self,p):
+        if p.has('正在下载|加载中|连接中') and not self.home_visible(p):
+            return self._wait('等待加载超时，当前进度已保留',25,.6)
+        return NEXT_HANDLER
+
+    def _opening(self,p):
+        if not self.state['entered']:
+            from .tp import handle
+            if handle(self,p):
+                return self._acted()
+            result=self.entry(p,self.allow_start)
+            if result:
+                return self._acted()
+            if result is None:
+                return self._wait('开局页面未识别，请检查当前页面',5,.5)
+        return NEXT_HANDLER
+
+    def _finish(self,p):
+        if self.terminal(p):
+            return self._acted()
+        if self.state.get('finishing'):
+            return self._wait('终局结算画面未确认',10,.45)
+        return NEXT_HANDLER
+
+    def _active_turn(self,p):
+        if race_home(p):
+            action=self.race_day(p)
+        elif self.home_visible(p):
+            if self.until_home:
+                self.log.shot(p.im,'home')
+                self.log.event('home',message='已到育成主页')
+                return None
+            action=self.home(p)
+        else:
+            return NEXT_HANDLER
+        return self._acted() if action else self._wait('上一手尚未确认，请核对本局日期',6,.35)
+
+    def mark_action(self,turn,action):
+        self.log.check()
+        if self.state.get('pending') or self.state.get('turn')!=turn:
+            raise Hold('上一手尚未确认，不重复执行')
+        self.save(pending={'turn':turn,'action':action})
+        self.log.event('submitted',turn=turn,action=action)
+
+    def advance(self,turn):
+        self._settle_turn(turn)
+        if (turn not in self.plan.get('pause_turns',()) or self.state.get('pending')
+                or turn in self.state.get('handoffs',())):
+            return
+        self.save(handoffs=[*self.state.get('handoffs',[]),turn])
+        raise Hold('已到人工交接日期。请在当前回合处理，完成后回到此页继续。')
+
+    def _settle_turn(self,turn):
+        old=self.state['turn']
+        if turn==old:
+            return
+        pending=self.state.get('pending')
+        if turn!=old+1 or not pending or pending['turn']!=old:
+            raise Hold(f'育成日期不连续，预期 {old}，读到 {turn}')
+        action = pending['action']
+        next_state=dict(self.state,pending=None,outing_requested=None,race=None,last_action=action,
+                        race_streak=self.state.get('race_streak',0)+1 if action.startswith('race:') else 0,
+                        actions=[*self.state['actions'],pending])
+        self.before_settlement(next_state,pending,turn)
+        self.state=save_consumption(
+            turn=old,receipt={**pending,'observed_next':turn},
+            receipt_path=self.log.root/f'action-{old:02d}.json',
+            progress=next_state,progress_path=self.log.root/'state.json',
+            write=lambda path,payload:self.log.save(path.name,payload),turn_key='turn', count_key=None)
+        self.log.event('settled',turn=old,action=action)
+
+
+    def before_settlement(self,state,action,observed_turn):
+        """Add scenario-specific ledger changes to the pending successor only."""
+
+    def wait_visit(self,message):
+        self.visit_waits=getattr(self,'visit_waits',0)+1
+        if self.visit_waits>10:
+            raise Hold(message)
+        self.log.wait(.32)
+        return True
+
+    @staticmethod
+    def on_skill_page(page):
+        from core.skill_acquisition_parser import inspect_skill_acquisition_page
+        return bool(inspect_skill_acquisition_page(page.im).get('accepted'))
+
+    @staticmethod
+    def skill_back(page):
+        from core.auto_trainer.safe_advance import SafeAdvancePlanner
+        return (SafeAdvancePlanner._skill_acquisition_back_button(page.im)
+                or SafeAdvancePlanner._skill_acquisition_back_control(page.im))
+
+    def await_menu(self,turn,race_day):
+        for _ in range(10):
+            page=self.page(.28)
+            if self.restored_menu(page,turn,race_day) is not None:
+                return page
+        raise Hold('返回后没有识别到原来的育成日期')
+
+    def wait_for_skill_page(self):
+        for _ in range(9):
+            page=self.page(.32)
+            if self.on_skill_page(page):
+                return page
+        raise Hold('未能核实技能页，保留本局')
+
+    def close_readonly_skills(self,turn,race_day):
+        page=self.wait_for_skill_page()
+        point=self.skill_back(page)
+        if point is None:
+            raise Hold('技能检查未确认返回按钮')
+        self.tap('inspect-skills-back',point)
+        return self.await_menu(turn,race_day)
+
+    def _mid_visit(self,page):
+        if self.state.get('mid_pending'):
+            from .mid_skills import resume
+            phase=self.state['mid_pending']['phase']
+            if resume(self,page):
+                if (self.state.get('mid_pending') or {}).get('phase')!=phase:
+                    self.visit_waits=0
+                return self._acted()
+        return NEXT_HANDLER

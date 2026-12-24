@@ -47,7 +47,7 @@ def validate_live_gate(*, adb_port: int, execute: bool, safety_token: str | None
         return 'expected_action_id_mismatch'
     return None
 
-def validate_closure_contract(contract: Any, *, plan: dict[str, Any], plan_path: Path, top_frame: Path) -> str | None:
+def validate_closure_contract(contract: Any, *, plan: dict[str, Any], plan_path: Path, top_frame: Path, project_root: Path | None=None) -> str | None:
     if not isinstance(contract, dict) or contract.get('schema_version') != 'uma.skill_multi_page_confirmation_contract.v1' or contract.get('final_confirmation_allowed') is not True:
         return 'closure_contract_invalid'
     if contract.get('plan_sha256') != _sha256_file(plan_path):
@@ -71,9 +71,10 @@ def validate_closure_contract(contract: Any, *, plan: dict[str, Any], plan_path:
     checkpoint_sha256 = contract.get('selection_checkpoint_sha256')
     if not isinstance(checkpoint_value, str) or not checkpoint_value:
         return 'closure_selection_checkpoint_invalid'
-    checkpoint_path = (PROJECT_ROOT / checkpoint_value).resolve()
+    scope = (project_root or PROJECT_ROOT).resolve()
+    checkpoint_path = (scope / checkpoint_value).resolve()
     try:
-        checkpoint_path.relative_to(PROJECT_ROOT.resolve())
+        checkpoint_path.relative_to(scope)
     except ValueError:
         return 'closure_selection_checkpoint_invalid'
     if not checkpoint_path.is_file() or checkpoint_sha256 != _sha256_file(checkpoint_path):

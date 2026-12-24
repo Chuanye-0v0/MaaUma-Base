@@ -11,11 +11,12 @@ else:
     import sys as _sys
     from pathlib import Path as _Path
 
-    _sys.path.insert(0, str(_Path(__file__).resolve().parent))
+    _scripts_dir = _Path(__file__).resolve().parent
+    _sys.path[:0] = [str(_scripts_dir), str(_scripts_dir.parent)]
     try:
         import larc_run_route_parts as _pages
     finally:
-        _sys.path.pop(0)
+        del _sys.path[:2]
 
 
 def _route_to_menu(hooks, ctx, output, summary, save_summary, *, observe_only=False, post_action=False):
@@ -29,15 +30,12 @@ def _route_to_menu(hooks, ctx, output, summary, save_summary, *, observe_only=Fa
     probe = getattr(ctx, "transition_probe", None) if not observe_only else None
     routing = _pages.MenuRoute(hooks, ctx, output, summary, save_summary, observe_only, probe,
                         hooks._career_transition_budget(), post_action)
-    for index in range(240 if probe is not None else 60):
-        page = _pages.RoutePage(index, output / f"route_{index:02d}")
-        for handle in _pages.PAGE_HANDLERS:
-            result = handle(routing, page)
-            if result is _pages.REOBSERVE:
-                break
-            if result is not _pages.NEXT_HANDLER:
-                return result
-    return None, "route_iteration_limit"
+    return _pages.state.PageRoute(
+        observe=lambda route,index: _pages.RoutePage(index, output / f"route_{index:02d}"),
+        handlers=_pages.PAGE_HANDLERS,
+        limit=240 if probe is not None else 60,
+        on_limit=lambda route: (None, "route_iteration_limit"),
+    ).run(routing)
 
 
 if __name__ == "__main__":

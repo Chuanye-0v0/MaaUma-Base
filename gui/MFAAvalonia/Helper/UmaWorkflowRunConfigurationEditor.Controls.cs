@@ -386,8 +386,10 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         var textDirty=false;
         bool HasPendingValue()
         {
-            // Same comparisons as CommitText, without writing the object.
+            // Legacy saves may store the displayed number as a string. Reading the
+            // field or returning to its original text must not migrate its type.
             var raw=(field.Text??"").Trim();
+            if(string.Equals((target[key]?.ToString()??"").Trim(),raw,StringComparison.Ordinal))return false;
             if(numericIntKey&&int.TryParse(raw,NumberStyles.Integer,CultureInfo.InvariantCulture,out var integer))
                 return target[key]?.Type!=JTokenType.Integer||(int)target[key]! != integer;
             if(numericFloatKey&&double.TryParse(raw,NumberStyles.Float,CultureInfo.InvariantCulture,out var number)&&double.IsFinite(number))
@@ -398,7 +400,9 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         field.PropertyChanged+=(_,eventArgs)=>{if(!building&&eventArgs.Property==TextBox.TextProperty){textDirty=true;PendingChanged?.Invoke();}};
         void CommitText()
         {
+            if(!textDirty)return;
             textDirty=false;
+            if(!HasPendingValue())return;
             var raw=(field.Text??"").Trim();
             if(numericIntKey && int.TryParse(raw,NumberStyles.Integer,CultureInfo.InvariantCulture,out var iv))
             {

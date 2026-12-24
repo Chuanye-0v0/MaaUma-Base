@@ -7,8 +7,10 @@ from pathlib import Path
 
 # Preserve the owner's return value verbatim. Only these instructions allow
 # another handler to see this page or the route to acquire another frame.
-NEXT_HANDLER = object()
-REOBSERVE = object()
+if __package__ and __package__.startswith('pacer.backend.'):
+    from ...core.career_runtime.flow import NEXT_HANDLER, REOBSERVE, PageRoute
+else:
+    from core.career_runtime.flow import NEXT_HANDLER, REOBSERVE, PageRoute
 
 
 @dataclass

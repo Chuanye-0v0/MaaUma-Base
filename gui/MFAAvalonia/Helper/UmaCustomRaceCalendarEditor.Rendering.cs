@@ -42,8 +42,8 @@ public sealed partial class UmaCustomRaceCalendarEditor
 
         if (selectedCountBadge != null)
         {
-            selectedCountBadge.Text = $"预计重赏 {LarcFixedGoals.Count + selectedByTurn.Count} 场 · 自选 {selectedByTurn.Count}/{MaxCustomRaces}";
-            ToolTip.SetTip(selectedCountBadge, $"含 {LarcFixedGoals.Count} 场剧本目标，出道战另计。上限仅适用于自选加赛。");
+            selectedCountBadge.Text = uaf?$"个人目标 {fixedGoals.Count} 场 · 加赛 {selectedByTurn.Count}/{MaxCustomRaces}":$"预计重赏 {fixedGoals.Count + selectedByTurn.Count} 场 · 自选 {selectedByTurn.Count}/{MaxCustomRaces}";
+            ToolTip.SetTip(selectedCountBadge, $"含 {fixedGoals.Count} 场剧本目标，出道战另计。上限仅适用于自选加赛。");
         }
         if (clearAllButton != null)
             clearAllButton.IsEnabled = selectedRaceIds.Count > 0;
@@ -85,7 +85,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
                 calGrid.Children.Add(BuildPreDebutCell(JuniorPreDebutLabels[cell]));
                 continue;
             }
-            if (activeYear == 3 && cell >= 19)
+            if (!uaf && activeYear == 3 && cell >= 19)
             {
                 calGrid.Children.Add(new Border { Margin = new Thickness(3, 1.5), IsHitTestVisible = false });
                 continue;
@@ -147,8 +147,8 @@ public sealed partial class UmaCustomRaceCalendarEditor
         var isActive = ordinal == activeOrdinal && rightMode == 0;
 
         selectedByTurn.TryGetValue(ordinal, out var scheduled);
-        LarcFixedGoals.TryGetValue(ordinal, out var fixedGoal);
-        var isOverseas = OverseasLockedOrdinals.Contains(ordinal);
+        fixedGoals.TryGetValue(ordinal, out var fixedGoal);
+        var isOverseas = !uaf && OverseasLockedOrdinals.Contains(ordinal);
         byOrdinal.TryGetValue(ordinal, out var turnRaces);
         var selectableCount = turnRaces?.Count(r => r.LarcSelectable) ?? 0;
         var hasG1 = turnRaces?.Any(r => r.LarcSelectable && r.Grade == "G1") == true;

@@ -85,7 +85,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
         var selectableRaces = turnRaces.Where(r => r.LarcSelectable).ToArray();
         var conflictRaces = turnRaces.Where(r => !r.LarcSelectable).ToArray();
 
-        if (LarcFixedGoals.TryGetValue(activeOrdinal, out var goalInfo))
+        if (fixedGoals.TryGetValue(activeOrdinal, out var goalInfo))
         {
             activeTurnSubText.Text = "剧本固定目标回合（无需额外加赛）";
             showTurnConflictsCheck.IsVisible = conflictRaces.Length > 0;
@@ -99,7 +99,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
             return;
         }
 
-        if (OverseasLockedOrdinals.Contains(activeOrdinal))
+        if (!uaf && OverseasLockedOrdinals.Contains(activeOrdinal))
         {
             activeTurnSubText.Text = "海外远征期间（7～9月）不可参加国内加赛";
             showTurnConflictsCheck.IsVisible = conflictRaces.Length > 0;
@@ -147,7 +147,8 @@ public sealed partial class UmaCustomRaceCalendarEditor
             MinHeight = 0,
             FontSize = 12,
         };
-        goalCombo.SelectionChanged += (_, _) =>
+        goalCombo.IsVisible=!uaf;
+            goalCombo.SelectionChanged += (_, _) =>
         {
             if (suppressEvents || goalCombo.SelectedIndex < 0 || goalCombo.SelectedIndex >= PerRaceRunningStyles.Length)
                 return;
@@ -320,6 +321,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
                 VerticalAlignment = VerticalAlignment.Center,
             };
             var captured = entry;
+            chipStyleCombo.IsVisible=!uaf;
             chipStyleCombo.SelectionChanged += (_, _) =>
             {
                 if (suppressEvents || chipStyleCombo.SelectedIndex < 0 || chipStyleCombo.SelectedIndex >= PerRaceRunningStyles.Length)

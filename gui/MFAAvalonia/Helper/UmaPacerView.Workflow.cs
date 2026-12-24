@@ -31,6 +31,7 @@ public sealed partial class UmaPacerView
     {
         if(workflowLibrary != null)return workflowLibrary;
         workflowLibrary = new UmaWorkflowLibraryView(RequestWorkflow, AcceptWorkflowSnapshot, CaptureWorkflowPolicies);
+        workflowLibrary.RegisterScenario("uaf",ShowUafRun);
         workflowLibrary.SkillLearningRequested+=()=>MidSkillSettingsRequested?.Invoke();
         workflowLibrary.RaceScheduleRequested+=()=>RaceScheduleSettingsRequested?.Invoke();
         workflowLibrary.DeckEventsRequested+=()=>ConfigEventsRequested?.Invoke();
@@ -68,13 +69,17 @@ public sealed partial class UmaPacerView
         workflowLibrary.AttachPacerRoot(editor.PacerRoot);
         workflowLibrary.AttachProvenance(provenanceStore);
         editor.BindWorkflowSkillHints(workflowLibrary.ReadEventSkillHints,workflowLibrary.ApplyEventSkillHints);
+        editor.SetLarcEventRules(workflowLibrary.ScenarioId=="larc");
         editor.BindWorkflowProfile(
             ()=>workflowLibrary.ReadPrimaryEventPreferences(),
             prefs=>workflowLibrary.ApplyPrimaryEventPreferences(prefs),
             ()=>workflowLibrary.SelectedConfigurationLabel,
             ()=>workflowLibrary.SaveAsync());
         editor.PreferencesChanged+=RefreshOverviewPreflightCard;
-        workflowLibrary.SelectionChanged+=editor.ReloadFromBoundProfile;
+        workflowLibrary.SelectionChanged+=()=>{
+            editor.SetLarcEventRules(workflowLibrary.ScenarioId=="larc");
+            editor.ReloadFromBoundProfile();
+        };
         workflowLibrary.SavedEventPreferences+=prefs=>{
             if(prefs is {Count:>0})editor.PersistPortableFallback(prefs);
         };

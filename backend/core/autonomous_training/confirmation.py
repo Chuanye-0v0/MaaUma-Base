@@ -18,7 +18,7 @@ _FINAL_CONFIRMATION_GATE = 'current_run_confirmation_closed'
 _REPORT_NAME = 'final_confirmation_report.json'
 _RESOURCE_CHECKS = {'uses_skill_points_only': True, 'uses_carrots': False, 'uses_clocks': False, 'uses_paid_currency': False}
 
-def confirm_final_skill_learning(*, device: Any, promotion_plan_path: str | Path, promotion_review_path: str | Path, promotion_evidence_path: str | Path, selection_checkpoint_path: str | Path, closure_contract_path: str | Path, expected_closure_contract_sha256: str, capture_binding: Mapping[str, Any], top_frame_path: str | Path, current_frame_path: str | Path, output_dir: str | Path, parent_promotion_plan_path: str | Path | None=None, final_confirmation_evidence_path: str | Path | None=None, selection_ledger_path: str | Path | None=None, selection_ledger_frame_path: str | Path | None=None, mode: str='dry-run', execute: bool=False, safety_token: str | None=None, now_unix_ms: int | None=None, expected_endpoint: str=_ALLOWED_ENDPOINT) -> dict[str, Any]:
+def confirm_final_skill_learning(*, device: Any, promotion_plan_path: str | Path, promotion_review_path: str | Path, promotion_evidence_path: str | Path, selection_checkpoint_path: str | Path, closure_contract_path: str | Path, expected_closure_contract_sha256: str, capture_binding: Mapping[str, Any], top_frame_path: str | Path, current_frame_path: str | Path, output_dir: str | Path, parent_promotion_plan_path: str | Path | None=None, final_confirmation_evidence_path: str | Path | None=None, selection_ledger_path: str | Path | None=None, selection_ledger_frame_path: str | Path | None=None, mode: str='dry-run', execute: bool=False, safety_token: str | None=None, now_unix_ms: int | None=None, expected_endpoint: str=_ALLOWED_ENDPOINT, project_root: Path | None=None) -> dict[str, Any]:
     """Confirm exactly one selected batch, or return a fail-closed report.
 
     The caller owns the connected device.  This function never opens or closes
@@ -47,7 +47,7 @@ def confirm_final_skill_learning(*, device: Any, promotion_plan_path: str | Path
     evidence = values['promotion_evidence']
     checkpoint = values['selection_checkpoint']
     contract = values['closure_contract']
-    declared_checkpoint_path = _declared_checkpoint_path(contract)
+    declared_checkpoint_path = _declared_checkpoint_path(contract,project_root=project_root)
     if contract.get('selection_checkpoint_path') is not None and declared_checkpoint_path is None:
         return _result('closure_selection_checkpoint_invalid', mode, execute)
     if declared_checkpoint_path is not None and paths['selection_checkpoint'].resolve() != declared_checkpoint_path:
@@ -81,7 +81,8 @@ def confirm_final_skill_learning(*, device: Any, promotion_plan_path: str | Path
         final_authorization_error = validate_final_authorized_child(child_plan=plan, parent_plan=parent_plan, review=review, checkpoint=checkpoint, ledger=ledger, final_evidence=final_evidence, parent_plan_sha256=_sha256_file(parent_path), final_evidence_sha256=_sha256_file(final_evidence_path), promotion_review_sha256=_sha256_file(paths['promotion_review']), promotion_evidence_sha256=_sha256_file(paths['promotion_evidence']), selection_checkpoint_sha256=_sha256_file(paths['selection_checkpoint']), selection_ledger_sha256=_sha256_file(ledger_path), selection_ledger_frame_sha256=_sha256_file(ledger_frame_path), top_frame_sha256=_sha256_file(paths['top_frame']), current_frame_sha256=_sha256_file(paths['current_frame']), now_unix_ms=int(time.time() * 1000))
         if final_authorization_error:
             return _result(final_authorization_error, mode, execute, plan=plan, paths=paths)
-    contract_error = validate_closure_contract(contract, plan=plan, plan_path=paths['promotion_plan'], top_frame=paths['top_frame'])
+    contract_error = validate_closure_contract(contract, plan=plan, plan_path=paths['promotion_plan'], top_frame=paths['top_frame'],
+        **({} if project_root is None else {'project_root':project_root}))
     if contract_error:
         return _result(contract_error, mode, execute, plan=plan, paths=paths)
     base = _result('confirmation_preflight_ready', mode, execute, plan=plan, paths=paths)
@@ -207,13 +208,14 @@ def _validate_capture_binding(capture_binding: Mapping[str, Any], review: Mappin
         return 'promotion_plan_binding_invalid'
     return None
 
-def _declared_checkpoint_path(contract: Mapping[str, Any]) -> Path | None:
+def _declared_checkpoint_path(contract: Mapping[str, Any], *, project_root: Path | None=None) -> Path | None:
     value = contract.get('selection_checkpoint_path')
     if not isinstance(value, str) or not value:
         return None
-    candidate = (_CLOSURE_PROJECT_ROOT / value).resolve()
+    scope = (project_root or _CLOSURE_PROJECT_ROOT).resolve()
+    candidate = (scope / value).resolve()
     try:
-        candidate.relative_to(_CLOSURE_PROJECT_ROOT.resolve())
+        candidate.relative_to(scope)
     except ValueError:
         return None
     return candidate

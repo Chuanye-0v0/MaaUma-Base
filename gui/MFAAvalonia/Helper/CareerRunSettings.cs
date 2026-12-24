@@ -1,0 +1,78 @@
+using System;
+using System.IO;
+using Newtonsoft.Json.Linq;
+
+namespace MFAAvalonia.Helper;
+
+/// <summary>Snapshot ordinary settings once, after committing the selected workflow.</summary>
+internal static class CareerRunSettings
+{
+    internal static JObject RefillSettings(JObject config)
+    {
+        var raw=config["tp_refill"] as JObject;
+        int Limit(string key,int max,int fallback)
+        {
+            var token=raw?[key];
+            if(token==null)return raw==null?fallback:0;
+            return token.Type==JTokenType.Integer && int.TryParse(token.ToString(),out var n) && n>=0 && n<=max ? n : 0;
+        }
+        return new JObject {
+            ["tp_items_enabled"]=raw?["tp_items_enabled"]?.Type==JTokenType.Boolean && (bool)raw["tp_items_enabled"]!,
+            ["carrots_enabled"]=raw?["carrots_enabled"]?.Type==JTokenType.Boolean && (bool)raw["carrots_enabled"]!,
+            ["max_tp_items"]=Limit("max_tp_items",1000,3), ["max_carrots"]=Limit("max_carrots",9999,0)
+        };
+    }
+
+    internal static string RefillSummary(JObject config)
+    {
+        var r=RefillSettings(config);
+        int bottles=(bool)r["tp_items_enabled"]!?(int)r["max_tp_items"]!:0;
+        int carrots=(bool)r["carrots_enabled"]!?(int)r["max_carrots"]!:0;
+        if(bottles+carrots==0)return "不自动补体，TP 不足时暂停";
+        return $"TP 药 {bottles} 瓶 · 萝卜 {carrots} 个";
+    }
+
+    internal static int Count(JObject document)
+    {
+        int count=(int?)document.SelectToken("career_batch.max_careers")??1;
+        return count is >=1 and <=1000?count:throw new InvalidDataException("连续育成局数须为 1 到 1000。");
+    }
+
+    internal static string Summary(JObject config,int careers,bool parent,bool manual,int tpLimit)
+    {
+        var timing=config["mid_skill_learning"] as JObject;
+        int dates=(bool?)timing?["enabled"]==true?(timing?["dates"] as JArray)?.Count??0:0;
+        var monitor=(bool?)config.SelectToken("continuation.enabled")==true?"开启":"关闭";
+        string factor=!parent?"保留初次":manual?"手动收尾，不重抽":UmaWorkflowLibraryView.RerollSummary(config);
+        return $"本轮 {careers} 局    /    中途学技 {dates} 个日期    /    条件监控 {monitor}"+Environment.NewLine
+            +$"每局因子 · {factor}    /    每局开局最多 {tpLimit} TP · 整轮补给 {RefillSummary(config)}";
+    }
+
+    internal static void Apply(JObject config,JObject request,int careers)
+    {
+        request.Remove("factor_plan");
+        if(config["tp_refill"] is JObject)request["tp_refill"]=RefillSettings(config);
+        request["career_batch"]=new JObject{["max_careers"]=careers};
+        if(config["mid_skill_learning"] is JObject mid){
+            request["mid_skill_learning"]=mid.DeepClone();
+            if(config.SelectToken("shared_skill_lists.mid") is JObject common)
+                request["mid_list"]=common.DeepClone();
+            if(config["early_skill_allowlist"] is JArray allow)request["early_skill_allowlist"]=allow.DeepClone();
+        }
+        if(config["continuation"] is JObject continuation)request["continuation"]=continuation.DeepClone();
+        if((string?)request["mode"]=="parent" && (string?)request["finish"]!="manual" && (bool?)config["terminal_skills"]==true &&
+           config["factor_plan"] is JObject factors && factors["factor_profile"] is JObject)
+            request["factor_plan"]=factors.DeepClone();
+        if(config["manual_handoff"] is JObject manual)request["manual_handoff"]=manual.DeepClone();
+        request["conserve_energy"]=(bool?)config.SelectToken("event_preferences.conserve_energy")??true;
+        if(config.SelectToken("event_preferences.manual_choices") is JObject choices){
+            var result=new JObject();
+            foreach(var p in choices.Properties()){
+                var key=p.Name.Split(':');
+                var id=key.Length==4&&key[2]=="story"?key[3]:p.Name;
+                if(int.TryParse(id,out _) && (int?)p.Value is >=1 and <=5)result[id]=p.Value.DeepClone();
+            }
+            request["event_choices"]=result;
+        }
+    }
+}

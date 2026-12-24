@@ -37,7 +37,7 @@ public sealed class UmaAttributeGoalEditor : StackPanel
         && (string?)policy["variant"]=="baseline" ? UmaPacerView.DefaultAfterTargetCreditForRevision((string?)policy["revision"]) : .5;
 
     public UmaAttributeGoalEditor(Func<JObject?> targets,Func<JObject?> policy,Action<JObject,JObject> update,
-        Action<JToken?> updateCredit,string prefix,Func<string?>? priorityNotice=null,bool compactCards=false,JObject? visualBaselineTargets=null)
+        Action<JToken?> updateCredit,string prefix,Func<string?>? priorityNotice=null,bool compactCards=false,JObject? visualBaselineTargets=null,JObject? scenarioGoals=null)
     {
         Name=prefix+"AttributeGoals";Spacing=10;readTargets=targets;readPolicy=policy;applyRow=update;applyCredit=updateCredit;readPriority=priorityNotice;
         status.IsVisible=false;
@@ -91,7 +91,7 @@ public sealed class UmaAttributeGoalEditor : StackPanel
                 cardPanel.Children.Add(card);
                 targetCard=card;
             }
-            table.Children.Add(BuildRow(attribute.Key,attribute.Label,attribute.Goal,prefix,cardBox,cardBadge,targetCard));
+            table.Children.Add(BuildRow(attribute.Key,attribute.Label,(int?)scenarioGoals?[attribute.Key]??attribute.Goal,prefix,cardBox,scenarioGoals==null?cardBadge:null,targetCard));
         }
         if(compactCards&&cardPanel!=null)
         {
@@ -199,7 +199,7 @@ public sealed class UmaAttributeGoalEditor : StackPanel
                 ReflowHeader();
             };
             ToolTip.SetTip(advanced,"当需要手动偏移评分偏好或调整达标后保留比例时展开。空白表示跟随所选策略默认值。");
-            Children.Add(advanced);
+            if(scenarioGoals==null)Children.Add(advanced);
             status.Name=prefix+"AttributeGoalStatus";Children.Add(status);
         }
         else

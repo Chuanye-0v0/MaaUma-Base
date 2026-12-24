@@ -112,6 +112,13 @@ class SkillBatchPurchaseExecutor:
             active_ids = tuple((str(item['action_id']) for item in items))
             if self._resume_pending_page_index is not None and direction * (page_index - self._resume_pending_page_index) < 0:
                 continue
+            align = getattr(self.adapter,'align_reviewed_page',None)
+            if not reverse and callable(align) and self._resume_pending_page_index != page_index:
+                try:
+                    self._swipe_count += align(items=items,
+                        expected_points=int(self.plan['initial_skill_points'])-cumulative_cost)
+                except Exception as exc:
+                    return self._result('selection_alignment_failed',exc=exc)
             state, error = self._fresh_page(active_ids)
             if error:
                 return self._result(error)

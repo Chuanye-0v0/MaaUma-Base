@@ -68,10 +68,12 @@ def run_segment(hooks, args):
                 hooks._atomic_write_json(output / "summary.final.json", summary, buffered_diagnostic=True)
 
     def commit_consumption(row, receipt):
-        hooks._atomic_write_json(hooks.Path(row["output"]) / "action_receipt.json", receipt)
-        updated = dict(ctx.progress, next_turn=ctx.progress["next_turn"] + 1,
-                       actions_completed=ctx.progress["actions_completed"] + 1)
-        hooks._atomic_write_json(ctx.root / "progress.json", updated)
+        from core.career_runtime.flow import save_consumption
+        updated = save_consumption(
+            turn=row.get("turn_index",ctx.progress["next_turn"]), receipt=receipt,
+            receipt_path=hooks.Path(row["output"]) / "action_receipt.json",
+            progress=ctx.progress, progress_path=ctx.root / "progress.json",
+            write=hooks._atomic_write_json)
         ctx.progress = updated
         row["turn_consumed"] = True
         try:

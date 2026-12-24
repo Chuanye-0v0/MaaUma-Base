@@ -17,6 +17,7 @@ WHITELIST = {'farewell': ('banner-farewell', 'banner-farewell-live'),
              'xingweian': ('banner-xingweian-native',)}
 STORY_EVENT_IDS = frozenset({'farewell', 'autumn_thoughts', 'mejiro_gala', 'crowd_star', 'xingweian'})
 EXCLUDED_BANNERS = {
+    'period_closed': (),
     'racing_carnival': ('banner-racing-carnival-20261115',),
     'champions_registration': ('banner-champions-registration-long-20261106',
                                'banner-champions-long-live-20261109',

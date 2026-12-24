@@ -263,6 +263,10 @@ public sealed partial class UmaPacerView
         start.Content=state=="paused" ? (IsCut ? "继续识别" : "继续育成") : IsCut ? (selectedBatch ? "续跑本批次" : "开始刷切") : "开始育成";
         if(standaloneCutProfiles)start.Content=state=="paused" ? (IsCut?"继续本轮":"继续当前局") : IsCut?"开始新一轮":"按当前配置开始";
         if(workflowLibrary?.LibraryReady==true&&state!="paused")start.Content="按所选配置开始新一轮";
+        if(workflowLibrary?.IsUaf==true && !active && state!="paused"){
+            start.Content="核对并启动 UAF";
+            ready=workflowLibrary.LibraryReady;
+        }
         var workflowCanResumeToken = flowSnapshot?["can_resume"];
         var sameWorkflowCutBatch = workflowRoot != null && string.Equals(workflowRoot, (string?)snapshot["run_root"], StringComparison.OrdinalIgnoreCase);
         var workflowCanResume = workflowRoot != null

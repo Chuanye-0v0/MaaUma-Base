@@ -45,7 +45,7 @@ public sealed partial class UmaWorkflowLibraryView
         }
         foreach(var part in CopyParts)
         {
-            if(!selected.Contains(part.Key) || part.Key=="Races" && (IsUaf||modeId=="cut_preserve"))continue;
+            if(!selected.Contains(part.Key) || part.Key=="Races" && (modeId=="cut_preserve"))continue;
             if(part.Setup.Length>0)Transfer(recipe["setup"] as JObject,OrdinaryObject(target,"setup"),part.Setup);
             Transfer(recipe,target,part.Recipe);
         }
@@ -71,7 +71,7 @@ public sealed partial class UmaWorkflowLibraryView
         var note=Note($"覆盖「{SelectedConfigurationLabel}」草稿里选中的部分。原方案保持不变。");
         var body=new StackPanel{Spacing=12,Margin=new Thickness(20),Children={PacerPolishTheme.TextBlock("复制已保存的方案内容",17),box,note,fields}};
         foreach(var part in CopyParts){
-            if(part.Key=="Races"&&(IsUaf||modeId=="cut_preserve"))continue;
+            if(part.Key=="Races"&&(modeId=="cut_preserve"))continue;
             var c=new CheckBox{Name="CopyPlan"+part.Key,Content=part.Label,IsChecked=part.Key=="Deck"};
             fields.Children.Add(c);checks.Add(part.Key,c);
         }

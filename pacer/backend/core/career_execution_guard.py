@@ -6,7 +6,7 @@ from pathlib import Path
 
 PUBLIC_PURPOSES = ('direct_career', 'parent_career')
 UNSUPPORTED_MESSAGE = '该方案或记录当前无法启动或续跑。请选择常规育成或历战种马。'
-SCENARIO_MESSAGE = '当前只支持启动凯旋门。UAF 配置可以保存，暂不能运行。'
+SCENARIO_MESSAGE = '请从育成中心的「核对并启动 UAF」进入当前方案。'
 
 
 def reject_unsupported(message=UNSUPPORTED_MESSAGE):

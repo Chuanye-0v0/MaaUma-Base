@@ -437,10 +437,50 @@ def formation_is_verified(observed, context):
         return bool(context.get('formation_auto_receipt_id'))
     return context.get('formation_save_submitted') is True and bool(context.get('formation_save_receipt_id'))
 
+# A maintenance-invalidated save is neither a completed career nor a reward.
+HARVEST_ACTION_PAGES.update(delete_expired_training='maintenance_expired',
+                            close_expired_training='maintenance_cleared')
+for _entry in ('forward_harvest','open_training','close_notice'):
+    NEXT_PAGES[_entry] = set(NEXT_PAGES.get(_entry,())) | {'maintenance_expired'}
+NEXT_PAGES.update(delete_expired_training={'maintenance_cleared','home','scenario'},
+                  close_expired_training={'home','scenario'})
+
+
+def _maintenance_binding(action,observed,context):
+    if (context.get('mode')!='harvest' or context.get('harvest_active') is not True
+            or any(context.get(f) for f in ('pending','formation_only','completion_submitted',
+                        'finish_submitted','start_submitted','direct_settlement_entry','formation_requested'))
+            or observed.get('page')!=HARVEST_ACTION_PAGES.get(action)
+            or set(observed.get('actions',{}))!={action} or not observed.get('endpoint')):
+        raise RuntimeError('expired_training_scope_unverified')
+    point=observed['actions'][action].get('point')
+    if not isinstance(point,list) or len(point)!=2 or any(type(n)is not int for n in point):
+        raise RuntimeError('expired_training_control_unverified')
+    x,y=point
+    if action=='delete_expired_training':
+        if (observed.get('maintenance_invalidated') is not True
+                or not (400<=x<=700 and 650<=y<=1030) or context.get('expired_delete')
+                or context.get('harvest_summary') or context.get('factor_selection')):
+            raise RuntimeError('expired_training_delete_unverified')
+    elif (context.get('expired_delete')!=observed['endpoint']
+          or observed.get('maintenance_cleared') is not True
+          or context.get('expired_close') or not (182<=x<=536 and 650<=y<=1024)):
+        raise RuntimeError('expired_training_return_unverified')
+
+
 def choose_harvest_action(observed, context):
     from core.autonomous_training.harvest_direct_settlement import completion_is_bound, ensure_settlement_scope
     ensure_settlement_scope(observed, context)
     page, actions = (observed['page'], observed['actions'])
+    if page in ('maintenance_expired','maintenance_cleared'):
+        action='delete_expired_training' if page=='maintenance_expired' else 'close_expired_training'
+        _maintenance_binding(action,observed,context)
+        return action
+    if context.get('expired_delete'):
+        if page=='home' and observed.get('endpoint')==context['expired_delete']:
+            return None
+        if page!='scenario':
+            raise RuntimeError('expired_training_home_unverified')
     if page in factor_designation.PAGES.values():
         return factor_designation.choose(observed, context)
     if page == 'home':
@@ -512,6 +552,11 @@ def authorize_harvest_action(action, observed, context):
     completed = completion_is_bound(context, observed.get('endpoint'))
     if context.get('mode') != 'harvest' or context.get('harvest_active') is not True:
         raise RuntimeError('harvest_chain_not_requested')
+    if action in ('delete_expired_training','close_expired_training'):
+        if completed:
+            raise RuntimeError('expired_training_already_settled')
+        _maintenance_binding(action,observed,context)
+        return
     if action == 'advance_settlement' and (not (completed and context.get('factor_choice_submitted') is True and (not context.get('formation_requested')) and (set(observed.get('actions', {})) == {'advance_settlement'}))):
         raise RuntimeError('settlement_navigation_not_bound')
     if action == 'confirm_history':
@@ -561,6 +606,11 @@ def authorize_harvest_action(action, observed, context):
 
 def mark_harvest_dispatch(action, observed, context, receipt_path):
     """Consume irreversible intents before transport, including uncertain sends."""
+    if action in ('delete_expired_training','close_expired_training'):
+        _maintenance_binding(action,observed,context)
+        key='expired_delete' if action=='delete_expired_training' else 'expired_close'
+        context[key]=observed['endpoint']
+        return
     from core.harvest_factors import FACTOR_ACTIONS, mark_factor_dispatch
     if action == 'open_skills':
         from core.screenshot_retention import retain_transaction_proof
@@ -900,6 +950,11 @@ class HarvestRunner:
                         observed = self.device.capture()
                         if observed['actions'] or (observed['page'] not in {'team_rank_update', 'team_rank_reward', 'history_summary', 'training_rating', 'factor_confirm'} and (not (observed['page'] in {'unknown', 'loading'} and context.get('formation_save_confirmed') is True))):
                             break
+                if observed.get('page') in ('maintenance_expired','maintenance_cleared'):
+                    if observed.get('endpoint')!=self.device.endpoint:
+                        raise RuntimeError('expired_training_endpoint_changed')
+                    self.emit(dict(type='progress',phase='harvest',
+                        message='维护前的养成数据已失效，清理旧档并返回主页'))
                 action = choose_harvest_action(observed, context)
                 if context.get('factor_selection'):
                     report['factor_selection'] = context['factor_selection']
@@ -933,6 +988,13 @@ class HarvestRunner:
                         verified = self.device.capture()
                     if verified['page'] != 'home':
                         raise RuntimeError('stable_home_not_verified')
+                    if context.get('expired_delete'):
+                        if verified.get('endpoint')!=context['expired_delete']:
+                            raise RuntimeError('expired_training_endpoint_changed')
+                        return {**report,'ok':True,'skipped':True,'pending':False,'settlement_verified':False,
+                                'game_task_complete':False,'skip_verified':True,'last_observation':verified,
+                                'reason':'harvest_empty_home_verified','skip_reason':'maintenance_expired_save_cleared',
+                                'maintenance_cleared':True,'team_update_skipped':True}
                     reason = 'formation_home_verified' if formation_only else 'harvest_and_formation_home_verified' if update_team else 'harvest_home_verified'
                     if report.get('missed_skill_phase') is True:
                         return {**report, 'ok': False, 'pending': False, 'game_task_complete': False, 'settlement_verified': True, 'requirement_state': 'settled_unmet', 'reason': 'harvest_settled_requirements_unmet', 'last_observation': verified, 'team_score': context.get('formation_saved_score'), 'team_update_skipped': not update_team}
@@ -976,6 +1038,14 @@ class HarvestRunner:
                     record_factor_receipt(action, receipt, context)
                 after = receipt.get('observation') or {}
                 report['last_observation'] = after
+                if action in ('delete_expired_training','close_expired_training'):
+                    # Live marks before input; deterministic replay devices only return a receipt.
+                    context.setdefault('expired_delete',observed['endpoint'])
+                    if after.get('endpoint')!=observed['endpoint']:
+                        raise RuntimeError('expired_training_endpoint_changed')
+                    report['maintenance_cleared']=True
+                    if after.get('page')=='scenario':
+                        report['skip_reason']='maintenance_expired_save_cleared'
                 if action == 'forward_harvest' and after.get('page') in {'training_rating', 'factor_result'}:
                     report['pending'] = True
                     from core.autonomous_training.harvest_direct_settlement import bind_forward_settlement

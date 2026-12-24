@@ -333,15 +333,9 @@ class EventChoicePlanner:
 
     @staticmethod
     def _event_option_layout(img: np.ndarray, visible_text=None) -> dict[str, Any]:
-        layout = detect_event_option_layout(img, visible_text=visible_text)
-        if layout["points"]:
-            return layout
-        single_option = SafeAdvancePlanner._single_green_event_option_button(img)
-        if single_option is None:
-            # A lone white contour is not a recognized selectable option.
-            # Only count rows whose control geometry is actually available.
-            return {**layout, "option_count": 0, "ordered_points": []}
-        return {"points": {"top": single_option}, "ordered_points": [single_option], "option_count": 1}
+        from core.career_runtime.choices import option_layout
+        return option_layout(img,visible_text,detector=detect_event_option_layout,
+                             single=SafeAdvancePlanner._single_green_event_option_button)
 
     @staticmethod
     def _event_option_points(img: np.ndarray, visible_text=None) -> dict[str, tuple[int, int]]:

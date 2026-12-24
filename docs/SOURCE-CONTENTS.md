@@ -12,8 +12,10 @@
 | 运行输入 | `config/`、`resource/` 和 [外部资源清单](../resources/required-inputs.json) |
 | 许可与署名 | [LICENSE](../LICENSE)、[NOTICE.md](../NOTICE.md) 和 `licenses/` |
 
-旧配置的字段会为迁移和查看历史记录保留。当前能启动的育成方案是常规育成和历战种马。UAF 支持资料查询与保存预设。
+旧配置的字段会为迁移和查看历史记录保留。当前能启动的育成方案是常规育成和历战种马。UAF 支持常规育成、历战种马与连续育成。详见[剧本接入说明](CAREER_RUNTIME.md)。
 
 请先运行 `python scripts/check_source.py` 检查文件和项目引用，再按[构建指南](BUILD.md)编译。运行功能还需按[资源说明](RESOURCES.md)准备相关输入。
 
 核对干净的源码快照时，加上 `--verify-inventory` 可检查文件清单是否有遗漏、多余或重复项。请在加入本地资源之前执行这项检查。
+
+本版随源码提供 W2 与 W2-Parent 的规则文件、UAF 训练参数和支援卡索引，校验值见 `pacer/backend/core/uaf_cn/assets.py`。界面包含七张奇宝状态图。其他游戏运行资源仍由完整包提供。

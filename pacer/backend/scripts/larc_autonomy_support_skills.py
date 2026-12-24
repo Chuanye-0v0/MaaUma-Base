@@ -299,6 +299,8 @@ def launch_worker(ctx,output,request):
         '--output-dir',str(output),'--resolver-catalog',str(catalogs/'cn_skill_resolver_catalog.json'),
         '--planner-catalog',str(catalogs/'cn_skill_planner_catalog.json'),'--external-skill-db-path',str(ctx.external_skill_db_path),
         '--endpoint',ctx.progress['device'],'--execute']
+    if getattr(ctx,'adb_path',None):
+        argv.extend(['--adb-path',str(ctx.adb_path)])
     probe = lambda: (out_path / 'worker_report.json').is_file() or (out_path.is_dir() and any(out_path.iterdir()))
     result=run_controlled_process(
         argv,

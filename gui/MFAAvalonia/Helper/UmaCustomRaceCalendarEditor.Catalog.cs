@@ -240,10 +240,10 @@ public sealed partial class UmaCustomRaceCalendarEditor
         };
     }
 
-    private static List<string> ReadNormalizedRaceIds(JObject options, Dictionary<string, UmaCustomRaceEntry> lookup)
+    private static List<string> ReadNormalizedRaceIds(JObject options, Dictionary<string, UmaCustomRaceEntry> lookup, IEnumerable<int>? occupied=null)
     {
         var result = new List<UmaCustomRaceEntry>();
-        var seenTurns = LarcFixedGoals.Keys.ToHashSet();
+        var seenTurns = (occupied??LarcFixedGoals.Keys).ToHashSet();
         if (options["custom_races"] is JArray arr)
         {
             foreach (var item in arr)

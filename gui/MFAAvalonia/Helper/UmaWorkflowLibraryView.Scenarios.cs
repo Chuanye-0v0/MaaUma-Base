@@ -101,13 +101,16 @@ public sealed partial class UmaWorkflowLibraryView
     private static string ScenarioOf(JObject? b) => (string?)b?["scenario_id"] ?? "larc";
     internal string ScenarioId => isV2 ? ScenarioOf(ActiveBuild()) : "larc";
     internal bool IsUaf => ScenarioId=="uaf";
+    internal bool HasCompanionEvent => ScenarioId=="larc";
+    private readonly Dictionary<string,Func<JObject,System.Threading.Tasks.Task>> scenarioStarts=new(StringComparer.Ordinal);
+    internal void RegisterScenario(string id,Func<JObject,System.Threading.Tasks.Task> handler) =>
+        scenarioStarts.Add(id,handler);
     private string ScenarioName => IsUaf ? "UAF" : "凯旋门";
     private IEnumerable<JObject> ScenarioBuilds => Builds.Where(b=>IsVisiblePlan(b)&&ScenarioOf(b)==ScenarioId);
     private static bool CanPickPurpose(string? id) => UmaWorkflowLibraryModel.IsPublicPurpose(id);
     public string? StartBlockReason =>
         needsPurpose ? UnavailablePlan :
-        IsUaf ? "UAF 可预设马娘、卡组、目标赛道和学技。国服执行器尚未接入。" :
-        ScenarioId!="larc" ? "当前剧本尚不支持启动。" :
+        ScenarioId!="larc"&&!scenarioStarts.ContainsKey(ScenarioId) ? "当前剧本尚不支持启动。" :
         initialized && !CanPickPurpose(modeId) ? UnavailablePlan : null;
 
     private void RefreshScenarios()
@@ -137,7 +140,7 @@ public sealed partial class UmaWorkflowLibraryView
     private string ParentPlanSummary(JObject? settings,JObject doc)
     {
         var opts=PrimaryOptions(doc);
-        var schedule=IsUaf?UmaCustomRaceCalendarEditor.UafProjection(settings.Str("character_id")):UmaCustomRaceCalendarEditor.LarcProjection(opts);
+        var schedule=IsUaf?UmaCustomRaceCalendarEditor.UafProjection(settings.Str("character_id"),opts):UmaCustomRaceCalendarEditor.LarcProjection(opts);
         var races=schedule==null?"个人目标待确认":$"预计重赏 {schedule.Races.Length} 场"+
             (IsUaf?"":$"（目标 {schedule.Target} 场 · 自选 {schedule.Custom} 场）");
         var plan=opts["factor_plan"] as JObject;

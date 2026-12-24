@@ -360,3 +360,73 @@ def test_bound_parent_budget_keeps_only_the_selected_policy(pacer, tmp_path):
     session.document["policies"]["unbound"]={"career_options":{}}
     pacer.career_workflow_runtime.apply_policy(resumed,session,dict(kind="career",id="another",policy="unbound"))
     assert resumed.factor_plan is None
+
+def test_portrait_parent_shares_result_worker_without_second_purchase(playback,pacer):
+    p=playback
+    p.frames=[result(1,price=FREE),result(3,compare=True),result(3,price=TP),*TAIL]
+    progress=read(p.root/'progress.json')
+    progress['owner_plan_key']='owner/round-one'
+    write(p.root/'progress.json',progress)
+    finish=read(p.root/'session/larc_terminal_finish.json')
+    finish.update(scope='factors',owner_plan_key=progress['owner_plan_key'])
+    finish['factor_plan']['reroll_sources']={'free':True,'tp':True,'jewel':True}
+    write(p.root/'session/larc_terminal_finish.json',finish)
+    def submit():
+        return pacer.larc_d1_settlement_worker.run_settlement(d1_root=BRIDGE,run_root=p.root,
+             output_dir=p.root/'result',endpoint=ENDPOINT,execute=True,factors_only=True)
+    out=submit()
+    assert out['ok'] and out['final_page']=='factors_committed',out.get('reason')
+    assert p.actions==['factor_reroll','select_new_factors','confirm_factors','confirm_factor_choice']
+    assert out['factor_selection']['rolls']==1 and out['factor_selection']['target_met']
+    assert out['factor_selection']['done'] and not out['factor_selection'].get('pending')
+    assert submit()['ok'] and len(p.actions)==4
+    finish['factor_plan']['rerolls']=1
+    write(p.root/'session/larc_terminal_finish.json',finish)
+    assert not submit()['ok'] and len(p.actions)==4
+
+
+def test_portrait_factor_stage_does_not_adopt_unowned_prompt(playback,pacer):
+    p=playback
+    p.frames=[confirm(JEWEL),*TAIL]
+    out=pacer.larc_d1_settlement_worker.run_settlement(d1_root=BRIDGE,run_root=p.root,
+        output_dir=p.root/'result',endpoint=ENDPOINT,execute=True,factors_only=True)
+    assert not out['ok'] and not p.actions
+
+
+def test_long_factor_sheet_requires_contiguous_overlap_and_same_price(d1,monkeypatch):
+    from core import factor_pages
+    from types import SimpleNamespace
+    def page(top,bottom,keys,cost=FREE):
+        return dict(page='factor_result',endpoint=ENDPOINT,captured_monotonic=time.monotonic(),
+            actions=controls('confirm_factors','factor_reroll'),factor_reroll_cost=cost,
+            factor_observation=dict(rail=dict(top=top,bottom=bottom),coverage=True,complete=False,
+                                    rows=[row(2,'white:'+v)for v in keys]))
+    first=page(134,695,'abcdefghi')
+    other=page(312,880,'efghijklm')
+    def play(frames):
+        gestures=[]
+        it=iter(frames)
+        fake=SimpleNamespace(endpoint=ENDPOINT,command=lambda *args:gestures.append(args[4]),
+                             capture=lambda:next(it))
+        res=factor_pages.whole_list(fake,deepcopy(first))
+        assert gestures==['swipe','swipe']
+        return res['factor_observation']
+    monkeypatch.setattr(factor_pages.time,'sleep',lambda x:None)
+    joined=play([other,deepcopy(first)])
+    assert joined['complete'] and len(joined['rows'])==13
+    assert not play([page(312,880,'nopqrstuv'),deepcopy(first)])['complete']
+    with pytest.raises(ValueError,match='original_page_unverified'):
+        play([other,page(134,695,'abcdefghi',TP)])
+
+
+def test_zero_price_requires_context_and_independent_read(d1):
+    import numpy as np
+    from core import factor_pages
+    im=np.zeros((1280,720,3),np.uint8)
+    row=dict(text='训练值 消耗0',confidence=.93,bbox=[135,1184,278,1208])
+    def reader(text,confidence=.99):return lambda *_a,**_k:([[text,confidence]],None)
+    assert factor_pages.verified_zero_cost(im,[row],reader('训练值消耗0'))
+    for tokens,engine in [([row],None),([row],reader('训练值消耗30')),([row],reader('训练值消耗0',.72)),
+                          ([row,dict(row,text='宝石20')],reader('训练值消耗0')),
+                          ([dict(row,text='0')],reader('0')),([dict(row,text='训练值消耗30')],reader('训练值消耗0'))]:
+        assert not factor_pages.verified_zero_cost(im,tokens,engine)

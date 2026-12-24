@@ -25,7 +25,7 @@ public sealed partial class UmaContinuationOptions
         public event Action? Removed;
         public event Action? Changed;
 
-        public CustomDateSection(JObject value)
+        public CustomDateSection(JObject value,bool uaf=false)
         {
             NodeId = (string?)value["id"] ?? "date_2_12_second";
             year = ParseIntToken(value["year"], 2, 1, 3);
@@ -35,7 +35,7 @@ public sealed partial class UmaContinuationOptions
 
             StyleSection(this);
 
-            editor = new ConditionSectionEditor("日期条件", defaultFilterIndex: 0, showModeAndFail: true, sectionLabel: label);
+            editor = new ConditionSectionEditor("日期条件", defaultFilterIndex: 0, showModeAndFail: true, sectionLabel: label, uaf:uaf);
             editor.Load(value, defaultObserve: false);
 
             var removeBtn = new Button { Content = "删除此日期" };
@@ -69,7 +69,7 @@ public sealed partial class UmaContinuationOptions
 
     private sealed class ConditionSectionEditor : StackPanel
     {
-        private readonly bool showModeAndFail;
+        private readonly bool showModeAndFail, uaf;
         private readonly string sectionLabel;
         private readonly ComboBox mode = Choice("检查条件", "仅记录");
         private readonly ComboBox combine = Choice("已选条件全部达标", "至少 N 项达标");
@@ -82,9 +82,9 @@ public sealed partial class UmaContinuationOptions
         private readonly Control? failureRow;
         public event Action? Changed;
 
-        public ConditionSectionEditor(string addTargetName, int defaultFilterIndex, bool showModeAndFail, string sectionLabel = "节点")
+        public ConditionSectionEditor(string addTargetName, int defaultFilterIndex, bool showModeAndFail, string sectionLabel = "节点", bool uaf=false)
         {
-            this.showModeAndFail = showModeAndFail;
+            this.uaf=uaf;this.showModeAndFail = showModeAndFail;
             this.sectionLabel = sectionLabel;
             Spacing = 8;
             if (showModeAndFail)
@@ -115,7 +115,7 @@ public sealed partial class UmaContinuationOptions
 
         private void AddRow(JObject value)
         {
-            var row = new ConditionRow(value);
+            var row = new ConditionRow(value,uaf);
             rows.Add(row);
             row.Changed += () => Changed?.Invoke();
             var card = PacerPolishTheme.Card(row, 12);
@@ -176,7 +176,7 @@ public sealed partial class UmaContinuationOptions
 
     private sealed class ConditionRow : StackPanel
     {
-        private static readonly string[] Keys =
+        private readonly string[] Keys =
         {
             "stat_sum_min", "realtime_luck_min", "stat_min", "adaptation_points_min", "supporter_points_min",
             "bond_ready_min", "bond_card_min", "friend_outing_unlocked", "chain_stage_min", "chain_complete",
@@ -195,8 +195,15 @@ public sealed partial class UmaContinuationOptions
         public Button Remove { get; } = new() { Content = "移除条件" };
         public event Action? Changed;
 
-        public ConditionRow(JObject value)
+        public ConditionRow(JObject value,bool uaf)
         {
+            if(uaf){
+                var names=kind.ItemsSource!.Cast<string>().ToArray();
+                var supported=new[]{"stat_sum_min","stat_min","bond_ready_min","bond_card_min","friend_outing_unlocked"};
+                var keep=Enumerable.Range(0,Keys.Length).Where(i=>supported.Contains(Keys[i])||Keys[i]==(string?)value["kind"]).ToArray();
+                kind.ItemsSource=keep.Select(i=>names[i]).ToArray();
+                Keys=keep.Select(i=>Keys[i]).ToArray();
+            }
             Spacing = 8;
             PacerPolishTheme.Secondary(Remove);
             Children.Add(kind);
@@ -238,7 +245,7 @@ public sealed partial class UmaContinuationOptions
             cut.IsVisible = key == "cut_event_completed";
         }
 
-        public JObject Read(bool validate, string sectionLabel = "节点")
+        public JObject Read(bool validate, string sectionLabel = "节点", bool uaf=false)
         {
             var key = Keys[Math.Max(0, kind.SelectedIndex)];
             var value = new JObject { ["kind"] = key };

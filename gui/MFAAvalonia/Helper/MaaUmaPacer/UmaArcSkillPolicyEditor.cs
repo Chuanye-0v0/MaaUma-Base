@@ -85,6 +85,7 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
     internal bool CourseHasOwnPage { get; set; }
     private UmaCourseTargetEditor? inlineCourse;
 
+    private readonly Expander ladderDetails=new() { Name="ArcInlineLadder",HorizontalContentAlignment=HorizontalAlignment.Stretch };
     private readonly StackPanel ladderPanel = new() { Spacing = 10 };
     private readonly StackPanel legacyListTools = new() { Name="ArcLegacyListTools",Spacing=8 };
 
@@ -287,9 +288,9 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
         BuildEvolutionPanel();
         BuildLadderPanel();
         advanced.Children.Add(ladderPanel);
-        var details=new Expander { Name="ArcInlineLadder",Content=advanced,HorizontalContentAlignment=HorizontalAlignment.Stretch };
-        PacerPolishTheme.StyleContentExpander(details,"更多学习设置");
-        Children.Add(details);
+        ladderDetails.Content=advanced;
+        PacerPolishTheme.StyleContentExpander(ladderDetails,"更多学习设置");
+        Children.Add(ladderDetails);
 
         WireEvents();
         RefreshBucketTabs();

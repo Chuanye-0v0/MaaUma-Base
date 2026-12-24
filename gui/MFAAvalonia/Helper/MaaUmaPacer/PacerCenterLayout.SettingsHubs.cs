@@ -79,15 +79,19 @@ internal sealed partial class PacerCenterLayout
             copy.Click+=async(_,_)=>await libView.OpenPlanCopyAsync();
             var titleRow=hub.Children.OfType<WrapPanel>().First();
             titleRow.Children.Add(copy);
+            var uafRun=new Button{Name="UafOpenRun",Content="核对并启动 UAF",Margin=new Thickness(10,0,0,0),IsVisible=false};
+            PacerPolishTheme.Primary(uafRun);
+            uafRun.Click+=async (_,_)=>await runtime.Submit("start");
+            titleRow.Children.Add(uafRun);
             bool? previous=null;
             void OnScenarioChanged()
             {
-                var uaf=libView.IsUaf;
+                var uaf=libView.IsUaf; uafRun.IsVisible=uaf;pages.Uaf=uaf;
                 var parent=libView.SelectedModeId=="parent_career";
                 var cut=libView.SelectedModeId=="cut_preserve";
                 labels[(int)ConfigPage.Cycle].Text=parent?"育成条件与因子":"育成条件";
                 labels[(int)ConfigPage.Skills].Text=cut?"中途学技":"学技与收尾";
-                buttons[(int)ConfigPage.Races].IsVisible=!uaf&&!cut&&pages.HasRaces;
+                buttons[(int)ConfigPage.Races].IsVisible=!cut&&pages.HasRaces;
                 copy.IsEnabled=libView.CanCopyPlan;
                 ToolTip.SetTip(copy,copy.IsEnabled?"从同剧本已保存的其他方案复制指定设置":"请先在本剧本保存另一份方案。");
                 if(cut && buttons[(int)ConfigPage.Races].FontWeight==FontWeight.SemiBold)select(0);
@@ -95,11 +99,12 @@ internal sealed partial class PacerCenterLayout
                 var initial=previous==null;
                 previous=uaf;
                 var hint=hub.GetLogicalDescendants().OfType<TextBlock>().FirstOrDefault(t=>t.Name=="PacerScenarioHint");
-                if(hint!=null)hint.Text=uaf?"UAF · 仅保存预设（暂不执行）":"新一轮使用保存的方案";
-                labels[(int)ConfigPage.Strategy].Text=uaf?"目标赛道":"目标与策略";
+                if(hint!=null)hint.Text=uaf?"UAF · 启动前核对局数和消耗":"新一轮使用保存的方案";
+                labels[(int)ConfigPage.Strategy].Text="目标与策略";
+                labels[(int)ConfigPage.Races].Text=uaf?"赛程安排":"赛程与跑法";
                 buttons[(int)ConfigPage.Strategy].IsVisible=true;
-                buttons[(int)ConfigPage.Cycle].IsVisible=!uaf;
-                buttons[(int)ConfigPage.Events].IsVisible=!uaf;
+                buttons[(int)ConfigPage.Cycle].IsVisible=true;
+                buttons[(int)ConfigPage.Events].IsVisible=true;
                 if(uaf||!initial)select((int)ConfigPage.Deck);
             }
             libView.SelectionChanged+=OnScenarioChanged;

@@ -76,13 +76,14 @@ public sealed class EventSettingsTabs : UserControl
         UpdateFeedbackVisibility();
     }
 
-    public void ShowEvents()=>Show(events,"手动指定的事件优先。技能提示仅影响事件取舍，不会购买技能。");
+    internal bool Uaf { get; set; }
+    public void ShowEvents()=>Show(events,Uaf?"UAF 使用已识别事件的手动指定选项和节约体力偏好。":"手动指定的事件优先。技能提示仅影响事件取舍，不会购买技能。");
     public void ShowMidSkills()
     {
-        if(skills!=null)Show(skills,"按日期设置学技时机与终局收尾方式；未选清单或空清单均跳过购买。");
+        if(skills!=null)Show(skills,"按日期设置学技时机与终局收尾方式，未选清单或空清单均跳过购买。");
     }
     public void ShowRaces()
     {
-        if(races!=null)Show(races,"赛程与跑法按当前方案保存，切换基础策略不会改动赛程。");
+        if(races!=null)Show(races,Uaf?"加赛保存到当前 UAF 方案。角色目标赛优先，开局前可再调整本局。":"赛程与跑法按当前方案保存，切换基础策略不会改动赛程。");
     }
 }

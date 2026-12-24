@@ -13,9 +13,9 @@ from core.observation_timing import observation_freshness
 from core.action_recovery import action_boundary, await_candidate, require_fresh_observation, ReobserveRequired, ObservationTimeout
 from core.navigation_wait import same_controls, wait_transition
 from core.passive_popup_runtime import without_passive_popup
-PAGES = {'open_shop': 'home', 'open_sale_from_menu': 'shop_menu', 'scroll_shop_menu': 'shop_menu', 'open_missions': 'home', 'open_gifts': 'home', 'open_races': 'home', 'skip_mission_dialog': 'mission_dialog', 'claim_missions': 'missions', 'close_claim': 'claim_success', 'claim_gifts': 'gifts', 'close_gifts': 'gifts', 'open_schedule': 'races', 'open_daily_races': 'schedule', 'close_race_help': 'race_help', 'open_daily_details': 'daily_races', 'enable_multi': 'daily_details', 'open_moon_course': 'daily_races', 'scroll_courses': 'daily_races', 'scroll_lineup_top': 'race_grid', 'resume_race': 'race_resume', 'open_selection': 'daily_details', 'confirm_selected': 'selection', 'continue_lineup': 'lineup', 'enter_race': 'items', 'start_race': 'race_ready', 'select_portrait': 'orientation', 'confirm_portrait': 'orientation', 'run_race': 'race_grid', 'skip_race': 'animation', 'next_result': 'race_result', 'next_rewards': 'race_rewards', 'increase_count': 'multi_confirm', 'enter_multi': 'multi_confirm', 'close_multi_rewards': 'multi_rewards', 'open_limited_shop': 'limited_sale', 'cancel_limited_sale': 'limited_sale', 'select_all_shop': 'limited_shop', 'confirm_shop': 'limited_shop', 'exchange_shop': 'shop_confirm', 'close_shop_success': 'shop_success', 'close_details': 'daily_details', 'close_shop_unavailable': 'shop_unavailable'}
+PAGES = {'open_shop': 'home', 'open_sale_from_menu': 'shop_menu', 'scroll_shop_menu': 'shop_menu', 'open_missions': 'home', 'open_gifts': 'home', 'open_races': 'home', 'skip_mission_dialog': 'mission_dialog', 'claim_missions': 'missions', 'close_claim': 'claim_success', 'claim_gifts': 'gifts', 'close_gifts': 'gifts', 'open_schedule': 'races', 'open_daily_races': 'schedule', 'close_race_help': 'race_help', 'open_daily_details': 'daily_races', 'enable_multi': 'daily_details', 'open_moon_course': 'daily_races', 'scroll_courses': 'daily_races', 'scroll_lineup_top': 'race_grid', 'resume_race': 'race_resume', 'open_selection': 'daily_details', 'confirm_selected': 'selection', 'continue_lineup': 'lineup', 'enter_race': 'items', 'start_race': 'race_ready', 'select_portrait': 'orientation', 'confirm_portrait': 'orientation', 'run_race': 'race_grid', 'skip_race': 'animation', 'next_result': 'race_result', 'next_rewards': 'race_rewards', 'increase_count': 'multi_confirm', 'enter_multi': 'multi_confirm', 'close_multi_rewards': 'multi_rewards', 'open_limited_shop': 'limited_sale', 'cancel_limited_sale': 'limited_sale', 'select_all_shop': 'limited_shop', 'confirm_shop': 'limited_shop', 'exchange_shop': 'shop_confirm', 'close_shop_success': 'shop_success', 'close_shop_bloom': 'shop_bloom', 'close_details': 'daily_details', 'close_shop_unavailable': 'shop_unavailable'}
 SELECTION_ACTIONS = {'open_sort', 'sort_evaluation', 'apply_sort', 'descending', 'scroll_top', 'scroll_next'}
-SAFE_DISMISS_ACTIONS = {'close_multi_rewards', 'next_rewards', 'close_claim', 'close_gifts', 'close_details', 'close_shop_success', 'close_race_help', 'close_shop_unavailable'}
+SAFE_DISMISS_ACTIONS = {'close_multi_rewards', 'next_rewards', 'close_claim', 'close_gifts', 'close_details', 'close_shop_success', 'close_shop_bloom', 'close_race_help', 'close_shop_unavailable'}
 NEUTRAL_REPLAN_ACTIONS = {'return_home', 'cancel_limited_sale', 'close_details', 'close_gifts', 'close_race_help', 'close_shop_unavailable', 'open_races', 'open_schedule', 'open_daily_races'}
 
 def authorize(action, current, expected, context):
@@ -99,6 +99,15 @@ def authorize(action, current, expected, context):
         raise RuntimeError('daily_portrait_not_selected')
     if action == 'open_limited_shop' and current.get('sale_remaining') != 0:
         raise RuntimeError('daily_sale_not_last')
+    if action == 'close_shop_bloom':
+        point = candidate.get('point') or []
+        previous = ((expected.get('actions') or {}).get(action) or {}).get('point') or []
+        if (context.get('shop_submitted') is not True or context.get('sale_authorized') is not True
+                or context.get('shop_verified') or not context.get('shop_purchase')
+                or len(point) != 2 or not (260 <= point[0] <= 460 and 790 <= point[1] <= 1110)
+                or 'swipe' in candidate or len(previous) != 2
+                or any(abs(a - b) > 5 for a, b in zip(point, previous))):
+            raise RuntimeError('daily_shop_bloom_not_bound')
     if action == 'confirm_shop' and (not same('coin_cost', 'coins') or not context.get('sale_authorized')):
         raise RuntimeError('daily_shop_cost_not_bound')
     if action == 'exchange_shop':
@@ -263,7 +272,7 @@ class DailyDevice(SupportDevice):
         receipt = dict(action_id=action, endpoint=self.endpoint, source_frame_sha256=before['frame_sha256'], expected_frame_sha256=expected['frame_sha256'], source_page=before['page'], performed=None)
         path = self.output_dir / (str(time.time_ns()) + '-receipt.json')
         path.write_text(json.dumps(receipt, ensure_ascii=False), encoding='utf8')
-        fast_navigation = action in {'return_home', 'close_details', 'close_gifts', 'close_claim', 'claim_gifts', 'claim_missions', 'next_rewards', 'close_multi_rewards', 'close_shop_success', 'close_race_help', 'close_shop_unavailable'}
+        fast_navigation = action in {'return_home', 'close_details', 'close_gifts', 'close_claim', 'claim_gifts', 'claim_missions', 'next_rewards', 'close_multi_rewards', 'close_shop_success', 'close_shop_bloom', 'close_race_help', 'close_shop_unavailable'}
         retryable = action in SAFE_DISMISS_ACTIONS and 'point' in candidate and ('swipe' not in candidate)
         controls_tolerance = 20 if action == 'close_multi_rewards' else 4
         for attempt in range(3 if retryable else 1):

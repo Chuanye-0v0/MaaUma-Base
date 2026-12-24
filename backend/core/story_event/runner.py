@@ -186,6 +186,18 @@ class EventDevice(SupportDevice):
         # Do not spend a full OCR pass while a carousel click target is moving.
         tutorial = bool(pager_identity(image))
         fast = {'page': 'unknown', 'actions': {}} if tutorial else observe_banner(raw)
+        # Only a positive, localised status on the carousel can close a
+        # timed entry. Missing OCR, unknown art or an active claim never do.
+        if (fast.get('page')=='home' and fast.get('carousel') and not fast.get('banner_excluded')
+                and not any(self.context.get(k) for k in
+                    ('entry_pending','pending_claim','pending_spin','pending_setting'))):
+            lines,_=self.ocr(image[155:285,450:660],use_cls=False)
+            labels={''.join(str(row[1]).split()).strip('。！!') for row in lines or []
+                    if len(row)>=3 and float(row[2])>=.93}
+            if (labels & {'活动未开放','活动尚未开放','活动期间已结束','活动已结束'}
+                    and not any('领取' in v or '兑换' in v or '进行中' in v for v in labels)):
+                fast.pop('banner_id',None)
+                fast.update(banner_excluded='period_closed',actions={'next_banner':dict(swipe=[635,245,455,245,350])})
         self.track_banner_arrival(fast, started, captured)
         tokens = []
         result = fast if fast['page'] == 'home' else None

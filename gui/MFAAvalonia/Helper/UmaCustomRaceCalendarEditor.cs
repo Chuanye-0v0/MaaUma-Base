@@ -164,6 +164,8 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
     private readonly string kind;
     private readonly string prefix;
     private readonly Action onChanged;
+    private readonly bool uaf;
+    private readonly Dictionary<int,LarcFixedGoal> fixedGoals;
     private readonly UmaCustomRaceEntry[] catalog;
     private readonly Dictionary<string, UmaCustomRaceEntry> byId;
     private readonly Dictionary<int, UmaCustomRaceEntry[]> byOrdinal;
@@ -227,7 +229,7 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
     private void LoadStateFromOptions()
     {
         selectedRaceIds.Clear();
-        selectedRaceIds.AddRange(ReadNormalizedRaceIds(options, byId));
+        selectedRaceIds.AddRange(ReadNormalizedRaceIds(options, byId, fixedGoals.Keys));
 
         raceRunningStyles.Clear();
         if (options["race_running_styles"] is JObject styleMap)
@@ -297,6 +299,7 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
             options["custom_races"] = arr;
         }
 
+        if (uaf) return; // UAF uses the in-game style. Leave dormant overrides untouched.
         var activeCustomSet = new HashSet<string>(selectedRaceIds, StringComparer.Ordinal);
         foreach (var key in raceRunningStyles.Keys.ToArray())
         {
@@ -425,7 +428,7 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
         selectedRaceIds.Clear();
         selectedRaceIds.AddRange(nextIds);
 
-        if (NormalizeRunningStyle((string?)preset["running_style"]) is string normStyle)
+        if (!uaf && NormalizeRunningStyle((string?)preset["running_style"]) is string normStyle)
         {
             var styleIdx = Array.FindIndex(RunningStyles, s => s.Id == normStyle);
             if (styleIdx >= 0)
@@ -443,7 +446,7 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
             }
         }
 
-        if (preset["race_running_styles"] is JObject styleMap)
+        if (!uaf && preset["race_running_styles"] is JObject styleMap)
         {
             foreach (var prop in styleMap.Properties())
             {
@@ -574,7 +577,7 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
 
     private HashSet<int> ComputeThreeRaceStreakOrdinals()
     {
-        var occupied = new HashSet<int>(LarcFixedGoals.Keys);
+        var occupied = new HashSet<int>(fixedGoals.Keys);
         foreach (var id in selectedRaceIds)
         {
             if (byId.TryGetValue(id, out var e))

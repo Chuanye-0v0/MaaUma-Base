@@ -215,10 +215,21 @@ public sealed partial class UmaPacerView
         return currentRecord?["settings"] as JObject;
     }
 
+    private JObject? OverviewTargets(JObject? options)
+    {
+        if(workflowLibrary is {LibraryReady:true,IsUaf:true} lib){
+            var values=UafRunOptions.TargetValues(options??new JObject(),lib.SelectedModeId=="parent_career");
+            var goals=new JObject();
+            for(var i=0;i<values.Length;i++)goals[UafRunOptions.StatKeys[i]]=values[i];
+            return goals;
+        }
+        return options?["target_stats"] as JObject??options?["targets"] as JObject;
+    }
+
     private string OverviewTargetsSummary()
     {
         var options=SelectedOverviewOptions();
-        var targets=(options?["target_stats"] as JObject)??(options?["targets"] as JObject);
+        var targets=OverviewTargets(options);
         return targets==null?"未设置目标":string.Join(" / ",new[]{"speed","stamina","power","guts","wisdom"}
             .Select(key=>OverviewNumber(targets[key])?.ToString()??"—"));
     }
@@ -403,11 +414,10 @@ public sealed partial class UmaPacerView
     private void UpdateOverviewProgressBars(JObject? record,JObject? runtime,JObject? currentStats)
     {
         var options=SelectedOverviewOptions();
-        var targetValues=(options?["target_stats"] as JObject)?? (options?["targets"] as JObject);
-        // Goal.total_turns defaults to 72 in the current published L'Arc config;
-        // max_actions is a separate script stop limit, not the scenario length.
-        var total=OverviewNumber(record.Obj("goal").Val("total_turns")??record?["total_turns"]??options?["total_turns"])??72;
-        if(total<=0)total=72;
+        var targetValues=OverviewTargets(options);
+        var defaultTurns=workflowLibrary?.IsUaf==true?78:72;
+        var total=OverviewNumber(record.Obj("goal").Val("total_turns")??record?["total_turns"]??options?["total_turns"])??defaultTurns;
+        if(total<=0)total=defaultTurns;
         int? turn=OverviewNumber(runtime?["turn"]??record?["next_turn"]);
         if(turn==null && string.IsNullOrEmpty(runRoot))turn=0;
         overviewTurnValue.Text=$"{(turn?.ToString()??"—")} / {total}";

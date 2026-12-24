@@ -128,7 +128,7 @@ public sealed partial class UmaContinuationOptions
         explanation.Text = _allowRestart
             ? "「仅记录」会自动继续。选「检查条件」可设置未达标时暂停或重开。"
             : "「仅记录」会自动继续。「未达标时暂停」会等你继续或手动接管，不会自动放弃本局。";
-        templateSection.IsVisible = _allowRestart;
+        templateSection.IsVisible = _allowRestart && !uaf;
         if (!EnabledForRun) return;
         firstDistanceFields.IsVisible = distanceEnabled.IsChecked == true;
         secondDistanceFields.IsVisible = inh2DistanceEnabled.IsChecked == true;

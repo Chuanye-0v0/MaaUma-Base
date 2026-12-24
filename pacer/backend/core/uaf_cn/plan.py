@@ -1,0 +1,149 @@
+"""Translate a saved public career into one portable, frozen UAF run.
+
+The UI passes only IDs and ordinary settings. The runner resolves them again
+against its own data before touching a device. No commands come from a plan.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from .assets import REFERENCE, strategy_catalog
+from .device import Hold
+
+CATALOG = Path(__file__).resolve().parents[1]/'auto_trainer/assets/cn_larc_custom_races_v1.json'
+MODES = ('regular','parent')
+DEFAULTS = {
+    'regular': ([1650,1450,1250,1050,1200],[1550,1350,1150,950,1100],[1.05,1.55,1.2,.75,1.0]),
+    'parent': ([1100]*5,[600]*5,[1.]*5),
+}
+
+
+def read(path):
+    return json.loads(Path(path).read_text(encoding='utf-8-sig'))
+
+
+def number(value,lo,hi,label):
+    if type(value) is not int or not lo<=value<=hi:
+        raise Hold(f'{label}应为 {lo} 到 {hi} 的整数')
+    return value
+
+
+def race_map():
+    result={}
+    for row in read(CATALOG)['races']:
+        turn=(row['year_index']-1)*24+2*(row['month']-1)+int(row['half']=='second')
+        if 12<=turn<72:
+            result[row['race_id']]=(turn,row)
+    return result
+
+
+def calendar(records,requested):
+    fixed={r['turn'] for r in records if r['type'] in ('debut','race','final')}
+    fixed.update((11,73,75,77))
+    branches={r['turn'] for r in records if r['type']=='branch'}
+    catalog=race_map()
+    if not isinstance(requested,list) or not all(isinstance(r,str) for r in requested):
+        raise Hold('请核对方案中的比赛')
+    schedule={}
+    for rid in requested:
+        if rid not in catalog:
+            raise Hold('赛程含有当前赛历中不存在的比赛')
+        t,row=catalog[rid]
+        if t in fixed:
+            raise Hold('自选赛与个人目标赛冲突，请重新选择')
+        if str(t) in schedule:
+            raise Hold('同一日期只能选一场比赛')
+        schedule[str(t)]=rid
+    if not all(type(t)is int and 0<=t<78 for t in fixed|branches):
+        raise Hold('目标赛日期不完整，请检查资料')
+    return sorted(fixed),sorted(branches),schedule
+
+
+def profile_for(mode,request):
+    target,floor,weights=DEFAULTS[mode]
+    data=request.get('target')
+    if data is not None:
+        if not isinstance(data,list) or len(data)!=5:
+            raise Hold('五维目标不完整')
+        target=[number(v,0,3000,'目标值') for v in data]
+        floor=[min(v,minimum) for v,minimum in zip(target,floor)]
+    return dict(target=target,floor=floor,weights=weights)
+
+
+def compile_request(request,reference=REFERENCE):
+    if not isinstance(request,dict) or request.get('schema')!='maauma.uaf.request.v1':
+        raise Hold('请从育成配置打开 UAF')
+    mode=request.get('mode')
+    if mode not in MODES:
+        raise Hold('请选择常规育成或历战种马')
+    strategy=strategy_catalog()['strategies'][mode]
+    if request.get('strategy_id')!=strategy['id']:
+        raise Hold('策略与方案用途不匹配，请重新确认本局')
+    cid=str(request.get('character_id',''))
+    roster={str(v['card_id']):v for v in read(reference/'roster.json')['entries']}
+    if cid not in roster or not cid.isdecimal():
+        raise Hold('请选择本次育成的马娘和衣装')
+    row=roster[cid]
+    goals=next((d['goals'] for d in read(reference/'goals.json')['entries'] if str(d['card_id'])==cid),None)
+    if not goals:
+        raise Hold('缺少该衣装的目标赛程')
+    fixed,branch,schedule=calendar(goals,request.get('races',[]))
+    fan_race=request.get('fan_race')
+    if fan_race is not None:
+        days=[int(t) for t,rid in schedule.items() if rid==fan_race]
+        if len(days)!=1 or not any(g['type']=='condition' and g.get('condition_type')==3
+                                  and g['turn']>=days[0] for g in goals):
+            raise Hold('粉丝目标补赛没有对应的计划日期')
+    finish=request.get('finish','skip')
+    if finish not in ('skip','manual','list'):
+        raise Hold('请选择育成结束时的处理方式')
+    learn=None
+    if finish=='list':
+        from ..shared_skill_list import normalize_skill_list
+        src=request.get('skill_list')
+        if not isinstance(src,dict):
+            raise Hold('请先选择终局技能清单')
+        learn=normalize_skill_list(src)
+        if not any(s not in learn.get('avoid',[]) for r in learn['tiers'][:learn['through']] for s in r['skills']):
+            raise Hold('所选档位没有可买技能，请更换清单或选择仅收尾')
+    support=number(request.get('support_deck',0),0,10,'卡组编号')
+    borrowed=number(request.get('borrow_card_id',0),0,99999,'好友支援卡')
+    owned=request.get('owned_ids') or []
+    if not isinstance(owned,list) or len(owned) not in (0,5):
+        raise Hold('指定自有卡时需提供五张完整的卡')
+    if owned:
+        owned=[number(n,1,99999,'支援卡') for n in owned]
+    ids={int(v['card_id']) for v in read(reference/'supports.json')['entries']}
+    if (borrowed and borrowed not in ids) or set(owned)-ids:
+        raise Hold('方案中含有未收录的支援卡')
+    if owned and (not support or len(set(owned))!=5 or borrowed in owned):
+        raise Hold('按方案配卡需指定游戏内卡组及五张不重复的自有卡，且不能与借卡重复')
+    target=request.get('skill_target') or {}
+    evolution=request.get('evolution_policy') or dict(enabled=True,default_branch='original')
+    if not isinstance(target,dict) or not isinstance(evolution,dict):
+        raise Hold('技能目标或进化设置有误')
+    style=target.get('style')
+    if style not in ('leader','front','betweener','chaser'):
+        style='any'
+    dist=target.get('distance_type')
+    if dist not in ('short','mile','middle','long'):
+        dist='any'
+    target=dict(target,style=style,distance_type=dist)
+    events=request.get('event_choices') or {}
+    if not isinstance(events,dict) or any(not str(k).isdecimal() or type(i)is not int or not 1<=i<=5 for k,i in events.items()):
+        raise Hold('指定事件选项无效')
+    from ..career_runtime.services import freeze_services
+    from ..career_runtime.tp import freeze
+    budget=freeze(request.get("tp_refill"))
+    return dict(**freeze_services(request),schema='maauma.uaf.plan.v1',uma_id=int(cid),name=row['name'],outfit=row['outfit'],mode=mode,
+                strategy=strategy['name'],strategy_id=strategy['id'],variant=strategy['variant'],
+                profile=profile_for(mode,request),
+                goals=fixed,branch_days=branch,schedule=schedule,fan_race=fan_race,consult=True,select_variant=True,
+                support_deck=support,borrow_card_id=borrowed,owned_ids=owned,
+                borrow_min_level=number(request.get('borrow_min_level') or 1,1,50,'好友卡等级'),
+                borrow_min_break=number(request.get('borrow_min_break',0),0,4,'好友卡突破'),
+                max_risk=number(request.get('max_risk',9 if mode=='parent' else 28),0,100,'失败率'),
+                tp_limit=30,tp_budget=budget,use_items=any(budget.values()),finish=finish,skill_list=learn,
+                skill_target=target,evolution_policy=evolution,event_choices=events,
+                condition_days=[r['turn'] for r in goals if r['type']=='condition'],
+                label=str(request.get('label',''))[:80])

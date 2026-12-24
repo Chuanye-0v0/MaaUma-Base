@@ -655,6 +655,8 @@ class CurrentAccountBackend:
                 observed = result.get('last_observation', {})
                 complete = complete and result.get('reason') in ('started_home_verified', 'existing_training_preserved') and (observed.get('page') == 'home' and observed.get('endpoint') == self.endpoint)
             elif task == 'story_event':
+                from core.story_event.cycle import no_reward_activity_verified
+                accepted_skip=complete and no_reward_activity_verified(result,self.endpoint)
                 observed = result.get('last_observation', {})
                 complete = complete and (not result.get('skipped')) and (result.get('reason') == 'event_home_verified') and (observed.get('page') == 'home' and observed.get('endpoint') == self.endpoint)
                 if result.get('activity_cycle_version') == 1:
@@ -666,6 +668,15 @@ class CurrentAccountBackend:
                 observed = result.get('last_observation', {})
                 complete = complete and result.get('reason') == 'account_cleanup_home_verified' and (observed.get('page') == 'home' and observed.get('endpoint') == self.endpoint)
             elif task == 'champions_registration':
+                from core.event_menu import unavailable
+                accepted_skip=(complete and result.get('skipped') is True and result.get('skip_verified') is True
+                    and result.get('reason')=='champions_registration_closed_home_verified'
+                    and result.get('pending') is False and not result.get('resumed_from')
+                    and not result.get('registration') and not result.get('already_registered')
+                    and (result.get('last_observation')or{}).get('page')=='home'
+                    and (result.get('last_observation')or{}).get('endpoint')==self.endpoint
+                    and (result.get('action_outcome')or{}).get('execution_status')!='uncertain'
+                    and unavailable(result.get('unavailable_observation')or{},'champions',self.endpoint))
                 observed = result.get('last_observation', {})
                 registration = result.get('registration') or {}
                 complete = complete and result.get('reason') == 'champions_registration_home_verified' and (result.get('pending') is False and (registration.get('division') == options['division'] or (options.get('preserve_existing') is True and result.get('already_registered') is True and (registration.get('division') in {'intermediate', 'advanced'}))) and (bool(registration.get('period')) or registration.get('identity_basis') == 'visible_registered_league') and bool(registration.get('frame_sha256')) and (registration.get('endpoint') == self.endpoint) and (observed.get('page') == 'home') and (observed.get('endpoint') == self.endpoint))

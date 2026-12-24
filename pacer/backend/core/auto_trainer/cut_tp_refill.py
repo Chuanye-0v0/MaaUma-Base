@@ -256,7 +256,7 @@ def analyze_tp_controls(image,*,foreground,remaining,selected_resource_kind=None
     confirm=visible_control(tokens,boxes,{'确定','确认','OK'})
     uses=[t for t in tokens if t['text']=='使用' and visible_control([t],boxes,{'使用'}) is not None]
     # Inventory figures are optional receipt information, never authorization.
-    pair=_inventory_pair(tokens)
+    pair=_inventory_pair(tokens,image)
     if close is not None and confirm is None and not uses and len(kinds)==1 and '使用' in text and any(term in text for term in ('回复','恢复')):
         kind=kinds[0]
         if selected_resource_kind not in (None,kind):return {**result,'reason':'refill_selected_resource_mismatch'}

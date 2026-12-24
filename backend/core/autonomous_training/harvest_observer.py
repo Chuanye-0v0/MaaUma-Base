@@ -11,6 +11,102 @@ from core.page_identity import PageIdentity
 _FRAME_SHAPE = (1280, 720)
 
 
+def _strict_expired_actions(good):
+    """The only deletion this route accepts is a maintenance-invalidated save."""
+    def text(t):
+        return re.sub(r'[\s，。！!,.：:？?「」“”]','',str(t['text']))
+    def inside(t,l,u,r,b):
+        x,y,m,n=t['bbox']
+        return l<=x<m<=r and u<=y<n<=b
+    def single(names,box):
+        candidates=[t for t in good if text(t) in names and inside(t,*box)]
+        if len(candidates)!=1:
+            return None
+        l,u,r,b=candidates[0]['bbox']
+        return [int((l+r)//2),int((u+b)//2)]
+    title_box=(110,190,610,543)
+    deleting=single(('养成数据删除确认',),title_box)
+    done=single(('养成数据删除完成','已删除养成数据','养成数据已删除','删除完成'),title_box)
+    if not deleting and not done:
+        # A partial deletion dialog must not fall through to the controls behind it.
+        # The ordinary training-status card also has a Delete link at the top.
+        # Only the lower modal button is evidence of a partial deletion prompt.
+        if any((text(t)=='删除数据' and t['bbox'][1]>=650)
+               or text(t)=='养成数据删除确认' or '养成功能维护前' in text(t) for t in good):
+            return dict(page='maintenance_unverified',actions={})
+        return None
+    content=''.join(text(t) for t in sorted(good,key=lambda a:(a['bbox'][1],a['bbox'][0]))
+                    if inside(t,15,305,705,840) and text(t) not in
+                    ('养成数据删除确认','养成数据删除完成','删除完成','取消','删除数据','确定','关闭'))
+    if any(k in content for k in ('账号','帐号','支付','购买','花费','消耗','萝卜','宝石','无法恢复','删除其他','重新开始养成')):
+        return dict(page='maintenance_unverified',actions={})
+    if deleting:
+        cancel=single(('取消',),(25,650,360,1030))
+        remove=single(('删除数据',),(400,650,700,1030))
+        if (re.fullmatch(r'养成功能维护前的养成数据无法继续使用请删除该养成数据',content)
+                and cancel and remove and abs(cancel[1]-remove[1])<=26):
+            return dict(page='maintenance_expired',maintenance_invalidated=True,
+                        actions={'delete_expired_training':{'point':remove}})
+    if (done or deleting) and re.fullmatch(r'(?:已删除(?:该)?养成数据|养成数据已删除|养成数据删除成功|已成功删除养成数据)',content):
+        close=single(('关闭','确定'),(182,650,536,1024))
+        if close:
+            return dict(page='maintenance_cleared',maintenance_cleared=True,
+                        actions={'close_expired_training':{'point':close}})
+    return dict(page='maintenance_unverified',actions={})
+
+
+def verify_free_completion(observed):
+    # Recheck the captured target just before dispatch; an old/stale point is not safe.
+    point=(observed.get('actions',{}).get('complete_training') or {}).get('point')
+    bounds={'cards': (720,840,670), 'legacy': (840,1000,650)}.get(observed.get('finish_layout'))
+    if (not bounds or observed.get('page')!='finish_confirm' or not isinstance(point,list)
+            or len(point)!=2 or any(type(v)is not int for v in point)
+            or not (400<=point[0]<=bounds[2] and bounds[0]<=point[1]<=bounds[1])):
+        raise RuntimeError('free_finish_control_unverified')
+
+
+def _finish_dialog(good,exact,contains,within,normalized,image):
+    """Resolve a free completion from either layout. Never use the pink card."""
+    if not exact('养成结束确认',(180,250,540,390)):
+        return None
+    modern=contains('确定要结束养成吗',(135,379,585,490))
+    old=contains('即将完成养成',(160,550,560,728))
+    answer={'page':'finish_confirm','current_skill_points':None,'actions':{}}
+    if modern==old:
+        return answer
+    label_box=(96,446,625,561) if modern else (90,676,630,836)
+    pts=[]
+    seen=False
+    for t in good:
+        if not within(t,label_box):
+            continue
+        value=normalized(t)
+        if value=='剩余技能点数':
+            seen=True
+        amount=re.fullmatch(r'(剩余技能点数)?([0-9]{1,5})(?:pt)?',value,re.I)
+        if amount and (amount[1] or t['bbox'][0]>=350):
+            seen=seen or bool(amount[1])
+            pts.append(int(amount[2]))
+    if not seen or len(set(pts))!=1:
+        return answer
+    answer['current_skill_points']=pts[0]
+    if modern:
+        button=exact('完成',(400,720,670,840))
+    else:
+        # An unrecognised mixed layout must not fall through to the old button.
+        if any('指定因子' in normalized(t) for t in good):
+            return answer
+        button=exact('完成',(400,840,650,1000))
+        if button and not _control_enabled(image,button):
+            return answer
+    if button:
+        l,u,r,b=button['bbox']
+        if l<r and u<b:
+            answer['actions']['complete_training']={'point':[int((l+r)//2),int((u+b)//2)]}
+            answer['finish_layout']='cards' if modern else 'legacy'
+    return answer
+
+
 def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
                     allow_animation_taps=True) -> dict | None:
     """Return a single recognized settlement page and its safe local actions."""
@@ -49,6 +145,13 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
             return
         left, top, right, bottom = token["bbox"]
         result["actions"][name] = {"point": [(left + right) // 2, (top + bottom) // 2]}
+
+    repair = _strict_expired_actions(good)
+    if repair is not None:
+        return {**result,**repair}
+    finish = _finish_dialog(good,exact,contains,within,normalized,image)
+    if finish is not None:
+        return {**result,**finish}
 
     # Dialogs are ordered before full pages so a foreground modal always wins.
     if (exact('领取成功', (220, 350, 500, 470))
@@ -103,14 +206,6 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
                 )
                 if green_ratio >= 0.45:
                     result["actions"]["confirm_factor_choice"] = {"point": [515, 1184], "visual_fallback": True}
-    elif (exact("养成结束确认", (180, 250, 540, 390))
-            and contains("即将完成养成", (200, 580, 520, 720))
-            and exact("剩余技能点数", (150, 700, 450, 820))):
-        result["page"] = "finish_confirm"
-        point_token = _unique_number(good, (390, 700, 520, 820))
-        if point_token is not None:
-            result["current_skill_points"] = int(normalized(point_token))
-            add_action("complete_training", "完成", (400, 840, 650, 1000))
     elif (exact("关注训练员", (180, 350, 540, 500))
             and exact("对方的被关注数已达上限", (100, 620, 620, 750))
             and exact("无法关注", (200, 650, 520, 760))):

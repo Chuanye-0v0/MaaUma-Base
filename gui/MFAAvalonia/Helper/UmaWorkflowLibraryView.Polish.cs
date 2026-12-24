@@ -240,7 +240,7 @@ public sealed partial class UmaWorkflowLibraryView
     private async Task OpenPolishSaveAsAsync()
     {
         if(PolishBusy||TopLevel.GetTopLevel(SelectorBar) is not Window owner)return;
-        var prompt=new Window {Title="另存为新方案",Width=460,SizeToContent=SizeToContent.Height,MinHeight=180,CanResize=false,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        var prompt=new Window {Icon=QibaoPortraits.WindowIcon,Title="另存为新方案",Width=460,SizeToContent=SizeToContent.Height,MinHeight=180,CanResize=false,WindowStartupLocation=WindowStartupLocation.CenterOwner};
         PacerPolishTheme.Install(prompt);
         PacerPolishTheme.Bind(prompt,TemplatedControl.BackgroundProperty,PacerPolishTheme.Bg);
         PacerPolishTheme.Bind(prompt,TemplatedControl.ForegroundProperty,PacerPolishTheme.Text);
@@ -306,7 +306,7 @@ public sealed partial class UmaWorkflowLibraryView
 
     private async Task<string?> PromptPolishChanges(Window owner,bool closing,bool starting=false)
     {
-        var prompt=new Window {Title=starting?"启动前确认方案":closing?"关闭前保存修改":"切换前保存修改",Width=540,SizeToContent=SizeToContent.Height,MinHeight=180,CanResize=false,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        var prompt=new Window {Icon=QibaoPortraits.WindowIcon,Title=starting?"启动前确认方案":closing?"关闭前保存修改":"切换前保存修改",Width=540,SizeToContent=SizeToContent.Height,MinHeight=180,CanResize=false,WindowStartupLocation=WindowStartupLocation.CenterOwner};
         PacerPolishTheme.Install(prompt);
         PacerPolishTheme.Bind(prompt,TemplatedControl.BackgroundProperty,PacerPolishTheme.Bg);
         PacerPolishTheme.Bind(prompt,TemplatedControl.ForegroundProperty,PacerPolishTheme.Text);

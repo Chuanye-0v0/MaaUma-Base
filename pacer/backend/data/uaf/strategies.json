@@ -1,0 +1,35 @@
+{
+  "schema": "maauma.uaf.strategies.v1",
+  "scenario_id": "uaf",
+  "strategies": {
+    "regular": {
+      "id": "uaf.w2.regular",
+      "name": "W2",
+      "purpose": "ace",
+      "variant": "spare",
+      "label": "常规育成"
+    },
+    "parent": {
+      "id": "uaf.w2.parent",
+      "name": "W2-Parent",
+      "purpose": "parent",
+      "variant": "energy",
+      "label": "历战种马"
+    }
+  },
+  "source_sha256": "ab34f1dd708869a39eec9ff53e590462b2c9e1dd1bd3d07075e2e94bdbafd33c",
+  "package_files": {
+    "W1-Parent.json": "10310e32933be32f076184a1c35ad152f59de5319aad0c6a90170088a3d5f39c",
+    "W1.json": "6de86a433f86a7d3db95fb7885ff6ee19def0606584a59ab301d82f431660544",
+    "__init__.py": "702a4a3e5dfbbf8d2046d90b1b75d0a57f26788f4b6c042d381b27ee93f61799",
+    "_w1.py": "6e8fe4d4536614e437facd26308ee8cac5811170ece1440056f0fdde06ebbb2a",
+    "color.py": "4b7db4b0082cbf1810d1c718a7ce47958f0ee947cd0c0968a44ed5e1499eaf4a",
+    "decisions.py": "b447e387f050290b68df5434d6e0457f0665e323ee935a3704bd615cf3efb4ee",
+    "endurance.py": "773b6fe20ae887e2225a3c972f367a2c502f98fa0cb4474493731785fb13cbdd",
+    "parent.py": "f9d3b442a809b4d99e55b9611f8b8e01f28006144f4067102eb4026205da8a0d",
+    "refine.py": "2732988ab351cbe184b9d1cb2cf3829dcc5755619cb0ff34ae404b04e4dff203",
+    "skills.json": "e947dde07bc0e7c2ec98cc241597a7a1876f3f25ddc7ae91217b274781db799f",
+    "skills.py": "e633c6a3ab8e1498587752e22a9460476e897804276645a45b398a1f6e8c4c38",
+    "spare.py": "513773883c32873be0727b824ceac20d2c015a365b1b94846f040841d26b00fe"
+  }
+}

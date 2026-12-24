@@ -66,6 +66,9 @@ def _authorize_skill_scroll(action, observed, context):
             raise RuntimeError('skill_scroll_unknown_budget_exhausted')
 
 def transition_pending(action, before, after):
+    if action in ('delete_expired_training','close_expired_training'):
+        return (after.get('page') in (before.get('page'),'loading','unknown')
+                or (after.get('page')=='maintenance_cleared' and not after.get('actions')))
     if action == 'open_training' and after['page'] == 'home':
         return True
     if action == 'confirm_inheritance' and after['page'] == 'inheritance' and (after.get('inheritance_full') is not True):
@@ -428,6 +431,9 @@ class AutonomousDevice(SupportDevice):
         candidate = before['actions'].get(action_id)
         if candidate is None:
             raise RuntimeError('action_not_allowed:' + action_id)
+        if action_id=='complete_training':
+            from core.autonomous_training.harvest_observer import verify_free_completion
+            verify_free_completion(before)
         authorize_action(action_id, before, self.context)
         if observation_is_stale(before, action_id):
             raise RuntimeError('stale_frame')

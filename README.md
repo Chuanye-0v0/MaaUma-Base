@@ -2,11 +2,13 @@
 
 MaaUma 是面向《闪耀！优俊少女》国服的 Windows 桌面工具，支持日常任务、常规育成和历战种马。
 
-**社区版 v0.8.14**　[国内完整包](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.14/maauma-community-0.8.14-windows-x64.zip) · [GitHub 完整包](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.14/maauma-community-0.8.14-windows-x64.zip) · [更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.14) · [SHA-256 校验](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.14/SHA256SUMS.txt)
+**UAF 育成**　日活「开种」可选 UAF，使用游戏内自主训练。需要 W2 时请使用育成中心。
+
+**社区版 v0.8.15**　[国内完整包](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.15/maauma-community-0.8.15-windows-x64.zip) · [GitHub 完整包](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.15/maauma-community-0.8.15-windows-x64.zip) · [更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.15) · [SHA-256 校验](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.15/SHA256SUMS.txt)
 
 ## 安装与更新
 
-GitHub 和国内下载继续免费提供。0.8.14 新增[Mirror 酱下载加速入口](docs/MIRRORCHYAN.md)，CDK 可留空。镜像未同步时会自动回退到免费渠道。
+GitHub 和国内下载继续免费提供。[Mirror 酱下载加速](docs/MIRRORCHYAN.md)为可选项，CDK 可单次输入或加密保存至当前 Windows 账户。镜像未同步时会自动回退到免费渠道。
 
 | 当前情况 | 操作 |
 | --- | --- |
@@ -22,7 +24,11 @@ GitHub 和国内下载继续免费提供。0.8.14 新增[Mirror 酱下载加速�
 - **育成配置**　选择剧本与方案，设置马娘、卡组、继承、赛程和目标。凯旋门支持[内置策略与权重](docs/LARC-OPEN.md)。旧方案如暂时不可用，原数据会保留，可切换或新建方案。
 - **学技与收尾**　先保存技能清单，再按日期选择档位、折扣、数量和 Pt 预算。终局学习单独设置。没有可用清单时跳过购买。
 - **历战种马**　可与日活收菜共用因子方案。免费、体力和萝卜重抽分别设置，开局前请核对授权。详见[技能清单与因子方案](docs/pacer-skill-routes.md)。
-- **UAF**　可查阅资料并保存预设，暂不支持自动育成。
+- **UAF**　选好方案后点击「核对并启动 UAF」。常规育成使用 W2（`uaf.w2.regular`），历战种马使用 W2-Parent（`uaf.w2.parent`）。可指定五维目标、最高失败率、马娘和衣装，并按个人目标添加赛程。
+  - 缺 TP 时可按需启用 TP 药或萝卜。两项默认关闭，开局补给上限按整轮累计，续跑不重置，独立于因子重抽。
+  - 「育成条件」可设连续局数、人工交接和条件检查点。监控不达标或关键证据不足时保留本局，等待手动确认。只有结算返回主页才计入完成数。暂停时保留当前局，也可选择本局结束后不再开下一局。
+  - 「学技与收尾」可按育成日期指定技能清单、最低折扣、数量和每次预算。人工交接优先，同一天不重复购买。终局清单单独设置。
+  - 历战种马在「育成条件与因子」单独选择因子方案和每局允许的重抽来源。常规方案保留初次结果。重抽不会自动补给或购买通行证，未确认价格不执行重抽。
 
 ## 问题反馈
 

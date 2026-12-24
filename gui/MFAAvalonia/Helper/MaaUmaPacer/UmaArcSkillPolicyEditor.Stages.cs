@@ -71,6 +71,7 @@ public sealed partial class UmaArcSkillPolicyEditor
         {
             var count = BuyableCount(SharedEntries);
             var shared = count == 0 ? "共用清单为空或仅含禁买项，不购买" : $"共用清单 {count} 项";
+            if (evolutionScenario == "uaf") return LearnAtFinish ? shared : "未启用终局学技";
             var classic = legacyClassic.Count > 0 ? $" · 首凯专用 {BuyableCount(legacyClassic)} 项" : "";
             return shared + classic + (count > 0 && !AnyStageEnabled ? " · 尚未开启赛前或终局学习" : "");
         }
@@ -143,8 +144,8 @@ public sealed partial class UmaArcSkillPolicyEditor
 
     private void RefreshStages()
     {
-        classicLegacy.IsVisible=ClassicModeKey!="skip";
-        seniorLegacy.IsVisible=SeniorModeKey!="skip";
+        classicLegacy.IsVisible=evolutionScenario!="uaf" && ClassicModeKey!="skip";
+        seniorLegacy.IsVisible=evolutionScenario!="uaf" && SeniorModeKey!="skip";
         legacyStages.IsVisible=classicLegacy.IsVisible||seniorLegacy.IsVisible;
         if(legacyStages.IsVisible)
         {

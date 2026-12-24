@@ -165,7 +165,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         summary.Margin=new Thickness(0,0,10,0);
         head.Children.Add(summary);
         var events=new Button{Name=prefix+"DeckEvents",Content="事件偏好  ›",VerticalAlignment=VerticalAlignment.Center};
-        events.IsVisible=(string?)document["scenario_id"]!="uaf";
+        events.IsVisible=true;
         PacerPolishTheme.Primary(events);
         events.Height=events.MinHeight=32;events.FontSize=13;events.Padding=new Thickness(10,3);
         events.Click+=(_,_)=>DeckEventsRequested?.Invoke();

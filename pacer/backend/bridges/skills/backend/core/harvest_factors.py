@@ -42,7 +42,10 @@ def factor_signature(rows):
 def _stars(image, cy):
     crop = image[max(0, cy - 20):min(image.shape[0], cy + 21), 520:646]
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, np.array([12, 105, 160]), np.array([42, 255, 255]))
+    # Green inheritance rows can have a hue of 42 across the entire strip.
+    # Keep gold stars distinct from that background.
+    high=34 if _row_kind(image,cy)=='green' else 42
+    mask = cv2.inRange(hsv, np.array([12, 105, 160]), np.array([high, 255, 255]))
     count, _, stats, _ = cv2.connectedComponentsWithStats(mask)
     blobs = [s for s in stats[1:] if 70 <= s[cv2.CC_STAT_AREA] <= 900 and 8 <= s[cv2.CC_STAT_WIDTH] <= 34 and (8 <= s[cv2.CC_STAT_HEIGHT] <= 40)]
     return len(blobs) if 1 <= len(blobs) <= 3 else None
@@ -97,7 +100,7 @@ def read_factors(image, tokens, library, profile=None):
             stripped = re.sub(r'^[O0QoD°•·\-_]+', '', name)
             if stripped and stripped != name:
                 matches = lookup(stripped, kind)
-        if not matches and kind == 'green' and name and requirements.get('green'):
+        if not matches and kind == 'green' and name and (requirements.get('green') or token.get('confidence',0)>=.90):
             # The requirement asks only for a green row and its stars. Keep
             # the observed label even if its outfit isn't in this catalog yet.
             matches = ['green:' + name]
@@ -112,7 +115,7 @@ def read_factors(image, tokens, library, profile=None):
     complete = bool(rows) and tail.size > 0 and (tail.shape[0] >= 45) and (float(np.mean(np.min(tail, axis=2) > 225)) > 0.85) and (not unknown) and (len({r['key'] for r in rows}) == len(rows))
     return dict(rows=rows, unknown=unknown, complete=complete)
 
-def observe_factor_controls(image, tokens, observed, context, library):
+def observe_factor_controls(image, tokens, observed, context, library, *, ocr=None):
     """Enrich only owned result/modal pages; unconfigured harvest stays unchanged."""
     preset = context.get('harvest_preset') or {}
     profile = preset.get('factor_profile')
@@ -143,7 +146,11 @@ def observe_factor_controls(image, tokens, observed, context, library):
     elif observed.get('page') != 'factor_result':
         return observed
     if observed.get('page') == 'factor_result':
-        observed['factor_observation'] = read_factors(image, tokens, library, profile)
+        from .factor_pages import factor_tokens,mark_view
+        enriched=factor_tokens(image,tokens,ocr,library)
+        observed['factor_observation'] = read_factors(image,enriched,library,profile)
+        if not context.get('factor_goal'):
+            mark_view(image,observed['factor_observation'],profile)
         add('factor_reroll', one(['重新获得因子', '重新获取因子'], (40, 1080, 360, 1240)))
         for action, names in [('select_original_factors', ['原来的因子', '原因子']), ('select_new_factors', ['新获得的因子', '新因子'])]:
             add(action, one(names, (50, 80, 670, 240)))
@@ -159,6 +166,10 @@ def observe_factor_controls(image, tokens, observed, context, library):
         match = re.fullmatch('(训练值|体力|TP|宝石|萝卜)(?:消耗|使用)?(\\d+)', text)
         if match:
             costs.append(dict(resource='tp' if match[1] in {'训练值', '体力', 'TP'} else 'jewel', amount=int(match[2])))
+    if not modal and 'factor_reroll' in observed['actions'] and (not costs or costs==[dict(resource='tp',amount=0)]):
+        from .factor_pages import verified_zero_cost
+        if verified_zero_cost(image,tokens,ocr):
+            costs=[dict(resource='free',amount=0)]
     observed['factor_reroll_cost'] = costs[0] if len(costs) == 1 else None
     return observed
 
@@ -284,6 +295,12 @@ def authorize_factor_action(action, observed, context):
     if action in {'factor_reroll', 'confirm_factor_reroll'} and not allows_factor_reroll(preset.get('factor_profile')):
         raise RuntimeError('factor_reroll_not_requested')
     if action == 'factor_reroll':
+        if 'expected_reroll_cost' in context:
+            current=(observed.get('factor_observation') or {}).get('rows',[])
+            expected=context.get('expected_reroll_rows') or []
+            if (not current or [(r.get('key'),r.get('stars')) for r in current]!=[tuple(v) for v in expected]
+                    or observed.get('factor_reroll_cost')!=context['expected_reroll_cost']):
+                raise RuntimeError('factor_source_or_price_changed')
         if state.get('done') or state.get('pending') or state.get('rolls', 0) >= effective_rerolls(preset) or (not _affordable(observed.get('factor_reroll_cost'), preset, state)):
             raise RuntimeError('factor_reroll_budget_unverified')
     elif action == 'confirm_factor_reroll':

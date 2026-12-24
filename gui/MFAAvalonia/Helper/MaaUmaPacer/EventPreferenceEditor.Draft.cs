@@ -52,12 +52,15 @@ public sealed partial class EventPreferenceEditor
     private JObject BuildCurrentPayload()
     {
         var preferences=(JObject?)saved?.DeepClone() ?? new JObject();
+        // These are the only event preferences read by the UAF runner. Preserve
+        // inactive fields without migrating them or adding L'Arc defaults.
+        preferences["manual_choices"]=rules.DeepClone();
+        preferences["conserve_energy"]=conserve.IsChecked==true;
+        if(!useLarcEvents)return preferences;
         preferences["target_skills"]=targets.Values;
         preferences["ignored_skills"]=ignored.Values;
-        preferences["conserve_energy"]=conserve.IsChecked==true;
         preferences["prioritize_target_routes"]=preserve.IsChecked==true;
         preferences["target_skill_break_chain_from"]=SelectedBreakChainKey();
-        preferences["manual_choices"]=rules.DeepClone();
         preferences["with_priority"]=new JArray(withPriorityList);
         preferences.Remove("with_target");
         preferences["acupuncture_policy"]=inlineAcupuncture.DeepClone();
@@ -112,7 +115,7 @@ public sealed partial class EventPreferenceEditor
             savedForm=CaptureForm();updating=false;dirty=false;HeaderText();RefreshActiveOverrides();
             if(writeProfileDraft!=null)writeProfileDraft(preferences);
             if(saveProfileCallback!=null)await saveProfileCallback();
-            message($"已保存 {rules.Count} 项事件指定，技能提示采用「{hintMode.SelectedItem}」。");if(collapseAfterSave)IsExpanded=false;
+            message(useLarcEvents ? $"已保存 {rules.Count} 项事件指定，技能提示采用「{hintMode.SelectedItem}」。" : $"已保存 {rules.Count} 项事件指定和体力偏好。");if(collapseAfterSave)IsExpanded=false;
             PreferencesChanged?.Invoke();
         } catch(Exception error){ShowSaveError(error.Message);}
         finally {updating=false;polishSaving=false;choicesBody.IsEnabled=automaticBody.IsEnabled=buttons.IsEnabled=true;save.IsEnabled=true;PreferencesChanged?.Invoke();}
@@ -123,7 +126,7 @@ public sealed partial class EventPreferenceEditor
         PolishOwnsDraft=false;
         ClearSharedFeedback();
         var fromProfile=readProfilePrefs?.Invoke();
-        var source=fromProfile is { Count: > 0 } ? (JObject)fromProfile.DeepClone() : (ReadPortablePreferences() ?? new JObject());
+        var source=fromProfile is { Count: > 0 } ? (JObject)fromProfile.DeepClone() : (useLarcEvents ? ReadPortablePreferences() : null) ?? new JObject();
         updating=true;
         try {
             saved=(JObject)source.DeepClone();
@@ -155,7 +158,8 @@ public sealed partial class EventPreferenceEditor
 
     public void PersistPortableFallback(JObject? preferences)
     {
-        if(preferences==null)return;
+        // UAF preferences belong to their workflow, not the standalone L'Arc defaults.
+        if(!useLarcEvents || preferences==null)return;
         try {
             var configPath=Path.Combine(PacerRoot,"portable_config.json");
             var config=File.Exists(configPath) ? JObject.Parse(File.ReadAllText(configPath)) : new JObject();

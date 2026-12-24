@@ -110,6 +110,10 @@ def observe(raw, image, tokens):
     if menu is not None:
         result.update(menu)
         result['actions'].pop('open_legend', None)
+        if (result.get('champions_available') is False and not result.get('actions',{}).get('open_champions')
+                and result.get('champions_availability_basis') in ('named_card_closed','menu_absent_verified')
+                and 'return_home' in result.get('actions',{})):
+            result['actions']['return_from_closed_registration']=result['actions']['return_home']
         return result
     if result['page'] not in {'home', 'races'}:
         result.update(page='unknown', actions={})

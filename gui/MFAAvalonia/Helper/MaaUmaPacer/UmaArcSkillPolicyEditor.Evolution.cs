@@ -35,6 +35,10 @@ public sealed partial class UmaArcSkillPolicyEditor
         if (evolutionCard == (cardId ?? "") && evolutionScenario == scenario) return;
         evolutionCard = cardId ?? "";
         evolutionScenario = scenario;
+        // UAF passes the selected shared list and the course target separately.
+        // The inline L'Arc ladder and its legacy race stages are not evaluated.
+        ladderDetails.IsVisible=scenario!="uaf";
+        RefreshStages();
         RenderEvolutionChoices();
     }
 

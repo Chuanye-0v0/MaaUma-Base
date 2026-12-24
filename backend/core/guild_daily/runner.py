@@ -85,6 +85,8 @@ class GuildDailyRunner:
         reads = 0
         scrolls = 0
         last_scroll = None
+        request_scrolls = 0
+        stationary = 0
         chat_seen = None
         ended_only_streak = 0
         filter_steps = 0
@@ -150,7 +152,7 @@ class GuildDailyRunner:
             reads = 0
         try:
             observed = self.device.capture()
-            for _ in range(120):
+            for _ in range(164):
                 if self.stop.is_set():
                     raise RuntimeError('operator_stop')
                 result['last_observation'] = observed
@@ -279,6 +281,7 @@ class GuildDailyRunner:
                         if observed.get('list_top') is True or (observed.get('list_top') is None and signature == top_previous):
                             top_verified = True
                             last_scroll = None
+                            stationary = 0
                         else:
                             if top_scrolls >= 12:
                                 raise RuntimeError('guild_list_top_unverified')
@@ -295,13 +298,33 @@ class GuildDailyRunner:
                         if action is None:
                             if observed.get('unresolved_requests'):
                                 raise RuntimeError('guild_donation_identity_unverified')
-                            signature = request_signature(observed) if donation_list else observed.get('list_signature')
-                            at_end = observed.get('list_bottom') is True or (observed.get('list_bottom') is None and same_view(signature, last_scroll))
-                            if observed.get('donation_exhausted') or at_end:
-                                state['donation_done'] = True
-                            elif 'scroll_requests' in observed['actions'] and scrolls < 24:
+                            signature = (request_signature(observed) if donation_list else None) or observed.get('list_signature')
+                            if same_view(signature,last_scroll):
+                                stationary += 1
+                            else:
+                                stationary = 0
+                            # Position badges can stay at "not bottom" for a long chat.
+                            # Two successive stationary swipes are stronger evidence
+                            # than a single delayed frame. An empty OCR view never counts.
+                            visible=bool(signature is not None and len(signature)>0)
+                            # A short, scrollbar-free pennant-only list has no shoes to donate.
+                            pennants_only=(observed.get('list_bottom') is None and not observed.get('requests')
+                                           and observed.get('skipped_pennants') and stationary>=1)
+                            if observed.get('donation_exhausted') or observed.get('list_bottom') is True:
+                                state.update(donation_done=True,donation_status='list_end_verified')
+                            elif (stationary>=2 or pennants_only) and not state.get('pending'):
+                                state.update(donation_done=True,donation_status='visible_requests_checked')
+                                result.update(donation_list_stationary=True,request_scrolls=request_scrolls)
+                                self.emit(dict(type='progress',phase='guild_daily',
+                                    message='捐鞋列表没有变化，已检查当前可见请求。继续后续任务。'))
+                            elif request_scrolls>=40 and visible and not state.get('pending'):
+                                state.update(donation_done=True,donation_status='scan_budget_reached')
+                                result.update(donation_scan_truncated=True,request_scrolls=request_scrolls)
+                                self.emit(dict(type='warning',phase='guild_daily',
+                                    message='捐鞋列表较长，已检查 40 屏，当前没有可捐项。继续后续任务。'))
+                            elif 'scroll_requests' in observed['actions'] and request_scrolls<40:
                                 last_scroll = signature
-                                scrolls += 1
+                                request_scrolls += 1
                                 action = 'scroll_requests'
                             else:
                                 raise RuntimeError('guild_request_list_end_unverified')

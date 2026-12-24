@@ -4,7 +4,7 @@ from core.legend_race.live import LegendRaceDevice
 from core.legend_selection.observer import read_tokens
 from core.ocr_regions import read_regions
 from core.champions_registration.observer import observe, DIVISIONS, REGISTERED_RIBBON
-ACTION_PAGES = {'open_races': 'home', 'open_events': 'races', 'open_champions': 'events', 'choose_intermediate': 'champions_choose', 'choose_advanced': 'champions_choose', 'close_league_choice': 'champions_choose', 'confirm_registration': 'champions_confirm', 'close_registration_rewards': 'champions_rewards', 'registration_home': 'champions_registered'}
+ACTION_PAGES = {'return_from_closed_registration':'events', 'open_races': 'home', 'open_events': 'races', 'open_champions': 'events', 'choose_intermediate': 'champions_choose', 'choose_advanced': 'champions_choose', 'close_league_choice': 'champions_choose', 'confirm_registration': 'champions_confirm', 'close_registration_rewards': 'champions_rewards', 'registration_home': 'champions_registered'}
 
 def read_observation(raw, image, ocr):
     if image.shape[:2] != (1280, 720):
@@ -33,7 +33,7 @@ def read_observation(raw, image, ocr):
     return result
 
 class ChampionsRegistrationDevice(LegendRaceDevice):
-    navigation_actions = {'open_races', 'open_events', 'open_champions', 'registration_home', 'close_league_choice'}
+    navigation_actions = {'return_from_closed_registration', 'open_races', 'open_events', 'open_champions', 'registration_home', 'close_league_choice'}
     additional_predecessors = {'confirm_registration': ('choose_intermediate', 'choose_advanced'), 'close_registration_rewards': ('confirm_registration',)}
 
     def __init__(self, endpoint, adb_path, output_dir, division):
@@ -47,6 +47,10 @@ class ChampionsRegistrationDevice(LegendRaceDevice):
         return read_observation(raw, image, self.ocr)
 
     def authorize(self, action, current, expected):
+        if action=='return_from_closed_registration':
+            from core.event_menu import unavailable
+            if any(not unavailable(o,'champions',self.endpoint) for o in (current,expected)):
+                raise RuntimeError('champions_closed_not_verified')
         if action not in ACTION_PAGES or action not in current.get('actions', {}) or any((o.get('page') != ACTION_PAGES[action] or o.get('endpoint') != self.endpoint for o in (current, expected))):
             raise RuntimeError('champions_action_not_bound')
         if action.startswith('choose_'):

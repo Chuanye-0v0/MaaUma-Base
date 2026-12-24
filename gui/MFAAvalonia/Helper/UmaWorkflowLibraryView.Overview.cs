@@ -27,6 +27,8 @@ public sealed partial class UmaWorkflowLibraryView
         else if(careerBatchLimits!=null&&CanRepeatCareer(doc))eq+=$" · 连续 {CareerCount(doc)} 局";
         var reports=EvaluateCurrentPurity(doc);
         var (state,badgeText,_)=PacerPurity.SummarizeDocument(reports);
+        if(IsUaf)return ($"{ScenarioName} · {SelectedModeLabel} · {SelectedConfigurationLabel}",eq,state,
+            UafRunOptions.StrategyTitle(modeId==ParentPlan),UafRunOptions.GoalLine(optObj??new JObject(),modeId==ParentPlan));
         var tObj=optObj?["targets"] as JObject;
         int T(string k,int def)=>(int?)tObj?[k]??def;
         var targetsStr=$"{T("speed",1550)} / {T("stamina",1200)} / {T("power",1200)} / {T("guts",1000)} / {T("wisdom",1200)}";
@@ -46,6 +48,12 @@ public sealed partial class UmaWorkflowLibraryView
         var reports=EvaluateCurrentPurity(doc);
         var hasUndo=v2BuiltinMode?(buildId!=null&&purityUndoBuilds.ContainsKey(buildId)):purityUndo.ContainsKey(Key);
         purityBadge.Update(reports,hasUndo);
+        purityBadge.IsVisible=!IsUaf&&!compactSelector;
+        uafStrategyBadge.IsVisible=IsUaf&&!compactSelector;
+        if(IsUaf){
+            uafStrategyBadge.Text=UafRunOptions.StrategyTitle(modeId==ParentPlan);
+            ToolTip.SetTip(uafStrategyBadge,UafRunOptions.StrategyId(modeId==ParentPlan));
+        }
         PurityReportsChanged?.Invoke(reports);
         multiStepBar.Children.Clear();
         var hideStepPills=v2BuiltinMode&&!HasLegacyGrowOverrides();
@@ -106,7 +114,8 @@ public sealed partial class UmaWorkflowLibraryView
         }
         if(MissingStrategy!=null)summary.Text=$"策略 {MissingStrategy} 不可用，可复制并改用 2.3。原配置保留。  "+summary.Text;
         if(modeId=="parent_career")summary.Text=ParentPlanSummary(settings,doc);
-        if(StartBlockReason is string block)summary.Text=block;
+        if(IsUaf)summary.Text="UAF · "+UafRunOptions.StrategyTitle(modeId==ParentPlan)+" · 目标 "+UafRunOptions.GoalLine(optObj??new JObject(),modeId==ParentPlan);
+        else if(StartBlockReason is string block)summary.Text=block;
         ShowReviewPanel(onSetupPage);
         ToolTip.SetTip(summary,summary.Text);
         var isDirty=v2BuiltinMode?(buildId!=null&&dirtyBuilds.Contains(buildId)):dirty.Contains(Key);
@@ -192,9 +201,16 @@ public sealed partial class UmaWorkflowLibraryView
             else return;
         }
         var savedStart=SavedVisualDocument();
-        if(v2BuiltinMode && SavedBuild()==null)
+        if(v2BuiltinMode && SavedBuild()==null && !scenarioStarts.ContainsKey(ScenarioId))
             throw new InvalidOperationException("请先保存新方案，再开始育成。");
-        var document = SharedSkillUse.RefreshForStartWithDefaults(savedStart??ReadSelectedDocument(),polishEventEditor?.ReadPortablePreferences());
+        var source=savedStart??ReadSelectedDocument();
+        var document = SharedSkillUse.RefreshForStartWithDefaults(source,polishEventEditor?.ReadPortablePreferences());
+        if(scenarioStarts.TryGetValue(ScenarioId,out var startScenario)){
+            if(document.Str("scenario_id")!=ScenarioId || !CanPickPurpose(modeId))
+                throw new InvalidOperationException("当前方案与所选剧本或用途不一致。");
+            await startScenario(document);
+            return;
+        }
         if(unavailableRevisions.Count!=0 && UnavailablePolicies(document).FirstOrDefault().Str("revision") is string missing)
             throw new InvalidOperationException($"策略 {missing} 不可用，请切换方案或点击「复制并改用 2.3」。");
         var primary = PrimaryOptions((JObject)document.DeepClone());

@@ -376,8 +376,6 @@ class BuildLibraryStore:
             preview, missing = _sanitize_unregistered_revisions(lib)
             document = self._resolve_selected(preview, eff_mode, eff_build, profile_id, preview=True)
             document[PREVIEW_ONLY] = missing
-        if document['scenario_id'] == 'uaf':
-            warnings.append(SCENARIO_MESSAGE)
         eff_profile = None
         if eff_mode not in BUILTIN_MODE_NAMES:
             mode, profile = _v1_selection(lib.get('custom_modes') or [], eff_mode, profile_id)

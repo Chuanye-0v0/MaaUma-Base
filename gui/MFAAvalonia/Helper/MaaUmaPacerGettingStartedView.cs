@@ -41,7 +41,7 @@ public sealed class MaaUmaPacerGettingStartedView : UserControl
             Children =
             {
                 Text("新手快速上手", PacerPolishTheme.TitleSize, true),
-                MutedText("先选剧本，再从常规育成、历战种马分组中选择方案。凯旋门支持执行，UAF 暂可预设马娘、卡组和学技。"),
+                MutedText("先选剧本，再从常规育成、历战种马分组中选择方案。UAF 可在育成配置页核对马娘、卡组与赛程，按单局运行。"),
             },
         });
 

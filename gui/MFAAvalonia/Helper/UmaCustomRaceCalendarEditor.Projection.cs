@@ -31,8 +31,40 @@ public sealed partial class UmaCustomRaceCalendarEditor
         return new(races.ToArray(), optional.Length, 1, 0, false, []);
     }
 
-    // Read-only data for the UAF preview. Never populate custom_races or fall
-    // back to another outfit (or the L'Arc calendar) when a card is unknown.
+    // Dates in the game calendar are zero based. The catalog is shared, availability is not.
+    private static Dictionary<int,LarcFixedGoal> UafFixedGoals(string? cardId)
+    {
+        var fixedRaces=new Dictionary<int,LarcFixedGoal>();
+        if(string.IsNullOrEmpty(cardId)||cardId=="current")return fixedRaces;
+        var entry=UmaUafPreviewCatalog.Entries(AppContext.BaseDirectory,"goals.json")
+            .FirstOrDefault(v=>v.Str("card_id")==cardId);
+        if(entry?["goals"] is not JArray goals)return fixedRaces;
+        foreach(var g in goals.OfType<JObject>().Where(g=>g.Str("type")=="race")){
+            int turn=(int?)g["turn"]??-1;
+            if(turn is <12 or >=72)continue;
+            fixedRaces[turn]=new(g.Str("name")??"个人目标",g.Str("grade")??"目标",
+                g.Str("description")??"按目标参赛","goal."+turn,"#9F1239","#E11D48");
+        }
+        return fixedRaces;
+    }
+
+    private static UmaCustomRaceEntry[] UafCatalog(Dictionary<int,LarcFixedGoal> dates)
+        => LoadCatalog(AppContext.BaseDirectory).Where(r=>r.LarcOrdinal is >=12 and <72)
+            .Select(r=>r with { LarcSelectable=!dates.ContainsKey(r.LarcOrdinal),
+                LarcConflictReason=dates.TryGetValue(r.LarcOrdinal,out var target)?"个人目标 · "+target.Title:null }).ToArray();
+
+    internal static Projection? UafProjection(string? cardId,JObject options)
+    {
+        var personal=UafProjection(cardId);
+        if(personal==null && options["custom_races"] is not JArray{Count:>0})return null;
+        var reserved=UafFixedGoals(cardId);
+        var lookup=UafCatalog(reserved).ToDictionary(r=>r.RaceId,StringComparer.Ordinal);
+        var custom=ReadNormalizedRaceIds(options,lookup,reserved.Keys)
+            .Select(id=>lookup[id]).Select(r=>new GradedRace(r.Grade,r.Surface,r.DistanceCategory)).ToArray();
+        personal??=new([],0,0,0,true,["请先选择马娘和衣装"]);
+        return personal with {Races=personal.Races.Concat(custom).ToArray(),Custom=custom.Length};
+    }
+
     private static readonly Lazy<Dictionary<string, Projection>> UafGoals = new(LoadUafGoals);
     internal static Projection? UafProjection(string? cardId) =>
         string.IsNullOrWhiteSpace(cardId) || cardId == "current" ? null : UafGoals.Value.GetValueOrDefault(cardId);
