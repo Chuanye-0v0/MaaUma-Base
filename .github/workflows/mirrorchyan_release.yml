@@ -1,0 +1,39 @@
+name: MirrorChyan release
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag
+        required: true
+        type: string
+      notes_only:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: mirrorchyan-${{ inputs.tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+jobs:
+  mirrorchyan:
+    if: github.repository == 'Chuanye-0v0/MaaUma-Base' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+      - name: Verify the release and download the Windows x64 asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          NOTES_ONLY: ${{ github.event.action == 'edited' || inputs.notes_only || false }}
+        run: python3 -IB scripts/sync_mirrorchyan.py prepare
+      - name: Sync package and release notes
+        env:
+          MIRROR_TOKEN: ${{ secrets.MirrorChyanUploadToken }}
+        run: python3 -IB scripts/sync_mirrorchyan.py sync

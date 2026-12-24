@@ -4,6 +4,8 @@
   "version": "0.8.14",
   "rid": "umaa-public",
   "icon": "resource/umaa-hishi-miracle.png",
+  "mirrorchyan_rid": "MaaUma-Base",
+  "mirrorchyan_multiplatform": true,
   "controller": [
     {
       "name": "本机 Android 模拟器",
