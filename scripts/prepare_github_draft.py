@@ -173,11 +173,20 @@ def publish_draft(*, stage_dir: Path, version: str, repo: str = REPO) -> dict:
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(upload_one, names_sorted))
 
-    final = _gh_release_or_none(tag, repo)
+    expected_digests = {k: 'sha256:' + v for k, v in expected.items()}
+    final = None
+    uploaded: dict[str, str | None] = {}
+    for attempt in range(6):
+        final = _gh_release_or_none(tag, repo)
+        if final is not None:
+            assets = final.get('assets', [])
+            uploaded = {a['name']: a.get('digest') for a in assets if a.get('state') == 'uploaded'}
+            if len(assets) >= len(expected) and all(uploaded.get(k) for k in expected):
+                break
+        if attempt < 5:
+            time.sleep(2)
     if final is None or not final.get('isDraft') or bool(final.get('isPrerelease')) != prerelease:
         raise RuntimeError('draft_release_final_state_invalid')
-    uploaded = {a['name']: a.get('digest') for a in final.get('assets', []) if a.get('state') == 'uploaded'}
-    expected_digests = {k: 'sha256:' + v for k, v in expected.items()}
     if uploaded != expected_digests:
         raise RuntimeError('draft_release_asset_digest_mismatch')
     return {
