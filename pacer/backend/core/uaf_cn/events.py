@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+import hashlib
 import json
 import re
 
@@ -71,25 +72,106 @@ def _reward_text(items):
     # These are estimates for scoring visible buttons, never control IDs or tap positions.
     if not isinstance(items,list) or not items:
         return ''
-    parts=[]
+    branches=[[]]
     for item in items:
         if not isinstance(item,list) or not item or not isinstance(item[0],str):
             return ''
-        code=item[0]
-        if code in ('ee','no') and len(item)==1:
-            parts.append('事件结束' if code=='ee' else '无数值收益')
+        if item[0] in ('di','di_s'):
+            branches.append([])
             continue
-        if (len(item) not in (2,3) or (len(item)==3 and code not in ('bo','sk'))
-                or not re.fullmatch(r'[+-][0-9]{1,3}',str(item[1]))):
-            return ''
-        if code=='5s':
-            parts.extend(_EFFECT_LABELS[key]+item[1] for key in ('speed','stamina','power','guts','wit'))
-        elif code in _REWARD_CODES:
-            parts.append(_EFFECT_LABELS[_REWARD_CODES[code]]+item[1])
-        else:
-            # Unknown/conditional rewards must not be partially summed.
-            return ''
-    return ' '.join(parts)
+        branches[-1].append(item)
+    branch_texts=[]
+    for branch in branches:
+        parts=[]
+        for item in branch:
+            code=item[0]
+            if code in ('nl','ds','brf'):
+                continue
+            if code in ('ee','no') and len(item)==1:
+                parts.append('事件结束' if code=='ee' else '无数值收益')
+                continue
+            if code=='all_disc' and len(item)==2 and re.fullmatch(r'[+-][0-9]{1,2}',str(item[1])):
+                parts.append('全部竞技等级'+str(item[1]))
+                continue
+            if (code=='rs' and len(item)==3 and re.fullmatch(r'[+-][0-9]{1,3}',str(item[1]))
+                    and type(item[2]) is int and 1<=item[2]<=5):
+                parts.append(f"随机属性{item[1]}×{item[2]}")
+                continue
+            if (len(item) not in (2,3) or (len(item)==3 and code not in ('bo','sk'))
+                    or not re.fullmatch(r'[+-][0-9]{1,3}',str(item[1]))):
+                return ''
+            if code=='5s':
+                parts.extend(_EFFECT_LABELS[key]+item[1] for key in ('speed','stamina','power','guts','wit'))
+            elif code in _REWARD_CODES:
+                parts.append(_EFFECT_LABELS[_REWARD_CODES[code]]+item[1])
+            else:
+                # Unknown/conditional rewards must not be partially summed.
+                return ''
+        if not parts:
+            parts.append('无数值收益')
+        branch_texts.append(' '.join(parts))
+    return ' '.join(f'分歧{i} {text}' for i,text in enumerate(branch_texts,1)) if len(branch_texts)>1 else branch_texts[0]
+
+
+def universal_event_effects(known, title, count):
+    """Built-in scoring text for universal post-race and fixed seasonal events."""
+    sid=str((known or {}).get('story_id') or '')
+    tkey=_key(title)
+    if count==2 and (re.fullmatch(r'50\d{4}708',sid) or tkey in ('比赛胜利','赛事胜利','竞赛获胜')):
+        return ['体力-15','分歧1 体力-5 分歧2 体力-20'],'通用赛后事件'
+    if count==2 and (re.fullmatch(r'50\d{4}709',sid) or tkey in ('赛事入围','比赛入围','赛事入着','比赛入着','竞赛上榜')):
+        return ['体力-20','分歧1 体力-10 分歧2 体力-30'],'通用赛后事件'
+    if count==2 and (re.fullmatch(r'50\d{4}710',sid) or tkey in ('比赛落败','赛事落败','比赛败北','赛事败北','赛事战败','比赛战败','竞赛败北')):
+        return ['体力-25','分歧1 体力-15 分歧2 体力-35'],'通用赛后事件'
+    if count==2 and (re.fullmatch(r'50\d{4}104',sid) or '夏季集训第2年期间' in tkey or '夏季集训第二年途中' in tkey):
+        return ['力量+10','毅力+10'],'通用固定事件'
+    if count==3 and (re.fullmatch(r'50\d{4}102',sid) or tkey=='新年祈福'):
+        return ['体力+30','速度+5 耐力+5 力量+5 毅力+5 智力+5','技能点数+35'],'通用固定事件'
+    return [],''
+
+
+def _cache_key(plan, known, count):
+    if known and known.get('story_id'):
+        return f"{plan.get('uma_id')}:{known['story_id']}:{count}"
+    return None
+
+
+def _load_cached_event(state, root_parent, key, count):
+    if not key:
+        return []
+    val=(state.get('learned_events') or {}).get(key)
+    if not (isinstance(val,list) and len(val)==count and all(isinstance(x,str) and x.strip() for x in val)):
+        path=root_parent/'learned_event_effects.json'
+        val=None
+        if path.is_file():
+            try:
+                data=json.loads(path.read_bytes())
+                cand=data.get(key) if isinstance(data,dict) else None
+                if isinstance(cand,list) and len(cand)==count and all(isinstance(x,str) and x.strip() for x in cand):
+                    val=cand
+            except Exception:
+                val=None
+    return list(val) if val else []
+
+
+def _store_cached_event(root_parent, key, opts):
+    if not key:
+        return
+    try:
+        from ..career_runtime.device import atomic_write, dumps
+        path=root_parent/'learned_event_effects.json'
+        data={}
+        if path.is_file():
+            try:
+                loaded=json.loads(path.read_bytes())
+                if isinstance(loaded,dict):
+                    data=loaded
+            except Exception:
+                data={}
+        data[key]=list(opts)
+        atomic_write(path, dumps(data).encode('utf-8'))
+    except OSError:
+        pass
 
 
 def _support_effects(option):
@@ -182,6 +264,10 @@ def rank_effect(text, mood, hp, weights, cap=100):
         if word=='友情槽' and ('未编入卡组'in text or '理事长'in text):
             continue
         total += (1 if sign=='+' else -1)*number*coeff[word]
+    for sign,value in re.findall(r'全部竞技等级([+\-])(\d{1,2})',text):
+        total += (1 if sign=='+' else -1)*min(int(value),10)*15.0
+    for sign,value,cnt in re.findall(r'随机属性([+\-])(\d{1,3})×([1-5])',text):
+        total += (1 if sign=='+' else -1)*min(int(value),100)*(sum(weights)/5.0)*int(cnt)
     if '长距离' in text:
         total+=6
     if re.search('长胖|皮肤异常|不擅长训练|懒惰|夜不能寐|中断|事件结束|事件终止|失败时',text):
@@ -215,7 +301,7 @@ class Events:
             if p.has('选项效果'):
                 raise Hold('有事件选项但按钮位置尚未确认，已禁止跳过')
             return False
-        if p.has('确定|取消|关闭|是否|商量次数|购物|支付',820,1208):
+        if not p.has('选项效果',790,1185) and p.has('确定|取消|关闭|是否|商量次数|购物|支付',820,1208):
             return False
         known = lookup(self.assets,p,self.plan,len(points))
         title = next((s for s,x,y in p.labels if 239<=y<=282 and 74<=x<542), '')
@@ -242,6 +328,19 @@ class Events:
         evaluate=len(points)>1 and forced is None and not extra and not any('攻击BOSS' in s for s in names)
         from_library=local_effects(self.assets,known,self.plan,len(points)) if evaluate else []
         opts=from_library
+        resolved_source='本地事件库' if from_library else ''
+        if evaluate and not opts:
+            uni_opts,uni_src=universal_event_effects(known,title,len(points))
+            if uni_opts:
+                opts,resolved_source=uni_opts,uni_src
+        ckey=_cache_key(self.plan,known,len(points)) if evaluate else None
+        if evaluate and not opts and ckey:
+            cached_opts=_load_cached_event(self.state,self.log.root.parent,ckey,len(points))
+            if cached_opts:
+                opts,resolved_source=cached_opts,'已缓存选项效果'
+        if evaluate and not opts and not p.point('选项效果',790,1185):
+            p=self.page(.35)
+            points=button_points(p) or points
         if evaluate and not opts and (button:=p.point('选项效果',790,1185)):
             self.tap('event-effects',button)
             for attempt in range(3):
@@ -280,6 +379,11 @@ class Events:
             if not any(_key(v) and _key(v) in _key(current.text) for v in [title,*names]):
                 raise Hold('返回事件后标题或选项变化')
             points=fresh
+            if ckey and len(opts)==len(points) and all(s.strip() for s in opts):
+                learned=dict(self.state.get('learned_events') or {})
+                learned[ckey]=list(opts)
+                self.save(learned_events=learned)
+                _store_cached_event(self.log.root.parent,ckey,opts)
         scores=[]
         idx=0
         if forced:
@@ -294,13 +398,15 @@ class Events:
             idx,scores=select_effects(opts,self.state.get('mood',3),self.state.get('hp',70) if hp is None else hp,
                                       self.policy.profile.get('weights',[1.,1.25,1.,.85,1.]),cap or 100,
                                       self.plan.get('conserve_energy',True))
-            source='本地事件库' if from_library else '游戏内选项效果'
+            source=resolved_source or '游戏内选项效果'
         elif len(points)>1:
             raise Hold('选项和收益没有逐项对应，已停止跳过')
         self.log.event('event',title=title,story_id=known and known['story_id'],options=names,
-                       visible_effects=[] if from_library else opts,local_effects=from_library,
+                       visible_effects=[] if resolved_source else opts,local_effects=opts if resolved_source else from_library,
                        scores=scores,chosen=idx+1,source=source,
                        message=f'事件 {title[:19]} · 第 {idx+1} 项 · {source}')
-        self.tap('event-'+str(points[idx][1]),points[idx],limit=2)
+        dialog_lines = [s for s, _, yy in p.labels if 880 <= yy <= 1140]
+        sig = hashlib.blake2s('|'.join([title, *names, *dialog_lines]).encode('utf-8'), digest_size=3).hexdigest()
+        self.tap(f'event-{points[idx][1]}-{sig}', points[idx], limit=3)
         self.log.wait(.37)
         return True

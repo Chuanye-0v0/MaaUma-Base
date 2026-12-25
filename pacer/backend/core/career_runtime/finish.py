@@ -82,6 +82,19 @@ class FreeFinish:
             self.log.wait(1.3)
             return True
         if self.state.get('factor_submitted'):
+            if p.has('^关注训练员$', 300, 530) and (pos := p.point('^取消$|^关闭$', 730, 950, 60, 530)):
+                self.tap('dismiss-follow-trainer', pos)
+                return True
+            if (p.has('领取成功|活动剧情解锁|解锁角色剧情|获得嘉年华加成技能', 0, 960)
+                    and not p.has('取消|购买|支付|宝石')
+                    and (pos := p.point('^关闭$', 740, 1255, 75, 540))):
+                self.tap('close-finish-unlock', pos)
+                return True
+            if (p.has('活动奖励|获得的活动积分|活动加成总计', 0, 840)
+                    and (pos := p.point('^下一页$|^继续$|^确定$', 1080, 1273, 210, 510))
+                    and bright_green(p.im, *pos)):
+                self.tap('next-activity-points', pos, limit=3)
+                return True
             if p.has('^完成养成$') and p.has('活动首页') and (pos:=p.point('^取消$',706,1002,60,333)):
                 self.tap('dismiss-event-offer',pos)
                 return True

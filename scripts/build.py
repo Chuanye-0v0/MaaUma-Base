@@ -270,6 +270,20 @@ def runtime_manifest(base):
     return manifest
 
 
+def _ensure_libloader_in_deps(deps_path: Path):
+    """Preserve NetBeauty's libloader startup hook entry when republishing MFAAvalonia.deps.json."""
+    deps = read(deps_path)
+    for tval in deps.get('targets', {}).values():
+        if isinstance(tval, dict) and tval:
+            tval.setdefault('libloader', {'runtime': {'libloader.dll': {}}})
+    deps.setdefault('libraries', {}).setdefault('libloader', {
+        'type': 'project',
+        'serviceable': False,
+        'sha512': '',
+    })
+    write(deps_path, deps)
+
+
 def assemble(work, base, output):
     work, base, output = work.resolve(), base.resolve(), output.resolve()
     build_result = read(work/'build-result.json')
@@ -299,6 +313,8 @@ def assemble(work, base, output):
     for name in PROJECTS:
         publish = work/'publish'/name
         shutil.copytree(publish, output, dirs_exist_ok=True)
+    if (output/'libloader.dll').is_file() and (output/'MFAAvalonia.deps.json').is_file():
+        _ensure_libloader_in_deps(output/'MFAAvalonia.deps.json')
     # The public checker also supports the historical libs/ convention.
     (output/'libs').mkdir(exist_ok=True)
     for path in (work/'publish/gui').glob('*.dll'):
@@ -527,6 +543,8 @@ def assemble_release(
     pub_check = work / 'publish/check'
     for fname in ('MFAAvalonia.exe', 'MFAAvalonia.dll', 'MFAAvalonia.deps.json'):
         shutil.copy2(pub_gui / fname, output / fname)
+    if (output / 'libloader.dll').is_file():
+        _ensure_libloader_in_deps(output / 'MFAAvalonia.deps.json')
     write(output / 'MFAAvalonia.runtimeconfig.json', templates['mfa_runtimeconfig_template'])
     shutil.copy2(pub_entry / 'MaaUma.Entry.exe', output / 'MaaUma.exe')
     for fname in ('MaaUma.Entry.dll', 'MaaUma.Entry.deps.json', 'MaaUma.Entry.runtimeconfig.json'):

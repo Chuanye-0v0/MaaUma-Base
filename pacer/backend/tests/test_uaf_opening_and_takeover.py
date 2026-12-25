@@ -1,0 +1,645 @@
+"""Regression tests for UAF opening auto-tab, modal dismissal, deck lock, and in-career takeover."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+
+import cv2
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from core.career_runtime.flow import NEXT_HANDLER
+from core.career_runtime.screen import Hold, Page
+from core.uaf_cn.opening import final_trainee_matches, setup_action
+from core.uaf_cn.pilot import Pilot, skip_button_state
+
+
+def _env_path(name: str) -> Path:
+    val = os.environ.get(name, "").strip()
+    return Path(val) if val else Path("__missing_fixture__")
+
+
+RUN_FRAMES = _env_path("UMA_UAF_FIXTURE_FRAMES")
+QIBAO_FINAL = _env_path("UMA_UAF_QIBAO_FINAL")
+DOUBLE_SKIP_FRAME = _env_path("UMA_UAF_DOUBLE_SKIP_FRAME")
+BORROW_FINAL = _env_path("UMA_UAF_BORROW_FINAL")
+AUTO_PLAN_HOLD = _env_path("UMA_UAF_AUTO_PLAN_HOLD")
+RUN1_DIR = _env_path("UMA_UAF_RUN1_DIR")
+EVENTS_JSON = _env_path("UMA_UAF_EVENTS_JSON")
+CARD_DB = BACKEND / "data" / "uaf" / "cardDB.json"
+
+LOCKED_DECK = [
+    {"card_id": 30028, "limit_break": 4},
+    {"card_id": 30016, "limit_break": 4},
+    {"card_id": 30154, "limit_break": 0},
+    {"card_id": 30141, "limit_break": 4},
+    {"card_id": 30005, "limit_break": 4},
+    {"card_id": 30188, "limit_break": 4},
+]
+
+
+class FakeLog:
+    def __init__(self, tmp_path: Path):
+        self.shots = tmp_path
+        self.events = []
+
+    def shot(self, im, name):
+        return f"{name}.jpg"
+
+    def event(self, kind, **payload):
+        self.events.append((kind, payload))
+
+    def wait(self, seconds):
+        pass
+
+    def check(self):
+        pass
+
+    def save(self, name, data):
+        pass
+
+
+class FakePolicy:
+    def __init__(self):
+        import json
+        self.forecast = SimpleNamespace(cards=json.loads(CARD_DB.read_text(encoding="utf-8-sig")))
+
+
+@pytest.fixture(scope="module")
+def vision():
+    pytest.importorskip("rapidocr_onnxruntime")
+    from core.uaf_cn.vision import Vision
+    return Vision([], CARD_DB)
+
+
+def _make_pilot(tmp_path: Path, vision=None, *, plan=None, state=None):
+    p = Pilot.__new__(Pilot)
+    p.assets = CARD_DB.parent
+    p.eyes = vision if vision is not None else SimpleNamespace(
+        bind_deck=lambda *a, **k: None,
+        scan=lambda im: {"tokens": []},
+        engine=None,
+    )
+    p.log = FakeLog(tmp_path)
+    p.policy = FakePolicy()
+    p.plan = plan or {
+        "uma_id": 103202,
+        "name": "爱丽速子",
+        "outfit": "Lunatic Lab",
+        "select_variant": True,
+        "borrow_card_id": 30188,
+        "borrow_min_level": 1,
+        "borrow_min_break": 0,
+        "owned_ids": [],
+        "tp_limit": 30,
+        "deck": [],
+    }
+    p.state = state if state is not None else {
+        "entered": False,
+        "entry_pending": False,
+        "turn": 0,
+        "actions": [],
+    }
+    p.support = None
+    p.prev = None
+    p.repeats = 0
+    p.unchanged_story = 0
+    p.taps = []
+    p.dev = SimpleNamespace(tap=lambda purpose, x, y: p.taps.append((purpose, (x, y))))
+    p.save = lambda **updates: p.state.update(updates)
+    return p
+
+
+def _page(vision: Vision, path: Path) -> Page:
+    im = cv2.imread(str(path))
+    assert im is not None, f"missing fixture frame: {path}"
+    return Page(im, vision.scan(im))
+
+
+@pytest.mark.skipif(not (RUN_FRAMES / "000017-hold.jpg").is_file(), reason="fixture missing")
+def test_auto_final_switches_to_normal_career(tmp_path, vision):
+    pilot = _make_pilot(tmp_path, vision)
+    page = _page(vision, RUN_FRAMES / "000017-hold.jpg")
+    assert pilot.entry(page, allow_start=True) is True
+    assert pilot.taps == [("setup-switch-normal-career", (190, 215))]
+
+
+@pytest.mark.skipif(not (RUN_FRAMES / "000007-hold.jpg").is_file(), reason="fixture missing")
+def test_race_plan_modal_closes_cleanly(tmp_path, vision):
+    pilot = _make_pilot(tmp_path, vision)
+    page = _page(vision, RUN_FRAMES / "000007-hold.jpg")
+    assert pilot.entry(page, allow_start=True) is True
+    assert len(pilot.taps) == 1
+    assert pilot.taps[0][0] == "setup-close-auto-plan"
+
+
+@pytest.mark.skipif(not (RUN_FRAMES / "000001-hold.jpg").is_file(), reason="fixture missing")
+def test_deck_page_locks_without_retreating_to_trainee_select(tmp_path, vision):
+    pilot = _make_pilot(tmp_path, vision)
+    page = _page(vision, RUN_FRAMES / "000001-hold.jpg")
+    action = pilot.verified_deck_action(page)
+    assert action == ("review-deck", (386, 1080))
+    assert len(pilot.state["locked_deck"]) == 6
+    assert pilot.state["locked_deck"][5]["card_id"] == 30188
+
+
+@pytest.mark.skipif(not QIBAO_FINAL.is_file(), reason="fixture missing")
+def test_final_trainee_matches_and_sets_verified_variant(tmp_path, vision):
+    page = _page(vision, QIBAO_FINAL)
+    good_plan = {"uma_id": 110001, "name": "菱奇宝", "outfit": "奇迹装点！", "select_variant": True, "tp_limit": 30}
+    wrong_outfit = {"uma_id": 110002, "name": "菱奇宝", "outfit": "其他衣装", "select_variant": True, "tp_limit": 30}
+    wrong_name = {"uma_id": 103202, "name": "爱丽速子", "outfit": "Lunatic Lab", "select_variant": True, "tp_limit": 30}
+    assert final_trainee_matches(page, good_plan) is True
+    assert final_trainee_matches(page, wrong_outfit) is False
+    assert final_trainee_matches(page, wrong_name) is False
+
+    pilot = _make_pilot(
+        tmp_path,
+        vision,
+        plan=good_plan,
+        state={"entered": False, "entry_pending": False, "locked_deck": LOCKED_DECK, "checked_deck": True, "turn": 0, "actions": []},
+    )
+    # Without prior verified_variant, entry sets it on 最终确认 and stops at final confirmation (allow_start=False).
+    with pytest.raises(Hold, match="等待开始本局"):
+        pilot.entry(page, allow_start=False)
+    assert pilot.state["verified_variant"] == 110001
+
+
+@pytest.mark.skipif(not (RUN_FRAMES / "000018-hold.jpg").is_file(), reason="fixture missing")
+def test_in_career_home_adopted_and_turn_synced(tmp_path, vision):
+    pilot = _make_pilot(
+        tmp_path,
+        vision,
+        state={"entered": False, "entry_pending": False, "locked_deck": LOCKED_DECK, "checked_deck": True, "turn": 0, "actions": []},
+    )
+    page = _page(vision, RUN_FRAMES / "000018-hold.jpg")
+    assert pilot._opening(page) is NEXT_HANDLER
+    assert pilot.state["entered"] is True
+    assert pilot.state["verified_variant"] == 103202
+    # Turn 0 stays 0, and mid-career sync at turn 5 succeeds without discontinuity error.
+    pilot._settle_turn(0)
+    assert pilot.state["turn"] == 0
+    pilot._settle_turn(5)
+    assert pilot.state["turn"] == 5
+
+
+@pytest.mark.skipif(not (RUN_FRAMES / "000090-hold.jpg").is_file(), reason="fixture missing")
+def test_skip_button_state_and_story_upgrade(tmp_path, vision):
+    single_im = cv2.imread(str(RUN_FRAMES / "000090-hold.jpg"))
+    assert skip_button_state(single_im) == "single"
+    pilot = _make_pilot(tmp_path, vision)
+    single_page = Page(single_im, vision.scan(single_im))
+    assert pilot.story(single_page) is True
+    assert pilot.taps == [("skip-to-double", (256, 1248))]
+
+    if DOUBLE_SKIP_FRAME.is_file():
+        double_im = cv2.imread(str(DOUBLE_SKIP_FRAME))
+        assert skip_button_state(double_im) == "double"
+        pilot.taps.clear()
+        double_page = Page(double_im, vision.scan(double_im))
+        assert pilot.story(double_page) is False
+        assert pilot.taps == []
+
+
+@pytest.mark.skipif(not (RUN_FRAMES / "000090-hold.jpg").is_file(), reason="fixture missing")
+def test_consecutive_single_option_prompts_do_not_false_halt(tmp_path, vision):
+    im = cv2.imread(str(RUN_FRAMES / "000090-hold.jpg"))
+    base_info = vision.scan(im)
+    pilot = _make_pilot(tmp_path, vision)
+    for line in ("啊？！不行不行，不能给你", "嗯？都留岐小姐……？", "我在，那个，呃……"):
+        info = dict(base_info)
+        tokens = [t for t in base_info.get("tokens", []) if not (880 <= (t.get("bbox") or [0, 0, 0, 0])[1] <= 1140)]
+        tokens.append({"text": line, "confidence": 0.99, "bbox": [80, 960, 420, 1000]})
+        info["tokens"] = tokens
+        page = Page(im, info)
+        assert pilot.handle_options(page) is True
+    assert len(pilot.taps) == 3
+    assert len({p for p, _ in pilot.taps}) == 3
+
+
+@pytest.mark.skipif(not (RUN_FRAMES / "000122-hold.jpg").is_file(), reason="fixture missing")
+def test_single_button_debut_rank_next(tmp_path, vision):
+    pilot = _make_pilot(
+        tmp_path,
+        vision,
+        state={
+            "entered": True,
+            "turn": 11,
+            "pending": {"turn": 11, "action": "race:goal"},
+            "race": {"turn": 11, "name": None, "goal": True, "phase": "result", "scroll": 0},
+        },
+    )
+    page = _page(vision, RUN_FRAMES / "000122-hold.jpg")
+    assert pilot.race_screen(page) is True
+    assert pilot.taps[0][0] == "rank-next"
+    assert pilot.state["race"]["phase"] == "ranked"
+
+
+def test_landscape_skip_action_concert_and_modals():
+    import numpy as np
+    from core.career_runtime.device import landscape_skip_action
+
+    rng = np.random.default_rng(7)
+    live_bg = rng.integers(40, 200, (720, 1280, 3), dtype=np.uint8)
+
+    # 1. Hidden HUD -> wake overlay
+    assert landscape_skip_action(live_bg, []) == ("landscape-wake-hud", (200, 180))
+
+    # 2. Bottom-right [≡] disk visible -> open menu drawer
+    hud_frame = live_bg.copy()
+    cv2.circle(hud_frame, (1212, 658), 36, (250, 250, 250), -1)
+    assert landscape_skip_action(hud_frame, []) == ("landscape-open-menu", (1212, 656))
+
+    # 3. Tall white skip drawer open -> click top [跳过] slot
+    drawer_frame = live_bg.copy()
+    drawer_frame[339:640, 1177:1247] = (250, 250, 250)
+    assert landscape_skip_action(drawer_frame, []) == ("landscape-menu-skip", (1212, 395))
+
+    # 4. OCR menu tokens -> exact [跳过] token center
+    menu_tokens = [
+        {"text": "拍摄", "confidence": 0.99, "bbox": [1190, 62, 1235, 87]},
+        {"text": "跳过", "confidence": 0.99, "bbox": [1195, 406, 1233, 428]},
+        {"text": "旋转屏幕", "confidence": 0.99, "bbox": [1182, 497, 1245, 517]},
+    ]
+    assert landscape_skip_action(live_bg, menu_tokens) == ("landscape-menu-skip", (1214, 417))
+
+    # 5. [跳过确认] dialog -> confirm button
+    confirm_tokens = [
+        {"text": "跳过确认", "confidence": 0.995, "bbox": [576, 114, 706, 152]},
+        {"text": "即将跳过演出", "confidence": 0.991, "bbox": [567, 251, 713, 281]},
+        {"text": "取消", "confidence": 0.997, "bbox": [441, 536, 522, 574]},
+        {"text": "确定", "confidence": 0.999, "bbox": [754, 531, 847, 582]},
+    ]
+    assert landscape_skip_action(live_bg, confirm_tokens) == ("landscape-skip-confirm", (800, 556))
+
+    # 6. [获得歌曲] dialog -> close button
+    unlock_tokens = [
+        {"text": "获得歌曲", "confidence": 0.99, "bbox": [576, 114, 706, 152]},
+        {"text": "关闭", "confidence": 0.99, "bbox": [580, 530, 700, 580]},
+    ]
+    assert landscape_skip_action(live_bg, unlock_tokens) == ("landscape-close-unlock", (640, 555))
+
+    # 7. Dark transition -> wait without tapping
+    assert landscape_skip_action(np.zeros((720, 1280, 3), dtype=np.uint8), []) == ("landscape-wait", None)
+
+    # 8. Unrecognized dialog with 确定 -> fail-closed
+    assert landscape_skip_action(
+        live_bg, [{"text": "确定", "confidence": 0.99, "bbox": [750, 530, 845, 580]}]
+    ) == (None, None)
+
+
+def test_ura_manual_handoff_dates_map_to_turns_72_to_77():
+    from core.career_runtime.services import date_for_turn, freeze_services
+
+    frozen = freeze_services({
+        "manual_handoff": {
+            "dates": [
+                {"year_index": 4, "month": 1, "half": "first", "enabled": True},
+                {"year_index": 4, "month": 3, "half": "second", "enabled": True},
+            ]
+        }
+    })
+    assert frozen["pause_turns"] == [72, 77]
+    assert date_for_turn(72) == {"year_index": 4, "month": 1, "half": "first"}
+    assert date_for_turn(77) == {"year_index": 4, "month": 3, "half": "second"}
+
+
+def test_discarded_flag_marks_run_finished(tmp_path):
+    import json
+    from core.career_runtime.series import unfinished
+
+    run = tmp_path / "16384-20261225-000000-000"
+    run.mkdir()
+    (run / "state.json").write_text(json.dumps({"done": False}), encoding="utf-8")
+    assert unfinished(run) is True
+    (run / "discarded.flag").write_text("2026-12-25T19:50:00", encoding="utf-8")
+    assert unfinished(run) is False
+
+
+BORROW_FINAL = _env_path("UMA_UAF_BORROW_FINAL")
+
+
+@pytest.mark.skipif(not BORROW_FINAL.is_file(), reason="fixture missing")
+def test_borrowed_parent_final_confirmation_ready_to_spend(vision):
+    from core.career_runtime.portrait import opening_tp_cost
+    from core.uaf_cn.opening import ready_to_spend
+
+    page = _page(vision, BORROW_FINAL)
+    assert opening_tp_cost(page) == 15
+    assert ready_to_spend(page, {"name": "爱丽速子", "tp_limit": 30}) is True
+
+
+def _synth_page(tokens, *, fill=None):
+    import numpy as np
+    im = np.zeros((1280, 720, 3), dtype=np.uint8)
+    if fill:
+        for (x0, y0, x1, y1), bgr in fill:
+            im[y0:y1, x0:x1] = bgr
+    return Page(im, {"tokens": tokens})
+
+
+def _tok(text, x0, y0, x1, y1, conf=0.99):
+    return {"text": text, "confidence": conf, "bbox": [x0, y0, x1, y1]}
+
+
+@pytest.mark.skipif(not AUTO_PLAN_HOLD.is_file(), reason="fixture missing")
+def test_auto_plan_modal_dismissed_in_route_and_entry_pending(tmp_path, vision):
+    page = _page(vision, AUTO_PLAN_HOLD)
+    pilot_route = _make_pilot(
+        tmp_path,
+        vision,
+        state={"entered": True, "entry_pending": False, "locked_deck": LOCKED_DECK, "turn": 0, "actions": []},
+    )
+    assert pilot_route.route(page) is True
+    assert len(pilot_route.taps) == 1
+    assert pilot_route.taps[0][0] == "cancel-auto-plan"
+
+    pilot_entry = _make_pilot(
+        tmp_path,
+        vision,
+        state={"entered": False, "entry_pending": True, "locked_deck": LOCKED_DECK, "turn": 0, "actions": []},
+    )
+    assert pilot_entry.entry(page, allow_start=True) is True
+    assert pilot_entry.state["entered"] is True
+    assert pilot_entry.state["entry_pending"] is False
+    assert pilot_entry.taps[0][0] == "setup-cancel-auto-plan"
+
+
+def test_adopt_active_career_recovers_sibling_deck(tmp_path):
+    import json
+
+    runs = tmp_path / "runs"
+    old_run = runs / "16384-20261225-190000-001"
+    cur_run = runs / "16384-20261225-200000-002"
+    old_run.mkdir(parents=True)
+    cur_run.mkdir(parents=True)
+    (old_run / "state.json").write_text(
+        json.dumps({
+            "scenario": "uaf",
+            "entered": True,
+            "done": False,
+            "verified_variant": 103202,
+            "locked_deck": LOCKED_DECK,
+            "wins": [15, 14],
+            "outings": 2,
+        }),
+        encoding="utf-8",
+    )
+    pilot = _make_pilot(tmp_path)
+    pilot.log.root = cur_run
+    pilot.dev = SimpleNamespace(serial="127.0.0.1:16384", tap=lambda p, x, y: pilot.taps.append((p, (x, y))))
+    pilot.plan = dict(pilot.plan, borrow_card_id=0, owned_ids=[])
+    assert pilot.adopt_active_career(_synth_page([])) is True
+    assert pilot.state["entered"] is True
+    assert pilot.state["locked_deck"] == LOCKED_DECK
+    assert pilot.state["wins"] == [15, 14]
+    assert pilot.state["outings"] == 2
+
+
+def test_ryoka_outing_and_consecutive_race_sync_from_game(tmp_path):
+    pilot = _make_pilot(
+        tmp_path,
+        state={"entered": True, "turn": 15, "outings": 1, "outing_requested": 15, "actions": []},
+    )
+    outing_page = Page(
+        _synth_page([]).im,
+        {
+            "tokens": [
+                _tok("外出", 270, 300, 390, 350),
+                _tok("事件进度", 120, 420, 260, 455),
+                _tok("都留岐凉花", 150, 440, 320, 475),
+            ],
+            "fields": {"凉花已完成次数": 2, "凉花可选节点": 3},
+        },
+    )
+    assert pilot.route(outing_page) is True
+    assert pilot.state["outings"] == 2
+    assert pilot.state["outing_next"] == 3
+    assert pilot.taps[0][0] == "select-ryoka"
+
+    race_plan = {
+        "uma_id": 103202,
+        "name": "爱丽速子",
+        "outfit": "Lunatic Lab",
+        "goals": [11],
+        "schedule": {"22": "race.1022.junior.12.first"},
+        "deck": [],
+    }
+    pilot_race = _make_pilot(
+        tmp_path,
+        plan=race_plan,
+        state={
+            "entered": True,
+            "turn": 22,
+            "race_streak": 0,
+            "race": {"turn": 22, "name": "朝日杯未来锦标赛", "goal": False, "phase": "menu", "scroll": 0},
+            "actions": [],
+        },
+    )
+    consec_page = _synth_page(
+        [
+            _tok("连续参赛", 280, 360, 440, 410),
+            _tok("连续参赛次数将达到3次", 140, 560, 560, 610),
+            _tok("可能导致干劲低下", 180, 630, 520, 680),
+            _tok("取消", 140, 810, 260, 860),
+            _tok("确定", 460, 810, 580, 860),
+        ],
+        fill=[((440, 800, 600, 870), (40, 220, 120))],
+    )
+    assert pilot_race.race_screen(consec_page) is True
+    assert pilot_race.state["race_streak"] == 2
+    assert pilot_race.state["race"]["streak_ack"] is True
+    assert pilot_race.taps[0][0] == "planned-consecutive"
+
+
+@pytest.mark.skipif(not (RUN_FRAMES / "000122-hold.jpg").is_file(), reason="fixture missing")
+def test_post_race_rank_next_works_when_ranked_or_race_none(tmp_path, vision):
+    page = _page(vision, RUN_FRAMES / "000122-hold.jpg")
+    for race_state in (
+        None,
+        {"turn": 11, "name": None, "goal": True, "phase": "ranked", "scroll": 0},
+    ):
+        pilot = _make_pilot(
+            tmp_path,
+            vision,
+            state={"entered": True, "turn": 11, "race": race_state, "actions": []},
+        )
+        assert pilot.race_screen(page) is True
+        assert pilot.taps[0][0] == "rank-next"
+
+    retry_modal = _synth_page([
+        _tok("取消", 140, 810, 260, 860),
+        _tok("使用闹钟", 440, 600, 580, 650),
+        _tok("重新挑战", 440, 810, 580, 860),
+    ])
+    pilot_retry = _make_pilot(tmp_path, vision, state={"entered": True, "turn": 11, "race": None, "actions": []})
+    with pytest.raises(Hold, match="比赛重试页面"):
+        pilot_retry.race_screen(retry_modal)
+
+
+def test_block_regex_story_recharge_vs_store_and_network_hold(tmp_path):
+    from core.career_runtime.portrait import Halt
+
+    def _check_page(tokens):
+        pilot = _make_pilot(
+            tmp_path,
+            state={"entered": True, "entry_pending": False, "locked_deck": LOCKED_DECK, "turn": 0, "actions": []},
+        )
+        pilot.dev = SimpleNamespace(capture=lambda wait=0.35: _synth_page([]).im)
+        pilot.eyes = SimpleNamespace(scan=lambda im: {"tokens": tokens})
+        return pilot.page()
+
+    # Story bubble saying "给身体充值" must NOT Halt.
+    p = _check_page([
+        _tok("给身体充值一下!", 120, 960, 420, 1000),
+        _tok("跳过", 180, 1220, 290, 1265),
+    ])
+    assert p is not None
+
+    # Store dialog with "充值" (no story bar) MUST Halt.
+    with pytest.raises(Halt):
+        _check_page([_tok("充值", 280, 400, 440, 450)])
+
+    # Network error raises screenshot-preserving Hold (not Halt).
+    with pytest.raises(Hold, match="网络连接异常") as exc_info:
+        _check_page([_tok("网络连接错误", 220, 520, 500, 580)])
+    assert type(exc_info.value) is Hold
+
+
+def test_finish_follow_trainer_and_centered_evolution_confirm(tmp_path):
+    pilot = _make_pilot(
+        tmp_path,
+        state={
+            "entered": True,
+            "turn": 77,
+            "finishing": True,
+            "exit_training": True,
+            "rating_seen": True,
+            "factor_submitted": True,
+            "actions": [],
+        },
+    )
+    follow_page = _synth_page([
+        _tok("关注训练员", 260, 390, 460, 440),
+        _tok("取消", 140, 810, 260, 860),
+    ])
+    assert pilot.terminal(follow_page) is True
+    assert pilot.taps[0][0] == "dismiss-follow-trainer"
+
+    pilot_evo = _make_pilot(
+        tmp_path,
+        state={"entered": True, "turn": 77, "finishing": True, "exit_training": True, "actions": []},
+    )
+    evo_confirm = _synth_page(
+        [
+            _tok("技能进化确认", 240, 380, 480, 430),
+            _tok("是否确定进化技能", 200, 620, 520, 670),
+            _tok("确定", 460, 810, 580, 860),
+        ],
+        fill=[((440, 800, 600, 870), (40, 220, 120))],
+    )
+    assert pilot_evo.evolve(evo_confirm) is True
+    assert pilot_evo.taps[0][0] == "evolution-submit"
+
+
+def test_incremental_discipline_grid_skips_detail_and_catches_mismatch():
+    import json
+    from core.uaf_cn.training import candidate_discipline_grid, predict_next_grid, tabs_match_grid
+
+    # Turn 0 initializes uniquely from [5, 5, 5].
+    init = candidate_discipline_grid({"actions": []}, {"turn": 0, "totals": [5, 5, 5]})
+    assert init == [[1, 1, 1, 1, 1]] * 3
+
+    # Training step updates the right color row.
+    after_train = predict_next_grid(init, {"index": 0, "option": {"color": 0, "disc": [6, 0, 4, 0, 4]}})
+    assert after_train == [[7, 1, 5, 1, 5], [1, 1, 1, 1, 1], [1, 1, 1, 1, 1]]
+    assert candidate_discipline_grid({"tracked_grid": after_train}, {"turn": 1, "totals": [19, 5, 5]}) == after_train
+
+    # All-discipline +1 event (diffs == [5, 5, 5]) is handled cleanly.
+    bumped = candidate_discipline_grid({"tracked_grid": after_train}, {"turn": 2, "totals": [24, 10, 10]})
+    assert bumped == [[8, 2, 6, 2, 6], [2, 2, 2, 2, 2], [2, 2, 2, 2, 2]]
+
+    # Mismatched HUD totals or tab level falls back to opening detail.
+    assert candidate_discipline_grid({"tracked_grid": after_train}, {"turn": 1, "totals": [20, 5, 5]}) is None
+    bad_tabs = [
+        {"color": "blue", "level": 99},
+        {"color": "yellow", "level": 1},
+        {"color": "blue", "level": 5},
+        {"color": "yellow", "level": 1},
+        {"color": "blue", "level": 5},
+    ]
+    assert tabs_match_grid(bad_tabs, after_train) is False
+
+    if RUN1_DIR.is_dir():
+        boards = [json.loads(bp.read_bytes()) for bp in sorted(RUN1_DIR.glob("board-*.json"))]
+        actions = {json.loads(ap.read_bytes())["turn"]: json.loads(ap.read_bytes())["action"] for ap in sorted(RUN1_DIR.glob("action-*.json"))}
+        st = {"actions": [], "wins": []}
+        skipped = 0
+        last_b = None
+        for b in boards:
+            turn = b["board"]["turn"]
+            real_grid = b["board"]["discipline_levels"]
+            if last_b is not None:
+                lturn = last_b["board"]["turn"]
+                grid = st.get("tracked_grid")
+                for tt in range(lturn, turn):
+                    if actions.get(tt) == "ryoka_outing" and grid is not None:
+                        grid = [[min(100, v + 1) for v in row] for row in grid]
+                    elif tt == lturn and "train:" in actions.get(tt, "") and grid is not None:
+                        grid = predict_next_grid(grid, last_b["decision"])
+                st["tracked_grid"] = grid
+            cand = candidate_discipline_grid(st, b["hud"])
+            if cand is not None and tabs_match_grid(b["tabs"], cand):
+                assert cand == real_grid, f"False match at T{turn}: {cand} != {real_grid}"
+                skipped += 1
+            st["tracked_grid"] = real_grid
+            last_b = b
+        assert skipped >= 49 and skipped <= len(boards)
+
+
+def test_universal_post_race_branch_reward_and_event_cache(tmp_path):
+    from core.uaf_cn.events import (
+        _load_cached_event,
+        _reward_text,
+        _store_cached_event,
+        local_effects,
+        rank_effect,
+        universal_event_effects,
+    )
+
+    assets = BACKEND / "data" / "uaf"
+    # Universal post-race and fixed events
+    assert universal_event_effects({"story_id": "501032708"}, "比赛胜利!", 2)[1] == "通用赛后事件"
+    assert universal_event_effects({"story_id": "501032709"}, "赛事入围", 2)[1] == "通用赛后事件"
+    assert universal_event_effects({"story_id": "501032710"}, "比赛落败", 2)[1] == "通用赛后事件"
+    assert universal_event_effects({"story_id": "501032104"}, "夏季集训(第2年)期间", 2)[1] == "通用固定事件"
+    assert universal_event_effects({"story_id": "501032102"}, "新年祈福", 3)[1] == "通用固定事件"
+
+    # Multi-branch `di`, Ryoka `all_disc`, and `brf` resolve from local events.json when available
+    import json
+    events_json = BACKEND / "data" / "cn_uaf_end" / "events.json"
+    if not events_json.is_file() and EVENTS_JSON.is_file():
+        events_json = EVENTS_JSON
+    if events_json.is_file():
+        ev_rows = {
+            str(r["story_id"]): r
+            for r in json.loads(events_json.read_bytes())["entries"]
+        }
+        plan = {"uma_id": 103202, "deck": [{"card_id": 30161}, {"card_id": 30188}]}
+        assets = events_json.parents[1] / "uaf"
+        assert len(local_effects(assets, ev_rows["830161001"], plan, 2)) == 2
+        assert len(local_effects(assets, ev_rows["809044007"], plan, 2)) == 2
+        assert len(local_effects(assets, ev_rows["501032801"], plan, 2)) == 2
+        # `se` (status effect) still returns empty so it safely inspects in-game on first encounter
+        assert _reward_text(ev_rows["501032800"]["options"][0]["reference_effects"]) == ""
+
+    assert rank_effect("全部竞技等级+1 体力+50", 4, 50, [1.0] * 5) > rank_effect("体力+50", 4, 50, [1.0] * 5)
+
+    # Learned cache persists and reloads cleanly
+    _store_cached_event(tmp_path, "103202:501032800:2", ["速度+10", "体力+10"])
+    assert _load_cached_event({}, tmp_path, "103202:501032800:2", 2) == ["速度+10", "体力+10"]

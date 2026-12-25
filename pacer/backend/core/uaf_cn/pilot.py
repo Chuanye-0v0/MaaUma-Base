@@ -1,8 +1,9 @@
 """UAF's scenario adapter for the common CN portrait controller."""
 from pathlib import Path
 from ..career_runtime.portrait import PortraitCareer
+from ..career_runtime.races import race_home
 from .device import Hold, vivid
-from .opening import bright_green, setup_action, ready_to_spend
+from .opening import auto_plan_dismiss_action, bright_green, final_trainee_matches, setup_action, ready_to_spend
 from .policy import Policy
 from .presets import ExistingDeck, deck_page
 from .vision import Vision
@@ -11,6 +12,25 @@ from .turn_hooks import TurnHooks
 from .events import Events
 from .races import Races, due_race
 from .finish import Finish
+
+def skip_button_state(im):
+    """Return 'double', 'single', 'off', or None when bottom skip pill is mid-transition."""
+    if im is None or im.shape[:2] != (1280, 720):
+        return None
+    import cv2
+    pill = im[1230:1265, 185:330]
+    hsv = cv2.cvtColor(pill, cv2.COLOR_BGR2HSV)
+    green = ((hsv[:, :, 0] >= 34) & (hsv[:, :, 0] <= 86) & (hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 145)).mean()
+    a1 = (im[1238:1258, 276:287].min(axis=2) > 205).mean()
+    a2 = (im[1238:1258, 296:307].min(axis=2) > 205).mean()
+    if green >= 0.35 and a1 >= 0.18:
+        return 'double' if a2 >= 0.18 else 'single'
+    light = ((pill[:, :, 0] > 205) & (pill[:, :, 1] > 205) & (pill[:, :, 2] > 205)).mean()
+    gray_arrow = ((im[1238:1258, 276:307].max(axis=2) < 175) & (im[1238:1258, 276:307].min(axis=2) > 60)).mean()
+    if green < 0.08 and light >= 0.45 and gray_arrow >= 0.08:
+        return 'off'
+    return None
+
 
 def home_visible(p):
     return (p.has('^养成$',0,54,0,140) and p.has('^训练$',970,1070,270,446)
@@ -48,7 +68,132 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
     def run_label(self):
         return 'UAF · '+self.plan['name']+' · '+self.policy.version+' · '+self.policy.strategy_id
 
+    def in_career_screen(self, p):
+        return bool(super().in_career_screen(p)
+                    or auto_plan_dismiss_action(p) is not None
+                    or training_visible(p)
+                    or (p.has('^竞技项目详情$', 0, 120) and p.has('关闭', 1120))
+                    or (p.has('^商量$', 0, 112) and p.has('可商量次数'))
+                    or (p.has('可商量|次商量') and p.point('^关闭$', 775, 1010, 246, 480) is not None)
+                    or p.has('选项效果|^选项$'))
+
+    def _recover_sibling_deck(self):
+        import json
+        parent = self.log.root.parent
+        port = self.dev.serial.rsplit(':', 1)[-1]
+        prefix = f'{port}-'
+        candidates = []
+        for sibling in parent.glob(f'{prefix}*'):
+            if sibling == self.log.root or not sibling.is_dir():
+                continue
+            state_file = sibling / 'state.json'
+            if not state_file.is_file():
+                continue
+            try:
+                mtime = state_file.stat().st_mtime
+                st = json.loads(state_file.read_bytes())
+            except Exception:
+                continue
+            if st.get('scenario') != 'uaf':
+                continue
+            deck = st.get('locked_deck')
+            if not isinstance(deck, list) or len(deck) != 6:
+                continue
+            valid = True
+            parsed = []
+            for item in deck:
+                if not isinstance(item, dict):
+                    valid = False
+                    break
+                cid = item.get('card_id')
+                lb = item.get('limit_break')
+                if (str(cid) not in self.policy.forecast.cards
+                        or type(lb) is not int or not 0 <= lb <= 4):
+                    valid = False
+                    break
+                parsed.append(dict(card_id=int(cid), limit_break=lb))
+            if not valid:
+                continue
+            if self.plan.get('owned_ids'):
+                if [c['card_id'] for c in parsed[:5]] != [int(x) for x in self.plan['owned_ids']]:
+                    continue
+            if self.plan.get('borrow_card_id'):
+                if parsed[5]['card_id'] != int(self.plan['borrow_card_id']):
+                    continue
+            candidates.append((mtime, st, parsed))
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        for match_mode in (0, 1):
+            for _, st, parsed in candidates:
+                variant = st.get('verified_variant')
+                if match_mode == 0 and variant != self.plan['uma_id']:
+                    continue
+                if match_mode == 1 and variant is not None:
+                    continue
+                return st, parsed
+        return None, None
+
+    def adopt_active_career(self, p):
+        if self.state.get('locked_deck'):
+            self.bind_team(self.state['locked_deck'])
+            self.save(entered=True, entry_pending=False, verified_variant=self.plan['uma_id'])
+            self.log.event('entered', message='已识别局内画面，直接接管当前 UAF 育成')
+            return True
+        if self.plan.get('owned_ids') and len(self.plan['owned_ids']) == 5 and self.plan.get('borrow_card_id'):
+            team = []
+            for idx, cid in enumerate([*self.plan['owned_ids'], self.plan['borrow_card_id']]):
+                meta = self.policy.forecast.cards.get(str(cid))
+                if not meta:
+                    raise Hold(f'方案支援卡 {cid} 尚未收录，无法直接接管局内进度')
+                max_filled = next((lb for lb in range(4, -1, -1) if meta['cardValue'][lb].get('filled')), 0)
+                lb = max(self.plan.get('borrow_min_break', 0), max_filled) if idx == 5 else max_filled
+                team.append(dict(card_id=int(cid), limit_break=lb))
+            self.bind_team(team)
+            self.save(locked_deck=team, checked_deck=True, verified_variant=self.plan['uma_id'],
+                      entered=True, entry_pending=False)
+            self.log.event('entered', message='已按方案配卡接管当前 UAF 局内进度')
+            return True
+        st, deck = self._recover_sibling_deck()
+        if deck is not None:
+            self.bind_team(deck)
+            updates = dict(locked_deck=deck, checked_deck=True,
+                           verified_variant=self.plan['uma_id'],
+                           entered=True, entry_pending=False)
+            if (st.get('entered') is True and not st.get('done')
+                    and st.get('verified_variant') == self.plan['uma_id']):
+                for field in ('wins', 'wins_by_color', 'outings', 'unlocked',
+                              'ryoka_contacted', 'bonds', 'stat_caps', 'race_streak',
+                              'tracked_grid'):
+                    if field in st and not self.state.get(field):
+                        updates[field] = st[field]
+            self.save(**updates)
+            self.log.event('entered', message='已复用最近本机卡组记录，直接接管当前 UAF 局内进度')
+            return True
+        raise Hold('已在育成局内，但新记录尚未读取本局 6 张支援卡；请点「继续本轮」接管原记录，或在方案开启「按方案配卡」')
+
     def entry(self,p,allow_start=False):
+        if auto_act := auto_plan_dismiss_action(p):
+            if self.state.get('entry_pending'):
+                self.save(entered=True, entry_pending=False)
+                self.log.event('entered', message='已识别局内画面，直接接管当前 UAF 育成')
+            self.tap('setup-' + auto_act[0], auto_act[1], limit=3)
+            self.log.wait(0.55)
+            return True
+        if not self.state.get('entry_pending'):
+            pre = setup_action(p, self.plan, self.assets, self.state)
+            if pre and pre[0] in ('cancel-auto-plan', 'close-auto-plan', 'switch-normal-career'):
+                self.tap('setup-' + pre[0], pre[1], limit=3)
+                self.log.wait(0.55)
+                return True
+        if not self.state.get('entry_pending') and p.has('最终确认', 0, 114):
+            if self.state.get('verified_variant') != self.plan['uma_id'] and final_trainee_matches(p, self.plan):
+                self.save(verified_variant=self.plan['uma_id'])
+            if ((self.plan.get('select_variant') and self.state.get('verified_variant') != self.plan['uma_id'])
+                    or not self.state.get('locked_deck') or not self.state.get('checked_deck')):
+                cancel = p.point('^取消$', 1110, 1255, 60, 360) or (202, 1183)
+                self.log.event('back-from-final', message='最终确认尚未完成角色或卡组锁卡，自动退回核对')
+                self.tap('back-from-final', cancel, limit=2)
+                self.log.wait(0.65)
+                return True
         if self.plan.get('select_variant') and not self.state.get('entry_pending'):
             if p.has('选择养成优俊少女|选择育成优俊少女',105,219):
                 from ..auto_trainer.ordinary_trainee_selection import OrdinaryTraineeSelection
@@ -92,6 +237,9 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         if p.has('可商量|次商量') and (pos:=p.point('^关闭$',775,1010,246,480)):
             self.tap('consult-grant',pos)
             return True
+        if p.has('^获得歌曲$|^获得乐曲$|^解锁歌曲$', 80, 480) and (pos := p.point('^关闭$', 700, 1190, 220, 500)):
+            self.tap('song-unlock-close', pos)
+            return True
         if p.has('缩短事件设置') and p.has('缩短所有事件'):
             if vivid(p.im, (42,555,94,610),25,81)<.087:
                 self.tap('shorten-all',p.point('^缩短所有事件'))
@@ -113,19 +261,25 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         if p.has('继承完毕|觉醒等级提升|技能点数提升|友情槽|体力回复|干劲|牵绊|提升了|降低了|减少了|触发了|消除状态|启发等级|外出后|体力恢复|训练员|优俊少女|热情高涨|友情训练|训练效果|本局目标|引发|获得了|共创') or p.has('^养成$|^训练$|U.A.F',0,100):
             if (p.has('跳过|缩短版|记录',1190) and not p.has('^返回$|^确定$|^决定$|^取消$|^参赛$|^结束$|^比赛$|^训练$',920)
                     and not p.has('商量内容确认|休息确认|外出确认|调查|因子选择|养成结束确认')):
-                # The screen bottom is non-spending, even when a story has just advanced.
-                signature=tuple(s for s,x,y in p.labels if 210<y<1160)
-                if getattr(self,'last_story',None)==signature:
-                    self.unchanged_story+=1
-                    if self.unchanged_story>7:
+                # Upgrade single/off 跳过 to double-arrow (▶▶), and never tap (234,1247) while already ▶▶!
+                skip_state = skip_button_state(p.im)
+                if skip_state == 'single' or (skip_state == 'off' and p.has('跳过', 1190, 1279, 165, 355)):
+                    self.unchanged_story = 0
+                    self.tap('skip-to-double', (256, 1248), limit=4)
+                    self.log.wait(.25)
+                    return True
+                signature = tuple(s for s, x, y in p.labels if 210 < y < 1160)
+                if getattr(self, 'last_story', None) == signature:
+                    self.unchanged_story += 1
+                    if self.unchanged_story > 9:
                         raise Hold('剧情画面没有推进，保留现场')
+                    if self.unchanged_story in (3, 6):
+                        self.tap(f'story-nudge-{self.unchanged_story}', (110, 960), limit=2)
+                    self.log.wait(.24)
                     return True
-                self.last_story=signature
-                self.unchanged_story=0
-                if bright_green(p.im,230,1246):
-                    self.log.wait(.18)
-                    return True
-                self.tap('story-advance',(234,1247),limit=5)
+                self.last_story = signature
+                self.unchanged_story = 0
+                self.log.wait(.20)
                 return True
         return False
 
@@ -170,6 +324,10 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         return True
 
     def route(self,p):
+        if auto_act := auto_plan_dismiss_action(p):
+            self.tap(auto_act[0], auto_act[1], limit=3)
+            self.log.wait(0.45)
+            return True
         if (self.state['turn'] in (29,30,53,54) and p.has('跳过|缩短版',1180) and
                 (inherit:=p.point('^因子继承!?$',880,1150,224,480))):
             self.log.shot(p.im,'inherit')
@@ -185,13 +343,17 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 fields = p.info['fields']
                 count = fields.get('凉花已完成次数')
                 number = fields.get('凉花可选节点')
-                if count is None or not number or count!=self.state.get('outings',0):
+                if type(count) is not int or not 0 <= count < 5 or number != count + 1:
                     raise Hold('外出列表箭头和已完成次数不一致')
+                if count != self.state.get('outings', 0):
+                    self.save(outings=count)
                 if not p.has('都留岐[凉涼]花',365,498):
                     raise Hold('外出首行不是都留岐凉花')
                 self.log.shot(p.im,f'ryoka-{number}')
                 self.state['outing_next']=number
-                self.mark_action(self.state['turn'],'ryoka_outing')
+                prev_grid = self.state.get('tracked_grid')
+                next_grid = [[min(100, int(v) + 1) for v in row] for row in prev_grid] if prev_grid else None
+                self.mark_action(self.state['turn'], 'ryoka_outing', next_grid=next_grid)
                 self.tap('select-ryoka',(311,450),limit=1)
                 return True
         if self.meet_screen(p) or self.race_screen(p):

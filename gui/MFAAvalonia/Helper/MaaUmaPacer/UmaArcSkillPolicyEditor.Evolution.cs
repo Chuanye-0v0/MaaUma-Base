@@ -15,10 +15,14 @@ public sealed partial class UmaArcSkillPolicyEditor
 {
     private sealed record Evolution(string Card, string BaseId, string BaseName, string Id, string Name, bool Verified);
 
+    private sealed record ScenarioEvolution(string SkillId, string FromName, string Name, bool Verified);
+
     private readonly List<Evolution> evolutions = new();
+    private readonly List<ScenarioEvolution> scenarioEvolutions = new();
     private readonly Dictionary<string,string> evolutionTrainees = new();
     private readonly StackPanel evolutionPanel = new() {Name="ArcEvolution", Spacing=7};
     private readonly StackPanel evolutionRows = new() {Name="ArcEvolutionChoices", Spacing=5};
+    private readonly StackPanel scenarioEvolutionRows = new() {Name="ArcScenarioEvolutionChoices", Spacing=4};
     private readonly TextBlock evolutionNote = Note("");
     private readonly TextBlock evolutionReference = Note("");
     private readonly Expander scenarioEvolution = new()
@@ -84,16 +88,23 @@ public sealed partial class UmaArcSkillPolicyEditor
             }
             if (extra["scenario_entries"] is JArray scenario)
             {
-                var rowsForUaf = scenario.OfType<JObject>()
-                    .Where(r => r["scenario_id"]?.ToString()=="uaf" && r["skill_id"] != null
-                        && r["from_name"] != null && r["name"] != null)
-                    .DistinctBy(r => r["skill_id"]!.ToString())
-                    .Select(r => $"{r["from_name"]} → {r["name"]}").ToArray();
-                if (rowsForUaf.Length > 0)
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var r in scenario.OfType<JObject>())
                 {
-                    scenarioEvolution.Content = Note(string.Join(Environment.NewLine, rowsForUaf));
+                    var sid = r["skill_id"]?.ToString() ?? "";
+                    var fromName = r["from_name"]?.ToString() ?? "";
+                    var name = r["name"]?.ToString() ?? "";
+                    if (r["scenario_id"]?.ToString() != "uaf" || sid.Length == 0
+                        || string.IsNullOrWhiteSpace(fromName) || string.IsNullOrWhiteSpace(name)
+                        || !seen.Add(sid)) continue;
+                    var verified = r["cn_verified"]?.Type == JTokenType.Boolean && (bool)r["cn_verified"]!;
+                    scenarioEvolutions.Add(new(sid, fromName, name, verified));
+                }
+                if (scenarioEvolutions.Count > 0)
+                {
+                    scenarioEvolution.Content = scenarioEvolutionRows;
                     PacerPolishTheme.StyleContentExpander(scenarioEvolution,
-                        $"UAF 剧本进化 · {rowsForUaf.Length} 项（译名仅供参考）");
+                        $"UAF 剧本进化 · {scenarioEvolutions.Count} 项（可单独取消勾选跳过）");
                 }
             }
         }
@@ -138,6 +149,43 @@ public sealed partial class UmaArcSkillPolicyEditor
         evoBranchPicker.SelectedIndex = FindChoiceIndex(EvolutionBranches, CanonicalBranch(branch), -1);
         byCard = policy?["by_card"]?.DeepClone() as JObject ?? new JObject();
         RenderEvolutionChoices();
+    }
+
+    private void RenderScenarioEvolutionChoices()
+    {
+        scenarioEvolutionRows.Children.Clear();
+        var overrides = loaded.Obj("evolution_policy")?.Obj("overrides");
+        foreach (var item in scenarioEvolutions)
+        {
+            var skipped = string.Equals((string?)overrides?[item.FromName], "skip", StringComparison.OrdinalIgnoreCase);
+            var suffix = item.Verified ? "" : "（译名仅供参考）";
+            var cb = new CheckBox
+            {
+                Name = "ArcScenarioEvo" + item.SkillId,
+                Content = $"{item.FromName} → {item.Name}{suffix}",
+                IsChecked = !skipped,
+            };
+            cb.IsCheckedChanged += (_, _) =>
+            {
+                if (loading) return;
+                var policy = loaded["evolution_policy"] as JObject;
+                if (policy == null)
+                {
+                    policy = new JObject { ["enabled"] = evoEnabled.IsChecked == true, ["overrides"] = new JObject() };
+                    loaded["evolution_policy"] = policy;
+                }
+                var map = policy["overrides"] as JObject;
+                if (map == null)
+                {
+                    map = new JObject();
+                    policy["overrides"] = map;
+                }
+                if (cb.IsChecked == false) map[item.FromName] = "skip";
+                else if (string.Equals((string?)map[item.FromName], "skip", StringComparison.OrdinalIgnoreCase)) map.Remove(item.FromName);
+                Notify();
+            };
+            scenarioEvolutionRows.Children.Add(cb);
+        }
     }
 
     private JObject ReadEvolution()
@@ -216,6 +264,7 @@ public sealed partial class UmaArcSkillPolicyEditor
             row.Children.Add(picker);
             evolutionRows.Children.Add(row);
         }
+        RenderScenarioEvolutionChoices();
         RefreshEvolutionState();
     }
 
@@ -223,7 +272,8 @@ public sealed partial class UmaArcSkillPolicyEditor
     {
         var enabled = evoEnabled.IsChecked == true;
         evolutionPanel.IsVisible = TerminalSkills;
-        scenarioEvolution.IsVisible = evolutionScenario == "uaf" && scenarioEvolution.Content != null;
+        scenarioEvolution.IsVisible = evolutionScenario == "uaf" && scenarioEvolutions.Count > 0;
+        scenarioEvolutionRows.IsEnabled = enabled;
         evoBranchPicker.IsEnabled = enabled;
         evolutionRows.IsVisible = enabled && evolutionRows.Children.Count > 0;
         evolutionReference.IsVisible = enabled && !string.IsNullOrEmpty(evolutionReference.Text);

@@ -304,7 +304,10 @@ public sealed partial class UmaPacerView
         openRecords.Click += (_,_) => {
             var selected=(records.SelectedItem as Choice)?.Path;
             var folder=string.IsNullOrEmpty(selected) ? runRoot : selected;
-            if(folder!=null)Process.Start(new ProcessStartInfo(folder) { UseShellExecute=true });
+            if(!string.IsNullOrEmpty(folder)) {
+                System.IO.Directory.CreateDirectory(folder);
+                Process.Start(new ProcessStartInfo(folder) { UseShellExecute=true });
+            }
         };
         if(pacerCenter) {
             // The existing report buttons and handlers are reparented, not duplicated.
@@ -324,12 +327,13 @@ public sealed partial class UmaPacerView
         var bottom = new StackPanel { Name="PacerFooter",Margin = new Thickness(0,10,0,0),Spacing=5 };
         var buttons = footerButtons = new WrapPanel { Name="PacerFooterButtons",Orientation = Orientation.Horizontal,
             HorizontalAlignment=HorizontalAlignment.Stretch };
-        if(pacerCenter){buttons.Children.Add(resumeWorkflowSnapshot);buttons.Children.Add(resumeRecord);buttons.Children.Add(continueFound);buttons.Children.Add(resumeManualHandoff);}
+        if(pacerCenter){buttons.Children.Add(resumeWorkflowSnapshot);buttons.Children.Add(discardUafRun);buttons.Children.Add(resumeRecord);buttons.Children.Add(continueFound);buttons.Children.Add(resumeManualHandoff);}
         buttons.Children.Add(start); buttons.Children.Add(pause); buttons.Children.Add(stop);
         resumeRecord.Click+=async(_,_)=>await ResumeSavedCareer();
         continueFound.Click+=async(_,_)=>await ContinueFoundCareer();
         resumeManualHandoff.Click+=async(_,_)=>await ResumeManualHandoff();
         resumeWorkflowSnapshot.Click+=async(_,_)=>await ResumeWorkflowSnapshot();
+        discardUafRun.Click+=(_,_)=>DiscardPendingUafRun();
         newCareerAfterHandoff.IsCheckedChanged+=(_,_)=> {
             if(applying)return;
             if(newCareerAfterHandoff.IsChecked==true&&CanChooseNewCareer(context())) {

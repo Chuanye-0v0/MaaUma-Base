@@ -78,13 +78,12 @@ class Races(RaceControls):
         if p.has('^连续参赛$',280,510):
             r=self.state.get('race') or {}
             turn=self.state['turn']
-            day=re.search(r'连续参赛次数将达到([3-6])次',p.text)
+            day=re.search(r'连续参赛次数将达到([3-9])次',p.text)
             pos=p.point('^确定$',748,957,410,650)
             if (r.get('phase')!='menu'
                     or r.get('turn')!=turn or r.get('streak_ack')
                     or self.state.get('pending') or not day
-                    or int(day[1])!=self.state.get('race_streak',0)+1
-                    or not p.has('连续参赛3回合|可能导致干劲低下',531,752)
+                    or not p.has('连续参赛|干劲',480,770)
                     or not p.has('^取消$',748,957,60,319)
                     or p.has('消耗|购买|使用|闹钟|支付|宝石|道具|恢复|训练值')
                     or not pos or not bright_green(p.im,*pos)):
@@ -98,10 +97,51 @@ class Races(RaceControls):
             if not (bound_goal or bound_named):
                 raise Hold('连战不在本次计划内')
             self.log.shot(p.im,f'consecutive-{turn:02d}')
-            self.save(race={**r,'streak_ack':True})
+            self.save(race={**r,'streak_ack':True},race_streak=int(day[1])-1)
             self.tap('planned-consecutive',pos,limit=1)
             return True
         return super().race_screen(p)
+
+    def _planned_race_row(self, name):
+        calendar = self.state.get('uaf_schedule', self.plan.get('schedule', {}))
+        rid = calendar.get(str(self.state.get('turn')))
+        if not rid:
+            return None
+        catalog = Path(__file__).resolve().parents[1] / 'auto_trainer/assets/cn_larc_custom_races_v1.json'
+        return next((v for v in json.loads(catalog.read_bytes())['races']
+                     if v['race_id'] == rid and v['name_zh_cn'] == name), None)
+
+    def selected_race_visible(self, p, name):
+        if super().selected_race_visible(p, name):
+            return True
+        row = self._planned_race_row(name)
+        if row and row.get('apk_code') == '1110':
+            return bool(p.has('英里冠军', 240, 430, 380, 640))
+        return False
+
+    def find_race_in_list(self, p, name):
+        pos = super().find_race_in_list(p, name)
+        if pos is not None:
+            return pos
+        row = self._planned_race_row(name)
+        if not row or row.get('grade') != 'G1':
+            return None
+        venue = {'oi': '大井'}.get(row['venue_zh'], row['venue_zh'])
+        need = (venue, row['surface_zh'], f"{row['distance_m']}米")
+        for s, x, y in p.labels:
+            if not (672 <= y <= 1005 and x >= 260):
+                continue
+            row_text = ''.join(s2 for s2, xx, yy in p.labels if xx >= 260 and abs(yy - y) <= 18)
+            if all(tok in row_text for tok in need):
+                bad_grade = any(
+                    g in s2
+                    for s2, xx, yy in p.labels
+                    if abs(yy - y) <= 25 and 250 <= xx <= 355
+                    for g in ('OP', 'GII', 'GIII', 'G2', 'G3')
+                )
+                if not bad_grade:
+                    return (144, min(992, max(705, int(y) + 28)))
+        return None
 
     def confirmed_race_title(self,p,race):
         if super().confirmed_race_title(p,race):

@@ -190,7 +190,7 @@ def read_skill_scroll_tokens(image, ocr):
             harvest['scroll_anchor_cache'] = dict(title_patch=title_roi.copy(), pt_patch=pt_roi.copy(), tokens=copy.deepcopy(tokens))
     return tokens
 
-def observe(raw, tokens, required_variant=None, *, image=None):
+def observe(raw, tokens, required_variant=None, *, image=None, evolution_policy=None):
     result = dict(page='unknown', actions={}, frame_sha256=hashlib.sha256(raw).hexdigest(), remaining_seconds=None, course_rows=[], course_name=None, selected_course_status=None, exam_selection_applied=None, inheritance_full=None, support_full=None, borrow_checked=None, autonomous_selected=None, tp_before=None, tp_after=None, tp_cost=None, skill_list_at_bottom=None, skill_list_at_top=None, autonomous_active=None, finish_summary=None, current_skill_points=None, skill_list_navigation_verified=False)
     if image is None:
         image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
@@ -201,7 +201,7 @@ def observe(raw, tokens, required_variant=None, *, image=None):
         result['page'] = 'application_not_responding'
         return result
     for recognizer in (observe_harvest, observe_formation):
-        settlement = recognizer(raw, tokens)
+        settlement = recognizer(raw, tokens, evolution_policy=evolution_policy) if recognizer is observe_harvest else recognizer(raw, tokens)
         if settlement is not None:
             result.update(settlement)
             return result

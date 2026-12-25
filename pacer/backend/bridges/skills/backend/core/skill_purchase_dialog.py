@@ -484,10 +484,9 @@ def inspect_skill_multi_purchase_success_dialog(image: Any, *, confirmed_item_id
     if close_control is None or any((ratio < 0.35 for ratio in icon_chroma)) or any((ratio >= 0.2 for ratio in trailing_chroma)):
         return rejected
     runtime = resolve_tesseract_runtime()
-    title = _ocr_variants(image[375 + delta:450 + delta, 115:610], runtime=runtime)
+    title, title_ok = _read_success_dialog_title(image[375 + delta:450 + delta, 115:610], runtime=runtime)
     status = _ocr_variants(image[735 + footer_delta:790 + footer_delta, 200:525], runtime=runtime)
     close = _ocr_variants(image[805 + footer_delta:860 + footer_delta, 270:450], runtime=runtime)
-    title_ok = _supported_exact(title, '成功获得技能', minimum=0.9, count=2)
     if (not title_ok and verified_selection and scrollable
             and _supported_exact(title,'成功获得技能',minimum=.9,count=1)):
         # In a tall cart one row of the green band leaks into the background.
@@ -502,6 +501,19 @@ def inspect_skill_multi_purchase_success_dialog(image: Any, *, confirmed_item_id
     if not (title_ok and status_ok and close_ok) or danger:
         return rejected
     return {'accepted': True, 'page_kind': 'skill_purchase_success', 'screen_kind': 'skill_purchase_success', 'dialog_title': '成功获得技能', 'status_text': '已获得技能', 'confirmed_item_ids': list(confirmed_item_ids), 'icon_count': None if scrollable else len(confirmed_item_ids), 'visible_icon_count': len(icon_regions), 'count_source': 'verified_selection_receipt' if scrollable else 'visible_grid', 'icon_chroma': [round(value, 4) for value in icon_chroma], 'trailing_chroma': [round(value, 4) for value in trailing_chroma], 'close_control': close_control, 'dangerous_resource_flags': [], 'currency_scope': 'skill_points_only', 'observed_currency': 'skill_points'}
+
+def _read_success_dialog_title(title_crop: np.ndarray, *, runtime: Any) -> tuple[list[dict[str, Any]], bool]:
+    title = _ocr_variants(title_crop, runtime=runtime)
+    if _supported_exact(title, '成功获得技能', minimum=0.9, count=2):
+        return title, True
+    rapid_title = _rapid_confirmation_candidates(title_crop)
+    combined = title + rapid_title
+    title_ok = (
+        _supported_exact(combined, '成功获得技能', minimum=0.9, count=2)
+        or _supported_exact(rapid_title, '成功获得技能', minimum=0.9, count=1)
+    )
+    return combined, title_ok
+
 
 def _icon_chroma_ratio(image: np.ndarray) -> float:
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
@@ -524,10 +536,9 @@ def _inspect_skill_purchase_success_layout(image: Any, *, confirmed_item_ids: li
     if close_control is None or any((ratio < 0.35 for ratio in icon_chroma)) or trailing_chroma >= 0.2:
         return rejected
     runtime = resolve_tesseract_runtime()
-    title = _ocr_variants(image[375:450, 115:610], runtime=runtime)
+    title, title_ok = _read_success_dialog_title(image[375:450, 115:610], runtime=runtime)
     status = _ocr_variants(image[735:790, 200:525], runtime=runtime)
     close = _ocr_variants(image[810:855, 275:445], runtime=runtime)
-    title_ok = _supported_exact(title, '成功获得技能', minimum=0.9, count=2)
     status_ok = _supported_exact(status, '已获得技能', minimum=0.85, count=4)
     close_ok = _supported_exact(close, '关闭', minimum=0.4, count=2)
     recognized_text = ' '.join((str(candidate['text']) for candidate in title + status + close))

@@ -31,7 +31,7 @@ public sealed partial class UmaPacerView
     {
         if(workflowLibrary != null)return workflowLibrary;
         workflowLibrary = new UmaWorkflowLibraryView(RequestWorkflow, AcceptWorkflowSnapshot, CaptureWorkflowPolicies);
-        workflowLibrary.RegisterScenario("uaf",ShowUafRun);
+        workflowLibrary.RegisterScenario("uaf",StartUafFromOverviewAsync);
         workflowLibrary.SkillLearningRequested+=()=>MidSkillSettingsRequested?.Invoke();
         workflowLibrary.RaceScheduleRequested+=()=>RaceScheduleSettingsRequested?.Invoke();
         workflowLibrary.DeckEventsRequested+=()=>ConfigEventsRequested?.Invoke();
@@ -145,6 +145,7 @@ public sealed partial class UmaPacerView
     }
     private async Task ResumeWorkflowSnapshot()
     {
+        if(IsUafScenario){await ResumeUafFromOverviewAsync();return;}
         if(resumeUsesLegacyRecord){await ResumeSavedCareer();return;}
         if(workflowRoot==null||NewCareerSelected(context())||ManualHandoffWaiting||ManualHandoffTerminal)return;
         try {

@@ -1,7 +1,7 @@
 {
   "interface_version": 2,
   "name": "MaaUma 普通版",
-  "version": "0.8.16",
+  "version": "0.8.17",
   "rid": "umaa-public",
   "mirrorchyan_rid": "MaaUma-Base",
   "mirrorchyan_multiplatform": true,
@@ -48,6 +48,7 @@
       "description": "仅当前登录账号。勾选加入队列，点击项目调整设置；预览不收取真实奖励。",
       "option": [
         "技能学习",
+        "结算技能进化",
         "JJC编成",
         "完成后"
       ],
@@ -100,7 +101,7 @@
       "name": "限时传奇赛",
       "entry": "UmaLimitedLegend",
       "default_check": false,
-      "description": "当期活动自动识别对手；评价降序选择场地/距离至少 B 的马，跑完剩余免费次数并领取两类限定任务奖励。不用道具、不补票；异常保留原回执，不自动重放。",
+      "description": "当期活动自动识别对手；评价降序选择场地/距离至少 B 的马，跑完剩余免费次数并领取两类限定任务奖励。不用道具、不补票；异常保留原回执，不自动重放。 未检测到当期活动入口时自动跳过并返回主页，继续执行后续日活。",
       "option": []
     },
     {
@@ -116,9 +117,10 @@
       "default_check": false,
       "option": [
         "大赛参赛场数",
+        "大赛门票策略",
         "大赛报名组别"
       ],
-      "description": "选择最多5、10、15或20场，每轮5场；资源不足就正常结束，显示实际完成场数。只确认当前报名页面和可用按钮，不核算票数增减。无票时每轮报名允许30宝石（萝卜），其他购买或补资源禁止。未报名时按所选组别报名一次，已报名沿用，不自动换组。已有完整3匹编成沿用，空缺才自动编成。"
+      "description": "选择最多5、10、15或20场，每轮5场；优先使用每日免费场次与限定任务免费参赛券，默认0宝石（可在「大赛门票策略」中按需放开每轮30宝石）。无可用次数时正常结束。"
     },
     {
       "name": "LOH英雄联赛",
@@ -134,7 +136,7 @@
       "name": "目标！最强团队",
       "entry": "UmaStrongestTeam",
       "default_check": false,
-      "description": "多账号日活：每日最多15场耗票招揽赛，免费特别赛另计。只用已有迷你胡萝卜果冻最多5份、已有闹钟最多5次；招揽只花活动积分并保留队长，不买资源。",
+      "description": "多账号日活：每日最多15场耗票招揽赛，免费特别赛另计。只用已有迷你胡萝卜果冻最多5份、已有闹钟最多5次；招揽只花活动积分并保留队长，不买资源。 未检测到当期活动入口时自动跳过并返回主页，继续执行后续日活。",
       "option": [
         "最强团队招揽赛上限",
         "最强团队额外补票",
@@ -145,11 +147,20 @@
       "name": "竞速嘉年华",
       "entry": "UmaRacingCarnival",
       "default_check": false,
-      "description": "按轮序或指定赛道参战竞速嘉年华（默认困难、复用传奇选马），出现隐藏挑战赛可优先参战，RP不足时按次数自动消耗已有迷你胡萝卜果冻，并自动领取日常与期间限定任务奖励。严禁花宝石、兑换或进养成。",
+      "description": "按轮序或指定赛道参战竞速嘉年华（默认困难、复用传奇选马），出现隐藏挑战赛可优先参战，RP不足时按次数自动消耗已有迷你胡萝卜果冻，并自动领取日常与期间限定任务奖励。严禁花宝石、兑换或进养成。 未检测到当期活动入口时自动跳过并返回主页，继续执行后续日活。",
       "option": [
         "嘉年华选择对手",
         "嘉年华出现隐藏先打",
         "嘉年华参赛次数"
+      ]
+    },
+    {
+      "name": "免费招募",
+      "entry": "UmaFreeGacha",
+      "default_check": false,
+      "description": "自动巡检并抽取活动免费单抽／免费十连；支持十选二未设置时自动选精选卡，双重锁死零宝石与零招募券消耗，当天已抽自动跳过。",
+      "option": [
+        "免费招募范围"
       ]
     }
   ],
@@ -194,7 +205,7 @@
     "大赛参赛场数": {
       "type": "select",
       "default_case": "20",
-      "description": "每轮5场；没票时每轮可用30宝石（萝卜），不只最后一轮。最多20场/4轮；全用宝石最多120。无可用次数时正常收尾，不补体力或购买其他资源。",
+      "description": "每轮5场，最多20场/4轮；是否允许无券时花30宝石由「大赛门票策略」控制。",
       "cases": [
         {
           "name": "5",
@@ -202,8 +213,7 @@
             "UmaChampionsRace": {
               "custom_action_param": {
                 "rounds": 1,
-                "allow_final_jewels": false,
-                "allow_jewels": true
+                "allow_final_jewels": false
               }
             }
           }
@@ -214,8 +224,7 @@
             "UmaChampionsRace": {
               "custom_action_param": {
                 "rounds": 2,
-                "allow_final_jewels": false,
-                "allow_jewels": true
+                "allow_final_jewels": false
               }
             }
           }
@@ -226,8 +235,7 @@
             "UmaChampionsRace": {
               "custom_action_param": {
                 "rounds": 3,
-                "allow_final_jewels": false,
-                "allow_jewels": true
+                "allow_final_jewels": false
               }
             }
           }
@@ -238,8 +246,7 @@
             "UmaChampionsRace": {
               "custom_action_param": {
                 "rounds": 4,
-                "allow_final_jewels": false,
-                "allow_jewels": true
+                "allow_final_jewels": false
               }
             }
           }
@@ -1327,7 +1334,10 @@
                 "scenario": "uaf"
               }
             }
-          }
+          },
+          "option": [
+            "考试课程"
+          ]
         }
       ]
     },
@@ -3804,6 +3814,201 @@
           }
         }
       }
+    },
+    "考试课程": {
+      "type": "select",
+      "default_case": "自动（优先未挑战／无成绩）",
+      "description": "仅在育成剧本选择 UAF 时生效。自动模式优先挑选未挑战课程，全部有记录后允许重考「无成绩」课程。",
+      "cases": [
+        {
+          "name": "自动（优先未挑战／无成绩）",
+          "pipeline_override": {
+            "UmaPlant": {
+              "custom_action_param": {
+                "exam_course": "",
+                "allow_ungraded_exam": true
+              }
+            }
+          }
+        },
+        {
+          "name": "短距离课程",
+          "pipeline_override": {
+            "UmaPlant": {
+              "custom_action_param": {
+                "exam_course": "短距离课程",
+                "allow_ungraded_exam": true
+              }
+            }
+          }
+        },
+        {
+          "name": "英里课程",
+          "pipeline_override": {
+            "UmaPlant": {
+              "custom_action_param": {
+                "exam_course": "英里课程",
+                "allow_ungraded_exam": true
+              }
+            }
+          }
+        },
+        {
+          "name": "中距离课程",
+          "pipeline_override": {
+            "UmaPlant": {
+              "custom_action_param": {
+                "exam_course": "中距离课程",
+                "allow_ungraded_exam": true
+              }
+            }
+          }
+        },
+        {
+          "name": "长距离课程",
+          "pipeline_override": {
+            "UmaPlant": {
+              "custom_action_param": {
+                "exam_course": "长距离课程",
+                "allow_ungraded_exam": true
+              }
+            }
+          }
+        },
+        {
+          "name": "泥地课程",
+          "pipeline_override": {
+            "UmaPlant": {
+              "custom_action_param": {
+                "exam_course": "泥地课程",
+                "allow_ungraded_exam": true
+              }
+            }
+          }
+        },
+        {
+          "name": "特殊课程",
+          "pipeline_override": {
+            "UmaPlant": {
+              "custom_action_param": {
+                "exam_course": "特殊课程",
+                "allow_ungraded_exam": true
+              }
+            }
+          }
+        },
+        {
+          "name": "自由课程",
+          "pipeline_override": {
+            "UmaPlant": {
+              "custom_action_param": {
+                "exam_course": "自由课程",
+                "allow_ungraded_exam": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "结算技能进化": {
+      "type": "select",
+      "default_case": "自动进化（默认分支1＋剧本进化）",
+      "description": "控制收菜结算时的觉醒技能进化与剧本技能进化选择；纯刷白因子种马可选「全部不进化」。",
+      "cases": [
+        {
+          "name": "自动进化（默认分支1＋剧本进化）",
+          "pipeline_override": {
+            "UmaHarvest": {
+              "custom_action_param": {
+                "skill_evolution": "branch_1"
+              }
+            }
+          }
+        },
+        {
+          "name": "优先分支2＋剧本进化",
+          "pipeline_override": {
+            "UmaHarvest": {
+              "custom_action_param": {
+                "skill_evolution": "branch_2"
+              }
+            }
+          }
+        },
+        {
+          "name": "全部不进化（跳过进化）",
+          "pipeline_override": {
+            "UmaHarvest": {
+              "custom_action_param": {
+                "skill_evolution": "skip"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "免费招募范围": {
+      "type": "select",
+      "default_case": "自动巡检（支援卡＋马娘）",
+      "cases": [
+        {
+          "name": "自动巡检（支援卡＋马娘）",
+          "pipeline_override": {
+            "UmaFreeGacha": {
+              "custom_action_param": {
+                "scope": "auto"
+              }
+            }
+          }
+        },
+        {
+          "name": "仅支援卡池（协助卡）",
+          "pipeline_override": {
+            "UmaFreeGacha": {
+              "custom_action_param": {
+                "scope": "support"
+              }
+            }
+          }
+        },
+        {
+          "name": "仅马娘池（优俊少女）",
+          "pipeline_override": {
+            "UmaFreeGacha": {
+              "custom_action_param": {
+                "scope": "uma"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "大赛门票策略": {
+      "type": "select",
+      "default_case": "仅用免费次数与免费券（0宝石）",
+      "description": "优先使用每日免费场次与大厅限定任务赠送的免费参赛券；默认绝不消耗宝石（萝卜）。",
+      "cases": [
+        {
+          "name": "仅用免费次数与免费券（0宝石）",
+          "pipeline_override": {
+            "UmaChampionsRace": {
+              "custom_action_param": {
+                "allow_jewels": false
+              }
+            }
+          }
+        },
+        {
+          "name": "无免费券时允许30宝石报名",
+          "pipeline_override": {
+            "UmaChampionsRace": {
+              "custom_action_param": {
+                "allow_jewels": true
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

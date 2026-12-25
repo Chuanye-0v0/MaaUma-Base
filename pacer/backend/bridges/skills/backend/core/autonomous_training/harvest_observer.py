@@ -6,12 +6,6 @@ from pathlib import Path
 import cv2
 import numpy as np
 from core.page_identity import PageIdentity
-if __package__:
-    from .skill_evolution import resolve_skill_evolution_page, _valid_box, _norm_evo_text
-else:
-    from bridges.skills.backend.core.autonomous_training.skill_evolution import (
-        resolve_skill_evolution_page, _valid_box, _norm_evo_text,
-    )
 
 
 _FRAME_SHAPE = (1280, 720)
@@ -113,6 +107,163 @@ def _finish_dialog(good,exact,contains,within,normalized,image):
     return answer
 
 
+def _observe_scenario_skill_evolution(
+    image: np.ndarray,
+    good: list[dict],
+    within,
+    normalized,
+    exact,
+    evolution_policy: dict | None = None,
+) -> dict:
+    """Handle the checkbox-based scenario skill evolution selection modal."""
+    from core.autonomous_training.skill_evolution import _norm_evo_text
+
+    result: dict = {"page": "skill_evolution_select", "actions": {}}
+    banner_tokens = sorted(
+        (t for t in good if within(t, (40, 1020, 580, 1095))),
+        key=lambda t: (t["bbox"][1], t["bbox"][0]),
+    )
+    orange_text = "".join(normalized(t) for t in banner_tokens)
+    m_rem = re.search(r"还可选择(\d+)", orange_text)
+    remaining_choices = int(m_rem.group(1)) if m_rem else 0
+
+    default_want = True
+    overrides_norm: dict[str, str] = {}
+    if isinstance(evolution_policy, dict):
+        if (
+            evolution_policy.get("enabled") is False
+            or str(evolution_policy.get("default_branch", "")).strip() in {"skip", "none", "no_evolve"}
+        ):
+            default_want = False
+        overrides_norm = {
+            _norm_evo_text(k): str(v).strip()
+            for k, v in (evolution_policy.get("overrides") or {}).items()
+            if _norm_evo_text(k) and isinstance(v, str) and v.strip()
+        }
+
+    card_roi = image[120:1010, 100:690]
+    phsv = cv2.cvtColor(card_roi, cv2.COLOR_BGR2HSV)
+    pink = (
+        (phsv[:, :, 0] >= 140) & (phsv[:, :, 0] <= 179)
+        & (phsv[:, :, 1] >= 40) & (phsv[:, :, 2] >= 150)
+    ).astype(np.uint8)
+    num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(pink)
+    pink_cards = sorted(
+        (
+            (120 + int(stats[i, cv2.CC_STAT_TOP]), int(stats[i, cv2.CC_STAT_HEIGHT]))
+            for i in range(1, num)
+            if stats[i, cv2.CC_STAT_WIDTH] >= 250 and stats[i, cv2.CC_STAT_HEIGHT] >= 50
+        ),
+        key=lambda r: r[0],
+    )
+
+    cb_roi = cv2.cvtColor(image[120:1010, 25:98], cv2.COLOR_BGR2GRAY)
+    cb_edges = cv2.Canny(cb_roi, 30, 90)
+    cnts, _ = cv2.findContours(cb_edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    raw_cbs = []
+    for c in cnts:
+        x, y, w, h = cv2.boundingRect(c)
+        if 32 <= w <= 68 and 32 <= h <= 68:
+            raw_cbs.append((25 + x + w // 2, 120 + y + h // 2))
+    raw_cbs.sort(key=lambda pt: pt[1])
+    cb_centers: list[tuple[int, int]] = []
+    for cx, cy in raw_cbs:
+        if not cb_centers or abs(cy - cb_centers[-1][1]) > 20:
+            cb_centers.append((cx, cy))
+
+    prev_y1 = 120
+    for y0, height_h in pink_cards:
+        y1 = y0 + height_h
+        matched_cbs = [pt for pt in cb_centers if y0 - 75 <= pt[1] <= y0 + 25]
+        if matched_cbs:
+            cb_x, cb_y = min(matched_cbs, key=lambda pt: abs(pt[1] - (y0 - 20)))
+        else:
+            cb_x, cb_y = 64, max(140, y0 - 20)
+        if not (145 <= cb_y <= 995):
+            prev_y1 = y1
+            continue
+
+        cb_patch = image[max(120, cb_y - 26):min(1010, cb_y + 26), max(25, cb_x - 28):min(98, cb_x + 28)]
+        already_checked = False
+        if cb_patch.size > 0:
+            chsv = cv2.cvtColor(cb_patch, cv2.COLOR_BGR2HSV)
+            already_checked = float(
+                ((chsv[:, :, 0] >= 35) & (chsv[:, :, 0] <= 85)
+                 & (chsv[:, :, 1] >= 80) & (chsv[:, :, 2] >= 120)).mean()
+            ) >= 0.08
+
+        base_candidates = sorted(
+            (
+                t for t in good
+                if t["bbox"][0] >= 100 and prev_y1 <= t["bbox"][1] < cb_y
+                and not str(t["text"]).strip().startswith(("<", "〈"))
+            ),
+            key=lambda t: t["bbox"][1],
+        )
+        base_skill = _norm_evo_text(base_candidates[0]["text"]) if base_candidates else ""
+        evolved_candidates = sorted(
+            (
+                t for t in good
+                if 100 <= t["bbox"][0] and t["bbox"][2] <= 690
+                and y0 <= t["bbox"][1] and t["bbox"][3] <= y1
+                and not str(t["text"]).strip().startswith(("<", "〈"))
+            ),
+            key=lambda t: t["bbox"][1],
+        )
+        evolved_skill = _norm_evo_text(evolved_candidates[0]["text"]) if evolved_candidates else ""
+
+        if base_skill in overrides_norm:
+            target = overrides_norm[base_skill]
+            if target in {"skip", "none", "no_evolve"}:
+                want = False
+            elif target in {"default", "original", "branch_1", "scenario", "branch_2"}:
+                want = True
+            else:
+                want = (_norm_evo_text(target) == evolved_skill) if evolved_skill else default_want
+        else:
+            want = default_want
+
+        prev_y1 = y1
+        if (not want) and already_checked:
+            result["actions"]["select_skill_evolution"] = {"point": [int(cb_x), int(cb_y)]}
+            break
+        if want and (not already_checked) and remaining_choices > 0:
+            result["actions"]["select_skill_evolution"] = {"point": [int(cb_x), int(cb_y)]}
+            break
+
+    has_positive_override = any(v not in {"skip", "none", "no_evolve"} for v in overrides_norm.values())
+    if "select_skill_evolution" not in result["actions"] and remaining_choices > 0 and (default_want or has_positive_override):
+        sb = cv2.cvtColor(image[125:1005, 688:706], cv2.COLOR_BGR2HSV)
+        dark_rows = ((sb[:, :, 1] < 80) & (sb[:, :, 2] < 195)).mean(axis=1) >= 0.35
+        idx = 0
+        best_seg: tuple[int, int] | None = None
+        n_rows = len(dark_rows)
+        while idx < n_rows:
+            if not dark_rows[idx]:
+                idx += 1
+                continue
+            start = idx
+            while idx < n_rows and dark_rows[idx]:
+                idx += 1
+            if idx - start >= 40 and (best_seg is None or (idx - start) > (best_seg[1] - best_seg[0])):
+                best_seg = (start, idx)
+        if best_seg is not None and best_seg[1] < (n_rows - 30):
+            result["actions"]["scroll_skill_evolution"] = {
+                "gesture": "swipe",
+                "point": [360, 880],
+                "end": [360, 420],
+            }
+
+    if "select_skill_evolution" not in result["actions"] and "scroll_skill_evolution" not in result["actions"]:
+        confirm_tok = exact("确定", (360, 1120, 660, 1240))
+        if confirm_tok is not None and _control_enabled(image, confirm_tok):
+            left, top, right, bottom = confirm_tok["bbox"]
+            result["actions"]["confirm_skill_evolution_selection"] = {
+                "point": [(left + right) // 2, (top + bottom) // 2],
+            }
+    return result
+
+
 def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
                     allow_animation_taps=True, evolution_policy: dict | None = None,
                     evolution_anchor: tuple[str, str, bool] | None = None) -> dict | None:
@@ -199,93 +350,6 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
         add_action("close_character_story_unlock", "关闭", (220, 760, 500, 1240))
         if not result['actions']:
             add_action('close_character_story_unlock', '前往主页', (220, 760, 500, 1240))
-    elif (exact("技能进化确认", (180, 20, 540, 480))
-            and (contains("是否确定进化技能", (100, 420, 620, 1140))
-                 or contains("进化后将覆盖", (100, 420, 620, 1140))
-                 or contains("进化技能", (100, 420, 620, 1140)))):
-        result["page"] = "skill_evolution_confirm"
-        add_action("confirm_skill_evolution", "确定", (360, 740, 660, 1240))
-    elif (exact("技能进化选择", (200, 10, 520, 120))
-            and contains("请选择进化技能", (150, 960, 570, 1140))):
-        result["page"] = "skill_evolution_select"
-        policy_resolved = resolve_skill_evolution_page(
-            image, tokens, evolution_policy=evolution_policy, evolution_anchor=evolution_anchor
-        )
-        if policy_resolved is not None:
-            result["actions"].update(policy_resolved["actions"])
-            result["evolution_sections"] = policy_resolved["evolution_sections"]
-            if "evolution_pending" in policy_resolved:
-                result["evolution_pending"] = policy_resolved["evolution_pending"]
-        else:
-            confirm_tok = exact("确定", (360, 1120, 660, 1240))
-            confirm_bright = False
-            if confirm_tok is not None:
-                chsv = cv2.cvtColor(image[1142:1214, 376:658], cv2.COLOR_BGR2HSV)
-                confirm_bright = float(
-                    ((chsv[:, :, 0] >= 35) & (chsv[:, :, 0] <= 85)
-                     & (chsv[:, :, 1] >= 100) & (chsv[:, :, 2] >= 170)).mean()
-                ) >= 0.45
-            if confirm_bright and confirm_tok is not None:
-                left, top, right, bottom = confirm_tok["bbox"]
-                result["actions"]["confirm_skill_evolution_selection"] = {
-                    "point": [(left + right) // 2, (top + bottom) // 2],
-                }
-            else:
-                card_roi = image[290:1060, 100:690]
-                phsv = cv2.cvtColor(card_roi, cv2.COLOR_BGR2HSV)
-                pink = (
-                    (phsv[:, :, 0] >= 140) & (phsv[:, :, 0] <= 179)
-                    & (phsv[:, :, 1] >= 40) & (phsv[:, :, 2] >= 150)
-                ).astype(np.uint8)
-                num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(pink)
-                pink_cards = sorted(
-                    (
-                        (int(stats[i, cv2.CC_STAT_TOP]), int(stats[i, cv2.CC_STAT_LEFT]),
-                         int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT]))
-                        for i in range(1, num)
-                        if stats[i, cv2.CC_STAT_WIDTH] >= 250 and stats[i, cv2.CC_STAT_HEIGHT] >= 50
-                    ),
-                    key=lambda r: r[0],
-                )
-                selected_all_visible = False
-                for top_y, _left_x, _width_w, height_h in pink_cards:
-                    y0 = 290 + top_y
-                    y1 = y0 + height_h
-                    if height_h >= 150:
-                        radio_y = y0 + height_h // 2
-                    elif y1 >= 1030:
-                        radio_y = min(y0 + 83, y1 - 18)
-                    elif y0 <= 295:
-                        radio_y = max(y0 + 18, y1 - 83)
-                    else:
-                        radio_y = y0 + height_h // 2
-                    radio_patch = image[max(290, radio_y - 26):min(1060, radio_y + 26), 40:90]
-                    if radio_patch.size > 0:
-                        rhsv = cv2.cvtColor(radio_patch, cv2.COLOR_BGR2HSV)
-                        already_selected = float(
-                            ((rhsv[:, :, 0] >= 35) & (rhsv[:, :, 0] <= 85)
-                             & (rhsv[:, :, 1] >= 80) & (rhsv[:, :, 2] >= 120)).mean()
-                        ) >= 0.08
-                    else:
-                        already_selected = False
-                    if not already_selected:
-                        result["actions"]["select_skill_evolution"] = {
-                            "point": [64, radio_y],
-                        }
-                        selected_all_visible = False
-                        break
-                    selected_all_visible = True
-                if selected_all_visible and pink_cards:
-                    result["actions"]["scroll_skill_evolution"] = {
-                        "gesture": "swipe",
-                        "point": [360, 880],
-                        "end": [360, 420],
-                    }
-    elif (exact("技能进化", (0, 780, 380, 960))
-            and exact("上一页", (20, 1140, 160, 1260)) is None):
-        result["page"] = "skill_evolution_animation"
-        if allow_animation_taps:
-            result["actions"]["advance_skill_evolution"] = {"point": [360, 1180]}
     elif (exact("确定因子确认", (180, 0, 540, 120))
             and contains("是否确定获得该因子", (150, 1000, 570, 1140))):
         result["page"] = "factor_confirm"
@@ -359,6 +423,27 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
         result["page"] = "skill_tutorial"
         # The fourth and final tutorial advances with Close, not Continue.
         add_action("continue_skill_tutorial", "关闭", (220, 1140, 500, 1260))
+    elif exact("剧本技能进化选择", (180, 10, 540, 120)) and contains("请选择进化技能", (150, 960, 570, 1140)):
+        result.update(
+            _observe_scenario_skill_evolution(
+                image, good, within, normalized, exact, evolution_policy=evolution_policy
+            )
+        )
+    elif (exact("技能进化选择", (200, 10, 520, 120)) or exact("觉醒技能进化选择", (180, 10, 540, 120))) and contains("请选择进化技能", (150, 960, 570, 1140)):
+        from core.autonomous_training.skill_evolution import resolve_skill_evolution_page
+        awakening = exact("觉醒技能进化选择", (180, 10, 540, 120)) is not None
+        policy_result = resolve_skill_evolution_page(image, tokens, evolution_policy, evolution_anchor=evolution_anchor, awakening=awakening)
+        if policy_result is not None:
+            result.update(policy_result)
+        else:
+            result["page"] = "skill_evolution_select"
+            add_action("select_skill_evolution", "进化", (80, 180, 660, 940))
+            if not result["actions"]:
+                result["actions"]["scroll_skill_evolution"] = {"gesture": "swipe", "point": [360, 880], "end": [360, 420]}
+    elif exact("技能进化", (0, 780, 380, 960)) and exact("上一页", (20, 1140, 160, 1260)) is None:
+        result["page"] = "skill_evolution_animation"
+        if allow_animation_taps:
+            result["actions"]["advance_skill_evolution"] = {"point": [360, 1180]}
     elif exact("养成等级", (120, 0, 600, 140)):
         # The supplied frame is an animation: identify it but never invent a click.
         result["page"] = "training_rating"
@@ -409,6 +494,11 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
             if result['actions']:
                 result['page'] = 'settlement_navigation'
     return result if result["page"] is not None else None
+
+
+def _valid_box(token):
+    box = token.get("bbox")
+    return isinstance(box, list) and len(box) == 4 and all(isinstance(value, (int, float)) for value in box)
 
 
 def _unique_number(tokens, box):

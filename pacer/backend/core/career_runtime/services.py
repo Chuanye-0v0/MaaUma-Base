@@ -45,7 +45,7 @@ def date_index(year,month,half):
 
 
 def date_for_turn(turn):
-    if type(turn)is not int or not 0<=turn<72:
+    if type(turn)is not int or not 0<=turn<78:
         return None
     return dict(year_index=turn//24+1,month=turn%24//2+1,half='second' if turn%2 else 'first')
 

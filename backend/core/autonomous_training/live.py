@@ -315,10 +315,12 @@ class AutonomousDevice(SupportDevice):
         reader = read_start_notice_tokens if start_notice_only else read_skill_scroll_tokens if skill_scroll_only else read_tokens
         tokens = reader(image, self.ocr)
         required_variant = getattr(self, 'context', {}).get('required_variant')
-        observed = observe(raw, tokens, required_variant, image=image) if required_variant else observe(raw, tokens, image=image)
+        evo_policy = getattr(self, "context", {}).get("evolution_policy")
+        observed = observe(raw, tokens, required_variant, image=image, evolution_policy=evo_policy) if required_variant else observe(raw, tokens, image=image, evolution_policy=evo_policy)
         if start_notice_only and (observed['page'] != 'autonomous_start_notice' or not {'confirm_autonomous_start', 'cancel_autonomous_start'}.intersection(observed['actions'])):
             tokens = read_tokens(image, self.ocr)
-            observed = observe(raw, tokens, required_variant, image=image) if required_variant else observe(raw, tokens, image=image)
+            evo_policy = getattr(self, "context", {}).get("evolution_policy")
+        observed = observe(raw, tokens, required_variant, image=image, evolution_policy=evo_policy) if required_variant else observe(raw, tokens, image=image, evolution_policy=evo_policy)
         if not (skill_scroll_only and observed.get('page') == 'skills'):
             from core.autonomous_training.plant_plan import enrich
             enrich(observed, image, tokens, getattr(self, 'context', {}))
@@ -338,7 +340,7 @@ class AutonomousDevice(SupportDevice):
             observed.update(page='settlement_navigation', actions={'advance_settlement': observed['actions']['continue_score_record']})
         if observed['page'] == 'unknown' and completed and (self.context.get('factor_choice_submitted') is True) and (not self.context.get('formation_requested')):
             from core.autonomous_training.harvest_observer import observe_harvest
-            navigation = observe_harvest(raw, tokens, allow_navigation=True)
+            navigation = observe_harvest(raw, tokens, allow_navigation=True, evolution_policy=getattr(self, "context", {}).get("evolution_policy"))
             if navigation is not None:
                 observed.update(navigation)
         if skill_scroll_only:

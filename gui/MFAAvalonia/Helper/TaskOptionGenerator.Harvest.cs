@@ -27,30 +27,36 @@ public partial class TaskOptionGenerator
 /// <summary>Use the original task options, including inactive children, as the only owner.</summary>
 internal sealed class HarvestLearning
 {
-    private const string Learn = "技能学习", Flow = "技能学习流程", MinPt = "不复查PT阈值";
+    private const string Learn = "技能学习", Flow = "技能学习流程", MinPt = "不复查PT阈值", Evolution = "结算技能进化";
     private readonly Selection root;
+    private readonly Selection? evolution;
     private readonly Dictionary<string, Definition> definitions;
 
-    private HarvestLearning(Selection root, Dictionary<string, Definition> definitions)
+    private HarvestLearning(Selection root, Selection? evolution, Dictionary<string, Definition> definitions)
     {
         this.root = root;
+        this.evolution = evolution;
         this.definitions = definitions;
     }
 
     internal static HarvestLearning? From(MaaInterface? schema, IEnumerable<Selection>? options)
     {
-        var root = options?.FirstOrDefault(x => x.Name == Learn);
+        var list = options?.ToArray() ?? Array.Empty<Selection>();
+        var root = list.FirstOrDefault(x => x.Name == Learn);
         if (root == null || schema?.Option is not {} definitions) return null;
         foreach (var key in new[] { Learn, Flow, MinPt })
             if (!definitions.TryGetValue(key, out var def) || def.Cases is not { Count: > 0 }) return null;
-        var learning = new HarvestLearning(root, definitions);
+        var evo = list.FirstOrDefault(x => x.Name == Evolution);
+        if (evo != null && (!definitions.TryGetValue(Evolution, out var evoDef) || evoDef.Cases is not { Count: > 0 }))
+            evo = null;
+        var learning = new HarvestLearning(root, evo, definitions);
         foreach (var enabled in new[]{false, true})
             if (!Enumerable.Range(0, definitions[Learn].Cases!.Count)
                 .Any(i => (bool?)learning.Value(Learn, i, "learn_skills") == enabled)) return null;
         return learning;
     }
 
-    internal static bool Owns(string? name) => name is Learn or Flow or MinPt;
+    internal static bool Owns(string? name) => name is Learn or Flow or MinPt or Evolution;
 
     private int Index(string key, Selection? choice)
     {
@@ -81,6 +87,11 @@ internal sealed class HarvestLearning
     {
         var enabled = (bool?)Value(Learn, Index(Learn, root), "learn_skills") ?? false;
         var result = new JObject { ["learn_skills"] = enabled };
+        if (evolution != null && definitions.TryGetValue(Evolution, out var evoDef) && evoDef.Cases is { Count: > 0 })
+        {
+            var mode = (string?)Value(Evolution, Index(Evolution, evolution), "skill_evolution");
+            if (mode is "branch_1" or "branch_2" or "skip") result["skill_evolution"] = mode;
+        }
         if (!enabled) return result;
         var flow = Child(root, Flow);
         var refine = (bool?)Value(Flow, Index(Flow, flow), "refine_skills") ?? false;
@@ -126,7 +137,26 @@ internal sealed class HarvestLearning
         {
             list, PacerPolishTheme.TextBlock("购买方式", 13, PacerPolishTheme.Sub), method, threshold
         }};
+        var body = new StackPanel { Spacing = 8, Children = { heading, details } };
+        if (evolution != null && definitions.TryGetValue(Evolution, out var evoDef) && evoDef.Cases is { Count: > 0 })
+        {
+            var evoPicker = new ComboBox
+            {
+                Name = "HarvestSkillEvolution", HorizontalAlignment = HorizontalAlignment.Stretch,
+                ItemsSource = evoDef.Cases.Select(c => c.Name ?? "").ToArray(),
+                SelectedIndex = Index(Evolution, evolution)
+            };
+            evoPicker.SelectionChanged += (_, _) =>
+            {
+                if (evoPicker.SelectedIndex < 0) return;
+                evolution.Index = evoPicker.SelectedIndex;
+                save();
+            };
+            body.Children.Add(PacerPolishTheme.TextBlock("结算技能进化", 13, PacerPolishTheme.Sub));
+            body.Children.Add(evoPicker);
+        }
         var hint = PacerPolishTheme.TextBlock("", 13, PacerPolishTheme.Sub);
+        body.Children.Add(hint);
         void Refresh()
         {
             details.IsVisible = enabled.IsChecked == true;
@@ -157,6 +187,6 @@ internal sealed class HarvestLearning
             save();
         };
         Refresh();
-        return new StackPanel { Spacing = 8, Children = { heading, details, hint } };
+        return body;
     }
 }

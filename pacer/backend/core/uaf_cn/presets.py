@@ -46,8 +46,6 @@ class ExistingDeck:
 
     def verified_deck_action(self,p):
         from ..auto_trainer.cut_support_selection import read_deck_cards
-        if self.state.get('verified_variant')!=self.plan['uma_id']:
-            raise Hold('请退回马娘选择页，先确认本局马娘和衣装')
         if not deck_page(p):
             return None
         rows=read_deck_cards(p.im,p.info['tokens'],self.eyes.engine)

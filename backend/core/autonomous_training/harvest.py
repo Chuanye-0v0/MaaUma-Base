@@ -523,6 +523,11 @@ def choose_harvest_action(observed, context):
             if type(before_points) is int and observed.get('current_skill_points') != before_points:
                 raise RuntimeError('skip_skills_return_points_changed')
             return 'finish_without_skills'
+        if context.get('harvest_low_pt_fast_skip') is True and not context.get('harvest_skill_attempted'):
+            min_pt = 0 if (context.get('harvest_refine_skills') is True and context.get('harvest_skill_recheck_min_pt') == 0) else LOW_SKILL_PT_LIMIT
+            pt = observed.get('current_skill_points')
+            if observed.get('skill_available_badge') is False or (type(pt) is int and 0 <= pt < min_pt):
+                return 'finish_without_skills'
         action = 'open_skills'
     elif page == 'skills':
         if context.get('harvest_learn_skills') is False:
@@ -864,7 +869,8 @@ class HarvestRunner:
         if self.stop.is_set():
             raise RuntimeError('operator_stop')
         finish = submit_finish_entry_once(device=self.device, skip_skills=True, finish_ready_observation_path=observation_path, expected_finish_ready_observation_sha256=hashlib.sha256(observation_path.read_bytes()).hexdigest(), completion_authorization={'skip_skills': True, 'discard_remaining_skill_points_accepted': True, 'accepted_remaining_skill_points': observed.get('current_skill_points')}, output_dir=root, mode='live', execute=True, safety_token=SKILL_PURCHASE_SAFETY_TOKEN)
-        report.update(finish_result=finish, skills_skipped=True)
+        low_pt_skip = bool(self.device.context.get('harvest_learn_skills') is True and self.device.context.get('harvest_low_pt_fast_skip') is True)
+        report.update(finish_result=finish, skills_skipped=True, **({'low_pt_scan_skipped': True} if low_pt_skip else {}))
         self._include_action_count(report, finish)
         if finish.get('stop_reason') != 'finish_entry_probe_complete':
             raise RuntimeError(finish.get('stop_reason') or 'finish_entry_not_verified')
@@ -884,7 +890,7 @@ class HarvestRunner:
             if context.get('factor_goal') not in (None, goals):
                 return {**report, 'reason': 'harvest_resume_goal_changed'}
             context['factor_goal'] = goals
-        context.update(mode='harvest', harvest_active=True, formation_only=formation_only, harvest_update_team=update_team, harvest_learn_skills=learn_skills)
+        context.update(mode='harvest', harvest_active=True, formation_only=formation_only, harvest_update_team=update_team, harvest_learn_skills=learn_skills, harvest_low_pt_fast_skip=True, harvest_refine_skills=self.refine_skills, harvest_skill_recheck_min_pt=self.skill_recheck_min_pt)
         if self.preset is not None:
             from core.harvest_presets import validate_snapshot
             preset = validate_snapshot(self.preset)

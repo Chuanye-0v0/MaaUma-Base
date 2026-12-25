@@ -65,6 +65,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B -m pytest tests/test_uaf_35th_0816_regressions.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B -m pytest pacer/backend/tests/test_uaf_opening_and_takeover.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Fetch and SHA-256-verify pinned runtime-base, skill-assets, and previous release
         shell: pwsh

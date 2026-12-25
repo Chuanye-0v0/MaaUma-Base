@@ -245,3 +245,136 @@ def test_exam_complete_notice_and_exam_tutorial_sparkle_fallback(monkeypatch):
     obs_tut = observer.observe(_blank_png_bytes(tut_img), tut_tokens)
     assert obs_tut['page'] == 'exam_tutorial'
     assert obs_tut['actions']['continue_exam_tutorial']['point'] == [360, 1208]
+
+
+def test_seen_exam_ids_is_json_serializable():
+    import json
+    actions = {
+        'course_1': {'point': [600, 240]},
+        'scroll_exams': {'gesture': 'swipe', 'point': [360, 900], 'end': [360, 360]},
+        'scroll_exams_up': {'gesture': 'swipe', 'point': [360, 360], 'end': [360, 900]},
+        'close_exams': {'point': [360, 1180]},
+    }
+    rows = [{'course_id': '1', 'course_name': '短距离课程', 'status': '可', 'locked': False, 'action_id': 'course_1'}]
+    obs = {'page': 'exam_list', 'course_rows': rows, 'actions': actions, 'all_courses_seen': False}
+    ctx = {'plant_options': plant_plan.validate({'exam_course': '中距离课程', 'allow_ungraded_exam': True})}
+    assert runner.choose_action('start', obs, ctx) == 'scroll_exams'
+    assert isinstance(ctx['seen_exam_ids'], list)
+    assert json.loads(json.dumps(ctx))['seen_exam_ids'] == ['1']
+
+
+def test_scenario_skill_evolution_checkbox_policies(monkeypatch):
+    class _DummyPageIdentity:
+        def __init__(self, _image):
+            pass
+
+        def find(self, *_a, **_kw):
+            return None
+
+        def home(self, *_a, **_kw):
+            return False
+
+    monkeypatch.setattr(harvest_observer, 'PageIdentity', _DummyPageIdentity)
+    img = np.full((1280, 720, 3), 240, dtype=np.uint8)
+    # Draw a pink evolution card header in card_roi (y=120..1010, x=100..690)
+    # and green confirm button at bottom right.
+    img[240:420, 100:660] = (180, 140, 240)
+    img[1150:1220, 385:645] = (45, 200, 70)
+    raw = _blank_png_bytes(img)
+    tokens_unselected = [
+        {'text': '剧本技能进化选择', 'confidence': 0.99, 'bbox': [210, 40, 510, 95]},
+        {'text': '全神贯注', 'confidence': 0.99, 'bbox': [110, 260, 260, 300]},
+        {'text': '尽我所能！', 'confidence': 0.99, 'bbox': [110, 340, 280, 380]},
+        {'text': '还可选择 1 个', 'confidence': 0.99, 'bbox': [240, 1030, 460, 1075]},
+        {'text': '请选择进化技能', 'confidence': 0.99, 'bbox': [250, 1085, 470, 1130]},
+        {'text': '确定', 'confidence': 0.99, 'bbox': [470, 1160, 560, 1205]},
+    ]
+    # branch_1 / branch_2 selects the unchecked checkbox
+    obs_auto = harvest_observer.observe_harvest(raw, tokens_unselected, evolution_policy={'enabled': True, 'default_branch': 'original'})
+    assert obs_auto is not None and obs_auto['page'] == 'skill_evolution_select'
+    assert 'select_skill_evolution' in obs_auto['actions']
+
+    # skip policy skips without selecting checkbox
+    obs_skip = harvest_observer.observe_harvest(raw, tokens_unselected, evolution_policy={'enabled': False, 'default_branch': 'skip'})
+    assert obs_skip is not None and obs_skip['page'] == 'skill_evolution_select'
+    assert 'select_skill_evolution' not in obs_skip['actions']
+    assert 'confirm_skill_evolution_selection' in obs_skip['actions']
+
+    # When already checked (0 remaining), confirms directly
+    img_checked = img.copy()
+    tokens_ready = [
+        {'text': '剧本技能进化选择', 'confidence': 0.99, 'bbox': [210, 40, 510, 95]},
+        {'text': '还可选择 0 个', 'confidence': 0.99, 'bbox': [240, 1030, 460, 1075]},
+        {'text': '请选择进化技能', 'confidence': 0.99, 'bbox': [250, 1085, 470, 1130]},
+        {'text': '确定', 'confidence': 0.99, 'bbox': [470, 1160, 560, 1205]},
+    ]
+    obs_ready = harvest_observer.observe_harvest(_blank_png_bytes(img_checked), tokens_ready, evolution_policy={'enabled': True, 'default_branch': 'original'})
+    assert obs_ready is not None and 'confirm_skill_evolution_selection' in obs_ready['actions']
+
+
+def test_success_dialog_title_rapidocr_fallback(monkeypatch):
+    from core import skill_purchase_dialog as dlg
+
+    banner = np.full((70, 400, 3), 240, dtype=np.uint8)
+    monkeypatch.setattr(dlg, '_ocr_variants', lambda _img, *, runtime: [{'text': '成功获得技能', 'confidence': 0.94, 'variant': 'raw_psm6'}])
+    monkeypatch.setattr(dlg, '_rapid_confirmation_candidates', lambda _img: [{'text': '成功获得技能', 'confidence': 0.99, 'variant': 'rapid'}])
+    combined, title_ok = dlg._read_success_dialog_title(banner, runtime=None)
+    assert title_ok is True
+    assert len(combined) == 2
+
+
+def test_daily_optimizations_interface_backend_seed_cycle_and_harvest():
+    import json
+    from desktop import mfa_backend, receipts, umaa_seed_cycle
+
+    iface = json.loads((ROOT / 'interface.json').read_text(encoding='utf8'))
+    opts = iface['option']
+
+    assert '考试课程' in opts
+    uaf_case = next(c for c in opts['育成剧本']['cases'] if c['name'] == 'UAF')
+    assert '考试课程' in uaf_case.get('option', [])
+    assert len(opts['考试课程']['cases']) == 8
+
+    assert '结算技能进化' in opts
+    evo_modes = [c['pipeline_override']['UmaHarvest']['custom_action_param']['skill_evolution'] for c in opts['结算技能进化']['cases']]
+    assert evo_modes == ['branch_1', 'branch_2', 'skip']
+
+    assert any(t['name'] == '免费招募' and t['entry'] == 'UmaFreeGacha' for t in iface['task'])
+    assert '免费招募范围' in opts
+
+    assert '大赛门票策略' in opts
+    ticket_cases = opts['大赛门票策略']['cases']
+    assert ticket_cases[0]['pipeline_override']['UmaChampionsRace']['custom_action_param']['allow_jewels'] is False
+    for c in opts['大赛参赛场数']['cases']:
+        assert 'allow_jewels' not in c['pipeline_override']['UmaChampionsRace']['custom_action_param']
+
+    assert mfa_backend.validate_options('harvest', {'skill_evolution': 'skip'})['skill_evolution'] == 'skip'
+    assert mfa_backend.validate_options('plant', {'scenario': 'uaf', 'exam_course': '中距离课程'})['exam_course'] == '中距离课程'
+    assert mfa_backend.validate_options('free_gacha', {'scope': 'auto'}) == {'scope': 'auto'}
+    assert mfa_backend.validate_options('champions_race', {'rounds': 4})['allow_jewels'] is False
+    assert mfa_backend.validate_options('limited_legend', {})['skip_when_unavailable'] is True
+
+    sc = umaa_seed_cycle.validate({
+        'cycle': {'max_cycles': 2, 'integrated': True, 'targets': []},
+        'plant': {'scenario': 'uaf', 'exam_course': '泥地课程'},
+        'harvest': {'skill_evolution': 'branch_2'},
+    }, library={'factors': [], 'skills': []})
+    assert sc['harvest']['skill_evolution'] == 'branch_2'
+    assert sc['plant']['exam_course'] == '泥地课程'
+
+    # finish_ready low-Pt fast skip (<60 Pt)
+    obs_low = {
+        'page': 'finish_ready',
+        'current_skill_points': 45,
+        'skill_available_badge': True,
+        'actions': {'open_skills': {'point': [200, 1100]}, 'finish_without_skills': {'point': [520, 1100]}},
+    }
+    ctx_fast = {'learn_skills': True, 'harvest_low_pt_fast_skip': True}
+    assert harvest.choose_harvest_action(obs_low, ctx_fast) == 'finish_without_skills'
+    ctx_refine = {'learn_skills': True, 'harvest_low_pt_fast_skip': True, 'harvest_refine_skills': True, 'harvest_skill_recheck_min_pt': 0}
+    assert harvest.choose_harvest_action(obs_low, ctx_refine) == 'open_skills'
+
+    # receipts formatting
+    assert '免费招募' in receipts.receipt_text({'type': 'finished', 'message': {'kind': 'free_gacha', 'ok': True, 'total_drawn': 10, 'pulls_completed': 1}})
+    assert '已自动跳过' in receipts.receipt_text({'type': 'finished', 'message': {'kind': 'limited_legend', 'ok': True, 'skipped': True, 'skip_reason': 'event_unavailable'}})
+    assert '活动未开放已跳过' in receipts.receipt_text({'type': 'finished', 'message': {'kind': 'strongest_team', 'ok': True, 'skip_verified': True}})

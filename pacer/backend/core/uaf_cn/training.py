@@ -11,7 +11,7 @@ from ..uaf.actions import decode_action
 from .device import Hold, Page
 from .opening import bright_green
 from .policy import assemble_board
-from .vision import SLOT_X, SLOTS, COLORS, norm
+from .vision import CLOCKS, SLOT_X, SLOTS, COLORS, norm
 
 
 def expected_colors(before, source, target):
@@ -32,6 +32,72 @@ def selected_slot(eyes, im):
     choices=eyes.read(im,[(x-42,1111,x+43,1158) for x in SLOT_X])
     hits=[i for i,x in enumerate(choices) if '决定' in x]
     return hits[0] if len(hits)==1 else None
+
+
+def candidate_discipline_grid(state, hud):
+    """Return a tracked 3x5 grid only when HUD row sums and post-meet win counts match."""
+    totals = hud.get('totals') or []
+    if len(totals) != 3 or any(t is None for t in totals):
+        return None
+    raw = state.get('tracked_grid')
+    if raw is None:
+        if hud.get('turn') == 0 and not state.get('actions') and list(totals) == [5, 5, 5]:
+            cand = [[1] * 5 for _ in range(3)]
+        else:
+            return None
+    else:
+        if len(raw) != 3 or any(len(row) != 5 for row in raw):
+            return None
+        cand = [[int(v) for v in row] for row in raw]
+        diffs = [totals[c] - sum(cand[c]) for c in range(3)]
+        if diffs in ([5, 5, 5], [10, 10, 10]):
+            step = diffs[0] // 5
+            cand = [[min(100, v + step) for v in row] for row in cand]
+    if [sum(row) for row in cand] != list(totals):
+        return None
+    turn = hud.get('turn')
+    wins = state.get('wins') or []
+    if turn in CLOCKS and len(wins) == CLOCKS.index(turn) + 1:
+        threshold = 10 * len(wins)
+        if sum(sum(v >= threshold for v in row) for row in cand) != wins[-1]:
+            return None
+    return cand
+
+
+def tabs_match_grid(tabs, grid):
+    """Confirm visible tab LV readings agree with the tracked grid (at least 3 tabs readable)."""
+    if grid is None or len(tabs) != 5:
+        return False
+    known = 0
+    for slot, tab in enumerate(tabs):
+        color = tab.get('color')
+        lv = tab.get('level')
+        if color not in COLORS:
+            return False
+        if lv is not None:
+            known += 1
+            if lv != grid[COLORS.index(color)][slot]:
+                return False
+    return known >= 3
+
+
+def predict_next_grid(grid, decision):
+    """Predict post-action 3x5 discipline grid for deterministic next-turn verification."""
+    if not grid or len(grid) != 3 or any(len(row) != 5 for row in grid):
+        return None
+    base = [[int(v) for v in row] for row in grid]
+    act = decode_action(decision['index'])
+    if act.kind == 'outing':
+        return [[min(100, v + 1) for v in row] for row in base]
+    if act.kind == 'train':
+        opt = decision.get('option')
+        if (isinstance(opt, dict) and opt.get('color') in (0, 1, 2)
+                and isinstance(opt.get('disc'), list) and len(opt['disc']) == 5):
+            c = opt['color']
+            base[c] = [min(100, base[c][s] + int(opt['disc'][s])) for s in range(5)]
+            return base
+        return None
+    return base
 
 
 class Training:
@@ -109,10 +175,27 @@ class Training:
             im,tab=self.wait_preview(nxt)
         return tabs,tab
 
+    def refresh_detail_from_training(self, hud):
+        self.tap('preview-return', (81, 1234))
+        for n in range(4):
+            after = self.dev.capture(.38 if not n else .20)
+            title, menu = self.eyes.read(after, [(4, 4, 104, 41), (280, 990, 441, 1041)])
+            if '养成' in title and '训练' in menu:
+                break
+        else:
+            raise Hold('退出训练预览后未回到育成主页')
+        grid = self.read_detail(hud)
+        self.tap('train-menu', (357, 999))
+        _, current = self.wait_preview(wait=.44)
+        return grid, current
+
     def observe(self, hud):
         turn=hud['turn']
-        grid=self.read_detail(hud)
+        cached=candidate_discipline_grid(self.state, hud)
+        grid=cached if cached is not None else self.read_detail(hud)
         tabs,current=self.gather(turn)
+        if cached is not None and not tabs_match_grid(tabs, grid):
+            grid,current=self.refresh_detail_from_training(hud)
         board=assemble_board(self.plan,self.state,hud,tabs,grid)
         if 'uaf_fixed' in self.state:
             board['goal_turns']=list(self.state['uaf_fixed'])
@@ -123,7 +206,7 @@ class Training:
                        message=f"第 {turn+1} 回合 · {hud['date']} · 体力 {hud['vital']} · {choice['action']}")
         bonds={str(row['card_id']):row['bond'] for row in board['cards'] if row.get('bond') is not None}
         self.save(mood=board['mood'],hp=board['vital'],unlocked=board['ryoka_unlocked'],bonds=bonds,
-                  wins_by_color=board['wins_by_color'],stat_caps=board['stat_caps'])
+                  wins_by_color=board['wins_by_color'],stat_caps=board['stat_caps'],tracked_grid=grid)
         return entry,current
 
     def conversion(self, entry, mode):
@@ -200,7 +283,7 @@ class Training:
         if action.kind in ('rest','outing'):
             self.tap('leave-train',(83,1230))
             p=self.page(.49)
-            self.rest_or_out(p,turn,action.kind)
+            self.rest_or_out(p,turn,action.kind,next_grid=board['discipline_levels'] if action.kind=='rest' else None)
             return
         if action.kind!='train':
             raise Hold('当前动作不属于训练或休息')
@@ -221,11 +304,11 @@ class Training:
                        color=tab['color'],level_gain=tab['level_gain'],consults=tab['consults'])
         if any(c['card_id'] in (30188,10104) and slot in c['trainings'] for c in board['cards']):
             self.save(ryoka_contacted=True)
-        self.mark_action(turn,decision['action'])
+        self.mark_action(turn,decision['action'],next_grid=predict_next_grid(board['discipline_levels'],decision))
         self.tap('execute-'+SLOTS[slot],(SLOT_X[slot],1062), limit=1)
         self.log.wait(.53)
 
-    def rest_or_out(self,p,turn,kind):
+    def rest_or_out(self,p,turn,kind,*,next_grid=None):
         if not p.has('养成',0,54) or not p.has('^训练$',955,1065,270,454):
             raise Hold('尚未回到育成主页')
         if kind=='outing':
@@ -236,5 +319,5 @@ class Training:
         else:
             if not p.has('休息|休养|外出',955,1060,0,234):
                 raise Hold('当前没有休息入口')
-            self.mark_action(turn,'rest')
+            self.mark_action(turn,'rest',next_grid=next_grid)
             self.tap('rest',(125,1009))

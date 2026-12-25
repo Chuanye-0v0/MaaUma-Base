@@ -231,6 +231,9 @@ class PortraitSeries:
 
 def unfinished(folder):
     """Used before acquiring a new run on an already locked endpoint."""
+    folder=Path(folder)
+    if (folder/'discarded.flag').is_file():
+        return False
     def read(name):return json.loads((folder/name).read_bytes())
     if (folder/'series.json').is_file():
         batch=read('series.json')['career_batch']

@@ -102,12 +102,20 @@ def inspect_skill_multi_purchase_success_dialog(
         if "chi_sim" not in getattr(runtime, "available_languages", {"chi_sim"})
         else facade._ocr_variants
     )
-    title = read_text(image[375:450, 115:610], runtime=runtime)
+    title_crop = image[375:450, 115:610]
+    title = read_text(title_crop, runtime=runtime)
     status = read_text(image[735:790, 200:525], runtime=runtime)
     close = read_text(image[810:855, 275:445], runtime=runtime)
     title_ok = facade._supported_exact(
         title, "成功获得技能", minimum=0.90, count=2
     )
+    if not title_ok and read_text is not facade._multi_success_rapidocr_variants:
+        rapid_title = facade._multi_success_rapidocr_variants(title_crop, runtime=runtime)
+        title = title + rapid_title
+        title_ok = (
+            facade._supported_exact(title, "成功获得技能", minimum=0.90, count=2)
+            or facade._supported_exact(rapid_title, "成功获得技能", minimum=0.90, count=1)
+        )
     status_ok = facade._supported_exact(
         status, "已获得技能", minimum=0.85, count=4
     )
@@ -193,10 +201,18 @@ def _inspect_skill_purchase_success_layout(
         return rejected
 
     runtime = facade.resolve_tesseract_runtime()
-    title = facade._ocr_variants(image[375:450, 115:610], runtime=runtime)
+    title_crop = image[375:450, 115:610]
+    title = facade._ocr_variants(title_crop, runtime=runtime)
     status = facade._ocr_variants(image[735:790, 200:525], runtime=runtime)
     close = facade._ocr_variants(image[810:855, 275:445], runtime=runtime)
     title_ok = facade._supported_exact(title, "成功获得技能", minimum=0.90, count=2)
+    if not title_ok:
+        rapid_title = facade._multi_success_rapidocr_variants(title_crop, runtime=runtime)
+        title = title + rapid_title
+        title_ok = (
+            facade._supported_exact(title, "成功获得技能", minimum=0.90, count=2)
+            or facade._supported_exact(rapid_title, "成功获得技能", minimum=0.90, count=1)
+        )
     status_ok = facade._supported_exact(status, "已获得技能", minimum=0.85, count=4)
     close_ok = facade._supported_exact(close, "关闭", minimum=0.40, count=2)
     recognized_text = " ".join(

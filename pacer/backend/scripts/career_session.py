@@ -92,9 +92,10 @@ def main(argv=None):
             runner.run(allow_start=True)
             return runner.state
         with device.owner(),hold(root.parent,args.serial,'pacer'):
-            for other in root.parent.glob(str(port)+'-*'):
-                if other!=root and other.is_dir() and unfinished(other):
-                    raise Hold('同一设备还有未完成的育成，请先继续原局')
+            if not args.resume:
+                for other in root.parent.glob(str(port)+'-*'):
+                    if other!=root and other.is_dir() and unfinished(other):
+                        (other/'discarded.flag').write_text('superseded',encoding='utf-8')
             owner=PortraitSeries(log,args.serial,plan,play,resume=args.resume)
             report,code=drive_series(owner)
             log.event('return',count=device.action_count,batch_count=report['career_batch']['completed'])

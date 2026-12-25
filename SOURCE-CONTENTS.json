@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.16",
+  "based_on_version": "0.8.17",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -98,6 +98,10 @@
     "backend/core/event_menu.py",
     "backend/core/factor_designation.py",
     "backend/core/factor_goals.py",
+    "backend/core/free_gacha/__init__.py",
+    "backend/core/free_gacha/live.py",
+    "backend/core/free_gacha/observer.py",
+    "backend/core/free_gacha/runner.py",
     "backend/core/game_runtime.py",
     "backend/core/guild_daily/__init__.py",
     "backend/core/guild_daily/assets/guild-donation-list-icon.png",
@@ -2768,6 +2772,7 @@
     "pacer/backend/scripts/ug_parent_speed_toggle.py",
     "pacer/backend/scripts/ug_parent_supervised_run.py",
     "pacer/backend/scripts/validate_event_knowledge.py",
+    "pacer/backend/tests/test_uaf_opening_and_takeover.py",
     "pacer/strategy_pack/README.md",
     "release/approved-png-assets.json",
     "release/baselines.json",

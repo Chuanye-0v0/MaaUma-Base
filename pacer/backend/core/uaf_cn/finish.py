@@ -13,10 +13,11 @@ class Finish(Skills,FreeFinish):
         return self.state['turn']==self.final_turn and bool(self.state.get('pending'))
 
     def evolve(self,p):
-        if p.has('^觉醒技能进化选择$',0,100):
+        if p.has('^(?:觉醒)?技能进化选择$',0,115):
             policy=self.plan.get('evolution_policy') or dict(enabled=True,default_branch='original')
             decision=resolve_skill_evolution_page(p.im,p.info.get('tokens',[]),policy,
-                evolution_anchor=self.state.get('evolution_anchor'),awakening=True) or {}
+                evolution_anchor=self.state.get('evolution_anchor'),
+                awakening=p.has('^觉醒技能进化选择$',0,115)) or {}
             actions=decision.get('actions',{})
             self.log.event('evolution-page',groups=decision.get('evolution_sections',[]),
                            pending=decision.get('evolution_pending'),actions=list(actions))
@@ -45,8 +46,11 @@ class Finish(Skills,FreeFinish):
             # long-distance skill with a restricted short/medium variant.
             self.tap('review-scenario-evolution',(519,1183))
             return True
-        if p.has('^技能进化确认$',0,127) and p.has('是否确定进化技能') and bright_green(p.im,519,1183):
-            self.log.shot(p.im,'evolution')
-            self.tap('evolution-submit',(519,1183),limit=1)
+        if (p.has('^技能进化确认$', 0, 480)
+                and p.has('是否确定进化技能|进化后将覆盖|进化技能|未选择')
+                and (pos := p.point('^确定$', 740, 1255, 360, 670))
+                and bright_green(p.im, *pos)):
+            self.log.shot(p.im, 'evolution')
+            self.tap('evolution-submit', pos, limit=2)
             return True
         return False

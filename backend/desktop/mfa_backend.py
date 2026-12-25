@@ -120,7 +120,17 @@ def release_retryable_attempt(root, endpoint, *, request_task=None, request_opti
             return True
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
-TASK_OPTIONS = {'racing_carnival': {}, 'strongest_team': {}, 'story_event': {}, 'daily_rewards': {}, 'cleanup': {}, 'plant': {'trainee': 'scarlet'}, 'harvest': {'learn_skills': True, 'update_team': True, 'return_home': False, 'refine_skills': False, 'skill_recheck_min_pt': 60}, 'jjc': {'prefer_rematch': True, 'prefer_gift': False}, 'activities': {'races': True}, 'daily_legend': {'opponent_number': 0}, 'limited_legend': {'skip_when_unavailable': True}, 'loh': {'max_entries': None, 'fill_empty_team': False}, 'champions_registration': {'division': None}, 'champions_race': {'rounds': 4, 'normal_only': False, 'allow_final_jewels': False, 'allow_jewels': False, 'division': None}, 'guild_daily': {'donate': True, 'request_item': 'short'}}
+TASK_OPTIONS = {'free_gacha': {'scope': 'auto'}, 'racing_carnival': {}, 'strongest_team': {}, 'story_event': {}, 'daily_rewards': {}, 'cleanup': {}, 'plant': {'trainee': 'scarlet'}, 'harvest': {'learn_skills': True, 'update_team': True, 'return_home': False, 'refine_skills': False, 'skill_recheck_min_pt': 60, 'skill_evolution': 'branch_1'}, 'jjc': {'prefer_rematch': True, 'prefer_gift': False}, 'activities': {'races': True}, 'daily_legend': {'opponent_number': 0}, 'limited_legend': {'skip_when_unavailable': True}, 'loh': {'max_entries': None, 'fill_empty_team': False}, 'champions_registration': {'division': None}, 'champions_race': {'rounds': 4, 'normal_only': False, 'allow_final_jewels': False, 'allow_jewels': False, 'division': None}, 'guild_daily': {'donate': True, 'request_item': 'short'}}
+
+
+def evolution_policy_from_mode(mode='branch_1'):
+    if mode == 'branch_1':
+        return {'enabled': True, 'default_branch': 'original'}
+    if mode == 'branch_2':
+        return {'enabled': True, 'default_branch': 'scenario'}
+    if mode == 'skip':
+        return {'enabled': False, 'default_branch': 'skip'}
+    raise ValueError('mfa_skill_evolution_invalid')
 
 def resolve_daily_legend_options(options, account_number=None):
     number = options.get('opponent_number', 0)
@@ -138,6 +148,9 @@ def validate_options(task, options):
     if task == 'strongest_team':
         from desktop.mfa_strongest_team import validate_options as validate_team
         return validate_team(options)
+    if task == 'free_gacha':
+        from core.free_gacha import validate_options as validate_free_gacha
+        return validate_free_gacha(options)
     if task == 'guild_daily':
         from core.guild_daily import validate_options as validate_guild
         return validate_guild(options)
@@ -195,10 +208,12 @@ def validate_options(task, options):
         threshold = options.get('skill_recheck_min_pt', 60)
         if type(threshold) is not int or not 0 <= threshold <= 9999:
             raise ValueError('mfa_skill_recheck_threshold_invalid')
+        evo_mode = options.get('skill_evolution', 'branch_1')
+        evolution_policy_from_mode(evo_mode)
         from core.harvest_presets import validate_snapshot
         if set(options) - (set(defaults) | {'preset'}):
             raise ValueError('mfa_task_options_invalid')
-        if any((type(v) is not bool for k, v in options.items() if k not in {'skill_recheck_min_pt', 'preset'})):
+        if any((type(v) is not bool for k, v in options.items() if k not in {'skill_recheck_min_pt', 'preset', 'skill_evolution'})):
             raise ValueError('mfa_task_options_invalid')
         result = {**defaults, **options}
         if options.get('preset') is not None:
@@ -429,6 +444,8 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
             verify_score_record_resume(resume_settlement_from, device, stop)
         if resume_settlement_from is None and resume_finish_result is None and (resume_harvest_summary is None) and (prior_harvest is None) and (original_tutorial is None):
             prepare_task_entry(device, stop, emit, task=task)
+        if not isinstance(device.context.get('evolution_policy'), dict):
+            device.context['evolution_policy'] = evolution_policy_from_mode(options.get('skill_evolution', 'branch_1'))
         runner = HarvestRunner(device, emit, stop, external_skill_db_path=skill_database, resume_finish_result=resume_finish_result, preset=options.get('preset'), refine_skills=options.get('refine_skills', False), skill_recheck_min_pt=options.get('skill_recheck_min_pt', 60))
         if completed_at_home:
             from desktop.mfa_harvest_restart import resume_completed_training
@@ -540,6 +557,13 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
     elif task == 'racing_carnival':
         from desktop.mfa_racing_carnival import execute as execute_carnival
         return execute_carnival(options, endpoint=endpoint, adb_path=adb_path, output=output, emit=emit, stop=stop, resume_from=resume_racing_carnival_from)
+    elif task == 'free_gacha':
+        from core.free_gacha.live import FreeGachaDevice
+        from core.free_gacha.runner import FreeGachaRunner
+        device = FreeGachaDevice(endpoint, adb_path, output)
+        device.connect()
+        prepare_task_entry(device, stop, emit)
+        result = FreeGachaRunner(device, emit, stop, options=options).run()
     elif task == 'guild_daily':
         from desktop.mfa_guild_daily import execute as execute_guild
         return execute_guild(options, endpoint=endpoint, adb_path=adb_path, output=output, emit=emit, stop=stop, resume_from=resume_guild_from)
@@ -771,6 +795,9 @@ class CurrentAccountBackend:
                 complete = complete and proof['game_task_complete']
                 accepted_skip = proof['skip_verified']
                 result.update(proof)
+            elif task == 'free_gacha':
+                observed = result.get('last_observation', {})
+                complete = complete and not result.get('pending') and (observed.get('page') == 'home') and (observed.get('endpoint') == self.endpoint)
             elif task == 'guild_daily':
                 from desktop.mfa_guild_daily import classify as classify_guild
                 guild_receipt = classify_guild(result, self.endpoint)

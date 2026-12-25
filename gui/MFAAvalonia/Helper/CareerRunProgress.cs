@@ -28,6 +28,8 @@ internal static class CareerRunProgress
 
     internal static bool Pending(string root)
     {
+        if(File.Exists(Path.Combine(root,"discarded.flag")))
+            return false;
         if(Batch(root) is JObject batch)
             return (int?)batch["completed"]!=(int?)batch["max_careers"]
                 && (batch["stopped_after"]==null || (int?)batch["stopped_after"]!=(int?)batch["completed"]);

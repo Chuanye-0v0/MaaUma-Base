@@ -13,13 +13,35 @@ import re
 
 from .flow import NEXT_HANDLER, REOBSERVE, PageRoute, save_consumption
 from .screen import Page, Hold, Halt, bright_green
-from .races import race_home
+from .races import post_race_visible, race_home
 from .support import advance_support, prepare_support, SupportRequest
 
 
-BLOCK = re.compile(r'确认支付|购买确认|购买宝石|确定购买|是否购买|购买通行证|充值|确认放弃|删除确认|'
-                   r'育成失败|养成失败|转移账号|[帐账]号.*(别处|其他设备|异地)|密码登录|登录过期|重新登录|'
-                   r'确认出售|回复训练值|使用道具确认|训练值不足|借用确认|网络连接错误')
+BLOCK = re.compile(r'确认支付|购买确认|购买宝石|确定购买|是否购买|购买通行证|确认充值|立即充值|前往充值|宝石充值|请充值|确认放弃|删除确认|'
+                   r'转移账号|[帐账]号.*(别处|其他设备|异地)|密码登录|登录过期|重新登录|'
+                   r'确认出售|回复训练值|使用道具确认|训练值不足|借用确认')
+
+
+def opening_tp_cost(p):
+    """Parse standard opening TP cost (15 or 30) for both own-parent and borrowed-parent screens."""
+    from .screen import vivid
+    m = re.search(r'消耗(\d{1,2})训练值开始养成', p.text)
+    if m and int(m[1]) in (15, 30):
+        return int(m[1])
+    if re.search(r'是否消耗金币[、,，]?训练值开始养成', p.text) and p.has('训练值', 1070, 1145):
+        row_tokens = sorted(
+            (x, re.sub(r'[^0-9]', '', s))
+            for s, x, y in p.labels
+            if 1080 <= y <= 1140 and x >= 310
+        )
+        digits = ''.join(d for _, d in row_tokens if d)
+        for k in range(1, len(digits)):
+            a, b = int(digits[:k]), int(digits[k:])
+            if a >= b and (a - b) in (15, 30):
+                return a - b
+        if vivid(p.im, (49, 929, 106, 985), 23, 86) <= .012:
+            return 15 if p.has('半减|减半') else 30
+    return None
 
 
 class PortraitCareer:
@@ -75,6 +97,14 @@ class PortraitCareer:
             if PROMPT.search(p.text) and not BLOCK.search(PROMPT.sub('',p.text)):
                 raise Hold('开局 TP 不足或不允许补给，已暂停，未重复消费')
             raise Halt('出现账号、资源或需要人工确认的页面，未继续操作')
+        in_story = p.has('跳过|缩短版|记录', 1180)
+        if '充值' in protected and (not in_story or p.has('宝石|购买|支付|商城|商店|余额|不足')):
+            raise Halt('出现账号、资源或需要人工确认的页面，未继续操作')
+        if not in_story:
+            if re.search(r'网络连接错误|通信错误|连接已断开', protected):
+                raise Hold('检测到网络连接异常，已暂停并保留现场，请在游戏内重试后点继续')
+            if re.search(r'育成失败|养成失败', protected):
+                raise Hold('检测到本局养成目标未达成，已暂停并保留现场')
         return p
 
     def tap(self, purpose, pos, *, limit=3):
@@ -114,7 +144,9 @@ class PortraitCareer:
             q=self.page(.16)
             if not self.ready_to_spend(q,self.plan):
                 raise Hold('二次核对时开局状态变化')
-            price=int(re.search(r'消耗(\d{1,2})训练值开始养成',q.text)[1])
+            price=opening_tp_cost(q)
+            if price not in (15,30):
+                raise Hold('二次核对时开局训练值未识别')
             self.save(entry_pending=True, spent_tp=price, opening=self.log.shot(q.im,'final'))
             self.tap('confirm-career',(517,1181),limit=1)
             self.log.event('start',message=f'确认 {self.scenario.upper()} 开局，标准训练值 {price}，未开双倍')
@@ -210,8 +242,20 @@ class PortraitCareer:
             return self._wait('等待加载超时，当前进度已保留',25,.6)
         return NEXT_HANDLER
 
+    def in_career_screen(self, p):
+        return bool(self.home_visible(p) or race_home(p) or post_race_visible(p)
+                    or p.has(r'缩短事件设置|参加初级新人战|初级出道前|继承完毕|养成优俊少女事件|跳过确认|初级新人战|觉醒等级提升')
+                    or (p.has('^养成结束确认$', 0, 89) and p.has('养成结束', 954, 1165, 323, 697)))
+
+    def adopt_active_career(self, p):
+        self.save(entered=True, entry_pending=False)
+        self.log.event('entered', message='已识别局内画面，直接接管当前 ' + self.scenario.upper())
+        return True
+
     def _opening(self,p):
         if not self.state['entered']:
+            if self.in_career_screen(p) and self.adopt_active_career(p):
+                return NEXT_HANDLER
             from .tp import handle
             if handle(self,p):
                 return self._acted()
@@ -242,11 +286,14 @@ class PortraitCareer:
             return NEXT_HANDLER
         return self._acted() if action else self._wait('上一手尚未确认，请核对本局日期',6,.35)
 
-    def mark_action(self,turn,action):
+    def mark_action(self,turn,action,*,next_grid=None):
         self.log.check()
         if self.state.get('pending') or self.state.get('turn')!=turn:
             raise Hold('上一手尚未确认，不重复执行')
-        self.save(pending={'turn':turn,'action':action})
+        updates={'pending':{'turn':turn,'action':action}}
+        if next_grid is not None:
+            updates['pending_grid']=next_grid
+        self.save(**updates)
         self.log.event('submitted',turn=turn,action=action)
 
     def advance(self,turn):
@@ -262,12 +309,18 @@ class PortraitCareer:
         if turn==old:
             return
         pending=self.state.get('pending')
+        if old==0 and not self.state.get('actions') and not pending and type(turn) is int and 0<=turn<78:
+            self.save(turn=turn)
+            self.log.event('adopted-turn', turn=turn, message=f'已同步当前局内第 {turn+1} 回合')
+            return
         if turn!=old+1 or not pending or pending['turn']!=old:
             raise Hold(f'育成日期不连续，预期 {old}，读到 {turn}')
         action = pending['action']
-        next_state=dict(self.state,pending=None,outing_requested=None,race=None,last_action=action,
+        next_state=dict(self.state,pending=None,pending_grid=None,outing_requested=None,race=None,last_action=action,
                         race_streak=self.state.get('race_streak',0)+1 if action.startswith('race:') else 0,
                         actions=[*self.state['actions'],pending])
+        if self.state.get('pending_grid') is not None:
+            next_state['tracked_grid']=self.state['pending_grid']
         self.before_settlement(next_state,pending,turn)
         self.state=save_consumption(
             turn=old,receipt={**pending,'observed_next':turn},

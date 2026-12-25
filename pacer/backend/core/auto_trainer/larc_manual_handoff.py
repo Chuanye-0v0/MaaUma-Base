@@ -40,8 +40,8 @@ def _date(value):
     if not isinstance(value, dict):
         return None
     year, month, half = value.get("year_index"), value.get("month"), value.get("half")
-    if (type(year) is not int or year not in (1, 2, 3)
-            or type(month) is not int or not 1 <= month <= 12
+    if (type(year) is not int or type(month) is not int
+            or not ((year in (1, 2, 3) and 1 <= month <= 12) or (year == 4 and 1 <= month <= 3))
             or half not in ("first", "second")):
         return None
     return {"year_index": year, "month": month, "half": half}

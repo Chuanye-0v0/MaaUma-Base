@@ -43,6 +43,126 @@ def dumps(value):
 
 
 GAME = 'com.bilibili.umamusu'
+_LANDSCAPE_BLOCK = re.compile(
+    r'确认支付|购买确认|购买宝石|确定购买|是否购买|购买通行证|确认充值|立即充值|前往充值|宝石充值|请充值|确认放弃|删除确认|'
+    r'转移账号|[帐账]号.*(别处|其他设备|异地)|密码登录|登录过期|重新登录|'
+    r'确认出售|回复训练值|使用道具确认|训练值不足|借用确认'
+)
+
+
+def _continue_point_landscape(land):
+    """Detect the bottom-right white circle with orange double-arrow on 1280x720 MV screens."""
+    if land is None or land.shape[:2] != (720, 1280):
+        return None
+    roi = land[580:720, 1140:1280]
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    circles = cv2.HoughCircles(gray, cv2.HOUGH_GRADIENT, 1, 50, param1=80, param2=16,
+                               minRadius=25, maxRadius=45)
+    candidates = [] if circles is None else [
+        c for c in circles[0]
+        if 1190 <= 1140 + c[0] <= 1240 and 630 <= 580 + c[1] <= 680
+    ]
+    if len(candidates) != 1:
+        return None
+    cx, cy, radius = candidates[0]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    extent = max(1, round(radius) - 5)
+    x0, x1 = max(0, round(cx) - extent), min(140, round(cx) + extent)
+    y0, y1 = max(0, round(cy) - extent), min(140, round(cy) + extent)
+    if float(((hsv[y0:y1, x0:x1, 1] < 60) & (hsv[y0:y1, x0:x1, 2] > 210)).mean()) < .65:
+        return None
+    orange = ((hsv[:, :, 0] >= 5) & (hsv[:, :, 0] <= 25)
+              & (hsv[:, :, 1] >= 100) & (hsv[:, :, 2] >= 80)).astype(np.uint8)
+    count, _, stats, centers = cv2.connectedComponentsWithStats(orange)
+    arrows = [
+        (stats[i], centers[i]) for i in range(1, count)
+        if 24 <= stats[i, 2] <= 40 and 20 <= stats[i, 3] <= 40
+        and stats[i, 4] >= 400
+        and (centers[i][0] - cx) ** 2 + (centers[i][1] - cy) ** 2 <= 12 ** 2
+    ]
+    if len(arrows) != 1:
+        return None
+    return (round(1140 + float(cx)), round(580 + float(cy)))
+
+
+def landscape_skip_action(frame, tokens=()):
+    """Classify a 16:9 landscape Live/concert/MV frame into a safe skip step.
+
+    Reuses the 1280x720 skip protocol from story_event.observer and passive_skip:
+    wake HUD -> bottom-right menu/MV disk -> vertical drawer [跳过] -> [跳过确认] -> [获得歌曲].
+    Returns (step_name, (x, y) in 1280x720), ('landscape-wait', None), or (None, None).
+    """
+    if frame is None or not frame.size:
+        return ('landscape-wait', None)
+    land = (frame if frame.shape[:2] == (720, 1280)
+            else cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA))
+    good = [
+        dict(t, text=re.sub(r'\s+', '', str(t.get('text', ''))))
+        for t in (tokens or ())
+        if t.get('confidence', 0) >= 0.85 and len(t.get('bbox') or ()) == 4
+    ]
+    texts = ''.join(t['text'] for t in good)
+    if _LANDSCAPE_BLOCK.search(texts):
+        raise Halt('横屏页面触发安全保护，已停止')
+    if (any(w in texts for w in ('连接中', '加载中', '正在下载'))
+            or float(land.mean()) < 25.0 or float(land.std()) < 12.0):
+        return ('landscape-wait', None)
+
+    def find_land(text, box=(0, 0, 1280, 720), partial=False):
+        x0, y0, x1, y1 = box
+        matches = [
+            t for t in good
+            if (text in t['text'] if partial else text == t['text'])
+            and x0 <= t['bbox'][0] < t['bbox'][2] <= x1
+            and y0 <= t['bbox'][1] < t['bbox'][3] <= y1
+        ]
+        if len(matches) != 1:
+            return None
+        a, b, c, d = matches[0]['bbox']
+        return ((int(a) + int(c)) // 2, (int(b) + int(d)) // 2)
+
+    if (find_land('跳过确认', (420, 40, 860, 260))
+            and (find_land('即将跳过', (380, 190, 900, 400), partial=True)
+                 or find_land('是否确认执行', (380, 190, 900, 400), partial=True))):
+        pt = (find_land('确定', (640, 470, 970, 640))
+              or find_land('跳过', (640, 470, 970, 640)))
+        if pt:
+            return ('landscape-skip-confirm', pt)
+
+    if (find_land('获得歌曲', (420, 40, 860, 260), partial=True)
+            or find_land('领取成功', (420, 40, 860, 260), partial=True)):
+        pt = find_land('关闭', (420, 450, 860, 665))
+        if pt:
+            return ('landscape-close-unlock', pt)
+
+    if find_land('播放确认', (420, 40, 860, 260)):
+        pt = find_land('取消', (320, 450, 640, 665))
+        if pt:
+            return ('landscape-cancel-next', pt)
+
+    if (skip_pt := find_land('跳过', (1140, 340, 1280, 475))) and find_land('旋转屏幕', (1140, 450, 1280, 570)):
+        return ('landscape-menu-skip', skip_pt)
+
+    has_modal_word = any(w in texts for w in ('确定', '取消', '关闭', '播放', '下载', '重试'))
+    if not has_modal_word:
+        hsv = cv2.cvtColor(land[:, 1170:1255], cv2.COLOR_BGR2HSV)
+        white = ((hsv[:, :, 1] < 45) & (hsv[:, :, 2] > 215)).astype(np.uint8)
+        n_comp, _, stats, _ = cv2.connectedComponentsWithStats(white)
+        comps = [stats[i] for i in range(1, n_comp)]
+        # Open vertical white pill drawer on right edge (top slot is [跳过]).
+        if any(310 <= s[1] <= 380 and s[2] >= 50 and s[3] >= 220 and s[4] >= 10000 for s in comps):
+            return ('landscape-menu-skip', (1212, 395))
+        if not any(w in texts for w in ('跳过', '旋转')):
+            mv_pt = _continue_point_landscape(land)
+            if mv_pt is not None:
+                return ('landscape-mv-skip', mv_pt)
+            if (find_land('拍摄', (1140, 15, 1275, 130))
+                    or any(595 <= s[1] <= 650 and 50 <= s[2] <= 88 and 50 <= s[3] <= 88 and s[4] >= 1800
+                           for s in comps)):
+                return ('landscape-open-menu', (1212, 656))
+            return ('landscape-wake-hud', (200, 180))
+
+    return (None, None)
 
 
 class Log:
@@ -160,23 +280,77 @@ class Device:
         if self._run('get-state',timeout=3).strip()!=b'device':
             raise Hold('原模拟器未连接，请检查游戏和 ADB 端口')
 
+    def _grab_raw_frame(self):
+        self.foreground()
+        if self.raw:
+            try:
+                frame = parse_adb_raw_screencap(self._run('exec-out','screencap'))[0]
+            except ValueError:
+                self.raw = False
+        if not self.raw:
+            raw = self._run('exec-out','screencap','-p')
+            frame = cv2.imdecode(np.frombuffer(raw, np.uint8),cv2.IMREAD_COLOR)
+        if frame is None:
+            raise Hold('没有取得截图')
+        return frame
+
+    def _landscape_ocr(self, land):
+        ocr = getattr(self, '_land_ocr', None)
+        if ocr is None:
+            from rapidocr_onnxruntime import RapidOCR
+            ocr = RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1)
+            self._land_ocr = ocr
+        rows, _ = ocr(land)
+        tokens = []
+        for box, text, conf in (rows or ()):
+            xs = [float(p[0]) for p in box]
+            ys = [float(p[1]) for p in box]
+            tokens.append(dict(
+                text=str(text),
+                confidence=float(conf),
+                bbox=[int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))],
+            ))
+        return tokens
+
+    def _skip_landscape(self, frame):
+        for _ in range(24):
+            wh = (frame.shape[1], frame.shape[0])
+            if wh[0] < wh[1]:
+                return frame
+            land = (frame if frame.shape[:2] == (720, 1280)
+                    else cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA))
+            tokens = self._landscape_ocr(land)
+            step, pt = landscape_skip_action(frame, tokens)
+            if step is None:
+                self.log.shot(land, 'landscape-unknown')
+                raise Hold('横屏页面未识别，已暂停保留现场')
+            if pt is not None:
+                if self.action_count >= 3500:
+                    raise Hold('超出单局动作预算')
+                px = round(pt[0] * wh[0] / 1280)
+                py = round(pt[1] * wh[1] / 720)
+                self.foreground()
+                self.log.event('landscape-input', purpose=step, points=[list(pt)])
+                self.action_count += 1
+                self._run('shell', 'input', 'tap', px, py)
+            self.log.wait(0.75)
+            frame = self._grab_raw_frame()
+        land = (frame if frame.shape[:2] == (720, 1280)
+                else cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA))
+        self.log.shot(land, 'landscape-timeout')
+        raise Hold('横屏演出未能自动返回竖屏，请手动跳过后点继续')
+
     def capture(self, delay=0.0):
         if delay:
             self.log.wait(delay)
         for attempt in range(3):
             try:
-                self.foreground()
-                if self.raw:
-                    try:
-                        frame = parse_adb_raw_screencap(self._run('exec-out','screencap'))[0]
-                    except ValueError:
-                        self.raw = False
-                if not self.raw:
-                    raw = self._run('exec-out','screencap','-p')
-                    frame = cv2.imdecode(np.frombuffer(raw, np.uint8),cv2.IMREAD_COLOR)
-                if frame is None:
-                    raise Hold('没有取得截图')
+                frame = self._grab_raw_frame()
                 wh = (frame.shape[1], frame.shape[0])
+                if (wh[0] > wh[1] and abs(wh[0]*720 - wh[1]*1280) <= 1280
+                        and (self.size is None or wh == (self.size[1], self.size[0]))):
+                    frame = self._skip_landscape(frame)
+                    wh = (frame.shape[1], frame.shape[0])
                 if self.size and self.size != wh:
                     raise Halt('设备分辨率已经改变，请核对模拟器')
                 self.size = wh

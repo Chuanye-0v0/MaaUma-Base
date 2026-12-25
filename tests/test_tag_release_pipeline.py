@@ -139,8 +139,9 @@ class TagReleasePipelineTests(unittest.TestCase):
         # Re-checking seeded repo baselines.json.
         seeded = json.loads((ROOT / 'release/baselines.json').read_text(encoding='utf-8'))
         self.assertEqual(seeded['schema_version'], 'maauma.release_baselines.v1')
-        self.assertEqual(len(brp.select_window(seeded, '0.8.15', 12)), 12)
-        self.assertEqual(len(brp.select_window(seeded, '0.8.16', 12)), 12)
+        latest_seeded = sorted(seeded['versions'], key=brp._version_key)[-1]
+        self.assertEqual(len(brp.select_window(seeded, latest_seeded, 12)), 12)
+        self.assertEqual(len(brp.select_window(seeded, '0.8.17', 12)), 12)
 
     def test_prepare_github_draft_stage_and_refuses_published_release(self):
         with TemporaryDirectory() as tmp:

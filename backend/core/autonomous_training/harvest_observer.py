@@ -107,8 +107,166 @@ def _finish_dialog(good,exact,contains,within,normalized,image):
     return answer
 
 
+def _observe_scenario_skill_evolution(
+    image: np.ndarray,
+    good: list[dict],
+    within,
+    normalized,
+    exact,
+    evolution_policy: dict | None = None,
+) -> dict:
+    """Handle the checkbox-based scenario skill evolution selection modal."""
+    from core.autonomous_training.skill_evolution import _norm_evo_text
+
+    result: dict = {"page": "skill_evolution_select", "actions": {}}
+    banner_tokens = sorted(
+        (t for t in good if within(t, (40, 1020, 580, 1095))),
+        key=lambda t: (t["bbox"][1], t["bbox"][0]),
+    )
+    orange_text = "".join(normalized(t) for t in banner_tokens)
+    m_rem = re.search(r"还可选择(\d+)", orange_text)
+    remaining_choices = int(m_rem.group(1)) if m_rem else 0
+
+    default_want = True
+    overrides_norm: dict[str, str] = {}
+    if isinstance(evolution_policy, dict):
+        if (
+            evolution_policy.get("enabled") is False
+            or str(evolution_policy.get("default_branch", "")).strip() in {"skip", "none", "no_evolve"}
+        ):
+            default_want = False
+        overrides_norm = {
+            _norm_evo_text(k): str(v).strip()
+            for k, v in (evolution_policy.get("overrides") or {}).items()
+            if _norm_evo_text(k) and isinstance(v, str) and v.strip()
+        }
+
+    card_roi = image[120:1010, 100:690]
+    phsv = cv2.cvtColor(card_roi, cv2.COLOR_BGR2HSV)
+    pink = (
+        (phsv[:, :, 0] >= 140) & (phsv[:, :, 0] <= 179)
+        & (phsv[:, :, 1] >= 40) & (phsv[:, :, 2] >= 150)
+    ).astype(np.uint8)
+    num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(pink)
+    pink_cards = sorted(
+        (
+            (120 + int(stats[i, cv2.CC_STAT_TOP]), int(stats[i, cv2.CC_STAT_HEIGHT]))
+            for i in range(1, num)
+            if stats[i, cv2.CC_STAT_WIDTH] >= 250 and stats[i, cv2.CC_STAT_HEIGHT] >= 50
+        ),
+        key=lambda r: r[0],
+    )
+
+    cb_roi = cv2.cvtColor(image[120:1010, 25:98], cv2.COLOR_BGR2GRAY)
+    cb_edges = cv2.Canny(cb_roi, 30, 90)
+    cnts, _ = cv2.findContours(cb_edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    raw_cbs = []
+    for c in cnts:
+        x, y, w, h = cv2.boundingRect(c)
+        if 32 <= w <= 68 and 32 <= h <= 68:
+            raw_cbs.append((25 + x + w // 2, 120 + y + h // 2))
+    raw_cbs.sort(key=lambda pt: pt[1])
+    cb_centers: list[tuple[int, int]] = []
+    for cx, cy in raw_cbs:
+        if not cb_centers or abs(cy - cb_centers[-1][1]) > 20:
+            cb_centers.append((cx, cy))
+
+    prev_y1 = 120
+    for y0, height_h in pink_cards:
+        y1 = y0 + height_h
+        matched_cbs = [pt for pt in cb_centers if y0 - 75 <= pt[1] <= y0 + 25]
+        if matched_cbs:
+            cb_x, cb_y = min(matched_cbs, key=lambda pt: abs(pt[1] - (y0 - 20)))
+        else:
+            cb_x, cb_y = 64, max(140, y0 - 20)
+        if not (145 <= cb_y <= 995):
+            prev_y1 = y1
+            continue
+
+        cb_patch = image[max(120, cb_y - 26):min(1010, cb_y + 26), max(25, cb_x - 28):min(98, cb_x + 28)]
+        already_checked = False
+        if cb_patch.size > 0:
+            chsv = cv2.cvtColor(cb_patch, cv2.COLOR_BGR2HSV)
+            already_checked = float(
+                ((chsv[:, :, 0] >= 35) & (chsv[:, :, 0] <= 85)
+                 & (chsv[:, :, 1] >= 80) & (chsv[:, :, 2] >= 120)).mean()
+            ) >= 0.08
+
+        base_candidates = sorted(
+            (
+                t for t in good
+                if t["bbox"][0] >= 100 and prev_y1 <= t["bbox"][1] < cb_y
+                and not str(t["text"]).strip().startswith(("<", "〈"))
+            ),
+            key=lambda t: t["bbox"][1],
+        )
+        base_skill = _norm_evo_text(base_candidates[0]["text"]) if base_candidates else ""
+        evolved_candidates = sorted(
+            (
+                t for t in good
+                if 100 <= t["bbox"][0] and t["bbox"][2] <= 690
+                and y0 <= t["bbox"][1] and t["bbox"][3] <= y1
+                and not str(t["text"]).strip().startswith(("<", "〈"))
+            ),
+            key=lambda t: t["bbox"][1],
+        )
+        evolved_skill = _norm_evo_text(evolved_candidates[0]["text"]) if evolved_candidates else ""
+
+        if base_skill in overrides_norm:
+            target = overrides_norm[base_skill]
+            if target in {"skip", "none", "no_evolve"}:
+                want = False
+            elif target in {"default", "original", "branch_1", "scenario", "branch_2"}:
+                want = True
+            else:
+                want = (_norm_evo_text(target) == evolved_skill) if evolved_skill else default_want
+        else:
+            want = default_want
+
+        prev_y1 = y1
+        if (not want) and already_checked:
+            result["actions"]["select_skill_evolution"] = {"point": [int(cb_x), int(cb_y)]}
+            break
+        if want and (not already_checked) and remaining_choices > 0:
+            result["actions"]["select_skill_evolution"] = {"point": [int(cb_x), int(cb_y)]}
+            break
+
+    has_positive_override = any(v not in {"skip", "none", "no_evolve"} for v in overrides_norm.values())
+    if "select_skill_evolution" not in result["actions"] and remaining_choices > 0 and (default_want or has_positive_override):
+        sb = cv2.cvtColor(image[125:1005, 688:706], cv2.COLOR_BGR2HSV)
+        dark_rows = ((sb[:, :, 1] < 80) & (sb[:, :, 2] < 195)).mean(axis=1) >= 0.35
+        idx = 0
+        best_seg: tuple[int, int] | None = None
+        n_rows = len(dark_rows)
+        while idx < n_rows:
+            if not dark_rows[idx]:
+                idx += 1
+                continue
+            start = idx
+            while idx < n_rows and dark_rows[idx]:
+                idx += 1
+            if idx - start >= 40 and (best_seg is None or (idx - start) > (best_seg[1] - best_seg[0])):
+                best_seg = (start, idx)
+        if best_seg is not None and best_seg[1] < (n_rows - 30):
+            result["actions"]["scroll_skill_evolution"] = {
+                "gesture": "swipe",
+                "point": [360, 880],
+                "end": [360, 420],
+            }
+
+    if "select_skill_evolution" not in result["actions"] and "scroll_skill_evolution" not in result["actions"]:
+        confirm_tok = exact("确定", (360, 1120, 660, 1240))
+        if confirm_tok is not None and _control_enabled(image, confirm_tok):
+            left, top, right, bottom = confirm_tok["bbox"]
+            result["actions"]["confirm_skill_evolution_selection"] = {
+                "point": [(left + right) // 2, (top + bottom) // 2],
+            }
+    return result
+
+
 def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
-                    allow_animation_taps=True) -> dict | None:
+                    allow_animation_taps=True, evolution_policy: dict | None = None,
+                    evolution_anchor: tuple[str, str, bool] | None = None) -> dict | None:
     """Return a single recognized settlement page and its safe local actions."""
     image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
     if image is None or image.shape[:2] != _FRAME_SHAPE:
@@ -265,6 +423,12 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
         result["page"] = "skill_tutorial"
         # The fourth and final tutorial advances with Close, not Continue.
         add_action("continue_skill_tutorial", "关闭", (220, 1140, 500, 1260))
+    elif exact("剧本技能进化选择", (180, 10, 540, 120)) and contains("请选择进化技能", (150, 960, 570, 1140)):
+        result.update(
+            _observe_scenario_skill_evolution(
+                image, good, within, normalized, exact, evolution_policy=evolution_policy
+            )
+        )
     elif (exact("技能进化选择", (200, 10, 520, 120)) or exact("觉醒技能进化选择", (180, 10, 540, 120))) and contains("请选择进化技能", (150, 960, 570, 1140)):
         from core.autonomous_training.skill_evolution import resolve_skill_evolution_page
         awakening = exact("觉醒技能进化选择", (180, 10, 540, 120)) is not None

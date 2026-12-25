@@ -220,6 +220,14 @@ internal sealed class UafRunOptions
         Refresh();
     }
 
+    internal static JObject BuildRequest(JObject document, string endpoint, bool parent, string label, string directory)
+    {
+        var config = document.SelectToken("policies.default.career_options") as JObject ?? new JObject();
+        var opts = new UafRunOptions(config, parent, label, directory);
+        opts.BindBatch(document);
+        return opts.Request(endpoint);
+    }
+
     internal JObject Request(string endpoint)
     {
         if(trainee.SelectedIndex<0)throw new InvalidDataException("请先选择本局马娘和衣装");

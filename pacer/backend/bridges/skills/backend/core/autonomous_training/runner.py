@@ -136,8 +136,14 @@ def choose_action(mode, observed, context):
         if 'exam_list_home' in actions and 'close_exams' not in actions:
             return 'exam_list_home'
         rows = observed.get('course_rows', [])
-        seen_exam_ids = context.setdefault('seen_exam_ids', set())
-        seen_exam_ids.update(str(r['course_id']) for r in rows if r.get('course_id'))
+        seen_exam_ids = context.get('seen_exam_ids')
+        if not isinstance(seen_exam_ids, list):
+            seen_exam_ids = sorted(str(x) for x in seen_exam_ids) if isinstance(seen_exam_ids, (set, tuple)) else []
+            context['seen_exam_ids'] = seen_exam_ids
+        for r in rows:
+            cid = str(r['course_id']) if r.get('course_id') else ''
+            if cid and cid not in seen_exam_ids:
+                seen_exam_ids.append(cid)
         if '1' in seen_exam_ids or not observed.get('all_courses_seen') or context.get('exam_scrolled_up'):
             context['exam_top_seen'] = True
         plant_opts = context.get('plant_options') or {}

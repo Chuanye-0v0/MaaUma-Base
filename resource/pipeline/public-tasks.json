@@ -27,7 +27,8 @@
     "custom_action_param": {
       "learn_skills": true,
       "update_team": true,
-      "return_home": false
+      "return_home": false,
+      "skill_evolution": "branch_1"
     },
     "focus": {
       "Node.Action.Starting": "[预演] 收菜",
@@ -128,7 +129,7 @@
       "rounds": 4,
       "normal_only": false,
       "allow_final_jewels": false,
-      "allow_jewels": true,
+      "allow_jewels": false,
       "division": null
     },
     "next": [],
@@ -182,6 +183,19 @@
     "next": [],
     "focus": {
       "Node.Action.Starting": "社团日活：领取、捐赠与请求跑鞋"
+    }
+  },
+  "UmaFreeGacha": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "UmaFreeGachaBackendLive",
+    "custom_action_param": {
+      "scope": "auto"
+    },
+    "next": [],
+    "focus": {
+      "Node.Action.Starting": "免费招募：巡检并抽取免费单抽／十连（0宝石／0券）",
+      "Node.Action.Failed": "免费招募未完成，请查看执行回执"
     }
   }
 }

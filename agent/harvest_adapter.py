@@ -10,15 +10,19 @@ class HarvestOptions:
     return_home: bool = False
     refine_skills: bool = False
     skill_recheck_min_pt: int = 60
+    skill_evolution: str = 'branch_1'
 
     @classmethod
     def parse(cls, value):
-        if not isinstance(value, dict) or set(value) - {'learn_skills', 'update_team', 'return_home', 'refine_skills', 'skill_recheck_min_pt'}:
+        if not isinstance(value, dict) or set(value) - {'learn_skills', 'update_team', 'return_home', 'refine_skills', 'skill_recheck_min_pt', 'skill_evolution'}:
             raise ValueError('invalid_harvest_options')
-        if any(type(item) is not bool for key, item in value.items() if key != 'skill_recheck_min_pt'):
+        if any(type(item) is not bool for key, item in value.items() if key not in {'skill_recheck_min_pt', 'skill_evolution'}):
             raise ValueError('invalid_harvest_option_type')
         threshold = value.get('skill_recheck_min_pt', 60)
         if type(threshold) is not int or not 0 <= threshold <= 9999:
+            raise ValueError('invalid_harvest_option_type')
+        evo = value.get('skill_evolution', 'branch_1')
+        if evo not in ('branch_1', 'branch_2', 'skip'):
             raise ValueError('invalid_harvest_option_type')
         return cls(**value)
 

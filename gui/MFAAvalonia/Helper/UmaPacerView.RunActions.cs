@@ -160,6 +160,8 @@ public sealed partial class UmaPacerView
     }
     public async Task Submit(string command)
     {
+        if (IsUafScenario && command == "pause") { PauseUafFromOverview(); return; }
+        if (IsUafScenario && command == "stop") { await StopUafFromOverviewAsync(); return; }
         if (submitting || presetBusy || pushBusy) return;
         var freshCareerSelected=NewCareerSelected(context());
         if(pacerCenter&&workflowLibrary is {LibraryReady:false}&&command=="start"&&(snapshot.Obj("control").Str("state")!="paused"||freshCareerSelected)) {

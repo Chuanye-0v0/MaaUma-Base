@@ -130,7 +130,7 @@ public static class UmaSeedCycle
         var result = new JObject { ["learn_skills"] = true };
         foreach (var entry in entries) {
             if (entry.Obj("UmaHarvest").Obj("custom_action_param") is not JObject options) continue;
-            foreach (var field in new[] { "learn_skills", "refine_skills", "skill_recheck_min_pt", "preset" })
+            foreach (var field in new[] { "learn_skills", "refine_skills", "skill_recheck_min_pt", "skill_evolution", "preset" })
                 if (options[field] is {} token) result[field] = token.DeepClone();
         }
         return result;
