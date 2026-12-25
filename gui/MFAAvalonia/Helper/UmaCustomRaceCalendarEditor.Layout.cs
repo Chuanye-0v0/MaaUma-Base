@@ -48,6 +48,28 @@ public sealed partial class UmaCustomRaceCalendarEditor
             .Where(o => fixedGoals.ContainsKey(o) || (byOrdinal.TryGetValue(o, out var list) && list.Any(r => r.LarcSelectable)))
             .ToArray();
         presets = LoadPresets(AppContext.BaseDirectory);
+        if (uaf)
+        {
+            var goalRows = new JArray();
+            var cid = options.SelectToken("setup.character_id")?.ToString();
+            if (!string.IsNullOrEmpty(cid))
+            {
+                var found = UmaUafPreviewCatalog.Entries(AppContext.BaseDirectory, "goals.json")
+                    .FirstOrDefault(d => d["card_id"]?.ToString() == cid)?["goals"] as JArray;
+                if (found != null) goalRows = found;
+            }
+            var p23 = UafRunOptions.Preset213RaceIds(AppContext.BaseDirectory, "parent_23g1_standard_213", goalRows)
+                .OrderBy(kv => kv.Key).Select(kv => kv.Value).ToArray();
+            var p22 = UafRunOptions.Preset213RaceIds(AppContext.BaseDirectory, "parent_22g1_camp_or_treasure_213", goalRows)
+                .OrderBy(kv => kv.Key).Select(kv => kv.Value).ToArray();
+            var uafPresets = new List<UmaRaceSchedulePreset>();
+            if (p23.Length > 0)
+                uafPresets.Add(new UmaRaceSchedulePreset("uaf_213_23g1", "2+1+3 通用 23G1 种马赛程", "R3", "高级秋季 T68 留空断连战；锁高级宝冢时自动去重 T35。", "草/泥中长种马", p23));
+            if (p22.Length > 0)
+                uafPresets.Add(new UmaRaceSchedulePreset("uaf_213_22g1", "2+1+3 夏合宿/宝藏赛 22G1", "R3", "腾出 T36 夏合宿首日泥地德比，冲 UE 或置换专属赛。", "通用冲 UE 种马", p22));
+            if (uafPresets.Count > 0)
+                presets = uafPresets.Concat(presets).ToArray();
+        }
         specialTargets = LoadSpecialTargets(AppContext.BaseDirectory);
 
         LoadStateFromOptions();

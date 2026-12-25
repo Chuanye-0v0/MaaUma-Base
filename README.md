@@ -8,7 +8,7 @@ MaaUma 是面向《闪耀！优俊少女》国服的 Windows 桌面工具，支�
 
 ## 安装与更新
 
-GitHub 和国内下载继续免费提供。[Mirror 酱下载加速](docs/MIRRORCHYAN.md)为可选项，CDK 可单次输入或加密保存至当前 Windows 账户。镜像未同步时会自动回退到免费渠道。
+GitHub 和国内下载继续免费提供。Mirror 酱下载加速为可选项（[前往 Mirror 酱项目页高速下载](https://mirrorchyan.com/zh/projects?rid=MaaUma-Base) · [接入说明](docs/MIRRORCHYAN.md)），CDK 可单次输入或加密保存至当前 Windows 账户。镜像未同步时会自动回退到免费渠道。
 
 | 当前情况 | 操作 |
 | --- | --- |

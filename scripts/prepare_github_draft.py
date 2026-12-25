@@ -14,6 +14,7 @@ import time
 
 REPO = 'Chuanye-0v0/MaaUma-Base'
 COS_ORIGIN = 'https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com'
+MIRRORCHYAN_URL = 'https://mirrorchyan.com/zh/projects?rid=MaaUma-Base'
 
 
 def _sha256_file(path: Path) -> str:
@@ -37,7 +38,8 @@ def _render_release_notes(version: str, tag: str, base_file: str, notes: list[st
         '镜像首次同步需要一些时间。CDK 可留空，MaaUma 免费使用。'
         '已经在使用 0.8 系列的用户，可在「系统设置 → 更新与反馈」检查更新，停止任务后安装重开。\n\n'
         '首次使用请选择 Windows x64 完整包，解压到新目录后双击「打开MaaUma.cmd」。'
-        '增量附件由更新器选择和校验，请勿手动解压覆盖安装目录。\n'
+        '增量附件由更新器选择和校验，请勿手动解压覆盖安装目录。\n\n'
+        f'[已有 Mirror酱 CDK? 前往 Mirror酱 高速下载]({MIRRORCHYAN_URL})\n'
     )
 
 

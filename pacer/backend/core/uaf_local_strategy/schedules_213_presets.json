@@ -1,0 +1,60 @@
+{
+  "schema": "uaf.parent.schedule_presets.v1",
+  "created_at": "2026-12-25",
+  "note": "全部赛程均保留 2+1+3 高级秋季断连战结构（T66-67 + [T68 11月上留空休整] + T69-70-71），避免旧版 6 连战导致进 URA 体力崩盘。",
+  "auto_dedupe_rule": "若当前养成角色 goal_turns 包含 59（高级 6 月下锁定目标赛【宝冢纪念】），自动从自选赛程移除 T35（经典级 6 月下宝冢纪念）与 T59（帝王赏），独立 G1 数仍为 22 种（含 6 场核心泥地 G1）。",
+  "presets": {
+    "parent_22g1_locked_sr_takarazuka_213": {
+      "label": "22 G1 锁高级宝冢系（水速子/原皮速子/北黑/麦昆等）",
+      "distinct_g1_count": 22,
+      "core_dirt_g1_count": 6,
+      "senior_autumn_pattern": "2+1+3 (T68 empty)",
+      "races": [
+        {"turn": 22, "ui": "初级 12月上半月", "master_race_id": 1022, "race_id": "race.1022.junior.12.first", "name_zh": "朝日杯未来锦标赛", "surface": "turf"},
+        {"turn": 23, "ui": "初级 12月下半月", "master_race_id": 1024, "race_id": "race.1024.junior.12.second", "name_zh": "希望锦标赛", "surface": "turf"},
+        {"turn": 30, "ui": "经典级 4月上半月", "master_race_id": 1005, "race_id": "race.1005.classic.04.first", "name_zh": "皋月奖", "surface": "turf"},
+        {"turn": 32, "ui": "经典级 5月上半月", "master_race_id": 1007, "race_id": "race.1007.classic.05.first", "name_zh": "广播协会英里杯", "surface": "turf"},
+        {"turn": 33, "ui": "经典级 5月下半月", "master_race_id": 1010, "race_id": "race.1010.classic.05.second", "name_zh": "日本德比", "surface": "turf"},
+        {"turn": 36, "ui": "经典级 7月上半月", "master_race_id": 1102, "race_id": "race.1102.classic.07.first", "name_zh": "全国泥地德比", "surface": "dirt"},
+        {"turn": 43, "ui": "经典级 10月下半月", "master_race_id": 1015, "race_id": "race.1015.classic.10.second", "name_zh": "菊花奖", "surface": "turf"},
+        {"turn": 44, "ui": "经典级 11月上半月", "master_race_id": 1017, "race_id": "race.1017.classic.11.first", "name_zh": "伊丽莎白女王杯", "surface": "turf"},
+        {"turn": 45, "ui": "经典级 11月下半月", "master_race_id": 1018, "race_id": "race.1018.classic.11.second", "name_zh": "英里冠军赛", "surface": "turf"},
+        {"turn": 47, "ui": "经典级 12月下半月", "master_race_id": 1106, "race_id": "race.1106.classic.12.second", "name_zh": "东京盛典赛", "surface": "dirt"},
+        {"turn": 50, "ui": "高级 2月上半月", "master_race_id": 1107, "race_id": "race.1107.senior.02.first", "name_zh": "川崎纪念", "surface": "dirt"},
+        {"turn": 51, "ui": "高级 2月下半月", "master_race_id": 1001, "race_id": "race.1001.senior.02.second", "name_zh": "二月锦标赛", "surface": "dirt"},
+        {"turn": 53, "ui": "高级 3月下半月", "master_race_id": 1003, "race_id": "race.1003.senior.03.second", "name_zh": "大阪杯", "surface": "turf"},
+        {"turn": 55, "ui": "高级 4月下半月", "master_race_id": 1006, "race_id": "race.1006.senior.04.second", "name_zh": "天皇奖（春）", "surface": "turf"},
+        {"turn": 56, "ui": "高级 5月上半月", "master_race_id": 1008, "race_id": "race.1008.senior.05.first", "name_zh": "维多利亚英里赛", "surface": "turf"},
+        {"turn": 58, "ui": "高级 6月上半月", "master_race_id": 1011, "race_id": "race.1011.senior.06.first", "name_zh": "东京英里赛（安田）", "surface": "turf"},
+        {"turn": 59, "ui": "高级 6月下半月", "master_race_id": 1012, "race_id": "race.1012.senior.06.second", "name_zh": "宝冢纪念（锁定目标）", "surface": "turf"},
+        {"turn": 66, "ui": "高级 10月上半月", "master_race_id": 1110, "race_id": "race.1110.senior.10.first", "name_zh": "南部杯", "surface": "dirt"},
+        {"turn": 67, "ui": "高级 10月下半月", "master_race_id": 1016, "race_id": "race.1016.senior.10.second", "name_zh": "天皇奖（秋）", "surface": "turf"},
+        {"turn": 69, "ui": "高级 11月下半月", "master_race_id": 1019, "race_id": "race.1019.senior.11.second", "name_zh": "日本杯（全国杯）", "surface": "turf"},
+        {"turn": 70, "ui": "高级 12月上半月", "master_race_id": 1020, "race_id": "race.1020.senior.12.first", "name_zh": "冠军杯（全国冠军杯）", "surface": "dirt"},
+        {"turn": 71, "ui": "高级 12月下半月", "master_race_id": 1023, "race_id": "race.1023.senior.12.second", "name_zh": "有马纪念（中山大奖赛）", "surface": "turf"}
+      ]
+    },
+    "parent_23g1_standard_213": {
+      "label": "23 G1 通用系（未锁高级宝冢：经典宝冢 + 高级帝王赏 + 6 泥地全保）",
+      "distinct_g1_count": 23,
+      "core_dirt_g1_count": 6,
+      "senior_autumn_pattern": "2+1+3 (T68 empty)",
+      "note": "相比 locked_sr_takarazuka 版：保留经典级 T35 宝冢纪念，高级 T59 改为帝王赏（1101）。",
+      "overrides": [
+        {"op": "add", "turn": 35, "ui": "经典级 6月下半月", "master_race_id": 1012, "race_id": "race.1012.classic.06.second", "name_zh": "宝冢纪念", "surface": "turf"},
+        {"op": "replace", "turn": 59, "ui": "高级 6月下半月", "master_race_id": 1101, "race_id": "race.1101.senior.06.second", "name_zh": "帝王赏", "surface": "dirt"}
+      ]
+    },
+    "parent_22g1_camp_or_treasure_213": {
+      "label": "22 G1 冲 UE / 宝藏赛置换模板（腾出 T36 夏合宿首日泥地德比）",
+      "distinct_g1_count": 22,
+      "core_dirt_g1_count": 5,
+      "senior_autumn_pattern": "2+1+3 (T68 empty)",
+      "note": "在 parent_23g1_standard_213 基础上移除 T36 全国泥地德比（让出夏合宿第 1 天），全矩阵实测 83.1% 双色合格 / 59.8% 估 UE；若角色有专属隐藏事件小众赛，优先用此空位替换。",
+      "base_preset": "parent_23g1_standard_213",
+      "overrides": [
+        {"op": "remove", "turn": 36, "ui": "经典级 7月上半月", "reason": "释放夏合宿首日，可用于冲高 UE 或置换为角色专属宝藏赛"}
+      ]
+    }
+  }
+}

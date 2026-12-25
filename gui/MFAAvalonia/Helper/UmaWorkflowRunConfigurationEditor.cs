@@ -229,11 +229,29 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
             if((string?)document["scenario_id"]=="uaf")
             {
                 var parent=(string?)document["purpose_id"]=="parent_career";
+                var choices=UafRunOptions.StrategyChoices(parent);
+                var currentId=UafRunOptions.StrategyId(parent,options);
+                var strategyCombo=new ComboBox{
+                    Name=prefix+"UafStrategyCombo",
+                    ItemsSource=choices.Select(c=>c.Label).ToArray(),
+                    SelectedIndex=Math.Max(0,Array.FindIndex(choices,c=>c.Id==currentId)),
+                    HorizontalAlignment=HorizontalAlignment.Stretch,
+                    MinHeight=34
+                };
+                var strategyNote=Note((parent?"历战种马":"常规育成")+"   ·   "+currentId+"   ·   随方案类型切换");
+                strategyCombo.SelectionChanged+=(_,_)=>{
+                    if(strategyCombo.SelectedIndex<0||strategyCombo.SelectedIndex>=choices.Length)return;
+                    var picked=choices[strategyCombo.SelectedIndex];
+                    options["uaf_strategy_id"]=picked.Id;
+                    strategyNote.Text=(parent?"历战种马":"常规育成")+"   ·   "+picked.Id+"   ·   保存后下次开局生效";
+                    Emit();
+                };
                 Children.Add(SettingsCard(prefix+"GoalsCard",AttributeGoals(options,settings,kind,prefix,compactCards:true)));
                 Children.Add(SettingsCard(prefix+"TargetCourseCard",TargetCourse(options,prefix)));
-                Children.Add(SettingsCard(prefix+"StrategyCard",new StackPanel{Spacing=6,Children={
-                    Heading("基础策略　"+UafRunOptions.StrategyTitle(parent)),
-                    Note((parent?"历战种马":"常规育成")+"   ·   "+UafRunOptions.StrategyId(parent)+"   ·   随方案类型切换")
+                Children.Add(SettingsCard(prefix+"StrategyCard",new StackPanel{Spacing=8,Children={
+                    Heading("基础策略"),
+                    strategyCombo,
+                    strategyNote
                 }}));
                 return;
             }

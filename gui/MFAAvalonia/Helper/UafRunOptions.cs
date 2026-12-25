@@ -23,8 +23,29 @@ internal sealed class UafRunOptions
         return StatKeys.Select(k=>stats?[k]?.Type is null or JTokenType.Null?(int)defaults[k]!:Number(stats,k)).ToArray();
     }
     internal static string GoalLine(JObject options,bool parent)=>string.Join("  /  ",TargetValues(options,parent));
-    internal static string StrategyId(bool parent) => parent?"uaf.w2.parent":"uaf.w2.regular";
-    internal static string StrategyTitle(bool parent) => parent?"W2-Parent":"W2";
+    internal static (string Id, string Label)[] StrategyChoices(bool parent) => parent
+        ? new[]{("uaf.r3.gauge_ue","R3 · GaugeUE（默认冲UE）"),("uaf.r3.gauge_safe","R3 · GaugeSafe（偏稳双色400）"),("uaf.r3.gauge","R3 · Gauge（均衡版）"),("uaf.w2.parent","W2-Parent · 基础基线")}
+        : new[]{("uaf.r3.reserve","R3 · Reserve（默认推荐）"),("uaf.r3.vote","R3 · Vote"),("uaf.w2.regular","W2 · 基础基线")};
+    internal static string StrategyId(bool parent, JObject? options = null)
+    {
+        var choices = StrategyChoices(parent);
+        var saved = (string?)options?["uaf_strategy_id"];
+        if (!string.IsNullOrWhiteSpace(saved) && choices.Any(c => c.Id == saved))
+            return saved;
+        return choices[0].Id;
+    }
+    internal static string StrategyTitle(bool parent, JObject? options = null)
+    {
+        var id = StrategyId(parent, options);
+        return StrategyChoices(parent).FirstOrDefault(c => c.Id == id).Label ?? (parent ? "R3 · GaugeUE" : "R3 · Reserve");
+    }
+    private readonly string appDirectory;
+    private readonly (string Id,string Label)[] strategyChoices;
+    private readonly ComboBox strategyPicker=new(){Name="UafStrategyPicker",HorizontalAlignment=HorizontalAlignment.Stretch};
+    private readonly TextBlock strategyLabel=new(){Name="UafStrategyId",FontWeight=FontWeight.SemiBold,TextWrapping=TextWrapping.Wrap};
+    private (string Id,string Label) SelectedStrategy=>
+        strategyPicker.SelectedIndex>=0&&strategyPicker.SelectedIndex<strategyChoices.Length
+            ?strategyChoices[strategyPicker.SelectedIndex]:strategyChoices[0];
     private readonly JObject config, setup;
     private readonly bool parent;
     private int careers=1;
@@ -66,6 +87,12 @@ internal sealed class UafRunOptions
         setup=config["setup"] as JObject??new();
         parent=forParent;
         label=name;
+        appDirectory=directory;
+        strategyChoices=StrategyChoices(parent);
+        strategyPicker.ItemsSource=strategyChoices.Select(x=>x.Label).ToArray();
+        var savedStrategy = StrategyId(parent, config);
+        var savedIdx = Array.FindIndex(strategyChoices, x => x.Id == savedStrategy);
+        strategyPicker.SelectedIndex=savedIdx>=0?savedIdx:0;
         roster=UmaUafPreviewCatalog.Entries(directory,"roster.json").OrderBy(d=>(string?)d["name"]).ToArray();
         goals=UmaUafPreviewCatalog.Entries(directory,"goals.json").ToDictionary(d=>d["card_id"]!.ToString(),d=>(JArray)d["goals"]!);
         var path=Path.Combine(directory,"pacer","backend","core","auto_trainer","assets","cn_larc_custom_races_v1.json");
@@ -80,7 +107,8 @@ internal sealed class UafRunOptions
         var learn=(bool?)arc?["enabled"]==true && (string?)arc?.SelectToken("stage_policy.terminal.mode")!="skip"
             && ((string?)arc?["mode"]=="tiered_ladder"||arc?["ladder_preset_id"]!=null);
         finish.SelectedIndex=(bool?)config["terminal_skills"]==false?1:learn?(allowed>0?2:1):0;
-        var limit=Number(config,"failure_limit",parent?9:28);
+        var defLimit=savedStrategy.StartsWith("uaf.r3.",StringComparison.Ordinal)?28:(parent?9:28);
+        var limit=Number(config,"failure_limit",defLimit);
         if(limit<0||limit>100)throw new InvalidDataException("请检查方案中的最高训练失败率");
         risk.Value=limit;
         var grid=new Grid{ColumnDefinitions=new ColumnDefinitions("*,*,145"),ColumnSpacing=12};
@@ -97,9 +125,15 @@ internal sealed class UafRunOptions
         var own=(bool?)config.SelectToken("support_profile.apply_owned_cards")==true;
         var friend=borrow==0?"沿用游戏借卡":UmaUafPreviewCatalog.Entries(directory,"supports.json")
             .FirstOrDefault(x=>x["card_id"]?.ToString()==borrow.ToString())?["name"]?.ToString()??$"借卡 {borrow}";
-        var strategy=new TextBlock{Name="UafStrategyId",Text=$"{(parent?"历战种马":"常规育成")}  ·  {StrategyTitle(parent)}     {StrategyId(parent)}",
-            FontWeight=FontWeight.SemiBold,TextWrapping=TextWrapping.Wrap};
-        Panel.Children.Add(strategy);
+        void RefreshStrategyLabel(){
+            var s=SelectedStrategy;
+            strategyLabel.Text=$"{(parent?"历战种马":"常规育成")}  ·  {s.Label}     ({s.Id})";
+        }
+        RefreshStrategyLabel();
+        strategyPicker.SelectionChanged+=(_,_)=>RefreshStrategyLabel();
+        var stratRow=new StackPanel{Spacing=5,Children={new TextBlock{Text="育成策略",FontWeight=FontWeight.SemiBold},strategyPicker}};
+        Panel.Children.Add(stratRow);
+        Panel.Children.Add(strategyLabel);
         Panel.Children.Add(Text("目标属性    "+GoalLine(config,parent)));
         if(config.SelectToken("manual_handoff.dates") is JArray stops){
             var times=stops.OfType<JObject>().Where(d=>(bool?)d["enabled"]!=false)
@@ -110,8 +144,8 @@ internal sealed class UafRunOptions
         if(learn&&allowed==0)Panel.Children.Add(Text("未找到可用的终局清单，默认在学技前暂停。"));
         var route=new StackPanel{Spacing=6};
         var actions=new WrapPanel();
-        foreach(var (title,kind) in new[]{("沿用方案加赛",0),("套用历战 G1",1),("清空加赛",2)}){
-            var btn=new Button{Content=title,Margin=new Thickness(0,0,7,0)};
+        foreach(var (title,kind) in new[]{("沿用方案加赛",0),("套用 2+1+3 历战G1（自动去重宝冢）",3),("套用 2+1+3（腾夏合宿T36）",4),("旧历战 G1",1),("清空加赛",2)}){
+            var btn=new Button{Content=title,Margin=new Thickness(0,0,7,4)};
             btn.Click+=(_,_)=>LoadSchedule(kind);
             actions.Children.Add(btn);
         }
@@ -121,8 +155,9 @@ internal sealed class UafRunOptions
         calendar.Content=route;
         Panel.Children.Add(fanHint);
         Panel.Children.Add(calendar);
-        trainee.SelectionChanged+=(_,_)=>LoadSchedule(0);
-        LoadSchedule(0);
+        int InitialScheduleKind()=>parent&&((config["custom_races"] as JArray)?.Count is null or 0)?3:0;
+        trainee.SelectionChanged+=(_,_)=>LoadSchedule(InitialScheduleKind());
+        LoadSchedule(InitialScheduleKind());
         summary.Name="UafBatchSummary";
         summary.FontWeight=FontWeight.SemiBold;
         Panel.Children.Add(summary);
@@ -175,6 +210,43 @@ internal sealed class UafRunOptions
             .OrderByDescending(Suitability).ThenBy(x=>(string?)x["grade"]).ThenByDescending(Turn).FirstOrDefault();
     }
 
+    internal static Dictionary<int,string> Preset213RaceIds(string directory,string presetKey,JArray goalRows)
+    {
+        var path=Path.Combine(directory,"pacer","backend","core","uaf_local_strategy","schedules_213_presets.json");
+        if(!File.Exists(path))
+            path=Path.Combine(directory,"pacer","backend","data","uaf","schedules_213_presets.json");
+        if(!File.Exists(path))return new();
+        var presets=JObject.Parse(File.ReadAllText(path))["presets"] as JObject;
+        if(presets==null)return new();
+        Dictionary<int,string> Build(string key,HashSet<string> seen){
+            if(!seen.Add(key)||presets[key] is not JObject spec)return new();
+            Dictionary<int,string> map;
+            if(spec["races"] is JArray list){
+                map=new();
+                foreach(var r in list.OfType<JObject>())map[(int)r["turn"]!]=(string)r["race_id"]!;
+            }else{
+                map=Build((string?)spec["base_preset"]??"parent_22g1_locked_sr_takarazuka_213",seen);
+                if(spec["overrides"] is JArray ovs){
+                    foreach(var ov in ovs.OfType<JObject>()){
+                        var op=(string?)ov["op"];var t=(int)ov["turn"]!;
+                        if(op is "add" or "replace")map[t]=(string)ov["race_id"]!;
+                        else if(op=="remove")map.Remove(t);
+                    }
+                }
+            }
+            return map;
+        }
+        var result=Build(presetKey,new(StringComparer.Ordinal));
+        var locksTakarazuka=goalRows.OfType<JObject>().Any(g=>
+            (string?)g["type"]!="condition"&&(int?)g["turn"]==59&&
+            (((int?)g["race_id"] is 1012 or 1025)||((string?)g["name"])?.Contains("宝冢")==true));
+        if(locksTakarazuka){
+            if(result.TryGetValue(35,out var t35)&&t35.Contains("1012",StringComparison.Ordinal))result.Remove(35);
+            result.Remove(59);
+        }
+        return result;
+    }
+
     private void LoadSchedule(int kind)
     {
         selected.Clear();raceRows.Children.Clear();
@@ -199,11 +271,17 @@ internal sealed class UafRunOptions
             int g1=races.Count(r=>selected.ContainsValue(r["race_id"]!.ToString())&&(string?)r["grade"]=="G1");
             calendar.Header=$"赛程   ·   固定目标 {occupied.Count} 场    /    加赛 {selected.Count} 场（G1 {g1} 场）";
         }
+        var presetMap=kind switch{
+            3=>Preset213RaceIds(appDirectory,"parent_23g1_standard_213",rows),
+            4=>Preset213RaceIds(appDirectory,"parent_22g1_camp_or_treasure_213",rows),
+            _=>new Dictionary<int,string>()
+        };
         foreach(var day in races.Where(t=>!occupied.Contains(Turn(t))).GroupBy(Turn)){
             var choices=day.ToArray();
             var index=Array.FindIndex(choices,t=>kind switch{
                 0=>custom.Contains(t["race_id"]!.ToString()),
                 1=>ParentRoute.Contains(t["race_id"]!.ToString())&&!known.Contains((string?)t["apk_code"]??""),
+                3 or 4=>presetMap.TryGetValue(day.Key,out var rid)&&rid==t["race_id"]!.ToString(),
                 _=>false});
             if(index>=0)selected[day.Key]=choices[index]["race_id"]!.ToString();
             var row=new Grid{ColumnDefinitions=new ColumnDefinitions("155,*")};
@@ -234,7 +312,7 @@ internal sealed class UafRunOptions
         if(risk.Value is not decimal cap || cap!=Math.Truncate(cap) || cap<0 || cap>100)
             throw new InvalidDataException("最高训练失败率应为 0 到 100 的整数");
         var request=new JObject{
-            ["schema"]="maauma.uaf.request.v1",["endpoint"]=endpoint,["mode"]=parent?"parent":"regular",["strategy_id"]=StrategyId(parent),
+            ["schema"]="maauma.uaf.request.v1",["endpoint"]=endpoint,["mode"]=parent?"parent":"regular",["strategy_id"]=SelectedStrategy.Id,
             ["character_id"]=roster[trainee.SelectedIndex]["card_id"]!.ToString(),["label"]=label,
             ["max_risk"]=(int)cap,["support_deck"]=Number(setup,"support_deck"),
             ["borrow_card_id"]=Number(setup,"borrow_card_id"),["borrow_min_level"]=Number(setup,"borrow_min_level",1),

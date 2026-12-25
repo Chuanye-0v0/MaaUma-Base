@@ -144,7 +144,9 @@ class Policy:
         self.purpose=rule['purpose']
         self.variant=rule['variant']
         self.version=rule['name']
-        if plan['strategy']!=self.version or plan['variant']!=self.variant:
+        r3_alias = {'R3', 'R3-Local'}
+        name_ok = plan['strategy'] == self.version or (plan['strategy'] in r3_alias and self.version in r3_alias)
+        if not name_ok or plan['variant'] != self.variant:
             raise ValueError('策略名称或分支与运行记录不一致')
         self.parent=self.branch=='parent'
         self.max_risk=plan['max_risk']
@@ -185,6 +187,9 @@ class Policy:
             level=self.initial_unique+sum(turn>day for day in (49,53,70))
             obs.update(fixed=sorted(fixed),elective=sorted(elective),skill_pt=board['skill_pt'],
                        unique=170*level)
+        elif self.version in ('R3','R3-Local'):
+            level=self.initial_unique+sum(turn>day for day in (49,53,70))
+            obs.update(skill_pt=board['skill_pt'],unique=170*level)
         levels = board['discipline_levels']
         obs.update(turn=turn, goals=sorted(goals), stats=board['stats'], caps=caps[:],
                    vital=board['vital'], max_vital=board['max_vital'], mood=board['mood'],
@@ -200,10 +205,21 @@ class Policy:
         # action budget, race routing, control recognition and dispatch.
         start=perf_counter()
         obs=self.current_menu(board,wins)
-        scores=self.engine.decide(obs,purpose=self.purpose,risk_limit=self.max_risk,
-                                  variant=self.variant,detail=True)
-        if scores.get('execution_allowed') is not False or scores.get('variant')!=self.variant:
-            raise ValueError('UAF 策略返回格式不匹配')
+        if self.version in ('R3','R3-Local'):
+            scores=self.engine.decide(
+                obs,
+                role='parent' if self.parent else 'ace',
+                risk_limit=self.max_risk,
+                variant=self.variant,
+                dynamic_risk=True,
+            )
+            if scores.get('variant')!=self.variant:
+                raise ValueError('UAF R3 策略变体不匹配')
+        else:
+            scores=self.engine.decide(obs,purpose=self.purpose,risk_limit=self.max_risk,
+                                      variant=self.variant,detail=True)
+            if scores.get('execution_allowed') is not False or scores.get('variant')!=self.variant:
+                raise ValueError('UAF 策略返回格式不匹配')
         i = scores['pick']
         if type(i) is not int or not 0<=i<52 or not obs['mask'][i] or scores.get('action')!=obs['actions'][i]:
             raise ValueError('W2 返回了不可用的动作')

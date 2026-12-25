@@ -185,6 +185,9 @@ class TagReleasePipelineTests(unittest.TestCase):
             self.assertEqual(len(sums_lines), 4)
             self.assertTrue(sums_lines[0].endswith(full_zip.name))
             self.assertTrue(sums_lines[1].endswith(src_zip.name))
+            release_md = (stage_dir / 'RELEASE.md').read_text(encoding='utf-8')
+            self.assertIn('https://mirrorchyan.com/zh/projects?rid=MaaUma-Base', release_md)
+            self.assertIn('已有 Mirror酱 CDK? 前往 Mirror酱 高速下载', release_md)
 
             with patch.object(pgd, '_gh_release_or_none', return_value={'tagName': 'v0.8.16', 'isDraft': False}):
                 with self.assertRaisesRegex(RuntimeError, 'refusing_to_modify_published_release'):

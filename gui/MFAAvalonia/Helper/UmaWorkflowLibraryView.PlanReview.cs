@@ -36,9 +36,10 @@ public sealed partial class UmaWorkflowLibraryView
         var setup=opt.Obj(cut?"cut":"setup");
         if(IsUaf){
             bool parent=modeId==ParentPlan;
-            items.Add(new("策略",UafRunOptions.StrategyTitle(parent),1,[UafRunOptions.StrategyId(parent)]));
+            items.Add(new("策略",UafRunOptions.StrategyTitle(parent,opt),1,[UafRunOptions.StrategyId(parent,opt)]));
             items.Add(new("目标属性",UafRunOptions.GoalLine(opt,parent),1));
-            items.Add(new("训练失败率",((string?)opt["failure_limit"]??(parent?"9":"28"))+"% 以内",2));
+            var defRisk=UafRunOptions.StrategyId(parent,opt).StartsWith("uaf.r3.",StringComparison.Ordinal)?"28":(parent?"9":"28");
+            items.Add(new("训练失败率",((string?)opt["failure_limit"]??defRisk)+"% 以内",2));
         }
         var eq=EquipmentText(setup);
         var pos=eq.LastIndexOf(" · ",StringComparison.Ordinal);

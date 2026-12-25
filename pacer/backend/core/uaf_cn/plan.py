@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from .assets import REFERENCE, strategy_catalog
+from .assets import REFERENCE, resolve_strategy_spec
 from .device import Hold
 
 CATALOG = Path(__file__).resolve().parents[1]/'auto_trainer/assets/cn_larc_custom_races_v1.json'
@@ -76,8 +76,9 @@ def compile_request(request,reference=REFERENCE):
     mode=request.get('mode')
     if mode not in MODES:
         raise Hold('请选择常规育成或历战种马')
-    strategy=strategy_catalog()['strategies'][mode]
-    if request.get('strategy_id')!=strategy['id']:
+    try:
+        strategy=resolve_strategy_spec(mode,request.get('strategy_id'))
+    except ValueError:
         raise Hold('策略与方案用途不匹配，请重新确认本局')
     cid=str(request.get('character_id',''))
     roster={str(v['card_id']):v for v in read(reference/'roster.json')['entries']}
@@ -142,7 +143,7 @@ def compile_request(request,reference=REFERENCE):
                 support_deck=support,borrow_card_id=borrowed,owned_ids=owned,
                 borrow_min_level=number(request.get('borrow_min_level') or 1,1,50,'好友卡等级'),
                 borrow_min_break=number(request.get('borrow_min_break',0),0,4,'好友卡突破'),
-                max_risk=number(request.get('max_risk',9 if mode=='parent' else 28),0,100,'失败率'),
+                max_risk=number(request.get('max_risk',28 if strategy['name'] in ('R3','R3-Local') else (9 if mode=='parent' else 28)),0,100,'失败率'),
                 tp_limit=30,tp_budget=budget,use_items=any(budget.values()),finish=finish,skill_list=learn,
                 skill_target=target,evolution_policy=evolution,event_choices=events,
                 condition_days=[r['turn'] for r in goals if r['type']=='condition'],

@@ -28,7 +28,7 @@ public sealed partial class UmaWorkflowLibraryView
         var reports=EvaluateCurrentPurity(doc);
         var (state,badgeText,_)=PacerPurity.SummarizeDocument(reports);
         if(IsUaf)return ($"{ScenarioName} · {SelectedModeLabel} · {SelectedConfigurationLabel}",eq,state,
-            UafRunOptions.StrategyTitle(modeId==ParentPlan),UafRunOptions.GoalLine(optObj??new JObject(),modeId==ParentPlan));
+            UafRunOptions.StrategyTitle(modeId==ParentPlan,optObj),UafRunOptions.GoalLine(optObj??new JObject(),modeId==ParentPlan));
         var tObj=optObj?["targets"] as JObject;
         int T(string k,int def)=>(int?)tObj?[k]??def;
         var targetsStr=$"{T("speed",1550)} / {T("stamina",1200)} / {T("power",1200)} / {T("guts",1000)} / {T("wisdom",1200)}";
@@ -51,8 +51,8 @@ public sealed partial class UmaWorkflowLibraryView
         purityBadge.IsVisible=!IsUaf&&!compactSelector;
         uafStrategyBadge.IsVisible=IsUaf&&!compactSelector;
         if(IsUaf){
-            uafStrategyBadge.Text=UafRunOptions.StrategyTitle(modeId==ParentPlan);
-            ToolTip.SetTip(uafStrategyBadge,UafRunOptions.StrategyId(modeId==ParentPlan));
+            uafStrategyBadge.Text=UafRunOptions.StrategyTitle(modeId==ParentPlan,optObj);
+            ToolTip.SetTip(uafStrategyBadge,UafRunOptions.StrategyId(modeId==ParentPlan,optObj));
         }
         PurityReportsChanged?.Invoke(reports);
         multiStepBar.Children.Clear();
@@ -114,7 +114,7 @@ public sealed partial class UmaWorkflowLibraryView
         }
         if(MissingStrategy!=null)summary.Text=$"策略 {MissingStrategy} 不可用，可复制并改用 2.3。原配置保留。  "+summary.Text;
         if(modeId=="parent_career")summary.Text=ParentPlanSummary(settings,doc);
-        if(IsUaf)summary.Text="UAF · "+UafRunOptions.StrategyTitle(modeId==ParentPlan)+" · 目标 "+UafRunOptions.GoalLine(optObj??new JObject(),modeId==ParentPlan);
+        if(IsUaf)summary.Text="UAF · "+UafRunOptions.StrategyTitle(modeId==ParentPlan,optObj)+" · 目标 "+UafRunOptions.GoalLine(optObj??new JObject(),modeId==ParentPlan);
         else if(StartBlockReason is string block)summary.Text=block;
         ShowReviewPanel(onSetupPage);
         ToolTip.SetTip(summary,summary.Text);

@@ -24,11 +24,35 @@ def checked(path, expected=None):
     return raw
 
 
+LOCAL_R3_STRATEGIES = {
+    'uaf.r3.reserve': {'id': 'uaf.r3.reserve', 'mode': 'regular', 'name': 'R3', 'purpose': 'ace', 'variant': 'Reserve', 'label': 'R3 · Reserve'},
+    'uaf.r3.vote': {'id': 'uaf.r3.vote', 'mode': 'regular', 'name': 'R3', 'purpose': 'ace', 'variant': 'Vote', 'label': 'R3 · Vote'},
+    'uaf.r3.gauge_ue': {'id': 'uaf.r3.gauge_ue', 'mode': 'parent', 'name': 'R3', 'purpose': 'parent', 'variant': 'GaugeUE', 'label': 'R3 · GaugeUE'},
+    'uaf.r3.gauge_safe': {'id': 'uaf.r3.gauge_safe', 'mode': 'parent', 'name': 'R3', 'purpose': 'parent', 'variant': 'GaugeSafe', 'label': 'R3 · GaugeSafe'},
+    'uaf.r3.gauge': {'id': 'uaf.r3.gauge', 'mode': 'parent', 'name': 'R3', 'purpose': 'parent', 'variant': 'Gauge', 'label': 'R3 · Gauge'},
+}
+
+
 def strategy_catalog():
     return json.loads(checked(DATA/'strategies.json'))
 
 
+def resolve_strategy_spec(mode, strategy_id):
+    local = LOCAL_R3_STRATEGIES.get(strategy_id)
+    if local is not None and local['mode'] == mode:
+        return dict(local)
+    catalog = strategy_catalog()
+    rule = catalog['strategies'].get(mode)
+    if rule is not None and rule['id'] == strategy_id:
+        return dict(rule)
+    raise ValueError('策略与方案用途不一致，请重新打开 UAF 单局')
+
+
 def load_strategy(mode, strategy_id):
+    local = LOCAL_R3_STRATEGIES.get(strategy_id)
+    if local is not None and local['mode'] == mode:
+        from .. import uaf_local_strategy
+        return uaf_local_strategy, dict(local), uaf_local_strategy.VERSION
     catalog=strategy_catalog()
     rule=catalog['strategies'].get(mode)
     if rule is None or rule['id']!=strategy_id:
