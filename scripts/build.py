@@ -163,8 +163,13 @@ def run(command, log, env):
     result = subprocess.run(list(map(str, command)), cwd=ROOT, env=env,
         capture_output=True, text=True, encoding='utf8', errors='replace',
         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    log.write_text(result.stdout + result.stderr, encoding='utf8')
+    log_text = result.stdout + result.stderr
+    log.write_text(log_text, encoding='utf8')
     if result.returncode:
+        tail = '\n'.join(log_text.splitlines()[-60:])
+        if tail:
+            sys.stderr.write(f'--- {log.name} (tail) ---\n{tail}\n--- end {log.name} ---\n')
+            sys.stderr.flush()
         raise RuntimeError('build_failed:' + str(log))
 
 
