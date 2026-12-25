@@ -69,6 +69,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B -m pytest pacer/backend/tests/test_uaf_r3_gauge_ue.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B -m pytest pacer/backend/tests/test_uaf_event_energy_and_gold_skill.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Fetch and SHA-256-verify pinned runtime-base, skill-assets, and previous release
         shell: pwsh

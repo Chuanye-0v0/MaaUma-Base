@@ -239,25 +239,73 @@ def local_effects(assets, known, plan, count):
     return texts if all(texts) else []
 
 
-def rank_effect(text, mood, hp, weights, cap=100):
+def _energy_coeff(hp, eff_cap, conserve=True, *, turn=None, race_turns=()):
+    hp_ratio = hp / eff_cap
+    if not conserve:
+        return 2.0 if hp_ratio < 0.63 else 1.3 if hp_ratio < 0.82 else .65
+    if hp_ratio < 0.78:
+        w = 2.45
+        if type(turn) is int and ((turn + 1) in race_turns or 0 <= 36 - turn <= 2 or 0 <= 60 - turn <= 2):
+            w += 0.30
+        return w
+    return 1.65 if hp_ratio < 0.92 else .65
+
+
+# story_id -> (universal_skill_id, narrow_skill_id, narrow_styles, narrow_distances, bonus)
+_UNIVERSAL_GOLD_SKILL_PREFS = {
+    '830161003': ('200331', '202711', frozenset(('front', 'betweener')), frozenset(('middle', 'long')), 4.0),
+}
+
+
+def _skill_preference_bonuses(known, plan, count):
+    bonuses = [0.0] * count
+    if not known or count < 2:
+        return bonuses
+    sid = str(known.get('story_id') or '')
+    rule = _UNIVERSAL_GOLD_SKILL_PREFS.get(sid)
+    if not rule:
+        return bonuses
+    uni_skill, _narrow_skill, req_styles, req_dists, bonus = rule
+    plan = plan or {}
+    if plan.get('mode') != 'parent':
+        st = plan.get('skill_target') or {}
+        style = st.get('style') or 'any'
+        dist = st.get('distance_type') or 'any'
+        if style in req_styles and dist in req_dists:
+            return bonuses
+    opts = known.get('options') or []
+    target_idx = None
+    for idx, opt in enumerate(opts[:count]):
+        if isinstance(opt, dict) and uni_skill in [str(x) for x in (opt.get('skill_ids') or [])]:
+            target_idx = idx
+            break
+    if target_idx is None and sid == '830161003' and count == 2:
+        target_idx = 1
+    if target_idx is not None:
+        bonuses[target_idx] = round(bonuses[target_idx] + bonus, 2)
+    return bonuses
+
+
+def rank_effect(text, mood, hp, weights, cap=100, conserve=True, *, turn=None, race_turns=()):
     """Score local effect descriptions and visible OCR with the same weights."""
     if re.search('一起外出|可以.*外出|开启外出|外出变得可', text):
         return 500.
     if not text.strip():
         return 0.0
+    eff_cap = max(100, int(cap or 100))
     outcomes = [v.strip() for v in re.split(r'分[歧岐支]\s*[1-9]',text) if v.strip()]
     if len(outcomes)>1:
-        values=[rank_effect(v,mood,hp,weights,cap) for v in outcomes]
+        values=[rank_effect(v,mood,hp,weights,eff_cap,conserve,turn=turn,race_turns=race_turns) for v in outcomes]
         return round(.5*min(values)+.5*sum(values)/len(values),2)
     total=0.
     coeff = dict(zip(('速度','耐力','力量','毅力','智力'), weights))
-    coeff.update({'体力':2.0 if hp<63 else 1.3 if hp<82 else .65,
+    coeff.update({'体力':_energy_coeff(hp, eff_cap, conserve, turn=turn, race_turns=race_turns),
                   '体力最大值':2., '干劲':22. if mood<5 else 0.,
                   '友情槽':1.45, '技能点数':.54, '启发等级':4.5})
     for word,sign,value in re.findall(r'(体力最大值|体力|速度|耐力|力量|毅力|智力|技能点数|干劲|友情槽|启发等级)([+\-])(\d{1,3})',text):
         number = min(int(value),100)
         if word=='体力' and sign=='+':
-            number=min(number,max(0,cap-hp))
+            number=min(number,max(0,eff_cap-hp))
         if word=='体力' and sign=='-':
             total -= 2.8*number
             continue
@@ -275,8 +323,10 @@ def rank_effect(text, mood, hp, weights, cap=100):
     return round(total,2)
 
 
-def select_effects(opts, mood, hp, weights, cap=100, conserve=True):
-    scores=[rank_effect(t,mood,hp,weights,cap) for t in opts]
+def select_effects(opts, mood, hp, weights, cap=100, conserve=True, *, turn=None, race_turns=(), bonuses=None):
+    scores=[rank_effect(t,mood,hp,weights,cap,conserve,turn=turn,race_turns=race_turns) for t in opts]
+    if bonuses and len(bonuses)==len(scores):
+        scores=[round(s+b,2) for s,b in zip(scores,bonuses)]
     allowed=list(range(len(scores)))
     if conserve:
         safe=[i for i,t in enumerate(opts) if not re.search(r'体力[-−ー]\d+',t)
@@ -395,9 +445,14 @@ class Events:
             source='解锁凉花外出'
         elif len(opts)==len(points) and opts:
             hp,cap,_=vitality(p.im)
+            fixed_turns = self.state.get('uaf_fixed', self.plan.get('goals') or ())
+            sched_turns = self.state.get('uaf_schedule', self.plan.get('schedule') or {})
+            race_turns = frozenset(int(x) for x in fixed_turns) | frozenset(int(k) for k in sched_turns)
+            bonuses = _skill_preference_bonuses(known, self.plan, len(opts))
             idx,scores=select_effects(opts,self.state.get('mood',3),self.state.get('hp',70) if hp is None else hp,
                                       self.policy.profile.get('weights',[1.,1.25,1.,.85,1.]),cap or 100,
-                                      self.plan.get('conserve_energy',True))
+                                      self.plan.get('conserve_energy',True),
+                                      turn=self.state.get('turn'),race_turns=race_turns,bonuses=bonuses)
             source=resolved_source or '游戏内选项效果'
         elif len(points)>1:
             raise Hold('选项和收益没有逐项对应，已停止跳过')

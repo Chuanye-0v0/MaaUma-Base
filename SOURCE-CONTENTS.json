@@ -2798,6 +2798,7 @@
     "pacer/backend/scripts/ug_parent_speed_toggle.py",
     "pacer/backend/scripts/ug_parent_supervised_run.py",
     "pacer/backend/scripts/validate_event_knowledge.py",
+    "pacer/backend/tests/test_uaf_event_energy_and_gold_skill.py",
     "pacer/backend/tests/test_uaf_opening_and_takeover.py",
     "pacer/backend/tests/test_uaf_r3_gauge_ue.py",
     "pacer/strategy_pack/README.md",
