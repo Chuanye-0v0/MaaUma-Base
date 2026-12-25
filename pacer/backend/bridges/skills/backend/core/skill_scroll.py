@@ -1,25 +1,29 @@
 """One bounded, overlapping skill-list gesture shared by capture and selection."""
 import cv2
 import numpy as np
-SKILL_OVERLAP_TRAVEL_PX = 460
+SKILL_LIST_VISIBLE_TOP = 468
+SKILL_LIST_VISIBLE_BOTTOM = 956
+SKILL_OVERLAP_TRAVEL_PX = 360
 MAX_SKILL_OVERLAP_TRAVEL_PX = 490
+MAX_SKILL_OVERLAP_SHIFT = 378
 LEGACY_SKILL_OVERLAP_SWIPE = {'name': 'row-overlap-hold', 'start': [360, 980], 'end': [360, 980 - MAX_SKILL_OVERLAP_TRAVEL_PX], 'duration_ms': 120, 'hold_ms': 240, 'start_nudge_px': 12, 'release_settle_ms': 60}
-SKILL_OVERLAP_SWIPE = {**LEGACY_SKILL_OVERLAP_SWIPE, 'start': [360, 980], 'end': [360, 980 - SKILL_OVERLAP_TRAVEL_PX]}
+LEGACY_SKILL_OVERLAP_SWIPE_460 = {**LEGACY_SKILL_OVERLAP_SWIPE, 'start': [360, 980], 'end': [360, 520]}
+SKILL_OVERLAP_SWIPE = {**LEGACY_SKILL_OVERLAP_SWIPE, 'start': [360, 860], 'end': [360, 860 - SKILL_OVERLAP_TRAVEL_PX]}
 _SCROLL_STEP_FRACTIONS = (0.22, 0.44, 0.64, 0.80, 0.92, 1.00)
 
 
 def is_skill_overlap_swipe(profile):
-    """New captures use shorter travel; retained manifests may still use 490."""
-    return profile == SKILL_OVERLAP_SWIPE or profile == LEGACY_SKILL_OVERLAP_SWIPE
+    """New captures use 360px travel above the toolbar; retained manifests may use 460/490."""
+    return profile in (SKILL_OVERLAP_SWIPE, LEGACY_SKILL_OVERLAP_SWIPE_460, LEGACY_SKILL_OVERLAP_SWIPE)
 
 
 def skill_overlap_profile_for_points(start, end):
     """Bind observer-advertised points to a known held-gesture profile."""
-    return next((p for p in (SKILL_OVERLAP_SWIPE, LEGACY_SKILL_OVERLAP_SWIPE)
+    return next((p for p in (SKILL_OVERLAP_SWIPE, LEGACY_SKILL_OVERLAP_SWIPE_460, LEGACY_SKILL_OVERLAP_SWIPE)
                  if start == p['start'] and end == p['end']), None)
 
 def skill_list_frames_match(source, current):
-    """Keep rows stable; animated footer buttons are not list identity.
+    """Keep rows stable; animated footer buttons and floating toolbar are not list identity.
 
     Callers separately require the skills page, current Pt and authorized
     controls/transaction evidence. Do not use this pixel comparison alone to
@@ -27,16 +31,16 @@ def skill_list_frames_match(source, current):
     """
     if source is None or current is None or source.shape != (1280, 720, 3) or (current.shape != source.shape):
         return False
-    return bool(cv2.absdiff(source[470:1026, 30:690], current[470:1026, 30:690]).max() <= 10)
+    return bool(cv2.absdiff(source[470:SKILL_LIST_VISIBLE_BOTTOM, 30:690], current[470:SKILL_LIST_VISIBLE_BOTTOM, 30:690]).max() <= 10)
 
 def skill_overlap_shell(*, reverse=False, travel_px=SKILL_OVERLAP_TRAVEL_PX):
     """Keep the touch down at the endpoint before releasing, in one ADB call."""
     x, y = SKILL_OVERLAP_SWIPE['start']
-    end_x, end_y = LEGACY_SKILL_OVERLAP_SWIPE['end']
-    if type(reverse) is not bool or type(travel_px) is not int or (not 12 <= travel_px <= MAX_SKILL_OVERLAP_TRAVEL_PX) or (not reverse and travel_px not in (SKILL_OVERLAP_TRAVEL_PX, MAX_SKILL_OVERLAP_TRAVEL_PX) and (not 12 <= travel_px <= 45)):
+    end_x, end_y = SKILL_OVERLAP_SWIPE['end']
+    if type(reverse) is not bool or type(travel_px) is not int or (not 12 <= travel_px <= MAX_SKILL_OVERLAP_TRAVEL_PX) or (not reverse and travel_px not in (SKILL_OVERLAP_TRAVEL_PX, 460, MAX_SKILL_OVERLAP_TRAVEL_PX) and (not 12 <= travel_px <= 45)):
         raise ValueError('skill_overlap_gesture_invalid')
     if reverse:
-        x, y, end_x, end_y = (end_x, end_y, x, end_y + travel_px)
+        x, y, end_x, end_y = (end_x, end_y, x, min(940, end_y + travel_px))
     else:
         end_y = y - travel_px
     return _held_scroll_shell(x, y, end_x, end_y)
@@ -54,7 +58,7 @@ def reviewed_list_displacement(source, live):
     if source is None or live is None or source.shape != (1280,720,3) or live.shape != source.shape:
         return None
     def ink(im):
-        mono = cv2.cvtColor(im[475:1026,145:464],cv2.COLOR_BGR2GRAY)
+        mono = cv2.cvtColor(im[475:SKILL_LIST_VISIBLE_BOTTOM,145:464],cv2.COLOR_BGR2GRAY)
         return (mono<135).astype(np.float32)
     a,b = ink(source),ink(live)
     n = len(a)
@@ -97,15 +101,13 @@ def _held_scroll_shell(x, y, end_x, end_y):
     commands.extend([f"sleep {SKILL_OVERLAP_SWIPE['hold_ms'] / 1000:.3f}", f'input touchscreen motionevent MOVE {end_x} {end_y}', f"sleep {SKILL_OVERLAP_SWIPE['release_settle_ms'] / 1000:.3f}", release, 'trap - EXIT'])
     return '; '.join(commands)
 
-MAX_SKILL_OVERLAP_SHIFT = 450
-
-
 def measure_skill_overlap(before, after):
     """Verify actual text translation, not the distance of the input gesture."""
     if before is None or after is None or before.shape != (1280, 720, 3) or (after.shape != before.shape):
         return dict(verified=False, reason='skill_scroll_image_invalid')
-    before = cv2.cvtColor(before[468:1029, 40:520], cv2.COLOR_BGR2GRAY)
-    after = cv2.cvtColor(after[468:1029, 40:520], cv2.COLOR_BGR2GRAY)
+    span = SKILL_LIST_VISIBLE_BOTTOM - SKILL_LIST_VISIBLE_TOP
+    before = cv2.cvtColor(before[SKILL_LIST_VISIBLE_TOP:SKILL_LIST_VISIBLE_BOTTOM, 40:520], cv2.COLOR_BGR2GRAY)
+    after = cv2.cvtColor(after[SKILL_LIST_VISIBLE_TOP:SKILL_LIST_VISIBLE_BOTTOM, 40:520], cv2.COLOR_BGR2GRAY)
     before_ink, after_ink = (before[:, 110:] < 125, after[:, 110:] < 125)
 
     def agreement(shift):
@@ -156,7 +158,7 @@ def measure_skill_overlap(before, after):
                 return dict(
                     verified=True,
                     shift=round(float(winner), 2),
-                    overlap=round(561 - float(winner), 2),
+                    overlap=round(span - float(winner), 2),
                     inliers=max(10, int(round(max_corr * 100))),
                     text_agreement=round(score, 4),
                 )
@@ -168,7 +170,7 @@ def measure_skill_overlap(before, after):
         return dict(verified=False, reason='skill_scroll_features_missing')
     matches = cv2.BFMatcher().knnMatch(desc_before, desc_after, k=2)
     offsets = [np.array(key_before[a.queryIdx].pt) - np.array(key_after[a.trainIdx].pt) for pair in matches if len(pair) == 2 for a, b in [pair] if a.distance < 0.65 * b.distance]
-    shifts = np.array([dy for dx, dy in offsets if abs(dx) < 2 and 1 <= dy < 561])
+    shifts = np.array([dy for dx, dy in offsets if abs(dx) < 2 and 1 <= dy < span])
     if not len(shifts):
         return dict(verified=False, reason='skill_scroll_translation_missing')
     candidates = sorted({round(float(value)) for value in shifts})
@@ -177,4 +179,4 @@ def measure_skill_overlap(before, after):
     shift = float(np.median(inliers))
     score = agreement(shift)
     verified = 1 <= shift <= MAX_SKILL_OVERLAP_SHIFT and len(inliers) >= 10 and (score >= 0.95)
-    return dict(verified=verified, shift=round(shift, 2), overlap=round(561 - shift, 2), inliers=len(inliers), text_agreement=round(score, 4))
+    return dict(verified=verified, shift=round(shift, 2), overlap=round(span - shift, 2), inliers=len(inliers), text_agreement=round(score, 4))

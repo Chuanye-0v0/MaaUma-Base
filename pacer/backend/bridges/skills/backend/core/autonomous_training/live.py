@@ -15,7 +15,7 @@ from core.action_recovery import ReobserveRequired, action_boundary, await_candi
 from core.autonomous_training.runner import EVENT_BOOST_FINAL_PAGES, event_boost_change_required
 from core.autonomous_training.finish import finish_control_visible
 from core.autonomous_training.harvest import HARVEST_ACTION_PAGES, REPEATABLE_RESULT_ACTIONS, authorize_harvest_action, mark_harvest_dispatch, NEXT_PAGES, RESULT_ACTIONS
-ACTION_PAGES = {'leave_empty_scenario': 'scenario', 'open_training': 'home', 'close_notice': 'new_scenario', 'forward_harvest': 'training_status', 'cancel_training_status': 'training_status', 'confirm_history': 'history', 'open_skills': 'finish_ready', 'finish_training': 'finish_ready', 'scroll_skill_list': 'skills', 'scroll_skill_reveal_bottom': 'skills', 'scroll_skill_up': 'skills', 'scroll_skill_overlap': 'skills', 'reset_skill_selection': 'skills', 'open_skill_confirmation': 'skills', 'cancel_skill_confirmation': 'skill_confirmation', 'scroll_skill_confirmation': 'skill_confirmation', 'rewind_skill_confirmation': 'skill_confirmation', 'return_harvest_skills': 'skills', 'continue_scenario': 'scenario', 'scenario_next': 'scenario', 'change_exam': 'exam_mode', 'confirm_mode': 'exam_mode', 'scroll_exams': 'exam_list', 'close_exam_detail': 'exam_detail', 'close_exams': 'exam_list', 'confirm_exam': 'exam_detail', 'continue_trainee': 'trainee', 'select_bakushin': 'trainee', 'select_scarlet': 'trainee', 'scroll_trainees': 'trainee', 'select_gold_ship': 'trainee', 'select_vodka': 'trainee', 'select_urara': 'trainee', 'scroll_trainees_up': 'trainee', 'auto_inheritance': 'inheritance', 'continue_inheritance': 'inheritance', 'toggle_borrow': 'inherit_confirm', 'confirm_inheritance': 'inherit_confirm', 'auto_support': 'support_deck', 'continue_support': 'support_deck', 'confirm_auto_support': 'auto_support_confirm', 'select_autonomous': 'final_confirm', 'toggle_event_boost': EVENT_BOOST_FINAL_PAGES, 'continue_autonomous_tutorial': 'autonomous_tutorial', 'start_autonomous': 'final_autonomous', 'open_training_menu': 'autonomous_running', 'confirm_autonomous_start': 'autonomous_start_notice', 'cancel_autonomous_start': 'autonomous_start_notice', 'return_home': 'training_menu', 'return_title_after_disconnect': 'connection_interrupted'}
+ACTION_PAGES = {'leave_empty_scenario': 'scenario', 'open_training': 'home', 'close_notice': 'new_scenario', 'forward_harvest': 'training_status', 'cancel_training_status': 'training_status', 'confirm_history': 'history', 'open_skills': 'finish_ready', 'finish_training': 'finish_ready', 'scroll_skill_list': 'skills', 'scroll_skill_reveal_bottom': 'skills', 'scroll_skill_up': 'skills', 'scroll_skill_overlap': 'skills', 'reset_skill_selection': 'skills', 'open_skill_confirmation': 'skills', 'cancel_skill_confirmation': 'skill_confirmation', 'scroll_skill_confirmation': 'skill_confirmation', 'rewind_skill_confirmation': 'skill_confirmation', 'return_harvest_skills': 'skills', 'continue_scenario': 'scenario', 'scenario_next': 'scenario', 'confirm_exam_challenge': 'exam_mode_choice', 'open_exam_event_home': 'exam_event_notice', 'continue_exam_tutorial': 'exam_tutorial', 'continue_exam_unlock': 'exam_unlock_notice', 'exam_list_home': 'exam_list', 'change_exam': 'exam_mode', 'confirm_mode': 'exam_mode', 'scroll_exams': 'exam_list', 'scroll_exams_up': 'exam_list', 'close_exam_detail': 'exam_detail', 'close_exams': 'exam_list', 'confirm_exam': 'exam_detail', 'continue_trainee': 'trainee', 'select_bakushin': 'trainee', 'select_scarlet': 'trainee', 'scroll_trainees': 'trainee', 'select_gold_ship': 'trainee', 'select_vodka': 'trainee', 'select_urara': 'trainee', 'scroll_trainees_up': 'trainee', 'auto_inheritance': 'inheritance', 'continue_inheritance': 'inheritance', 'toggle_borrow': 'inherit_confirm', 'confirm_inheritance': 'inherit_confirm', 'auto_support': 'support_deck', 'continue_support': 'support_deck', 'confirm_auto_support': 'auto_support_confirm', 'select_autonomous': 'final_confirm', 'toggle_event_boost': EVENT_BOOST_FINAL_PAGES, 'continue_autonomous_tutorial': 'autonomous_tutorial', 'start_autonomous': 'final_autonomous', 'open_training_menu': 'autonomous_running', 'confirm_autonomous_start': 'autonomous_start_notice', 'cancel_autonomous_start': 'autonomous_start_notice', 'return_home': 'training_menu', 'return_title_after_disconnect': 'connection_interrupted'}
 HARVEST_ACTIONS = {'open_training', 'forward_harvest', 'confirm_history', 'open_skills', 'finish_training', 'scroll_skill_list', 'scroll_skill_reveal_bottom', 'scroll_skill_up', 'reset_skill_selection', 'open_skill_confirmation', 'cancel_skill_confirmation', 'return_title_after_disconnect'}
 HARVEST_ACTIONS.add('return_harvest_skills')
 HARVEST_ACTIONS.add('scroll_skill_overlap')
@@ -42,7 +42,7 @@ SETTLEMENT_FAST_WAIT = frozenset({
     'next_training_rewards', 'next_activity_points', 'close_activity_points_claim',
     'advance_activity_reward', 'advance_settlement',
     'close_activity_story_unlock', 'close_character_story_unlock',
-    'close_completed_training', 'cancel_follow_trainer',
+    'close_completed_training', 'cancel_exam_complete_notice', 'cancel_follow_trainer',
 })
 SKILL_SCROLL_BOUNDARIES = {'scroll_skill_up': 'skill_list_at_top', 'scroll_skill_list': 'skill_list_at_bottom', 'scroll_skill_reveal_bottom': 'skill_list_at_bottom', 'scroll_skill_overlap': 'skill_list_at_bottom'}
 MAX_UNKNOWN_SKILL_SCROLLS = 2
@@ -107,7 +107,7 @@ def transition_pending(action, before, after):
         return False
     if action in FAST_NAVIGATION and after['page'] == before['page']:
         return True
-    if action in ('open_skills', 'return_harvest_skills', 'formation_home', 'close_completed_training') and after['page'] == before['page']:
+    if action in ('open_skills', 'return_harvest_skills', 'formation_home', 'close_completed_training', 'cancel_exam_complete_notice') and after['page'] == before['page']:
         return True
     if action == 'confirm_factor_choice' and after['page'] == 'factor_confirm' and (not after['actions']):
         return True
@@ -136,14 +136,19 @@ def transition_pending(action, before, after):
         before_pt = before.get('actions', {}).get('select_skill_evolution', {}).get('point')
         after_pt = after.get('actions', {}).get('select_skill_evolution', {}).get('point')
         return before_pt is not None and after_pt == before_pt
-    return after['page'] in ('unknown', 'loading') or (after['page'] == before['page'] and action in after['actions'] and (action not in REPEATABLE_RESULT_ACTIONS) and (action not in ('scroll_skill_list', 'scroll_skill_reveal_bottom', 'scroll_skill_up', 'scroll_skill_overlap', 'scroll_skill_evolution', 'advance_skill_evolution', 'scroll_exams', 'scroll_trainees', 'scroll_trainees_up', 'scenario_next', 'toggle_borrow', 'close_notice', 'reset_skill_selection', 'history_scroll', 'continue_skill_tutorial', 'continue_autonomous_tutorial')))
+    return after['page'] in ('unknown', 'loading') or (after['page'] == before['page'] and action in after['actions'] and (action not in REPEATABLE_RESULT_ACTIONS) and (action not in ('scroll_skill_list', 'scroll_skill_reveal_bottom', 'scroll_skill_up', 'scroll_skill_overlap', 'scroll_skill_evolution', 'advance_skill_evolution', 'scroll_exams', 'scroll_exams_up', 'scroll_trainees', 'scroll_trainees_up', 'scenario_next', 'toggle_borrow', 'close_notice', 'reset_skill_selection', 'history_scroll', 'continue_skill_tutorial', 'continue_exam_tutorial', 'continue_autonomous_tutorial')))
 
 def authorize_action(action, observed, context):
     from core.autonomous_training.harvest_direct_settlement import ensure_settlement_scope
     ensure_settlement_scope(observed, context, action)
     plant_support.authorize(action, observed, context)
     if action in ('auto_support', 'confirm_auto_support'):
-        raise RuntimeError('support_auto_compose_not_requested')
+        if context.get('d1_legacy_auto_support') is not True or context.get('support_options') or observed.get('endpoint') != _public_endpoint() or (context.get('mode') != 'start') or context.get('start_submitted') or context.get('start_confirmed') or context.get('pending'):
+            raise RuntimeError('support_auto_compose_not_requested')
+        if action == 'auto_support' and (observed.get('support_full') is not False or context.get('support_requested')):
+            raise RuntimeError('support_auto_compose_not_requested')
+        if action == 'confirm_auto_support' and context.get('support_requested') is not True:
+            raise RuntimeError('support_auto_compose_not_requested')
     plant_inheritance.authorize(action, observed, context)
     if action == 'leave_empty_scenario' and (context.get('empty_harvest') is not True or context.get('start_submitted')):
         raise RuntimeError('empty_harvest_return_not_bound')
@@ -309,18 +314,11 @@ class AutonomousDevice(SupportDevice):
             raise RuntimeError('screenshot_invalid')
         reader = read_start_notice_tokens if start_notice_only else read_skill_scroll_tokens if skill_scroll_only else read_tokens
         tokens = reader(image, self.ocr)
-        ctx = getattr(self, 'context', {})
-        required_variant = ctx.get('required_variant')
-        evolution_policy = ctx.get('evolution_policy')
-        obs_kwargs = {'image': image}
-        if evolution_policy is not None:
-            obs_kwargs['evolution_policy'] = evolution_policy
-            if getattr(self, '_evolution_anchor', None):
-                obs_kwargs['evolution_anchor'] = self._evolution_anchor
-        observed = observe(raw, tokens, required_variant, **obs_kwargs) if required_variant else observe(raw, tokens, **obs_kwargs)
+        required_variant = getattr(self, 'context', {}).get('required_variant')
+        observed = observe(raw, tokens, required_variant, image=image) if required_variant else observe(raw, tokens, image=image)
         if start_notice_only and (observed['page'] != 'autonomous_start_notice' or not {'confirm_autonomous_start', 'cancel_autonomous_start'}.intersection(observed['actions'])):
             tokens = read_tokens(image, self.ocr)
-            observed = observe(raw, tokens, required_variant, **obs_kwargs) if required_variant else observe(raw, tokens, **obs_kwargs)
+            observed = observe(raw, tokens, required_variant, image=image) if required_variant else observe(raw, tokens, image=image)
         if not (skill_scroll_only and observed.get('page') == 'skills'):
             from core.autonomous_training.plant_plan import enrich
             enrich(observed, image, tokens, getattr(self, 'context', {}))
@@ -330,7 +328,7 @@ class AutonomousDevice(SupportDevice):
                 from core.harvest_factors import observe_factor_controls
                 if not hasattr(self, '_harvest_factor_catalog'):
                     self._harvest_factor_catalog = catalog()
-                observe_factor_controls(image, tokens, observed, self.context, self._harvest_factor_catalog, ocr=self.ocr)
+                observe_factor_controls(image, tokens, observed, self.context, self._harvest_factor_catalog)
         from core.autonomous_training.harvest_direct_settlement import completion_is_bound
         completed = completion_is_bound(self.context, self.endpoint)
         if completed:
@@ -340,10 +338,7 @@ class AutonomousDevice(SupportDevice):
             observed.update(page='settlement_navigation', actions={'advance_settlement': observed['actions']['continue_score_record']})
         if observed['page'] == 'unknown' and completed and (self.context.get('factor_choice_submitted') is True) and (not self.context.get('formation_requested')):
             from core.autonomous_training.harvest_observer import observe_harvest
-            nav_kwargs = {'allow_navigation': True}
-            if evolution_policy is not None:
-                nav_kwargs['evolution_policy'] = evolution_policy
-            navigation = observe_harvest(raw, tokens, **nav_kwargs)
+            navigation = observe_harvest(raw, tokens, allow_navigation=True)
             if navigation is not None:
                 observed.update(navigation)
         if skill_scroll_only:
@@ -526,11 +521,6 @@ class AutonomousDevice(SupportDevice):
             self.command('-s', self.endpoint, 'shell', 'input', 'swipe', str(x), str(y), str(end_x), str(end_y), duration)
         else:
             self.command('-s', self.endpoint, 'shell', 'input', 'tap', str(x), str(y))
-        # Only an acknowledged swipe can carry the next group across frames.
-        if action_id == 'scroll_skill_evolution':
-            self._evolution_anchor = candidate.get('focus')
-        elif action_id in ('confirm_skill_evolution_selection', 'confirm_skill_evolution'):
-            self._evolution_anchor = None
         if action_id in ('confirm_autonomous_start', 'cancel_autonomous_start'):
             capture = self.capture
         initial_wait = (

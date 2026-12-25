@@ -1,0 +1,20 @@
+{
+  "schema_version": "maauma.runtime_inputs.v1",
+  "release_tag": "runtime-inputs-v1",
+  "runtime_base": {
+    "filename": "maauma-runtime-base-0.8.15-r1.zip",
+    "sha256": "7140e981c6a52c3f827b87201de4c9c576fce865013536efbefd1cc50e530a5d",
+    "size_bytes": 678571247,
+    "members": 6990,
+    "stripped_members": 1560,
+    "origin_version": "0.8.15",
+    "origin_archive_sha256": "f5a15bbd50943d4c3eb2c6aaa0ee680313dc0f6caeacb7c5a685ad2a30cddf65"
+  },
+  "skill_assets": {
+    "filename": "maauma-skill-assets-v1.zip",
+    "sha256": "be6dbf65ef8b72c27c7fd4370371214730dab04745feb09b2e6c0fd147b511f8",
+    "size_bytes": 1811482,
+    "members": 56,
+    "icons": 55
+  }
+}

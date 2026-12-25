@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping
+from core.skill_scroll import SKILL_LIST_VISIBLE_BOTTOM
 SCHEMA_VERSION = 'uma.skill_purchase_navigation_session.v1'
 SCROLL_UP_ACTION_ID = 'skill_purchase.scroll_up'
 REVEAL_BOTTOM_PARTIAL_ACTION_ID = 'skill_purchase.reveal_bottom_partial'
@@ -135,7 +136,7 @@ def plan_navigation_once(*, state: Mapping[str, Any], plan: Mapping[str, Any], s
     if len(target_candidates) == 1:
         candidate = target_candidates[0]
         bbox = candidate.get('row_bbox')
-        if candidate.get('reason') == 'row_partially_visible_bottom' and isinstance(bbox, list) and (len(bbox) == 4) and all((isinstance(value, int) for value in bbox)) and (bbox[3] >= 1029):
+        if candidate.get('reason') == 'row_partially_visible_bottom' and isinstance(bbox, list) and (len(bbox) == 4) and all((isinstance(value, int) for value in bbox)) and (bbox[3] >= SKILL_LIST_VISIBLE_BOTTOM):
             return SkillPurchaseNavigationDecision(action_id=REVEAL_BOTTOM_PARTIAL_ACTION_ID, reason='target_bottom_partial', gesture=dict(REVEAL_BOTTOM_PARTIAL_GESTURE))
         return _stop('target_candidate_requires_review')
     if len(target_candidates) > 1:

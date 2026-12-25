@@ -111,6 +111,18 @@ def promote_current_final_skill_plan(*, report: Mapping[str, Any], build_context
     evidence = {'schema_version': 'uma.skill_purchase_promotion_evidence.v1', 'plan_id': plan_id, 'source_report_sha256': source_report_sha256, 'build_context': deepcopy(build_context), 'external_corroboration': {'name': corroboration['name'], 'rare': corroboration['rare'], 'db_id': corroboration['db_id'], 'icon_id': corroboration['icon_id'], 'type': corroboration.get('type'), 'authority': 'corroborating_only'}, 'economics': {'initial_skill_points': INITIAL_SKILL_POINTS, 'spend': TARGET_COST, 'expected_remaining': EXPECTED_REMAINING, 'cost_basis': 'observed_final'}, 'resource_checks': {'uses_skill_points_only': True, 'uses_carrots': False, 'uses_clocks': False, 'uses_paid_currency': False}}
     return {'plan': plan, 'review': review, 'evidence': evidence}
 
+def _planner_dry_run_promotable(dry_run: Mapping[str, Any]) -> bool:
+    if dry_run.get('executed') is not True:
+        return False
+    status = dry_run.get('status')
+    if status == 'ok':
+        return True
+    if status == 'partial':
+        planned = dry_run.get('purchases')
+        return isinstance(planned, list) and len(planned) > 0 and dry_run.get('risk_flags') == []
+    return False
+
+
 def promote_planner_final_skill_plan(*, report: Mapping[str, Any], build_context: Mapping[str, Any], external_skill_db: Mapping[str, Any], source_report_sha256: str, session_id: str, capture_batch_id: str) -> dict[str, Any]:
     """Promote every safe planner purchase with per-row current-run bindings.
 
@@ -172,7 +184,7 @@ def promote_planner_final_skill_plan(*, report: Mapping[str, Any], build_context
     if not isinstance(parser_rows, list):
         raise ValueError('parser_skills_invalid')
     dry_run = _required_mapping(report, 'planner_dry_run')
-    if dry_run.get('executed') is not True or dry_run.get('status') != 'ok':
+    if not _planner_dry_run_promotable(dry_run):
         raise ValueError('planner_dry_run_not_ready')
     if dry_run.get('target_mode') != build_context.get('target_mode'):
         raise ValueError('planner_target_mode_mismatch')

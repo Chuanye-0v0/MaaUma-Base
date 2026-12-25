@@ -15,7 +15,7 @@ SETTLEMENT_ACTIONS = frozenset({
     "confirm_title_notice", "next_training_summary", "next_affinity_result",
     "next_training_rewards", "cancel_follow_trainer", "advance_settlement",
     "close_activity_story_unlock", "advance_activity_reward", "next_activity_points",
-    "close_activity_points_claim", "close_completed_training", "close_character_story_unlock",
+    "close_activity_points_claim", "close_completed_training", "cancel_exam_complete_notice", "close_character_story_unlock",
 })
 
 # These are new, free tail-page steps, not permission to repeat a dispatched
@@ -27,6 +27,7 @@ FREE_TAIL_ACTIONS = {
     "training_summary": "next_training_summary", "affinity_result": "next_affinity_result",
     "training_rewards": "next_training_rewards", "follow_trainer": "cancel_follow_trainer",
     "settlement_navigation": "advance_settlement",
+    "exam_complete_notice": "cancel_exam_complete_notice",
     "character_story_unlock": "close_character_story_unlock",
     "activity_story_unlock": "close_activity_story_unlock",
     "activity_reward_animation": "advance_activity_reward",
@@ -46,6 +47,7 @@ def _settlement_action(observed, result_actions):
         return "scroll_skill_evolution" if "scroll_skill_evolution" in actions else None
     return {
         "training_complete": "close_completed_training",
+        "exam_complete_notice": "cancel_exam_complete_notice",
         "character_story_unlock": "close_character_story_unlock",
         "skill_evolution_confirm": "confirm_skill_evolution",
         "skill_evolution_animation": "advance_skill_evolution",

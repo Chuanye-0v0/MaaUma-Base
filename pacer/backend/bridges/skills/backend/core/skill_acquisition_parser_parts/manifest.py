@@ -112,15 +112,65 @@ def _clipped_description_matches(visible: str, full: str) -> bool:
     return False
 
 
+_BOTTOM_TOOLBAR_ARTIFACTS = ('显示说明', '默认', '升序', '降序')
+_TRANSIENT_OCCLUSION_REASONS = ('row_partially_visible', 'cost_unreadable', 'description_ocr_empty', 'description_low_confidence_requires_review')
+
+
+def _strip_toolbar_artifacts(text: str | None) -> str | None:
+    if not isinstance(text, str):
+        return text
+    cleaned = text
+    for artifact in _BOTTOM_TOOLBAR_ARTIFACTS:
+        cleaned = re.sub(f'{re.escape(artifact)}\\s*$', '', cleaned).strip()
+    return cleaned or None
+
+
+def _entry_overlaps_bottom_toolbar(entry: dict[str, Any]) -> bool:
+    from core.skill_scroll import SKILL_LIST_VISIBLE_BOTTOM
+    for evidence in entry.get('source_evidence', []):
+        bbox = evidence.get('normalized_row_bbox') or evidence.get('row_bbox')
+        if isinstance(bbox, list) and len(bbox) == 4 and all((type(value) is int for value in bbox)) and (bbox[3] > SKILL_LIST_VISIBLE_BOTTOM):
+            return True
+    return False
+
+
+def _occluded_agrees_with_clean(parser, occluded: dict[str, Any], clean: dict[str, Any]) -> bool:
+    occluded_by_toolbar = _entry_overlaps_bottom_toolbar(occluded)
+    partial_or_occluded = not parser._entry_has_complete_row(occluded) or occluded_by_toolbar
+    if not partial_or_occluded:
+        return parser._partial_agrees_with_complete(occluded, clean)
+    for field in ('name', 'description', 'cost', 'hint_level', 'discount_percent'):
+        occ_val = parser._entry_field_value(occluded, field)
+        clean_val = parser._entry_field_value(clean, field)
+        if field == 'description' and isinstance(occ_val, str) and isinstance(clean_val, str):
+            occ_clean = _strip_toolbar_artifacts(occ_val) or occ_val
+            occ_key = _description_key(occ_clean)
+            if occ_key and _clipped_description_matches(occ_key, clean_val):
+                continue
+            if occ_key and occ_key != _description_key(clean_val):
+                return False
+            continue
+        if occ_val is not None and occ_val != clean_val:
+            return False
+    if occluded.get('acquired') != clean.get('acquired'):
+        return False
+    if occluded.get('minus_state') != clean.get('minus_state'):
+        return False
+    if occluded.get('plus_available') != clean.get('plus_available'):
+        return False
+    return True
+
+
 def _partial_agrees_with_complete(parser, partial: dict[str, Any], complete: dict[str, Any]) -> bool:
+    partial_is_clipped_or_occluded = not parser._entry_has_complete_row(partial) or _entry_overlaps_bottom_toolbar(partial)
     for field in ('name', 'description', 'cost', 'hint_level', 'discount_percent'):
         partial_value = parser._entry_field_value(partial, field)
         complete_value = parser._entry_field_value(complete, field)
         if field == 'description' and isinstance(partial_value, str) and isinstance(complete_value, str):
-            # Tolerate dropped ASCII/CJK angle brackets like '<泥地>' vs '泥地>' between scrolls.
-            partial_value = _description_key(partial_value)
+            partial_clean = _strip_toolbar_artifacts(partial_value) or partial_value
+            partial_value = _description_key(partial_clean)
             if (_clipped_description_matches(partial_value, complete_value)
-                    and parser._bottom_clip_followed_by_full_row(partial, complete)):
+                    and (parser._bottom_clip_followed_by_full_row(partial, complete) or partial_is_clipped_or_occluded)):
                 continue
             complete_value = _description_key(complete_value)
         if partial_value is not None and partial_value != complete_value:
@@ -182,7 +232,7 @@ def _prefer_clear_reobservations(parser, entries, paths):
         if not all(isinstance(r,list) and len(r)==4 and all(type(v) is int for v in r) for r in boxes):
             continue
         prev,full=boxes
-        if (prev[::2]!=full[::2] or not 1010<=prev[3]<=parser.LIST_VIEWPORT[3]
+        if (prev[::2]!=full[::2] or not 956<prev[3]<=parser.LIST_VIEWPORT[3]
                 or not 75<=prev[3]-prev[1]<=parser.ROW_HEIGHT
                 or full[3]-full[1]!=parser.ROW_HEIGHT or full[1]<480 or full[3]>940
                 or not 0<prev[1]-full[1]<=parser.MAX_SKILL_OVERLAP_SHIFT):
@@ -214,14 +264,19 @@ def deduplicate_skill_entries(parser, entries: Iterable[dict[str, Any]]) -> list
         group = grouped[key]
         complete_entries = [entry for entry in group if parser._entry_has_complete_row(entry)]
         partial_entries = [entry for entry in group if not parser._entry_has_complete_row(entry)]
+        clean_entries = [entry for entry in complete_entries if not _entry_overlaps_bottom_toolbar(entry) and type(entry.get('cost')) is int and entry['cost'] > 0 and not (set(entry.get('unknown_reason', [])) & set(_TRANSIENT_OCCLUSION_REASONS))]
+        occluded_entries = [entry for entry in group if entry not in clean_entries]
+        clean_corroborates = bool(clean_entries) and bool(occluded_entries) and parser._complete_entries_agree(clean_entries) and all((any((_occluded_agrees_with_clean(parser, occ, clean) for clean in clean_entries)) for occ in occluded_entries))
         complete_corroborates_partials = bool(complete_entries) and bool(partial_entries) and parser._complete_entries_agree(complete_entries) and all((any((parser._partial_agrees_with_complete(partial, complete) for complete in complete_entries)) for partial in partial_entries))
-        representative_pool = complete_entries if complete_corroborates_partials else group
+        representative_pool = clean_entries if clean_corroborates else (complete_entries if complete_corroborates_partials else group)
         representative = max(representative_pool, key=lambda item: float(item.get('confidence', 0.0) or 0.0))
         combined = copy.deepcopy(representative)
         combined['source_pages'] = list(dict.fromkeys((page for entry in group for page in entry.get('source_pages', []))))
         combined['source_evidence'] = [evidence for entry in group for evidence in entry.get('source_evidence', [])]
         reasons = list(dict.fromkeys((reason for entry in group for reason in entry.get('unknown_reason', []))))
-        if complete_corroborates_partials:
+        if clean_corroborates:
+            reasons = [reason for reason in reasons if reason not in _TRANSIENT_OCCLUSION_REASONS]
+        elif complete_corroborates_partials:
             reasons = [reason for reason in reasons if reason != 'row_partially_visible']
             if type(representative.get('cost')) is int and representative['cost'] > 0 and all(('cost_unreadable' not in entry.get('unknown_reason', []) for entry in complete_entries)):
                 reasons = [reason for reason in reasons if reason != 'cost_unreadable']

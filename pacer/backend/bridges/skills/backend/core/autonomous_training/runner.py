@@ -121,6 +121,10 @@ def choose_action(mode, observed, context):
     elif page == 'scenario':
         action = 'continue_scenario' if 'continue_scenario' in actions else 'scenario_next'
     elif page == 'exam_mode':
+        target_course = (context.get('plant_options') or {}).get('exam_course') or ''
+        if target_course and observed.get('course_name') == target_course and 'confirm_mode' in actions:
+            context.update(exam_selected=True, selected_course_name=target_course)
+            return 'confirm_mode'
         if context.get('exam_selected') and context.get('selected_course_name') and (observed.get('course_name') != context['selected_course_name']):
             raise RuntimeError('selected_course_mismatch')
         action = 'confirm_mode' if context.get('exam_selected') else 'change_exam'
@@ -129,16 +133,68 @@ def choose_action(mode, observed, context):
             if 'close_exams' not in actions:
                 raise RuntimeError('selected_exam_list_close_missing')
             return 'close_exams'
+        if 'exam_list_home' in actions and 'close_exams' not in actions:
+            return 'exam_list_home'
         rows = observed.get('course_rows', [])
+        seen_exam_ids = context.setdefault('seen_exam_ids', set())
+        seen_exam_ids.update(str(r['course_id']) for r in rows if r.get('course_id'))
+        if '1' in seen_exam_ids or not observed.get('all_courses_seen') or context.get('exam_scrolled_up'):
+            context['exam_top_seen'] = True
+        plant_opts = context.get('plant_options') or {}
+        preferred = plant_opts.get('exam_course') or ''
+        allow_ungraded = plant_opts.get('allow_ungraded_exam', True) is not False
+        if preferred:
+            target_rows = [r for r in rows if preferred in r.get('course_name', '')
+                           and r.get('locked') is False and r.get('action_id') in actions]
+            if target_rows:
+                chosen = target_rows[0]
+                if chosen.get('selected') and 'close_exams' in actions:
+                    context.update(exam_selected=True, selected_course_name=chosen['course_name'])
+                    return 'close_exams'
+                return chosen['action_id']
+            if 'scroll_exams' in actions and not observed.get('all_courses_seen') and not context.get('exam_scrolled_down'):
+                context['exam_scrolled_down'] = True
+                return 'scroll_exams'
+            if 'scroll_exams_up' in actions and not context.get('exam_scrolled_up'):
+                context['exam_scrolled_up'] = True
+                return 'scroll_exams_up'
+            raise RuntimeError('requested_exam_course_not_available')
         eligible = [r for r in rows if r.get('status') == '未挑战' and r.get('locked') is False and (r.get('action_id') in actions)]
         if not eligible and observed.get('all_courses_seen') is True:
-            if any((r.get('locked') is not True and r.get('course_name') != '自由课程' and (r.get('status') not in ('未挑战', '可', '良', '优')) for r in rows)):
+            if any((r.get('locked') is not True and r.get('course_name') != '自由课程' and (r.get('status') not in ('未挑战', '无成绩', '可', '良', '优')) for r in rows)):
                 raise RuntimeError('course_status_unknown')
-            eligible = [r for r in rows if r.get('course_name') == '自由课程' and r.get('locked') is False and (r.get('action_id') in actions)]
+            if allow_ungraded:
+                ungraded = [r for r in rows if r.get('status') == '无成绩'
+                            and r.get('course_name') != '自由课程'
+                            and r.get('locked') is False and r.get('action_id') in actions]
+                if ungraded:
+                    eligible = ungraded
+                elif context.get('exam_saw_ungraded_top') and 'scroll_exams_up' in actions and not context.get('exam_scrolled_up'):
+                    context['exam_scrolled_up'] = True
+                    return 'scroll_exams_up'
+            if not eligible and rows and not context.get('exam_top_seen') and 'scroll_exams_up' in actions and not context.get('exam_scrolled_up'):
+                context['exam_scrolled_up'] = True
+                return 'scroll_exams_up'
+            if not eligible:
+                free = [r for r in rows if r.get('course_name') == '自由课程' and r.get('locked') is False and (r.get('action_id') in actions)]
+                if free:
+                    eligible = free
+        elif not eligible and allow_ungraded and any(
+                r.get('status') == '无成绩' and r.get('course_name') != '自由课程'
+                and r.get('locked') is False for r in rows):
+            if not observed.get('all_courses_seen'):
+                context['exam_saw_ungraded_top'] = True
+            else:
+                eligible = [r for r in rows if r.get('status') == '无成绩'
+                            and r.get('course_name') != '自由课程'
+                            and r.get('locked') is False and r.get('action_id') in actions]
         if eligible:
             action = eligible[0]['action_id']
         elif 'scroll_exams' in actions and (not observed.get('all_courses_seen')):
             action = 'scroll_exams'
+        elif allow_ungraded and context.get('exam_saw_ungraded_top') and 'scroll_exams_up' in actions and not context.get('exam_scrolled_up'):
+            context['exam_scrolled_up'] = True
+            action = 'scroll_exams_up'
         else:
             raise RuntimeError('no_unchallenged_or_unlocked_free_course')
     elif page == 'exam_detail':
@@ -153,8 +209,11 @@ def choose_action(mode, observed, context):
         if type(observed.get('support_full')) is not bool:
             raise RuntimeError('support_completeness_unknown')
         if observed.get('support_full') is not True:
-            raise RuntimeError('current_support_incomplete')
-        action = 'continue_support'
+            if context.get('d1_legacy_auto_support') is not True or context.get('support_options'):
+                raise RuntimeError('current_support_incomplete')
+            action = 'auto_support'
+        else:
+            action = 'continue_support'
     elif page == 'trainee' and context.get('required_trainee'):
         if context.get('required_variant'):
             if observed.get('selected_variant') == context['required_variant']:
@@ -178,11 +237,11 @@ def choose_action(mode, observed, context):
                 raise RuntimeError('unsupported_required_trainee')
             action = selection if selection in actions else 'scroll_trainees_up' if context['required_trainee'] != '樱花进王' and context.get('trainee_rewind_count', 0) < 6 else 'scroll_trainees'
     else:
-        action = {'exam_detail': 'confirm_exam', 'trainee': 'continue_trainee', 'autonomous_tutorial': 'continue_autonomous_tutorial', 'auto_support_confirm': 'confirm_auto_support', 'final_confirm': 'select_autonomous', 'final_autonomous': 'start_autonomous'}.get(page)
+        action = {'exam_mode_choice': 'confirm_exam_challenge', 'exam_event_notice': 'open_exam_event_home', 'exam_tutorial': 'continue_exam_tutorial', 'exam_unlock_notice': 'continue_exam_unlock', 'exam_detail': 'confirm_exam', 'trainee': 'continue_trainee', 'autonomous_tutorial': 'continue_autonomous_tutorial', 'auto_support_confirm': 'confirm_auto_support', 'final_confirm': 'select_autonomous', 'final_autonomous': 'start_autonomous'}.get(page)
     if not action or action not in actions:
         raise RuntimeError('no_safe_action:' + page)
     return action
-NEXT_PAGES = {'open_training': {'training_status', 'new_scenario', 'scenario'}, 'close_notice': {'new_scenario', 'scenario'}, 'forward_harvest': {'history', 'history_summary', 'history_races', 'finish_ready', 'training_rating', 'factor_result'}, 'confirm_history': {'finish_ready'}, 'history_next': {'history_races'}, 'history_scroll': {'history_races'}, 'continue_skill_tutorial': {'skill_tutorial', 'skills'}, 'open_skills': {'skills', 'skill_tutorial'}, 'continue_scenario': {'exam_mode', 'trainee'}, 'scenario_next': {'scenario'}, 'change_exam': {'exam_list'}, 'scroll_exams': {'exam_list'}, 'confirm_exam': {'exam_mode', 'exam_detail'}, 'close_exam_detail': {'exam_list', 'exam_mode'}, 'close_exams': {'exam_mode'}, 'confirm_mode': {'trainee'}, 'continue_trainee': {'inheritance'}, 'select_bakushin': {'trainee'}, 'select_scarlet': {'trainee'}, 'select_gold_ship': {'trainee'}, 'select_vodka': {'trainee'}, 'select_urara': {'trainee'}, 'scroll_trainees_up': {'trainee'}, 'scroll_trainees': {'trainee'}, 'auto_inheritance': {'inherit_confirm'}, 'toggle_borrow': {'inherit_confirm'}, 'confirm_inheritance': {'inheritance'}, 'continue_inheritance': {'support_deck'}, 'auto_support': {'auto_support_confirm'}, 'confirm_auto_support': {'support_deck'}, 'continue_support': {'final_confirm', 'final_autonomous', 'autonomous_tutorial'}, 'toggle_event_boost': set(EVENT_BOOST_FINAL_PAGES), 'select_autonomous': {'final_autonomous', 'autonomous_tutorial'}, 'continue_autonomous_tutorial': {'autonomous_tutorial', 'final_confirm', 'final_autonomous'}, 'start_autonomous': {'autonomous_start_notice', 'autonomous_running', 'training_status'}, 'confirm_autonomous_start': {'autonomous_running', 'training_status'}, 'open_training_menu': {'training_menu', 'autonomous_running'}, 'return_home': {'home', 'training_menu'}, 'cancel_training_status': {'home'}}
+NEXT_PAGES = {'open_training': {'training_status', 'new_scenario', 'scenario'}, 'close_notice': {'new_scenario', 'scenario'}, 'forward_harvest': {'history', 'history_summary', 'history_races', 'finish_ready', 'training_rating', 'factor_result'}, 'confirm_history': {'finish_ready'}, 'history_next': {'history_races'}, 'history_scroll': {'history_races'}, 'continue_skill_tutorial': {'skill_tutorial', 'skills'}, 'open_skills': {'skills', 'skill_tutorial'}, 'continue_scenario': {'exam_mode_choice', 'exam_mode', 'trainee'}, 'scenario_next': {'scenario'}, 'confirm_exam_challenge': {'exam_event_notice', 'exam_mode', 'exam_list', 'trainee'}, 'open_exam_event_home': {'exam_tutorial', 'exam_unlock_notice', 'exam_list'}, 'continue_exam_tutorial': {'exam_tutorial', 'exam_unlock_notice', 'exam_list'}, 'continue_exam_unlock': {'exam_list', 'home'}, 'exam_list_home': {'home'}, 'change_exam': {'exam_list'}, 'scroll_exams': {'exam_list'}, 'scroll_exams_up': {'exam_list'}, 'confirm_exam': {'exam_mode', 'exam_detail'}, 'close_exam_detail': {'exam_list', 'exam_mode'}, 'close_exams': {'exam_mode'}, 'confirm_mode': {'trainee'}, 'continue_trainee': {'inheritance'}, 'select_bakushin': {'trainee'}, 'select_scarlet': {'trainee'}, 'select_gold_ship': {'trainee'}, 'select_vodka': {'trainee'}, 'select_urara': {'trainee'}, 'scroll_trainees_up': {'trainee'}, 'scroll_trainees': {'trainee'}, 'auto_inheritance': {'inherit_confirm'}, 'toggle_borrow': {'inherit_confirm'}, 'confirm_inheritance': {'inheritance'}, 'continue_inheritance': {'support_deck'}, 'auto_support': {'auto_support_confirm'}, 'confirm_auto_support': {'support_deck'}, 'continue_support': {'final_confirm', 'final_autonomous', 'autonomous_tutorial'}, 'toggle_event_boost': set(EVENT_BOOST_FINAL_PAGES), 'select_autonomous': {'final_autonomous', 'autonomous_tutorial'}, 'continue_autonomous_tutorial': {'autonomous_tutorial', 'final_confirm', 'final_autonomous'}, 'start_autonomous': {'autonomous_start_notice', 'autonomous_running', 'training_status'}, 'confirm_autonomous_start': {'autonomous_running', 'training_status'}, 'open_training_menu': {'training_menu', 'autonomous_running'}, 'return_home': {'home', 'training_menu'}, 'cancel_training_status': {'home'}}
 NEXT_PAGES.update({'inspect_trainee_' + str(i): {'trainee'} for i in range(15)})
 from core.autonomous_training.plant_plan import NEXT_PAGES as PLAN_NEXT_PAGES
 NEXT_PAGES.update(PLAN_NEXT_PAGES)
@@ -304,7 +363,7 @@ class AutonomousRunner:
                     # Re-enter normal transition handling before any input.
                     continue
                 counts[action] = counts.get(action, 0) + 1
-                limit = 12 if action == 'history_scroll' else 6 if action in ('scenario_next', 'scroll_exams', 'scroll_trainees', 'scroll_trainees_up', 'continue_skill_tutorial') else 3
+                limit = 12 if action == 'history_scroll' else 6 if action in ('scenario_next', 'scroll_exams', 'scroll_exams_up', 'scroll_trainees', 'scroll_trainees_up', 'continue_skill_tutorial', 'continue_exam_tutorial') else 3
                 if context.get('required_variant') and (action.startswith('inspect_trainee_') or action in ('scroll_trainees', 'scroll_trainees_up')):
                     limit = 40
                 if action in PLAN_NEXT_PAGES:

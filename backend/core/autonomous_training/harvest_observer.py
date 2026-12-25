@@ -265,6 +265,21 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
         result["page"] = "skill_tutorial"
         # The fourth and final tutorial advances with Close, not Continue.
         add_action("continue_skill_tutorial", "关闭", (220, 1140, 500, 1260))
+    elif (exact("技能进化选择", (200, 10, 520, 120)) or exact("觉醒技能进化选择", (180, 10, 540, 120))) and contains("请选择进化技能", (150, 960, 570, 1140)):
+        from core.autonomous_training.skill_evolution import resolve_skill_evolution_page
+        awakening = exact("觉醒技能进化选择", (180, 10, 540, 120)) is not None
+        policy_result = resolve_skill_evolution_page(image, tokens, evolution_policy, evolution_anchor=evolution_anchor, awakening=awakening)
+        if policy_result is not None:
+            result.update(policy_result)
+        else:
+            result["page"] = "skill_evolution_select"
+            add_action("select_skill_evolution", "进化", (80, 180, 660, 940))
+            if not result["actions"]:
+                result["actions"]["scroll_skill_evolution"] = {"gesture": "swipe", "point": [360, 880], "end": [360, 420]}
+    elif exact("技能进化", (0, 780, 380, 960)) and exact("上一页", (20, 1140, 160, 1260)) is None:
+        result["page"] = "skill_evolution_animation"
+        if allow_animation_taps:
+            result["actions"]["advance_skill_evolution"] = {"point": [360, 1180]}
     elif exact("养成等级", (120, 0, 600, 140)):
         # The supplied frame is an animation: identify it but never invent a click.
         result["page"] = "training_rating"
@@ -278,6 +293,9 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
             result["actions"]["confirm_training_rating"] = {
                 "point": [(left + right) // 2, (top + bottom) // 2],
             }
+    elif exact("完成养成", (180, 300, 540, 480)) and contains("是否跳转至活动首页", (80, 480, 640, 790)):
+        result["page"] = "exam_complete_notice"
+        add_action("cancel_exam_complete_notice", "取消", (50, 580, 360, 910))
     elif exact("因子获取", (100, 0, 620, 130)) and exact("确定因子", (400, 1100, 650, 1240)):
         result["page"] = "factor_result"
         add_action("confirm_factors", "确定因子", (400, 1100, 650, 1240))

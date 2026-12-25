@@ -1,0 +1,67 @@
+{
+  "schema_version": "maauma.approved_png_assets.v1",
+  "policy": {
+    "max_size_bytes": 524288,
+    "max_width": 1440,
+    "max_height": 2560,
+    "allowed_prefixes": [
+      "backend/core/",
+      "pacer/backend/core/",
+      "pacer/backend/bridges/skills/backend/core/",
+      "resource/",
+      "gui/MFAAvalonia/Assets/Qibao/",
+      "gui/MFAAvalonia/Assets/MaaUmaPacerGuide/"
+    ]
+  },
+  "assets": {
+    "gui/MFAAvalonia/Assets/Qibao/idle.png": {
+      "sha256": "a6c578b5fb386c62d864c2875c726837b4f55116aa610430e1421662d1a1b9f0",
+      "size_bytes": 104025,
+      "width": 272,
+      "height": 272,
+      "source": "existing community v0.8.15 mascot UI asset (Qibao)"
+    },
+    "gui/MFAAvalonia/Assets/Qibao/negative.png": {
+      "sha256": "f8329ec12023add6d0e9008b8a3df8d00b74347279a289649b693470b18dd5ca",
+      "size_bytes": 94186,
+      "width": 272,
+      "height": 272,
+      "source": "existing community v0.8.15 mascot UI asset (Qibao)"
+    },
+    "gui/MFAAvalonia/Assets/Qibao/paused.png": {
+      "sha256": "1f020e5695d2a68ea8cad9008ee62230dc9bc4817bcbc7a63145fbb59270d2fe",
+      "size_bytes": 99833,
+      "width": 272,
+      "height": 272,
+      "source": "existing community v0.8.15 mascot UI asset (Qibao)"
+    },
+    "gui/MFAAvalonia/Assets/Qibao/positive.png": {
+      "sha256": "30187d5d93baf2243cfe504fb5b5b0af589a7511d01d55d40e599244da9deaa7",
+      "size_bytes": 103691,
+      "width": 272,
+      "height": 272,
+      "source": "existing community v0.8.15 mascot UI asset (Qibao)"
+    },
+    "gui/MFAAvalonia/Assets/Qibao/starting.png": {
+      "sha256": "145e5e25f5d72f97c0df856e2f27986405e1f8c12cc568f948b64e297f9d8da5",
+      "size_bytes": 103439,
+      "width": 272,
+      "height": 272,
+      "source": "existing community v0.8.15 mascot UI asset (Qibao)"
+    },
+    "gui/MFAAvalonia/Assets/Qibao/steady.png": {
+      "sha256": "eac7a1987b34bf62b15dae30b7e3a29ec693877cc4c4e5063197eaf5f2b837e8",
+      "size_bytes": 107939,
+      "width": 272,
+      "height": 272,
+      "source": "existing community v0.8.15 mascot UI asset (Qibao)"
+    },
+    "gui/MFAAvalonia/Assets/Qibao/stopped.png": {
+      "sha256": "c1973c801e86a22f1f030b78d7ba619c47ba4c98f55d10510295183d45e967d1",
+      "size_bytes": 104424,
+      "width": 272,
+      "height": 272,
+      "source": "existing community v0.8.15 mascot UI asset (Qibao)"
+    }
+  }
+}

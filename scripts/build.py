@@ -6,6 +6,7 @@ The source checkout stays clean: restore/build output lives in a fresh --work.
 from __future__ import annotations
 import argparse
 import ast
+import copy
 import hashlib
 import json
 import os
@@ -16,16 +17,55 @@ import struct
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+import zipfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = json.loads((ROOT / 'maauma-suite.json').read_text(encoding='utf-8-sig'))['base_version']
-PROJECTS = {'gui': 'gui/MFAAvalonia.Desktop/MFAAvalonia.Desktop.csproj',
+PROJECTS = {
+    'gui': 'gui/MFAAvalonia.Desktop/MFAAvalonia.Desktop.csproj',
+    'entry': 'gui/MaaUma.Entry/MaaUma.Entry.csproj',
     'identity': 'tools/MaaUmaIdentity/MaaUmaIdentity.csproj',
-    'check': 'tools/UmaPublicCheck/UmaPublicCheck.csproj'}
+    'check': 'tools/UmaPublicCheck/UmaPublicCheck.csproj',
+}
 SKIP = {'bin', 'obj', '.git', '.vs', '__pycache__', '.build'}
 PERSONAL = {'private-service-auth.json', 'distribution-receipt.json', 'accounts.json',
     'mfa-accounts.json', 'credentials.json', 'device-key-v1.bin', 'control_token.json'}
+NORMALIZED_DT = (2026, 1, 1, 0, 0, 0)
+RUNTIME_META_MEMBER = 'runtime-base-meta.json'
+FORBIDDEN_RELEASE_MEMBERS = (
+    'pacer/backend/core/career_access.py',
+    'pacer/backend/core/career_extension_crypto.py',
+    'pacer/backend/core/career_extension_files.py',
+    'pacer/backend/scripts/cut_farming.py',
+    'backend/desktop/mfa_batch.py',
+    'backend/desktop/mfa_accounts.py',
+    'pacer/backend/desktop/mfa_batch.py',
+    'pacer/backend/desktop/mfa_accounts.py',
+    'MaaUmaIdentity.exe',
+    'MaaUmaIdentity.dll',
+)
+TOKEN_RE = re.compile(
+    r'\b(?:ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|AKIA[0-9A-Z]{16})\b'
+    r'|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----'
+)
+LOCAL_PATH_PATTERNS = (
+    b'e:\\uma-release',
+    b'e:/uma-release',
+    b'c:\\users\\administrator',
+    b'c:/users/administrator',
+)
+FIRST_PARTY_LOCALES = ('en-US', 'ja-JP', 'zh-Hant')
+OVERLAY_CORE_FILES = (
+    'libs/MFAAvalonia.Core.deps.json',
+    'libs/MFAAvalonia.Core.dll',
+    'libs/en-US/MFAAvalonia.Core.resources.dll',
+    'libs/ja-JP/MFAAvalonia.Core.resources.dll',
+    'libs/zh-Hant/MFAAvalonia.Core.resources.dll',
+    'libs/locales/en-US/MFAAvalonia.Core.resources.dll',
+    'libs/locales/ja-JP/MFAAvalonia.Core.resources.dll',
+    'libs/locales/zh-Hant/MFAAvalonia.Core.resources.dll',
+)
 
 
 def read(path):
@@ -128,7 +168,7 @@ def run(command, log, env):
         raise RuntimeError('build_failed:' + str(log))
 
 
-def stage_gui_inputs(source, skill_assets=None):
+def stage_gui_inputs(source, skill_assets=None, extract_dir=None):
     """Keep external artwork out of the public source, even when building offline."""
     for name in ('pacer/backend/core/auto_trainer/larc_open/catalog.json',
                  'knowledge-tools/engine/vendor/kachi-uma-tools/uma-skill-tools/data/course_data.json'):
@@ -137,6 +177,18 @@ def stage_gui_inputs(source, skill_assets=None):
         shutil.copy2(member(ROOT, name), target)
     folder = Path('gui/MFAAvalonia/Assets/SkillLibrary')
     assets = (skill_assets or ROOT / folder).resolve()
+    if assets.is_file() and assets.suffix.lower() == '.zip':
+        if extract_dir is None:
+            raise ValueError('extract_dir_required_for_skill_zip')
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(assets, 'r') as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                target = member(extract_dir, info.filename)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(zf.read(info))
+        assets = extract_dir
     catalog = member(assets, 'catalog.json')
     if not catalog.is_file():
         raise ValueError('missing_skill_catalog: supply --skill-assets with catalog.json and its PNGs')
@@ -164,7 +216,7 @@ def build(work, dotnet, offline=False, skill_assets=None):
     source = work / 'source'; source.mkdir()
     for name in ('gui', 'tools'):
         shutil.copytree(ROOT / name, source / name, ignore=shutil.ignore_patterns(*SKIP))
-    stage_gui_inputs(source, skill_assets)
+    stage_gui_inputs(source, skill_assets, extract_dir=work / 'skill-assets')
     shutil.copy2(ROOT / 'global.json', source / 'global.json')
     shutil.copy2(ROOT / 'NuGet.Config', source / 'NuGet.Config')
     icon = source / 'gui/MFAAvalonia/Assets/logo.ico'
@@ -271,21 +323,454 @@ def assemble(work, base, output):
     return result
 
 
+def _git_output(*args):
+    try:
+        r = subprocess.run(['git', *args], cwd=ROOT, capture_output=True, text=True,
+                           encoding='utf-8', errors='replace', timeout=15)
+        if r.returncode == 0:
+            return r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _encode_json(value):
+    return (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+
+def _copy_raw_zip_member(src_zip, dst_zip, name):
+    entry = copy.copy(src_zip.getinfo(name))
+    if entry.flag_bits & 9 or entry.compress_size >= 0xFFFFFFFF:
+        dst_zip.writestr(zipfile.ZipInfo(name, NORMALIZED_DT), src_zip.read(name),
+                         compress_type=zipfile.ZIP_DEFLATED, compresslevel=4)
+        return
+    src_zip.fp.seek(entry.header_offset)
+    hdr = src_zip.fp.read(30)
+    if hdr[:4] != b'PK\x03\x04':
+        raise ValueError(f'bad_local_header:{name}')
+    total = entry.compress_size + int.from_bytes(hdr[26:28], 'little') + int.from_bytes(hdr[28:30], 'little')
+    entry.header_offset = dst_zip.fp.tell()
+    dst_zip.fp.write(hdr)
+    remaining = total
+    while remaining:
+        chunk = src_zip.fp.read(min(remaining, 4 * 1024 * 1024))
+        if not chunk:
+            raise ValueError(f'truncated_zip_member:{name}')
+        dst_zip.fp.write(chunk)
+        remaining -= len(chunk)
+    dst_zip.filelist.append(entry)
+    dst_zip.NameToInfo[name] = entry
+    dst_zip.start_dir = dst_zip.fp.tell()
+    dst_zip._didModify = True
+
+
+def _overlay_tree(src_dir, dst_dir, *, exclude_dirs=()):
+    if not src_dir.is_dir():
+        return
+    for directory, folders, names in os.walk(src_dir, followlinks=False):
+        rel_dir = Path(directory).relative_to(src_dir)
+        folders[:] = [
+            f for f in folders
+            if f not in SKIP and not (rel_dir / f).as_posix() in exclude_dirs
+            and not (Path(directory) / f).is_symlink()
+        ]
+        for fname in names:
+            if fname.endswith('.pyc') or fname.endswith('.pyo'):
+                continue
+            src_file = Path(directory) / fname
+            if src_file.is_symlink() or not src_file.is_file():
+                continue
+            target = dst_dir / rel_dir / fname
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_file, target)
+
+
+def _scan_release_hygiene(output):
+    for rel in FORBIDDEN_RELEASE_MEMBERS:
+        if (output / rel).exists():
+            raise ValueError(f'forbidden_release_member:{rel}')
+    for path in output.rglob('*'):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(output).as_posix()
+        if path.suffix.lower() not in {'.py', '.json', '.md', '.cmd', '.txt'}:
+            continue
+        if rel.startswith(('runtime/', 'pacer/runtime/')):
+            continue
+        raw = path.read_bytes()
+        lower = raw.lower()
+        for pat in LOCAL_PATH_PATTERNS:
+            if pat in lower:
+                raise ValueError(f'local_path_leak:{rel}')
+        try:
+            text = raw.decode('utf-8-sig')
+        except UnicodeError:
+            continue
+        if TOKEN_RE.search(text):
+            raise ValueError(f'credential_signature_leak:{rel}')
+
+
+def _write_source_zip(source_zip_output):
+    sc_path = ROOT / 'SOURCE-CONTENTS.json'
+    files = read(sc_path)['files']
+    source_zip_output.parent.mkdir(parents=True, exist_ok=True)
+    tmp = source_zip_output.with_suffix('.zip.tmp')
+    with zipfile.ZipFile(tmp, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=5) as dst:
+        for name in files:
+            target = member(ROOT, name)
+            dst.writestr(zipfile.ZipInfo(name, NORMALIZED_DT), target.read_bytes(),
+                         compress_type=zipfile.ZIP_DEFLATED, compresslevel=5)
+    with zipfile.ZipFile(tmp, 'r') as zf:
+        if zf.testzip() is not None or sorted(zf.namelist()) != sorted(files):
+            raise ValueError('source_zip_verification_failed')
+    os.replace(tmp, source_zip_output)
+    return {'file': source_zip_output.name, 'sha256': digest(source_zip_output),
+            'size_bytes': source_zip_output.stat().st_size, 'files': len(files)}
+
+
+def assemble_release(
+    work,
+    runtime_base,
+    output,
+    *,
+    runtime_inputs=None,
+    zip_output=None,
+    source_zip_output=None,
+    release_stage=None,
+    notes_file=None,
+    source_tag=None,
+    source_commit=None,
+    parent_commit=None,
+):
+    work = work.resolve()
+    runtime_base = runtime_base.resolve()
+    output = output.resolve()
+    build_result = read(work / 'build-result.json')
+    if not build_result.get('ok') or build_result.get('version') != VERSION:
+        raise ValueError('build_required')
+    if output.exists():
+        raise ValueError('fresh_output_directory_required')
+
+    is_zip = runtime_base.is_file() and runtime_base.suffix.lower() == '.zip'
+    if is_zip and runtime_inputs and Path(runtime_inputs).is_file():
+        ri = read(runtime_inputs)
+        expected_rb = ri.get('runtime_base', {})
+        if expected_rb.get('sha256') and digest(runtime_base) != expected_rb['sha256']:
+            raise ValueError('runtime_base_sha256_mismatch')
+        if expected_rb.get('size_bytes') and runtime_base.stat().st_size != expected_rb['size_bytes']:
+            raise ValueError('runtime_base_size_mismatch')
+
+    output.mkdir(parents=True)
+    rb_files_meta = {}
+    if is_zip:
+        with zipfile.ZipFile(runtime_base, 'r') as rz:
+            meta = json.loads(rz.read(RUNTIME_META_MEMBER))
+            if meta.get('schema_version') != 'maauma.runtime_base.v1':
+                raise ValueError('invalid_runtime_base_schema')
+            rb_files_meta = meta['files']
+            templates = meta['templates']
+            for name, info in rb_files_meta.items():
+                if name.startswith(('backend/', 'pacer/backend/', 'agent/', 'knowledge-tools/')) and name.endswith('.py'):
+                    raise ValueError(f'repo_python_in_runtime_base:{name}')
+                target = member(output, name)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                data = rz.read(name)
+                if len(data) != info['size_bytes'] or hashlib.sha256(data).hexdigest() != info['sha256']:
+                    raise ValueError(f'runtime_base_member_hash_mismatch:{name}')
+                target.write_bytes(data)
+    else:
+        meta = read(runtime_base / RUNTIME_META_MEMBER)
+        if meta.get('schema_version') != 'maauma.runtime_base.v1':
+            raise ValueError('invalid_runtime_base_schema')
+        rb_files_meta = meta['files']
+        templates = meta['templates']
+        for name, info in rb_files_meta.items():
+            if name.startswith(('backend/', 'pacer/backend/', 'agent/', 'knowledge-tools/')) and name.endswith('.py'):
+                raise ValueError(f'repo_python_in_runtime_base:{name}')
+            src_file = member(runtime_base, name)
+            target = member(output, name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_file, target)
+
+    # Layer public git source trees over runtime-base static assets.
+    _overlay_tree(ROOT / 'agent', output / 'agent', exclude_dirs=('tests',))
+    _overlay_tree(ROOT / 'backend', output / 'backend', exclude_dirs=('tests',))
+    _overlay_tree(ROOT / 'pacer/backend', output / 'pacer/backend', exclude_dirs=('tests',))
+    _overlay_tree(ROOT / 'knowledge-tools', output / 'knowledge-tools', exclude_dirs=('tests',))
+    _overlay_tree(ROOT / 'resource', output / 'resource')
+    _overlay_tree(ROOT / 'licenses', output / 'licenses')
+    for rel in (
+        'config/public-defaults.json',
+        'docs/MIRRORCHYAN.md',
+        'docs/PARENT-PLANNING-DATA-SOURCES.md',
+        'LICENSE',
+        'NOTICE.md',
+        'README.md',
+        'appsettings.json',
+        'interface.json',
+        'maauma-suite.json',
+    ):
+        src_file = ROOT / rel
+        if src_file.is_file():
+            target = output / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_file, target)
+
+    # Overlay freshly compiled C# executables and managed libraries (excluding MaaUmaIdentity).
+    pub_gui = work / 'publish/gui'
+    pub_entry = work / 'publish/entry'
+    pub_check = work / 'publish/check'
+    for fname in ('MFAAvalonia.exe', 'MFAAvalonia.dll', 'MFAAvalonia.deps.json'):
+        shutil.copy2(pub_gui / fname, output / fname)
+    write(output / 'MFAAvalonia.runtimeconfig.json', templates['mfa_runtimeconfig_template'])
+    shutil.copy2(pub_entry / 'MaaUma.Entry.exe', output / 'MaaUma.exe')
+    for fname in ('MaaUma.Entry.dll', 'MaaUma.Entry.deps.json', 'MaaUma.Entry.runtimeconfig.json'):
+        shutil.copy2(pub_entry / fname, output / fname)
+    for fname in ('UmaPublicCheck.exe', 'UmaPublicCheck.dll', 'UmaPublicCheck.deps.json', 'UmaPublicCheck.runtimeconfig.json'):
+        shutil.copy2(pub_check / fname, output / fname)
+
+    libs_dir = output / 'libs'
+    libs_dir.mkdir(exist_ok=True)
+    for path in pub_gui.glob('*.dll'):
+        if path.name in {'MFAAvalonia.dll', 'Newtonsoft.Json.dll', 'libloader.dll'}:
+            continue
+        shutil.copy2(path, libs_dir / path.name)
+    core_deps_candidates = (
+        pub_gui / 'MFAAvalonia.Core.deps.json',
+        work / 'source/gui/MFAAvalonia/bin/Release/net10.0/win-x64/MFAAvalonia.Core.deps.json',
+    )
+    for deps_src in core_deps_candidates:
+        if deps_src.is_file():
+            shutil.copy2(deps_src, libs_dir / 'MFAAvalonia.Core.deps.json')
+            break
+    for loc in FIRST_PARTY_LOCALES:
+        res_src = pub_gui / loc / 'MFAAvalonia.Core.resources.dll'
+        if res_src.is_file():
+            for dst_dir in (libs_dir / loc, libs_dir / 'locales' / loc):
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(res_src, dst_dir / 'MFAAvalonia.Core.resources.dll')
+
+    # Synthesize release metadata manifests.
+    stage = release_stage or ('preview' if '-beta.' in VERSION else 'stable')
+    tag = source_tag or ('v' + VERSION)
+    commit = source_commit or _git_output('rev-parse', 'HEAD') or 'unknown'
+    parent = parent_commit or _git_output('rev-parse', 'HEAD^') or commit
+
+    notes_path = Path(notes_file) if notes_file else (ROOT / 'release/release-notes.json')
+    notes_doc = read(notes_path)
+    if notes_doc.get('version') != VERSION or not isinstance(notes_doc.get('notes'), list) or not notes_doc['notes']:
+        raise ValueError(f'release_notes_mismatch_or_empty:{notes_path}')
+    notes = notes_doc['notes']
+
+    ed = copy.deepcopy(templates['maauma_edition_template'])
+    ed.update(
+        version=VERSION,
+        base_version=VERSION,
+        release_stage=stage,
+        local_review_candidate=False,
+        local_preparation_only=False,
+        published=True,
+        publication_authorized=True,
+        publication_ready=True,
+        publication_ready_semantics='approved public ' + stage,
+        technical_install_ready=True,
+        real_device_acceptance=False,
+        release_notes={'version': VERSION, 'base_version': VERSION, 'community': notes},
+    )
+    write(output / 'maauma-edition.json', ed)
+
+    origin = {
+        'parent_source_commit': parent,
+        'source_tag': tag,
+        'source_commit': commit,
+        'local_preparation_only': False,
+        'runtime_base_origin_version': meta.get('origin_version'),
+        'runtime_base_origin_sha256': meta.get('origin_archive_sha256'),
+    }
+    write(output / 'source/OPEN-SOURCE-REF.json', {'version': VERSION, **origin})
+    (output / 'source/OPEN-SOURCE-REF.md').write_text(
+        f'# MaaUma {VERSION} 社区版源码\n\n'
+        f'https://github.com/Chuanye-0v0/MaaUma-Base/tree/{tag}\n\n'
+        f'源码提交 {commit}。许可和第三方声明随包保留。\n',
+        encoding='utf-8',
+        newline='\n',
+    )
+    (output / 'pacer/Pacer组件说明.md').write_text(
+        f'# 育成中心\n\nMaaUma {VERSION} 随主程序更新。在「育成配置」选择剧本与方案，'
+        '设置连续局数、学技、监控及种马因子。恢复育成时沿用本轮保存的设置。\n',
+        encoding='utf-8',
+        newline='\n',
+    )
+
+    pacer_info = copy.deepcopy(templates['pacer_package_info_template'])
+    pacer_info.update(
+        version=VERSION,
+        display_version='MaaUma v' + VERSION,
+        build=VERSION,
+        parent_source_commit=parent,
+        source_commit=None,
+        payload_source_commit=commit,
+        code_files=sum(1 for p in (output / 'pacer/backend').rglob('*.py') if p.is_file()),
+    )
+    write(output / 'pacer/package-info.json', pacer_info)
+
+    pacer_files = sorted(
+        p.relative_to(output / 'pacer').as_posix()
+        for p in (output / 'pacer').rglob('*')
+        if p.is_file() and p.relative_to(output / 'pacer').as_posix() != 'product-package-manifest.json'
+    )
+    pacer_pkg = copy.deepcopy(templates['pacer_product_manifest_template'])
+    pacer_pkg.update(
+        version=VERSION,
+        display_version='MaaUma v' + VERSION,
+        edition='community',
+        embedded_edition='community',
+        distribution='open-source',
+        release_channel=stage,
+        publication_ready=True,
+        suite_component_version=VERSION,
+        compatible_base_version=VERSION,
+        reviewed_payload_version=VERSION,
+        files=pacer_files,
+    )
+    write(output / 'pacer/product-package-manifest.json', pacer_pkg)
+
+    gui_overlay = {}
+    for rel in OVERLAY_CORE_FILES:
+        fp = output / rel
+        if not fp.is_file():
+            raise ValueError(f'missing_gui_overlay_file:{rel}')
+        gui_overlay[rel] = {'size_bytes': fp.stat().st_size, 'sha256': digest(fp)}
+
+    all_files = sorted(
+        p.relative_to(output).as_posix()
+        for p in output.rglob('*')
+        if p.is_file() and p.relative_to(output).as_posix() != 'public-package-manifest.json'
+    )
+    pub = copy.deepcopy(templates['public_package_manifest_template'])
+    pub.update(
+        version=VERSION,
+        base_version=VERSION,
+        release_stage=stage,
+        local_review_candidate=False,
+        local_preparation_only=False,
+        published=True,
+        publication_authorized=True,
+        publication_ready=True,
+        publication_ready_semantics='approved public ' + stage,
+        technical_install_ready=True,
+        real_device_acceptance=False,
+        release_holds=[],
+        release_preparation={'release_version': VERSION, 'source_tag': tag},
+        release_decision={'decision': 'public_' + stage, 'publication_authorized': True},
+        release_gui_overlay={'files': gui_overlay},
+        files=all_files,
+    )
+    pub.setdefault('source_origins', {}).update(origin)
+    uaf_strategies = ROOT / 'pacer/backend/data/uaf/strategies.json'
+    if uaf_strategies.is_file():
+        pub['uaf_strategy_ids'] = {k: v['id'] for k, v in read(uaf_strategies)['strategies'].items()}
+    write(output / 'public-package-manifest.json', pub)
+
+    _scan_release_hygiene(output)
+
+    result = {
+        'ok': True,
+        'version': VERSION,
+        'release_stage': stage,
+        'output': str(output),
+        'members': len(all_files) + 1,
+        'source_commit': commit,
+        'device_actions': 0,
+    }
+
+    if zip_output:
+        zip_output = Path(zip_output).resolve()
+        zip_output.parent.mkdir(parents=True, exist_ok=True)
+        tmp = zip_output.with_suffix('.zip.building')
+        members_all = sorted(all_files + ['public-package-manifest.json'])
+        with zipfile.ZipFile(tmp, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=4) as dst:
+            if is_zip:
+                with zipfile.ZipFile(runtime_base, 'r') as rz:
+                    for name in members_all:
+                        fp = output / name
+                        rb_info = rb_files_meta.get(name)
+                        if (rb_info and fp.stat().st_size == rb_info['size_bytes']
+                                and digest(fp) == rb_info['sha256']):
+                            _copy_raw_zip_member(rz, dst, name)
+                        else:
+                            dst.writestr(zipfile.ZipInfo(name, NORMALIZED_DT), fp.read_bytes(),
+                                         compress_type=zipfile.ZIP_DEFLATED, compresslevel=4)
+            else:
+                for name in members_all:
+                    dst.writestr(zipfile.ZipInfo(name, NORMALIZED_DT), (output / name).read_bytes(),
+                                 compress_type=zipfile.ZIP_DEFLATED, compresslevel=4)
+        with zipfile.ZipFile(tmp, 'r') as zf:
+            if zf.testzip() is not None:
+                raise ValueError('assembled_zip_corrupt')
+            if set(zf.namelist()) != set(members_all):
+                raise ValueError('assembled_zip_manifest_mismatch')
+        os.replace(tmp, zip_output)
+        result['zip'] = {
+            'file': zip_output.name,
+            'path': str(zip_output),
+            'sha256': digest(zip_output),
+            'size_bytes': zip_output.stat().st_size,
+        }
+
+    if source_zip_output:
+        result['source_zip'] = _write_source_zip(Path(source_zip_output).resolve())
+
+    write(work / 'assembly-result.json', result)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('check')
     compiler = sub.add_parser('build')
     compiler.add_argument('--dotnet', default='dotnet')
-    compiler.add_argument('--skill-assets', type=Path, help='Directory with catalog.json and referenced skill icons.')
+    compiler.add_argument('--skill-assets', type=Path, help='Directory or zip with catalog.json and referenced skill icons.')
     compiler.add_argument('--work', type=Path, default=ROOT/'.build')
     compiler.add_argument('--offline', action='store_true', help='Use only the existing NuGet cache.')
     app = sub.add_parser('assemble')
     app.add_argument('--work', type=Path, default=ROOT/'.build')
     app.add_argument('--runtime-base', type=Path, required=True)
     app.add_argument('--output', type=Path, required=True)
+    rel = sub.add_parser('assemble-release')
+    rel.add_argument('--work', type=Path, default=ROOT/'.build')
+    rel.add_argument('--runtime-base', type=Path, required=True)
+    rel.add_argument('--runtime-inputs', type=Path, default=ROOT/'release/runtime-inputs.json')
+    rel.add_argument('--output', type=Path, required=True)
+    rel.add_argument('--zip-output', type=Path, default=None)
+    rel.add_argument('--source-zip-output', type=Path, default=None)
+    rel.add_argument('--release-stage', choices=('stable', 'preview'), default=None)
+    rel.add_argument('--notes-file', type=Path, default=ROOT/'release/release-notes.json')
+    rel.add_argument('--source-tag', default=None)
+    rel.add_argument('--source-commit', default=None)
+    rel.add_argument('--parent-commit', default=None)
     args = parser.parse_args()
-    result = check() if args.action == 'check' else build(args.work, args.dotnet, args.offline, args.skill_assets) if args.action == 'build' else assemble(args.work, args.runtime_base, args.output)
+    if args.action == 'check':
+        result = check()
+    elif args.action == 'build':
+        result = build(args.work, args.dotnet, args.offline, args.skill_assets)
+    elif args.action == 'assemble':
+        result = assemble(args.work, args.runtime_base, args.output)
+    else:
+        result = assemble_release(
+            args.work,
+            args.runtime_base,
+            args.output,
+            runtime_inputs=args.runtime_inputs,
+            zip_output=args.zip_output,
+            source_zip_output=args.source_zip_output,
+            release_stage=args.release_stage,
+            notes_file=args.notes_file,
+            source_tag=args.source_tag,
+            source_commit=args.source_commit,
+            parent_commit=args.parent_commit,
+        )
     print(json.dumps(result, ensure_ascii=False))
 
 

@@ -224,9 +224,34 @@ def observe(raw, tokens, required_variant=None, *, image=None):
             x0, y0, x1, y1 = token['bbox']
             result['actions'][name] = dict(point=[(x0 + x1) // 2, (y0 + y1) // 2])
 
-    def masked_course_row(y):
-        gray = cv2.cvtColor(image[max(0, y - 70):min(1280, y + 70), 20:690], cv2.COLOR_BGR2GRAY)
+    def masked_course_row(status_bbox):
+        y_top = max(95, status_bbox[3] - 135)
+        y_bot = min(1140, status_bbox[3] + 10)
+        if y_bot <= y_top:
+            return False
+        gray = cv2.cvtColor(image[y_top:y_bot, 20:690], cv2.COLOR_BGR2GRAY)
         return float((gray < 25).mean()) > 0.3
+
+    def _green_footer_button():
+        hsv = cv2.cvtColor(image[1175:1235, 260:460], cv2.COLOR_BGR2HSV)
+        return float(((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 85) & (hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 150)).mean()) >= 0.2
+
+    def _exam_tutorial_match():
+        from core.passive_tutorial import pager_identity
+        prev_btn = find('上一页', (20, 1120, 180, 1250))
+        next_btn = find('继续', (200, 1120, 520, 1250)) or find('关闭', (200, 1120, 520, 1250))
+        has_pager = bool(pager_identity(image))
+        if not (prev_btn or has_pager):
+            return (False, None)
+        if has('自主训练') or has('行动方针'):
+            return (False, None)
+        if has('技能获取') and (not any((has(w) for w in ('考试', '考试币', '课程', '活动加速')))):
+            return (False, None)
+        if not (next_btn or _green_footer_button()):
+            return (False, None)
+        if not any((has(w) for w in ('养成考试', '考试', '考试币', '得分', '课程', '奖励', '活动加速', '优俊少女'))):
+            return (False, None)
+        return (True, next_btn)
 
     def green_fraction(box):
         x0, y0, x1, y1 = box
@@ -385,34 +410,56 @@ def observe(raw, tokens, required_variant=None, *, image=None):
             result['actions']['scroll_skill_reveal_bottom'] = dict(gesture='swipe', point=[360, 900], end=[360, 760])
         if result['skill_list_at_top'] is False or result['skill_list_at_top'] is None:
             result['actions']['scroll_skill_up'] = dict(gesture='swipe', point=[360, 610], end=[360, 900])
+    elif has('活动开始') and has('是否跳转至活动首页'):
+        result['page'] = 'exam_event_notice'
+        action('open_exam_event_home', find('活动首页', (360, 750, 680, 900)))
+    elif has('已解锁') and has('考试'):
+        result['page'] = 'exam_unlock_notice'
+        action('continue_exam_unlock', find('确定', (200, 800, 520, 1100)) or find('关闭', (200, 800, 520, 1100)))
+    elif has('挑战训练员技能考试') and (has('通常养成') or has('考试模式')):
+        result['page'] = 'exam_mode_choice'
+        action('confirm_exam_challenge', find('训练员技能考试', (100, 400, 620, 900)) or find('确定', (350, 900, 700, 1220)))
     elif has('选择考试模式') or has('选择养成模式'):
         result['page'] = 'exam_mode'
         result['course_name'] = next((token['text'] for token in good if '课程' in token['text'] and 600 <= token['bbox'][1] <= 800), None)
-        action('change_exam', find('更换考试', (100, 500, 700, 900)))
+        action('change_exam', find('更换考试', (100, 500, 700, 900)) or find('选择考试', (100, 500, 700, 900)))
         action('confirm_mode', find('确定', (350, 900, 700, 1220)))
-    elif has('考试一览') or ((has('第') and has('考试')) and any((token['text'] == '未挑战' for token in good))):
+    elif has('考试一览') or ((has('第') and has('考试')) and any((token['text'] in ('未挑战', '无成绩', '可', '良', '优') for token in good))):
         result.update(page='exam_list', course_rows=[])
-        for status in [token for token in good if token['text'] == '未挑战']:
-            y = (status['bbox'][1] + status['bbox'][3]) // 2
-            nearby = [token for token in good if abs((token['bbox'][1] + token['bbox'][3]) // 2 - y) <= 120]
+        course_ids_by_name = {
+            '短距离课程': '1', '英里课程': '2', '中距离课程': '3',
+            '长距离课程': '4', '泥地课程': '5', '特殊课程': '6', '自由课程': '7',
+        }
+        status_tokens = [token for token in good if token['text'] in ('未挑战', '无成绩', '可', '良', '优')]
+        seen_ids = set()
+        for status in status_tokens:
+            row_top = max(95, status['bbox'][3] - 148)
+            row_bot = min(1140, status['bbox'][3] + 14)
+            nearby = [token for token in good if row_top <= (token['bbox'][1] + token['bbox'][3]) / 2 <= row_bot]
+            name = next((token['text'] for token in nearby if '课程' in token['text']), '')
             number = next((re.search('第(\\d+)', token['text']).group(1) for token in nearby if re.search('第(\\d+)', token['text'])), None)
             if number is None:
                 number = next((token['text'] for token in nearby if token['text'].isdigit() and token['bbox'][0] < 150), None)
             if number is None:
+                number = course_ids_by_name.get(name)
+            if number is None or number in seen_ids:
                 continue
-            name = next((token['text'] for token in nearby if '课程' in token['text']), '')
-            locked = any(('锁定' in token['text'] or '解锁' in token['text'] for token in nearby)) or masked_course_row(y)
-            row = dict(course_id=number, course_name=name, status='未挑战', locked=locked, challenged=False)
+            seen_ids.add(number)
+            locked = any(('锁定' in token['text'] or '解锁' in token['text']) and token['bbox'][3] <= status['bbox'][3] + 10 for token in nearby) or masked_course_row(status['bbox'])
+            row = dict(course_id=number, course_name=name, status=status['text'], locked=locked, challenged=status['text'] != '未挑战')
+            if any(('设定中' in token['text'] for token in nearby)):
+                row['selected'] = True
             if not locked:
                 row['action_id'] = f'course_{number}'
                 action(row['action_id'], status)
             result['course_rows'].append(row)
         action('close_exams', find('关闭', (250, 1100, 470, 1220)))
+        action('exam_list_home', find('前往主页', (200, 1100, 520, 1240)))
     elif has('考试详情'):
         result['page'] = 'exam_detail'
         course = next((token['text'] for token in good if '课程' in token['text'] and token['bbox'][1] < 200), '')
         result['course_name'] = course
-        status = find('未挑战', (100, 200, 620, 340))
+        status = next((token for token in good if token['text'] in ('未挑战', '无成绩', '可', '良', '优') and within(token, (100, 200, 620, 340))), None)
         selection_applied = has('已选择该项考试', (150, 1050, 600, 1140))
         selection_pending = has('是否要参加该项考试', (150, 1050, 600, 1140))
         if selection_applied:
@@ -428,7 +475,7 @@ def observe(raw, tokens, required_variant=None, *, image=None):
             action('continue_inheritance', find('继续', (180, 950, 550, 1160)))
     elif has('协助卡编成'):
         result.update(page='support_deck', support_full=cards_full())
-        action('auto_support', find('自动编成', (320, 750, 700, 1000)))
+        action('auto_support', find('自动编成', (200, 750, 700, 1000)))
         if result['support_full']:
             next_step = find('继续', (180, 900, 700, 1160))
             if next_step is None:
@@ -467,6 +514,12 @@ def observe(raw, tokens, required_variant=None, *, image=None):
                 result['actions']['inspect_trainee_' + str(index)] = candidate
         else:
             result['trainee_list_signature'] = list_signature(image)
+    elif (_exam_tut := _exam_tutorial_match())[0]:
+        result['page'] = 'exam_tutorial'
+        if _exam_tut[1] is not None:
+            action('continue_exam_tutorial', _exam_tut[1])
+        else:
+            result['actions']['continue_exam_tutorial'] = dict(point=[360, 1208])
     elif has('最终确认'):
         starts = [token for token in good if within(token, (350, 1100, 700, 1240)) and re.fullmatch('(?:自主训练养成开始|开始养成)[！!]?', token['text'])]
         start = starts[0] if len(starts) == 1 else None

@@ -1,0 +1,145 @@
+name: Draft Release (Braked)
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.8.16 or v0.8.16-beta.1)
+        required: true
+        type: string
+      upload_draft:
+        description: Upload verified assets to a GitHub Draft Release
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: maauma-draft-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  build-and-stage-draft:
+    if: github.repository == 'Chuanye-0v0/MaaUma-Base'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          global-json-file: global.json
+
+      - name: Verify source boundary, tag metadata, and offline tests
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          $version = $env:TAG.TrimStart('v')
+          "VERSION=$version" >> $env:GITHUB_ENV
+          python -IB scripts/check_source.py --verify-inventory
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -IB scripts/check_mirrorchyan_release.py --source-tag $env:TAG
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -IB scripts/build_release_patches.py check --baselines release/baselines.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B tests/test_tag_release_pipeline.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B -m pytest tests/test_strategy_extension_spi.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B -m pytest tests/test_uaf_35th_0816_regressions.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Fetch and SHA-256-verify pinned runtime-base, skill-assets, and previous release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python -IB scripts/fetch_release_inputs.py `
+            --runtime-inputs release/runtime-inputs.json `
+            --baselines release/baselines.json `
+            --target-version $env:VERSION `
+            --out-dir .build/inputs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build C# projects and assemble full community package from empty directory
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          $ri = Get-Content release/runtime-inputs.json -Raw | ConvertFrom-Json
+          $rbZip = Join-Path ".build/inputs" $ri.runtime_base.filename
+          $saZip = Join-Path ".build/inputs" $ri.skill_assets.filename
+          python -IB scripts/build.py build --dotnet dotnet --work .build/compile --skill-assets $saZip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -IB scripts/build.py assemble-release `
+            --work .build/compile `
+            --runtime-base $rbZip `
+            --runtime-inputs release/runtime-inputs.json `
+            --output .build/assembled `
+            --zip-output ".build/archives/maauma-community-$($env:VERSION)-windows-x64.zip" `
+            --source-zip-output ".build/archives/maauma-community-$($env:VERSION)-source.zip" `
+            --source-tag $env:TAG
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ".build/assembled/dotnet/dotnet.exe" ".build/assembled/UmaPublicCheck.dll"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build 12-version dual-channel patches and run offline upgrade/rollback/fallback gate
+        shell: pwsh
+        run: |
+          $prevZip = (Get-ChildItem .build/inputs -Filter 'maauma-community-*-windows-x64.zip' | Select-Object -First 1).FullName
+          python -IB scripts/build_release_patches.py build-and-rehearse `
+            --target-zip ".build/archives/maauma-community-$($env:VERSION)-windows-x64.zip" `
+            --target-version $env:VERSION `
+            --baselines release/baselines.json `
+            --window 12 `
+            --out-dir .build/patches `
+            --previous-zip $prevZip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage release directory and run release verifier
+        shell: pwsh
+        run: |
+          python -IB scripts/prepare_github_draft.py stage `
+            --version $env:VERSION `
+            --full-zip ".build/archives/maauma-community-$($env:VERSION)-windows-x64.zip" `
+            --source-zip ".build/archives/maauma-community-$($env:VERSION)-source.zip" `
+            --patches-dir .build/patches `
+            --notes-file release/release-notes.json `
+            --stage-dir .build/stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -IB scripts/check_mirrorchyan_release.py --archives .build/stage --version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload build and rehearsal evidence artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-evidence-${{ env.VERSION }}
+          path: |
+            .build/patches/offline-rehearsal-report.json
+            .build/patches/patches.json
+            .build/patches/patches-stable.json
+            .build/stage/SHA256SUMS.txt
+            .build/stage/RELEASE.md
+
+      - name: Create or update GitHub Draft Release (human brake before Publish)
+        if: github.event_name == 'push' || inputs.upload_draft == true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -IB scripts/prepare_github_draft.py publish-draft `
+            --stage-dir .build/stage `
+            --version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

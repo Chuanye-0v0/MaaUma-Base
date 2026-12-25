@@ -372,6 +372,9 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
             result["actions"]["confirm_training_rating"] = {
                 "point": [(left + right) // 2, (top + bottom) // 2],
             }
+    elif exact("完成养成", (180, 300, 540, 480)) and contains("是否跳转至活动首页", (80, 480, 640, 790)):
+        result["page"] = "exam_complete_notice"
+        add_action("cancel_exam_complete_notice", "取消", (50, 580, 360, 910))
     elif exact("因子获取", (100, 0, 620, 130)) and exact("确定因子", (400, 1100, 650, 1240)):
         result["page"] = "factor_result"
         add_action("confirm_factors", "确定因子", (400, 1100, 650, 1240))

@@ -282,7 +282,7 @@ class ExplicitDeviceTransportFacade:
         """The caller owns the shared device connection."""
 
     def swipe_skill_overlap(self, *, reverse=False, travel_px=SKILL_OVERLAP_TRAVEL_PX) -> bool:
-        self._device.command('-s', self._endpoint, 'shell', skill_overlap_shell(reverse=reverse, travel_px=travel_px))
+        self._device.command('-s', self._endpoint, 'shell', skill_overlap_shell(reverse=reverse, travel_px=SKILL_OVERLAP_TRAVEL_PX if travel_px is None else travel_px))
         return True
 
     def swipe_skill_nudge(self, *, reverse: bool = False, travel_px: int = 140) -> bool:

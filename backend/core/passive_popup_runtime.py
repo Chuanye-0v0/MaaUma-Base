@@ -42,7 +42,7 @@ def without_passive_popup(function):
     return call
 OWNER_REWARD_CLOSE = {'champions_rewards': 'close_registration_rewards', 'limited_mission_rewards': 'close_mission_rewards', 'claim_success': 'close_claim', 'claim': 'close'}
 PASSIVE_NAVIGATION_PAGES = {'unknown', 'home', 'races', 'events', 'other_event'}
-OWNER_TUTORIAL_ADVANCE = {'st_notice': 'continue_notice', 'carnival_notice': 'continue_notice', 'notice': 'close_notice', 'event_notice': 'dismiss_event_result', 'tutorial_help': 'dismiss_tutorial'}
+OWNER_TUTORIAL_ADVANCE = {'st_notice': 'continue_notice', 'carnival_notice': 'continue_notice', 'notice': 'close_notice', 'event_notice': 'dismiss_event_result', 'tutorial_help': 'dismiss_tutorial', 'exam_tutorial': 'continue_exam_tutorial'}
 
 class PassivePopupSession:
 
@@ -100,7 +100,7 @@ def install_passive_popup_recovery(device):
         image = decode_screenshot(raw)
         if image is None or image.shape[:2] != (1280, 720):
             return None
-        if page == 'autonomous_tutorial' and 'continue_autonomous_tutorial' in observed.get('actions', {}) or (page == 'skill_tutorial' and 'continue_skill_tutorial' in observed.get('actions', {})):
+        if page == 'autonomous_tutorial' and 'continue_autonomous_tutorial' in observed.get('actions', {}) or (page == 'skill_tutorial' and 'continue_skill_tutorial' in observed.get('actions', {})) or (page == 'exam_tutorial' and 'continue_exam_tutorial' in observed.get('actions', {})):
             return None
         research = detect_factor_research(image, observed.get('tokens', [])) or detect_date_change(image, observed.get('tokens', []))
         if research:

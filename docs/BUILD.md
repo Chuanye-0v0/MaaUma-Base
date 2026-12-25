@@ -67,3 +67,10 @@ python -m pip install -r requirements.txt
 还需按 `resources/required-inputs.json` 准备相应运行输入。该清单只定义相对路径与接口位置，不分发数据本身，也不表示取得了这些输入的再分发许可。
 
 不同 SDK 补丁、NuGet 版本解析或系统环境可能产生不同二进制。本仓库不承诺与历史发行 ZIP 字节重现；发布状态与真实设备验收应分别记录。
+
+## 社区版空目录组装与草稿发版
+
+- **提取运行时底座与技能图标包**：使用 `scripts/extract_runtime_inputs.py` 生成哈希锁定的 `maauma-runtime-base-<origin>-r1.zip` 与 `maauma-skill-assets-v1.zip`，并更新 `release/runtime-inputs.json`。
+- **空目录组装**：`python -IB scripts/build.py build --skill-assets <skill-assets.zip> --work .build/compile` 后执行 `python -IB scripts/build.py assemble-release --work .build/compile --runtime-base <runtime-base.zip> --output .build/assembled --zip-output ... --source-zip-output ...`。
+- **增量补丁与离线门禁**：使用 `scripts/build_release_patches.py build-and-rehearse` 基于 `release/baselines.json` 生成近 12 版双通道增量包，并用上一版完整包实演升级、保留用户数据、回滚与窗口外全包回退。
+- **小尺寸 PNG 审核准入**：受白名单目录约束的小型 `.png` 资产需在 `release/approved-png-assets.json` 登记来源、尺寸、字节数与 SHA-256；`gui/MFAAvalonia/Assets/SkillLibrary/` 图标库继续独立打包注入。

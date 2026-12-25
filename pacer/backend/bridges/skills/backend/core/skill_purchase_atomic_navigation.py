@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping
-from core.skill_purchase_executor import parser_observation_abstained
+from core.skill_scroll import SKILL_LIST_VISIBLE_BOTTOM
 SCHEMA_VERSION = 'uma.skill_purchase_navigation_session.v1'
 SCROLL_UP_ACTION_ID = 'skill_purchase.scroll_up'
 REVEAL_BOTTOM_PARTIAL_ACTION_ID = 'skill_purchase.reveal_bottom_partial'
@@ -98,23 +98,12 @@ def plan_navigation_once(*, state: Mapping[str, Any], plan: Mapping[str, Any], s
         return _stop('plan_session_binding_mismatch')
     if state.get('fresh') is not True:
         return _stop('fresh_capture_required')
-    if state.get('plan_id') != session.plan_id or state.get('session_id') != session.session_id or state.get('capture_batch_id') != session.capture_batch_id:
-        return _stop('fresh_binding_mismatch')
-    frame_sha = state.get('frame_sha256')
-    if not _valid_sha(frame_sha):
-        return _stop('frame_sha_invalid')
-    if frame_sha in session.seen_frame_sha256:
-        return _stop('frame_sha_replayed')
-    input_data = plan.get('input')
-    initial = input_data.get('current_skill_points') if isinstance(input_data, Mapping) else None
-    selected = target.get('expected_skill_points_after') if allow_recover_selected_target and session.swipe_count else None
-    if parser_observation_abstained(state, accepted_points=tuple(
-            value for value in (initial, selected) if type(value) is int)):
-        return SkillPurchaseNavigationDecision(action_id=None, reason='fresh_state_observation_abstained')
     if state.get('page_kind') != state.get('screen_kind'):
         return _stop('page_screen_kind_conflict')
     if state.get('page_kind') != 'skill_acquisition':
         return _stop('page_kind_mismatch')
+    if state.get('plan_id') != session.plan_id or state.get('session_id') != session.session_id or state.get('capture_batch_id') != session.capture_batch_id:
+        return _stop('fresh_binding_mismatch')
     if state.get('currency_scope') != 'skill_points_only':
         return _stop('currency_scope_mismatch')
     if state.get('observed_currency') != 'skill_points':
@@ -122,6 +111,11 @@ def plan_navigation_once(*, state: Mapping[str, Any], plan: Mapping[str, Any], s
     flags = state.get('dangerous_resource_flags')
     if not isinstance(flags, list) or flags:
         return _stop('dangerous_resource_signal')
+    frame_sha = state.get('frame_sha256')
+    if not _valid_sha(frame_sha):
+        return _stop('frame_sha_invalid')
+    if frame_sha in session.seen_frame_sha256:
+        return _stop('frame_sha_replayed')
     selected_item_ids = state.get('selected_item_ids')
     if isinstance(selected_item_ids, list) and selected_item_ids:
         if selected_item_ids == [target['item_id']]:
@@ -142,7 +136,7 @@ def plan_navigation_once(*, state: Mapping[str, Any], plan: Mapping[str, Any], s
     if len(target_candidates) == 1:
         candidate = target_candidates[0]
         bbox = candidate.get('row_bbox')
-        if candidate.get('reason') == 'row_partially_visible_bottom' and isinstance(bbox, list) and (len(bbox) == 4) and all((isinstance(value, int) for value in bbox)) and (bbox[3] >= 1029):
+        if candidate.get('reason') == 'row_partially_visible_bottom' and isinstance(bbox, list) and (len(bbox) == 4) and all((isinstance(value, int) for value in bbox)) and (bbox[3] >= SKILL_LIST_VISIBLE_BOTTOM):
             return SkillPurchaseNavigationDecision(action_id=REVEAL_BOTTOM_PARTIAL_ACTION_ID, reason='target_bottom_partial', gesture=dict(REVEAL_BOTTOM_PARTIAL_GESTURE))
         return _stop('target_candidate_requires_review')
     if len(target_candidates) > 1:

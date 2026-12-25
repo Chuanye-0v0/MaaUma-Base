@@ -410,7 +410,8 @@ def choose(observed, context):
                 return 'support_next' if current < desired else 'support_prev'
         if observed.get('owned_support_full') is not True:
             raise RuntimeError('owned_support_incomplete')
-        if options.get('borrow_card_id') and (not matches(observed.get('borrowed_support') or {}, options)):
+        if (options.get('borrow_card_id') and (not matches(observed.get('borrowed_support') or {}, options))
+                or (not options.get('borrow_card_id') and observed.get('support_full') is False)):
             if context.get('support_selected'):
                 raise RuntimeError('borrowed_support_selection_unverified')
             if 'support_open_friend' not in actions or not observed.get('support_friend_slot_basis'):
@@ -476,7 +477,8 @@ def authorize(action, observed, context):
         if (observed.get('page') != 'support_deck' or (desired is not None and (type(current) is not int or current != desired))
                 or observed.get('owned_support_full') is not True):
             raise RuntimeError('support_deck_unverified')
-        if options.get('borrow_card_id') and (not matches(observed.get('borrowed_support') or {}, options)):
+        if (options.get('borrow_card_id') and (not matches(observed.get('borrowed_support') or {}, options))
+                or (not options.get('borrow_card_id') and observed.get('support_full') is False)):
             raise RuntimeError('borrowed_support_unverified')
     if action == 'start_autonomous' and context.get('verified_support', {}).get('options') != options:
         raise RuntimeError('support_preparation_incomplete')

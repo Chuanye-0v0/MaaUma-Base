@@ -2,7 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
-POST_COMPLETION = {'training_rating', 'factor_result', 'factor_confirm', 'trained_detail', 'training_complete', 'score_record', 'title_notice', 'training_summary', 'affinity_result', 'training_rewards', 'activity_points_result', 'activity_points_claim', 'team_rank_update', 'team_rank_reward'}
+POST_COMPLETION = {'skill_evolution_select', 'skill_evolution_confirm', 'skill_evolution_animation', 'training_rating', 'factor_result', 'factor_confirm', 'trained_detail', 'training_complete', 'exam_complete_notice', 'score_record', 'title_notice', 'training_summary', 'affinity_result', 'training_rewards', 'activity_points_result', 'activity_points_claim', 'team_rank_update', 'team_rank_reward'}
 
 def completion_receipt(prior, root, endpoint):
     for record in prior.get('records', []):

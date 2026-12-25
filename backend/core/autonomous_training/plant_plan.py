@@ -3,13 +3,29 @@ import re
 from pathlib import Path
 SCENARIOS = {'ura': 'URA', 'aoharu': '青春杯', 'climax': '巅峰杯', 'live': '偶像杯', 'masters': '女神杯', 'arc': '凯旋门', 'uaf': 'UAF'}
 SCENARIO_WORDS = {'ura': ('URA',), 'aoharu': ('青春杯',), 'climax': ('巅峰', 'Make'), 'live': ('闪耀舞台',), 'masters': ('女神杯',), 'arc': ('凯旋门',), 'uaf': ('UAF', '运动员闪耀时刻')}
-DEFAULTS = dict(scenario='arc', plan_source='default', plan_slot=1, local_plan='mile_middle_test', save_slot=0, overwrite_plan=False)
+DEFAULTS = dict(scenario='arc', plan_source='default', plan_slot=1, local_plan='mile_middle_test', save_slot=0, overwrite_plan=False, exam_course='', allow_ungraded_exam=True)
+EXAM_COURSE_ALIASES = {'短距离': '短距离课程', '短距离课程': '短距离课程', '英里': '英里课程', '英里课程': '英里课程', '中距离': '中距离课程', '中距离课程': '中距离课程', '长距离': '长距离课程', '长距离课程': '长距离课程', '泥地': '泥地课程', '泥地课程': '泥地课程', '特殊': '特殊课程', '特殊课程': '特殊课程', '自由': '自由课程', '自由课程': '自由课程'}
+
+
+def normalize_exam_course(value):
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    return EXAM_COURSE_ALIASES.get(text, text)
+
+
 TEST_RACES = [(0, 12, 0, ('朝日杯',)), (0, 12, 1, ('希望锦标赛', '希望')), (1, 4, 0, ('皋月奖',)), (1, 5, 0, ('广播协会', '英里杯')), (1, 6, 0, ('东京英里赛',)), (1, 10, 1, ('天王奖秋', '天皇奖')), (1, 11, 0, ('伊丽莎白女王杯', '伊丽莎白')), (1, 11, 1, ('英里冠军赛', '冠军赛')), (2, 3, 1, ('大阪杯',)), (2, 5, 0, ('维多利亚',)), (2, 6, 0, ('东京英里赛',)), (2, 6, 1, ('宝冢纪念', '宝家纪念'))]
 PAGES = {'plan_calendar', 'plan_races', 'plan_slots', 'plan_overwrite', 'plan_consecutive', 'plan_loaded'}
 
 def validate(options):
     result = {**DEFAULTS, **{k: v for k, v in options.items() if k in DEFAULTS}}
-    if result['scenario'] not in SCENARIOS or result['plan_source'] not in ('default', 'account', 'local') or result['local_plan'] != 'mile_middle_test' or (type(result['plan_slot']) is not int) or (not 1 <= result['plan_slot'] <= 8) or (type(result['save_slot']) is not int) or (not 0 <= result['save_slot'] <= 8) or (type(result['overwrite_plan']) is not bool):
+    result['exam_course'] = normalize_exam_course(result.get('exam_course'))
+    if (result['scenario'] not in SCENARIOS or result['plan_source'] not in ('default', 'account', 'local')
+            or result['local_plan'] != 'mile_middle_test' or (type(result['plan_slot']) is not int)
+            or (not 1 <= result['plan_slot'] <= 8) or (type(result['save_slot']) is not int)
+            or (not 0 <= result['save_slot'] <= 8) or (type(result['overwrite_plan']) is not bool)
+            or (type(result['allow_ungraded_exam']) is not bool)
+            or (result['exam_course'] and result['exam_course'] not in EXAM_COURSE_ALIASES.values())):
         raise ValueError('mfa_plant_plan_invalid')
     return result
 
@@ -108,6 +124,16 @@ def scenario_on_screen(tokens, *, final=False):
 
 def enrich(observed, image, tokens, context):
     """Derive controls only from a recognized preparation page and current OCR."""
+    if observed.get('page') == 'exam_list':
+        observed['actions'].setdefault('scroll_exams', dict(gesture='swipe', point=[360, 900], end=[360, 360]))
+        observed['actions'].setdefault('scroll_exams_up', dict(gesture='swipe', point=[360, 360], end=[360, 900]))
+        observed.setdefault(
+            'all_courses_seen',
+            bool(
+                any(r.get('course_name') in ('特殊课程', '自由课程') for r in observed.get('course_rows', ()))
+                or any('在第6课程中考试成绩达到' in str(t.get('text', '')) for t in tokens)
+            ),
+        )
     if 'plant_options' not in context:
         return
     import cv2

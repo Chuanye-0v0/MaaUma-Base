@@ -36,3 +36,9 @@ python -IB scripts/check_mirrorchyan_release.py --archives <发行附件目录> 
 ```
 
 目录中应包含指定版本的社区版 Windows x64 完整包和 SHA256SUMS.txt。检查只读取输入文件，不会请求下载或上传令牌。联调时请按[官方自研客户端指南](https://github.com/MirrorChyan/docs/blob/main/Integration.md)在隔离副本核对真实下载、安装和回滚。
+
+## 带刹车的 Tag 发版流水线
+
+1. 推送 `vX.Y.Z`（正式版）或 `vX.Y.Z-beta.N`（预发布）标签后，`.github/workflows/maauma_draft_release.yml` 会在 `windows-latest` 上校验源码清单与标签、拉取哈希锁定的 `runtime-base` 与 `skill-assets`（标签 `runtime-inputs-v1`）及上一版完整包、编译 C# 并从空目录组装完整包、生成近 12 版双通道增量包并执行离线升级/回滚/窗口外全包回退门禁，最后把产物上传至 **GitHub Draft Release** 并停在人工审核门前。
+2. 人工复核 Draft Release 的说明与门禁报告后，点击 **Publish release**；此时 `.github/workflows/mirrorchyan_release.yml` 仅对非草稿发布（`!github.event.release.draft`）自动同步 Windows x64 完整包与发布说明到 Mirror 酱。
+3. 国内腾讯 COS / Cloudflare Worker 在试点期间继续由本地脚本独立推送，待两轮稳定后再接入受保护环境审批。

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import xml.etree.ElementTree as ET
 
 
@@ -72,7 +73,87 @@ STRATEGY_LEAK_SKIP_FILES = {
     'scripts/check_source.py',
     'SOURCE-ORIGIN.json',
     'SOURCE-CONTENTS.json',
+    'release/baselines.json',
+    'release/runtime-inputs.json',
+    'release/approved-png-assets.json',
 }
+PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
+APPROVED_PNG_PATH_PATTERNS = (
+    re.compile(r'^(?:pacer/backend/bridges/skills/)?(?:pacer/)?backend/core/[a-z0-9_]+/assets/[A-Za-z0-9._-]+\.png$'),
+    re.compile(r'^resource/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9._-]+\.png$'),
+    re.compile(r'^gui/MFAAvalonia/Assets/(?:Qibao|MaaUmaPacerGuide)/[A-Za-z0-9._-]+\.png$'),
+)
+DEFAULT_PNG_POLICY = {
+    'max_size_bytes': 524288,
+    'max_width': 1440,
+    'max_height': 2560,
+}
+
+
+def _inspect_png_header(data: bytes) -> tuple[int, int] | None:
+    if len(data) < 24 or data[:8] != PNG_SIGNATURE:
+        return None
+    length = struct.unpack('>I', data[8:12])[0]
+    if data[12:16] != b'IHDR' or length != 13:
+        return None
+    width, height = struct.unpack('>II', data[16:24])
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
+
+
+def _validate_approved_png(name: str, data: bytes, policy: dict, assets: dict) -> tuple[bool, str | None]:
+    if name.startswith('gui/MFAAvalonia/Assets/SkillLibrary/'):
+        return False, 'skill_library_png_forbidden'
+    if not any(rx.fullmatch(name) for rx in APPROVED_PNG_PATH_PATTERNS):
+        return False, 'png_directory_not_allowed'
+    if name not in assets:
+        return False, None
+    record = assets[name]
+    if not isinstance(record, dict):
+        return False, 'png_manifest_entry_invalid'
+    source = record.get('source')
+    if not isinstance(source, str) or not source.strip():
+        return False, 'png_missing_provenance'
+    max_bytes = int(policy.get('max_size_bytes', DEFAULT_PNG_POLICY['max_size_bytes']))
+    max_w = int(policy.get('max_width', DEFAULT_PNG_POLICY['max_width']))
+    max_h = int(policy.get('max_height', DEFAULT_PNG_POLICY['max_height']))
+    size_bytes = len(data)
+    if size_bytes <= 0 or size_bytes > max_bytes:
+        return False, 'png_size_out_of_policy'
+    dims = _inspect_png_header(data)
+    if dims is None:
+        return False, 'png_invalid_header'
+    width, height = dims
+    if width > max_w or height > max_h:
+        return False, 'png_dimensions_out_of_policy'
+    digest = hashlib.sha256(data).hexdigest()
+    if (record.get('sha256') != digest
+            or record.get('size_bytes') != size_bytes
+            or record.get('width') != width
+            or record.get('height') != height):
+        return False, 'png_manifest_hash_or_metadata_mismatch'
+    return True, None
+
+
+def _collect_source_files(root: Path) -> list[str]:
+    paths: list[Path] = []
+    for directory, folders, names in os.walk(root, followlinks=False):
+        folders[:] = [folder for folder in folders if folder not in SKIP and not (Path(directory) / folder).is_symlink()]
+        paths.extend(Path(directory) / name for name in names)
+    return sorted(p.relative_to(root).as_posix() for p in paths if p.name not in SKIP and p.is_file())
+
+
+def write_inventory(root=ROOT) -> dict:
+    root = Path(root).resolve()
+    manifest_path = root / 'SOURCE-CONTENTS.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8-sig'))
+    suite = json.loads((root / 'maauma-suite.json').read_text(encoding='utf-8-sig'))
+    files = _collect_source_files(root)
+    manifest['based_on_version'] = suite.get('base_version', manifest.get('based_on_version'))
+    manifest['files'] = files
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
+    return {'ok': True, 'files': len(files), 'path': str(manifest_path)}
 STRATEGY_LEAK_PATTERNS = tuple(
     (label, re.compile(pat))
     for label, pat in (
@@ -138,6 +219,10 @@ def check(root=ROOT, *, strict_legacy=False, verify_inventory=False):
     # syntax checks below still run on every source file.
     inventory = root / "scripts/community-source-fixtures.json"
     fixtures = json.loads(inventory.read_text(encoding="utf8")) if inventory.is_file() else {}
+    png_manifest_path = root / "release/approved-png-assets.json"
+    png_manifest = json.loads(png_manifest_path.read_text(encoding="utf8")) if png_manifest_path.is_file() else {}
+    png_policy = png_manifest.get('policy') if isinstance(png_manifest.get('policy'), dict) else DEFAULT_PNG_POLICY
+    png_assets = png_manifest.get('assets') if isinstance(png_manifest.get('assets'), dict) else {}
     issues = []
     legacy_warnings = []
     count = 0
@@ -186,7 +271,16 @@ def check(root=ROOT, *, strict_legacy=False, verify_inventory=False):
             pinned_public = hashlib.sha256(data).hexdigest() == fixtures[name]
             if not pinned_public:
                 issues.append({'path': name, 'kind': 'public_fixture_hash_changed'})
-        if (path.name.casefold() in FORBIDDEN_NAMES or (name.startswith(FORBIDDEN_PATHS) and not pinned_public)
+        approved_png = False
+        if path.suffix.lower() == '.png' and not pinned_public:
+            raw_png = path.read_bytes()
+            ok_png, png_err = _validate_approved_png(name, raw_png, png_policy, png_assets)
+            if ok_png:
+                approved_png = True
+            elif png_err:
+                issues.append({'path': name, 'kind': png_err})
+        admitted_asset = pinned_public or approved_png
+        if (path.name.casefold() in FORBIDDEN_NAMES or (name.startswith(FORBIDDEN_PATHS) and not admitted_asset)
                 or any(part in {'account_cycle', 'account_inventory', 'account_login'} for part in relative.parts)
                 or (name.startswith('pacer/strategy_pack/') and name != 'pacer/strategy_pack/README.md')):
             entry = {'path': name, 'kind': 'private_or_runtime_path'}
@@ -194,7 +288,7 @@ def check(root=ROOT, *, strict_legacy=False, verify_inventory=False):
                 legacy_warnings.append(entry)
             else:
                 issues.append(entry)
-        if path.suffix.lower() in FORBIDDEN_BINARY and not pinned_public:
+        if path.suffix.lower() in FORBIDDEN_BINARY and not admitted_asset:
             entry = {'path': name, 'kind': 'runtime_or_model_binary'}
             if not strict_legacy and is_legacy:
                 legacy_warnings.append(entry)
@@ -287,7 +381,11 @@ if __name__ == '__main__':
     parser.add_argument('--strict-legacy', action='store_true', help='Fail on pre-existing 0.5.9 non-Pacer binary/data paths as well.')
     parser.add_argument('--verify-inventory', action='store_true',
                         help='Require an exact match with the sorted source file list in SOURCE-CONTENTS.json.')
+    parser.add_argument('--write-inventory', action='store_true',
+                        help='Regenerate the sorted files list in SOURCE-CONTENTS.json before checking.')
     args = parser.parse_args()
+    if args.write_inventory:
+        write_inventory()
     result = check(strict_legacy=args.strict_legacy, verify_inventory=args.verify_inventory)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     raise SystemExit(0 if result['ok'] else 1)

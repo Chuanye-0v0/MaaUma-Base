@@ -23,6 +23,37 @@ public sealed partial class UmaParentPlannerBrowser
             : loopbackNoProxyArgs + " " + baseArgs;
     }
 
+    private static (string ProfileDir, string DiagPath, bool UsedLocalFallback) ResolveWritableWebToolsPaths(
+        string requestedProfile, string defaultDiagPath)
+    {
+        if (TryEnsureWritableDirectory(requestedProfile))
+            return (requestedProfile, defaultDiagPath, false);
+
+        var profileLeaf = Path.GetFileName(requestedProfile.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        if (string.IsNullOrWhiteSpace(profileLeaf))
+            profileLeaf = "default";
+        var fallbackProfile = Path.Combine(AppContext.BaseDirectory, "temp", "web-tools", profileLeaf);
+        var fallbackDiag = Path.Combine(AppContext.BaseDirectory, "logs", "web-tools", "webview2-diag.log");
+        TryEnsureWritableDirectory(fallbackProfile);
+        return (fallbackProfile, fallbackDiag, true);
+    }
+
+    private static bool TryEnsureWritableDirectory(string dirPath)
+    {
+        try
+        {
+            Directory.CreateDirectory(dirPath);
+            var probe = Path.Combine(dirPath, ".write-probe");
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+            return true;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            return false;
+        }
+    }
+
     private async Task InitializeAsync()
     {
         if (disposed || initializing || controller != null) return;
@@ -34,7 +65,10 @@ public sealed partial class UmaParentPlannerBrowser
         string? origTmp = Environment.GetEnvironmentVariable("TMP");
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var safeTemp = Path.Combine(localAppData, "Temp");
-        var diagPath = Path.Combine(localAppData, "MaaUma", "web-tools", "webview2-diag.log");
+        var defaultDiagPath = Path.Combine(localAppData, "MaaUma", "web-tools", "webview2-diag.log");
+        var (activeProfile, diagPath, usedLocalFallback) = ResolveWritableWebToolsPaths(profile, defaultDiagPath);
+        if (usedLocalFallback)
+            LoggerHelper.Warning($"WebView2 profile directory was not writable; falling back to app-local directory: {activeProfile}");
 
         try
         {
@@ -57,9 +91,9 @@ public sealed partial class UmaParentPlannerBrowser
             var swFlags = "--disable-gpu --disable-gpu-compositing --disable-direct-composition --disable-features=RendererCodeIntegrity --enable-logging --v=1";
             var attempts = new (string Label, string ProfileDir, string? ExtraArgs, bool UseParking)[]
             {
-                ("standard", profile, BuildBrowserArguments(IsToolbox, null), false),
-                ("software-clean", profile + "-sw", BuildBrowserArguments(IsToolbox, swFlags), false),
-                ("parking-reparent", profile + "-sw2", BuildBrowserArguments(IsToolbox, swFlags), true),
+                ("standard", activeProfile, BuildBrowserArguments(IsToolbox, null), false),
+                ("software-clean", activeProfile + "-sw", BuildBrowserArguments(IsToolbox, swFlags), false),
+                ("parking-reparent", activeProfile + "-sw2", BuildBrowserArguments(IsToolbox, swFlags), true),
             };
 
             var attemptLogs = new List<string>(attempts.Length);
@@ -207,7 +241,10 @@ public sealed partial class UmaParentPlannerBrowser
 
                 var fallback = IsMali ? "可点上方“系统浏览器打开 ↗”，并在下方备选导入框粘贴结果。"
                     : IsToolbox ? "可重试连接，或用系统浏览器打开。" : "可打开作者原站；本地规划仍可使用。";
-                StatusChanged?.Invoke($"内嵌浏览器启动失败（{lastEx.GetType().Name}，0x{lastEx.HResult:X8}，步骤 {lastStep}）。{fallback}");
+                var permissionHint = lastEx is UnauthorizedAccessException
+                    ? "内嵌浏览器数据目录不可写（目录权限或完整性级别受限），请确认安装目录可写，或直接点击上方用系统浏览器打开。"
+                    : $"内嵌浏览器启动失败（{lastEx.GetType().Name}，0x{lastEx.HResult:X8}，步骤 {lastStep}）。{fallback}";
+                StatusChanged?.Invoke(permissionHint);
                 ReadyStateChanged?.Invoke(BrowserReadyState.Error);
             }
         }
