@@ -181,20 +181,21 @@ def _factor_choice(factors, observed, context, report):
         return None, None  # Wait for the exact prompt; never adopt another cart.
     comparison = {"select_original_factors", "select_new_factors"}
     sheet=observed.get("factor_sheet_kind")
-    if sheet and not previous:
+    if sheet and not previous and sheet not in ("picker", "picker_notice"):
         return None, None
     if (previous.get("needs_comparison") and "select_original_factors" not in controls
-            and sheet not in ("rerolled","last_reroll")):
+            and sheet not in ("rerolled","last_reroll","picker","picker_notice")):
         return None, None
-    if comparison.intersection(controls) and not previous:
+    if comparison.intersection(controls) and not previous and sheet != "picker":
         return None, None
-    trial = {"harvest_preset": context["harvest_preset"], "factor_goal": context.get("factor_goal")}
+    trial = {k:context.get(k) for k in ("harvest_preset","factor_goal","completion_submitted","mode","harvest_active")}
     if previous:
         trial["factor_selection"] = deepcopy(previous)
     action = factors.policy.next_factor_action(observed, trial)
     decision = trial["factor_selection"]
     if action is None and decision.get("done"):
         report["factor_selection"] = decision
+        context["factor_selection"] = deepcopy(decision)
         return "confirm_factors", None
     return action, decision
 
@@ -394,6 +395,11 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False, ad
             observed = device.capture()
             if observed.get("endpoint") != endpoint:
                 raise ValueError("settlement_capture_device_mismatch")
+            if preset and observed.get("factor_sheet_kind") == "picker":
+                observed = factors.policy.prepare_picker(device, observed)
+            if finish.get("picker_only") and (observed["page"] == "factor_reroll_confirm" or
+                    observed["page"] == "factor_result" and observed.get("factor_sheet_kind") not in ("picker","picker_notice")):
+                raise ValueError("factor_picker_scope_only")
             if preset and observed.get('page')=='factor_result' and (observed.get('factor_observation') or {}).get('coverage'):
                 from core.factor_pages import whole_list
                 observed=whole_list(device,observed)

@@ -952,6 +952,17 @@ class HarvestRunner:
             for _ in range(80):
                 if self.stop.is_set():
                     raise RuntimeError('operator_stop')
+                if (observed.get('page') == 'factor_result'
+                        and observed.get('factor_sheet_kind') in ('picker','picker_notice')
+                        and (context.get('harvest_preset') or {}).get('factor_profile')
+                        and not formation_only and not context.get('factors_requested')):
+                    from core.harvest_factors import prepare_picker
+                    from core.autonomous_training.harvest_direct_settlement import completion_is_bound
+                    if observed.get('endpoint') != self.device.endpoint:
+                        raise RuntimeError('factor_source_device_changed')
+                    if not completion_is_bound(context, self.device.endpoint) and not report['records']:
+                        context['picker_entry'] = self.device.endpoint
+                    observed=prepare_picker(self.device,observed,self.stop)
                 packet=observed.get('factor_observation') or {}
                 if (observed.get('page')=='factor_result' and packet.get('coverage')
                         and not packet.get('complete') and (context.get('harvest_preset') or {}).get('factor_profile')):
@@ -1003,6 +1014,11 @@ class HarvestRunner:
                         self._factor_message_version = version
                         retained = factor_state.get('retained') or {}
                         message = f"因子方案评分：{retained['score']:g}；保留已识别的当前结果" if retained else '因子清单未读全：保留初次结果，不使用重抽资源'
+                        if factor_state.get('picker_scan'):
+                            message = '正在浏览已有因子并评分，不再重抽'
+                        elif factor_state.get('limit_reason') == 'picker_scored':
+                            label = '原因子' if factor_state['best_roll']==0 else f"新因子 {factor_state['best_roll']}"
+                            message = f"已比较 {factor_state['picker_last']+1} 组因子，选择{label}（{retained['score']:g} 分）"
                         comparison = factor_state.get('comparison_decision')
                         if comparison and (comparison.get('original_score') is None or comparison.get('new_score') is None):
                             message = '因子对比未读全，保留原因子，停止重抽。'
@@ -1048,9 +1064,13 @@ class HarvestRunner:
                     observed = self._learn_and_finish(observed, report)
                     continue
                 counts[action] = counts.get(action, 0) + 1
+                selection = context.get('factor_selection') or {}
+                # Browsing to an edge and back is independent of the reroll budget.
+                picker_span = max(selection.get('picker_last',0), observed.get('factor_card') or 0,
+                                  (selection.get('picker_scan') or {}).get('last',0))
                 limit = (
                     1 if action == 'cancel_factor_reroll'
-                    else max(1,factor_limit) if action in FACTOR_NAVIGATION
+                    else max(1, factor_limit, 2 * picker_span + 2) if action in FACTOR_NAVIGATION
                     else factor_limit if action in FACTOR_ACTIONS
                     else 80 if action in REPEATABLE_RESULT_ACTIONS
                     else 20 if action == 'advance_skill_evolution'

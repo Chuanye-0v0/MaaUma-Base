@@ -121,6 +121,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         if auto_plan_dismiss_action(p) is not None:
             return False
         return bool(super().in_career_screen(p)
+                    or self.recovery_screen(p)
                     or tutorial_navigation(p)
                     or training_visible(p)
                     or (p.has('^竞技项目详情$', 0, 120) and p.has('关闭', 1120))
@@ -185,11 +186,16 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         return None, None
 
     def adopt_active_career(self, p):
-        from ..career_runtime.takeover import portrait_scene
+        from ..career_runtime.takeover import picker_page, portrait_scene
         if portrait_scene(self,p)['state'] == 'finish':
+            if picker_page(p):
+                self.save(turn=self.final_turn, adopted_terminal=True, entered=True, entry_pending=False)
+                return True
             self.save(turn=self.final_turn, adopted_terminal=True)
         if self.state.get('locked_deck'):
             self.bind_team(self.state['locked_deck'])
+            if self.state.get('turn') == 0 and self.recovery_screen(p):
+                self._align_resume = True
             self.save(entered=True, entry_pending=False, verified_variant=self.plan['uma_id'])
             self.log.event('entered', message='已识别局内画面，直接接管当前 UAF 育成')
             return True
@@ -203,6 +209,8 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 lb = max(self.plan.get('borrow_min_break', 0), max_filled) if idx == 5 else max_filled
                 team.append(dict(card_id=int(cid), limit_break=lb))
             self.bind_team(team)
+            if self.state.get('turn') == 0 and self.recovery_screen(p):
+                self._align_resume = True
             self.save(locked_deck=team, checked_deck=True, verified_variant=self.plan['uma_id'],
                       entered=True, entry_pending=False)
             self.log.event('entered', message='已按方案配卡接管当前 UAF 局内进度')
@@ -212,6 +220,8 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         _, deck = self._recover_sibling_deck()
         if deck is not None:
             self.bind_team(deck)
+            if self.state.get('turn') == 0 and self.recovery_screen(p):
+                self._align_resume = True
             self.save(locked_deck=deck, checked_deck=True, verified_variant=self.plan['uma_id'],
                       entered=True, entry_pending=False)
             self.log.event('entered', message='已沿用本机最近核对的六张支援卡，本局进度独立记录')
@@ -219,6 +229,8 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         # Current preview gains already contain the real deck bonuses.
         # Do not invent card identities, break levels or friendship values.
         self.plan = dict(self.plan, deck=[])
+        if self.state.get('turn') == 0 and self.recovery_screen(p):
+            self._align_resume = True
         self.save(entered=True, entry_pending=False, observed_only=True)
         self.log.event('entered', message='已从局内接管，未读取六张支援卡，按当前训练预览和失败率继续')
         return True
@@ -352,7 +364,9 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         if p.has('选项效果|^选项$'):
             return False
         if p.has('继承完毕|觉醒等级提升|技能点数提升|友情槽|体力回复|干劲|牵绊|提升了|降低了|减少了|触发了|消除状态|启发等级|外出后|体力恢复|训练员|优俊少女|热情高涨|友情训练|训练效果|本局目标|引发|获得了|共创') or p.has('^养成$|^训练$|U.A.F',0,100):
-            if (p.has('跳过|缩短版|记录',1190) and not p.has('^返回$|^确定$|^决定$|^取消$|^参赛$|^结束$|^比赛$|^训练$',920)
+            if (p.has('跳过|缩短版|记录',1190)
+                    and not p.has('^返回$|^确定$|^决定$|^取消$|^参赛$|^结束$|^比赛$|^训练$|^实战$|^继续$|^获得!?$',895)
+                    and not p.has('大赛期待[值位]|大赛结束|大赛成绩|结果详情|选拔赛第[123]轮')
                     and not p.has('商量内容确认|休息确认|外出确认|医务室确认|保健室确认|调查|因子选择|养成结束确认')):
                 # Upgrade single/off 跳过 to double-arrow (▶▶), and never tap (234,1247) while already ▶▶!
                 skip_state = skip_button_state(p.im)
@@ -390,6 +404,20 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                     or self.home_visible(p) or race_home(p)):
                 return self._wait('等待赛事列表加载，已保留选赛进度',20,.35)
         return super()._active_turn(p)
+
+    def advance(self,turn):
+        super().advance(turn)
+        resumed=self.state.get('resumed_meet')
+        if resumed and self.state['turn']==turn:
+            from .vision import CLOCKS
+            wins=resumed.get('wins')
+            values=list(self.state.get('wins',[]))
+            if (turn in CLOCKS and CLOCKS.index(turn)==len(values)
+                    and type(wins) is int and 0<=wins<=15):
+                values.append(wins)
+                self.log.event('meet-result',stage=len(values)-1,wins=wins,
+                               message=f'已按当前日期接回第 {len(values)} 届大赛，获胜 {wins} 项')
+            self.save(resumed_meet=None,wins=values)
 
     def home(self,p):
         p,hud=self.inspect_home(p)
@@ -450,8 +478,15 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 route=dict(route,schedule=updated)
                 self.log.event('fan-goal-met',turn=turn,message='粉丝目标已达成，取消本次建议补赛')
             elif not p.has('粉丝',45,139):
-                raise Hold('补赛前未能确认当前粉丝目标，请核对目标栏')
+                self.log.event('fan-goal-unreadable', turn=turn, message='目标栏暂未读全，保留已排补赛')
         race=due_race(route,hud,p)
+        if self.state.get('fan_check_after') is not None and turn>self.state['fan_check_after']:
+            from ..career_runtime.races import fan_gap
+            self.save(fan_check_after=None)
+            if not race and fan_gap(p) and (pos:=p.point('^(赛事|比赛|出赛)$',1010,1203,356,710)):
+                self.save(fan_search=dict(turn=turn))
+                self.tap('fan-race-menu',pos,limit=1)
+                return True
         if race:
             self.open_race(p,turn,race)
             return True

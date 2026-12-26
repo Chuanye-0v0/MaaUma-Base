@@ -496,7 +496,7 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
           and exact("确定因子", (214, 1120, 506, 1255))):
         result.update(page="factor_result", factor_sheet_kind="picker")
         from core.factor_pages import card_controls
-        card_controls(image, good, result)
+        card_controls(image, [t for t in tokens if _valid_box(t)], result)
         if "factor_card" in result:
             add_action("confirm_factors", "确定因子", (214, 1120, 506, 1255))
     elif (exact("重新获得因子", (60, 0, 666, 130)) and exact("因子一览", (412, 890, 704, 980))

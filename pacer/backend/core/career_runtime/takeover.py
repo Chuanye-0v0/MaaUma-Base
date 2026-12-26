@@ -39,8 +39,15 @@ def scene_from_facts(safe, race, *, fallback=None):
     return {'owner':'unknown', 'state':None, 'entered':False}
 
 
+def picker_page(page):
+    return ((page.has('^选择因子$',0,115) and page.has('^确定因子$',1120,1255))
+            or (page.has('^因子选择$',315,503) and page.has('^继续$',755,915))) and page.has('请选择希望获得的因子')
+
+
 def portrait_scene(runner, page):
     from .races import race_home, post_race_visible
+    if (getattr(runner,'plan',{}) or {}).get('factor_plan') and picker_page(page):
+        return dict(owner='common',state='finish',entered=False)
     if page.has('^养成结束确认$',0,89) and page.has('养成结束',954,1165,323,697):
         return dict(owner='common',state='finish',entered=False)
     if runner.home_visible(page):

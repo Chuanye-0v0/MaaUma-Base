@@ -1,7 +1,7 @@
 {
   "interface_version": 2,
   "name": "MaaUma 普通版",
-  "version": "0.8.22",
+  "version": "0.8.23",
   "rid": "umaa-public",
   "mirrorchyan_rid": "MaaUma-Base",
   "mirrorchyan_multiplatform": true,

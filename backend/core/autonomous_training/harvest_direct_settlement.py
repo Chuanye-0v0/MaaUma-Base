@@ -90,6 +90,9 @@ def prove_forward_receipt(receipt_path, endpoint, root=None):
 
 def completion_is_bound(context, endpoint=None):
     """A server-owned arrival does not claim that complete_training was sent."""
+    picker = context.get('picker_entry')
+    if picker:
+        return (endpoint is None or picker == endpoint) and context.get('mode') == 'harvest' and context.get('harvest_active') is True
     if context.get('completion_submitted') is True:
         return True
     proof = context.get('direct_settlement_entry')
@@ -129,6 +132,18 @@ def is_direct_candidate(prior):
     return (prior.get('last_observation') or {}).get('page') in ENTRY_PAGES and any((r.get('action_id') == 'forward_harvest' for r in prior.get('records', [])))
 
 def ensure_settlement_scope(observed, context, action=None):
+    if context.get('picker_entry'):
+        if observed.get('endpoint') != context['picker_entry']:
+            raise RuntimeError('factor_source_device_changed')
+        if (observed.get('page') in PRECOMPLETION_PAGES or action in PRECOMPLETION_ACTIONS
+                or action in ('factor_reroll','confirm_factor_reroll','cancel_factor_reroll')
+                or observed.get('page') == 'factor_reroll_confirm'):
+            raise RuntimeError('factor_picker_scope_only')
+        if not context.get('factor_choice_submitted'):
+            if not (observed.get('factor_sheet_kind') in ('picker','picker_notice')
+                    or observed.get('page') == 'factor_confirm' and context.get('factors_requested')):
+                raise RuntimeError('factor_picker_scope_only')
+        return
     if not context.get('direct_settlement_entry'):
         return
     if not isinstance(context['direct_settlement_entry'], dict) or observed.get('endpoint') != context['direct_settlement_entry'].get('endpoint') or (not completion_is_bound({'direct_settlement_entry': context['direct_settlement_entry']}, observed.get('endpoint'))):

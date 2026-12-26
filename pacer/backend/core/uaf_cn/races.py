@@ -4,7 +4,9 @@ import re
 import cv2
 import numpy as np
 
-from ..career_runtime.races import RaceControls, race_home, target_visible, title_cluster, _race_title
+from ..career_runtime.races import (RaceControls, race_home, target_visible, title_cluster, _race_title,
+                                    fan_warning_button, fan_list_visible, fan_gap, fan_candidates,
+                                    fan_scroll_available)
 from .device import Hold
 from .opening import bright_green
 from .vision import parse_turn, CLOCKS
@@ -49,6 +51,34 @@ def _badge_grade(label):
     if _open_grade(label):
         return 'Pre-OP'
     return {'GI':'G1','G1':'G1','GII':'G2','G2':'G2','GIII':'G3','G3':'G3'}.get(label)
+
+
+def _extract_meet_wins(p):
+    wins = p.info.get('fields', {}).get('大赛获胜项目')
+    if type(wins) is int and 0 <= wins <= 15:
+        return wins
+    top = ''.join(s for _, _, s in sorted(
+        (y // 18, x, t) for t, x, y in p.labels if 210 <= y <= 340 and x < 360
+    ))
+    if m := re.search(r'获胜(1[0-5]|[0-9])(?![0-9])', top):
+        return int(m[1])
+    bot = ''.join(s for _, _, s in sorted(
+        (y // 18, x, t) for t, x, y in p.labels if 980 <= y <= 1130 and x < 430
+    ))
+    if m := re.search(r'优胜数(1[0-5]|[0-9])(?![0-9])', bot):
+        return int(m[1])
+    return None
+
+
+def _joined_plaque_text(labels, y_lo, y_hi, x_lo, x_hi):
+    items = sorted((y, x, s) for s, x, y in labels if y_lo <= y < y_hi and x_lo <= x <= x_hi)
+    lines = []
+    for y, x, s in items:
+        if lines and abs(y - lines[-1][0]) <= 16:
+            lines[-1][1].append((x, s))
+        else:
+            lines.append((y, [(x, s)]))
+    return _race_title(''.join(s for _, row in lines for _, s in sorted(row)))
 
 
 def _blue_grade_badge(image):
@@ -106,10 +136,103 @@ class Races(RaceControls):
         event = self._planned_race_row(name) if name and name != '零胜战' else None
         return classify_race(debut=turn==11 and race.get('goal') is True,
                              maiden=name=='零胜战', final=turn in (73,75,77),
-                             goal=race.get('goal') is True, grade=(event or {}).get('grade'))
+                             goal=race.get('goal') is True,
+                             grade=(race.get('fan_card') or event or {}).get('grade'))
+
+    def recovery_screen(self,p):
+        in_meet = (self._meet_final_entry(p) or self._meet_compete_entry(p)
+                   or self._meet_result_button(p) is not None
+                   or self._meet_overview_button(p, require_green=True) is not None
+                   or (not self.state.get('entry_pending')
+                       and self._meet_broadcast_skip(p, playing=False) is not None))
+        return bool(fan_warning_button(p) or (fan_list_visible(p) and fan_gap(p)) or in_meet)
+
+    def _fan_race(self,p):
+        """Resume on the free warning or directly on the list after manual navigation."""
+        st = self.state
+        search = st.get('fan_search')
+        if point := fan_warning_button(p):
+            # Briefly allow the dialog to fade. A failed navigation may be
+            # tried again on resume, but never spin for the whole session.
+            if not getattr(self,'_fan_menu_sent',False):
+                self._fan_menu_sent=True
+                self._fan_waits=0
+                self.save(fan_search={'opened':True})
+                self.tap('fan-race-menu',point,limit=1)
+                self.log.event('fan-warning',message='目标粉丝数不足，查看可补足的赛事')
+            else:
+                self._fan_waits+=1
+                if self._fan_waits>10:
+                    raise Hold('粉丝补赛列表尚未打开，请在提示或赛事一览页继续')
+                self.log.wait(.3)
+            return True
+        if not fan_list_visible(p):
+            return None
+        self._fan_menu_sent=False
+        header = ''.join(t for t,x,y in p.labels if 20<=y<74 and 140<=x<495)
+        turn = parse_turn(header)
+        displayed = parse_turn(''.join(t for t,x,y in p.labels if 609<=y<=681))
+        if displayed is not None and displayed != turn:
+            return False
+        gap = fan_gap(p,from_warning=bool(search))
+        if not gap or turn is None:
+            return None
+        existing = st.get('race') or {}
+        if existing and not search and (existing.get('turn')==turn or not st.get('pending')):
+            return None  # User-planned and already selected races own their menus.
+        if turn in st.get('uaf_fixed',self.plan['goals']):
+            return None
+        if search and search.get('turn',turn)!=turn:
+            return None
+        self.advance(turn)
+        if self.state.get('pending') or self.state.get('race'):
+            return None
+        search = dict(search or {},turn=turn)
+        candidates = list(fan_candidates(p))
+        if not candidates and not (search.get('recommended') or search.get('backup')):
+            return False
+        def priority(card):
+            return (card['recommended'],card['reward'])
+        suitable = [card for card in candidates if card['suitable'] and card['reward']>=gap]
+        selected = max(suitable,key=priority) if suitable else None
+        if not selected:
+            for card in candidates:
+                if card['recommended']:
+                    search['recommended']=card
+                if card['suitable'] and card['reward']>search.get('backup',{}).get('reward',0):
+                    search['backup']=card
+            page_key = [c['name'] for c in candidates]
+            if (candidates and fan_scroll_available(p) and search.get('scrolls',0)<8
+                    and page_key!=search.get('last_page')):
+                search.update(scrolls=search.get('scrolls',0)+1,last_page=page_key)
+                self.save(fan_search=search)
+                self.tap('scan-fan-races',(415,943,415,755,400),limit=8)
+                self.log.wait(.45)
+                return True
+            selected = search.get('recommended') or search.get('backup')
+        if not selected:
+            return False
+        # Navigation and a race submission are separate. Only the normal
+        # confirmation dialog may submit the choice and consume this turn.
+        name = selected['name']
+        visible = next((c for c in candidates if c['name']==name),None)
+        race=dict(name=name,turn=turn,phase='menu',goal=False,fan_card=selected,
+                  scroll=0 if visible else 6)
+        self.save(race=race,fan_search=None,fan_check_after=turn)
+        why='单场可补足且适性合适' if suitable else '游戏推荐' if selected['recommended'] else '适性合适'
+        self.log.event('fan-race',turn=turn,gap=gap,reward=selected['reward'],name=name,
+                       message=f"粉丝还差 {gap} 人，选择{name}（{why}，标示 +{selected['reward']} 人）")
+        if visible and not self.selected_race_visible(p,name):
+            self.tap('select-planned',(144,visible['y']),limit=3)
+            self.log.wait(.38)
+            return True
+        return super().race_screen(p)
 
     def race_screen(self,p):
         from ..auto_trainer.larc_first_win import first_win_required
+        decision=self._fan_race(p)
+        if decision is not None:
+            return decision
         current = self.state.get('race') or {}
         if (current.get('phase')=='menu' and current.get('turn')==self.state['turn']
                 and current.get('name') and current['name']!='零胜战'
@@ -124,26 +247,24 @@ class Races(RaceControls):
         if p.has('^连续参赛$',280,510):
             r=self.state.get('race') or {}
             turn=self.state['turn']
-            day=re.search(r'连续参赛次数将达到([3-9])次',p.text)
+            day=re.search(r'连续参赛(?:次数)?(?:将)?(?:达到|达|为)?([3-9]|[1-9][0-9])次',p.text.replace('|',''))
             pos=p.point('^确定$',748,957,410,650)
             if (r.get('phase')!='menu'
                     or r.get('turn')!=turn or r.get('streak_ack')
-                    or self.state.get('pending') or not day
+                    or self.state.get('pending')
                     or not p.has('连续参赛|干劲',480,770)
                     or not p.has('^取消$',748,957,60,319)
                     or p.has('消耗|购买|使用|闹钟|支付|宝石|道具|恢复|训练值')
                     or not pos or not bright_green(p.im,*pos)):
-                raise Hold('未确认连战次数或本次赛程，未继续')
-            actual=dict(self.plan,goals=self.state.get('uaf_fixed',self.plan['goals']),
-                        schedule=self.state.get('uaf_schedule',self.plan['schedule']))
-            bound_goal=(r.get('goal') is True and r.get('name') is None and turn in actual['goals']
-                        and turn not in races_for_plan(actual))
-            bound_named=(not r.get('goal') and bool(r.get('name')) and
-                         races_for_plan(actual).get(turn)==r['name'])
-            if not (bound_goal or bound_named):
-                raise Hold('连战不在本次计划内')
+                raise Hold('未确认本回合的连战弹窗，未继续')
+            # open_race already recorded this turn's menu before the tap.
+            # A branch or maiden rescue can differ from the original calendar.
+            if not (r.get('goal') is True or r.get('name')):
+                raise Hold('未识别本次参赛入口')
             self.log.shot(p.im,f'consecutive-{turn:02d}')
-            self.save(race={**r,'streak_ack':True},race_streak=int(day[1])-1)
+            # The title, paired buttons and pending menu identify this warning.
+            # A missing count should not overwrite the observed race streak.
+            self.save(race={**r,'streak_ack':True}, **({'race_streak':int(day[1])-1} if day else {}))
             self.tap('planned-consecutive',pos,limit=1)
             return True
         return super().race_screen(p)
@@ -170,6 +291,11 @@ class Races(RaceControls):
             raise Hold('请核对已选零胜战的场地和距离适性，不随意替换赛事')
         if super().selected_race_visible(p, name):
             return True
+        card = (self.state.get('race') or {}).get('fan_card')
+        if card and _race_title(card.get('name', '')) == _race_title(name):
+            target = _race_title(name)
+            if target and target in _joined_plaque_text(p.labels, 210, 493, 360, 665):
+                return True
         row = self._planned_race_row(name)
         if row and row['grade'] == 'Pre-OP':
             return any(target_visible(p, alias, 210, 493) for alias in row['ocr_names'])
@@ -181,6 +307,16 @@ class Races(RaceControls):
         pos = super().find_race_in_list(p, name)
         if pos is not None:
             return pos
+        card = (self.state.get('race') or {}).get('fan_card')
+        if card and _race_title(card.get('name', '')) == _race_title(name):
+            target = _race_title(name)
+            for c in fan_candidates(p):
+                cy = int(c['y'])
+                if (_race_title(c['name']) == target or (
+                        c.get('meters') == card.get('meters')
+                        and c.get('surface') == card.get('surface')
+                        and target in _joined_plaque_text(p.labels, cy - 54, cy + 55, 35, 243))):
+                    return (144, min(992, max(705, cy)))
         row = self._planned_race_row(name)
         if row and row['grade'] == 'Pre-OP':
             for alias in row['ocr_names']:
@@ -219,6 +355,17 @@ class Races(RaceControls):
                     and p.has('零胜战',340,665,100,640))
         if race.get('phase')!='ready' or race.get('turn')!=self.state.get('turn'):
             return False
+        if race.get('fan_card'):
+            card=race['fan_card']
+            details=''.join(t for t,x,y in p.labels if 635<=y<=740 and x<500)
+            distances={int(n) for n in re.findall(r'([0-9]{3,4})米',details)}
+            if (distances and distances!={card['meters']}) or any(
+                    s in details and s!=card['surface'] for s in ('泥地','草地')):
+                return False
+            target = _race_title(card['name'])
+            return (super().confirmed_race_title(p,race)
+                    or p.has('^'+re.escape(card['name'])+'$',320,670,70,660)
+                    or bool(target and target in _joined_plaque_text(p.labels,320,671,70,660)))
         row = self._planned_race_row(race['name'])
         exact = super().confirmed_race_title(p,race)
         if not row:
@@ -274,47 +421,126 @@ class Races(RaceControls):
         self.open_race(p,turn)
         return True
 
+    @staticmethod
+    def _meet_final_entry(p):
+        return bool(
+            (p.has('最终决赛', 0, 120) or p.has('最终决赛', 490, 814))
+            and p.has('获得!?', 948, 1136)
+            and (p.has('大赛期待[值位]|盛况空前|直播')
+                 or (p.has('最终决赛', 0, 120) and p.has('最终决赛', 490, 814)))
+            and not p.has('取消|确认|宝石|购买|支付')
+        )
+
+    @staticmethod
+    def _meet_compete_entry(p):
+        return bool(
+            p.has('实战', 898, 1158)
+            and (p.has('大赛期待[值位]|盛况空前')
+                 or p.has('选拔赛|摸底测试|最终决赛|直播', 0, 790)
+                 or (p.has(r'U\.?A\.?F', 0, 80) and p.has(r'U\.?A\.?F', 1050, 1165)))
+            and not p.has('赛事|^比赛$', 1010)
+            and not p.has('取消|确认|宝石|购买|支付')
+        )
+
+    @staticmethod
+    def _meet_broadcast_skip(p, *, playing=False):
+        if p.has('取消|确认|购买|支付|返回|主页|养成!|选择剧本|进入商量|大赛结束|大赛成绩|结果详情|优胜数|跳过|缩短版|记录'):
+            return None
+        if not (playing
+                or p.has('摸底测试|选拔赛|最终决赛|球类项目|格斗项目|自由项目', 0, 150)
+                or (p.has(r'ATHLETICFESTIVAL|U\.?A\.?F', 540, 760) and p.has('特雷森', 1000, 1160))):
+            return None
+        return meet_skip_button(p.im)
+
+    @staticmethod
+    def _meet_result_button(p):
+        if p.has('取消|购买|支付|确认'):
+            return None
+        is_sheet = (p.has('大赛结束|大赛成绩', 0, 230)
+                    and p.has('竞技详情|结果详情', 240, 560)
+                    and p.has('获胜|入围', 210, 360))
+        is_champ = (p.has('结果详情', 980, 1130)
+                    and (p.has('^优胜数[0-9]*$', 980, 1130)
+                         or p.has('总冠军|综合优胜|总合优胜', 780, 960)))
+        if (is_sheet or is_champ) and (pos := p.point('^继续$', 1020, 1270, 195, 530)) and bright_green(p.im, *pos):
+            return pos
+        return None
+
+    @staticmethod
+    def _meet_overview_button(p, *, require_green=False):
+        if p.has('取消|购买|支付|确认'):
+            return None
+        if not (p.has('选拔赛第1轮|选拔赛第2轮|选拔赛第3轮')
+                and p.has('高级12月下半月|最终决赛|摸底测试')
+                and p.has('举办|获胜')):
+            return None
+        pos = p.point('^继续$', 1020, 1270, 195, 530)
+        if require_green:
+            return pos if (pos and bright_green(p.im, *pos)) else None
+        return pos or (364, 1128)
+
     def meet_screen(self,p):
-        turn=self.state['turn']
-        if turn+1 not in CLOCKS:
-            return False
-        if (self.state.get('meet_playing')==turn and self.state.get('meet_skipped')!=turn
-                and not p.has('取消|确认|进入商量|大赛结束|大赛成绩|结果详情|优胜数')
-                and (pos:=meet_skip_button(p.im))):
-            self.log.shot(p.im,f'meet-skip-{turn:02d}')
-            self.save(meet_skipped=turn)
-            self.tap('skip-uaf-intro',pos,limit=1)
+        turn = self.state['turn']
+        on_clock = (turn + 1) in CLOCKS
+        skip_key = f"{turn}:{len(self.state.get('wins', []))}"
+        if (self.state.get('meet_skipped') != skip_key
+                and (pos := self._meet_broadcast_skip(
+                    p, playing=(self.state.get('meet_playing') == turn)))):
+            self.log.shot(p.im, f'meet-skip-{turn:02d}')
+            self.save(meet_skipped=skip_key)
+            if not on_clock:
+                self._align_resume = True
+            self.tap('skip-uaf-intro', pos, limit=1)
             return True
-        if (turn==71 and p.has('最终决赛',0,120) and p.has('最终决赛',490,814)
-                and p.has('获得!?',948,1136) and not p.has('取消|确认|宝石')):
-            self.log.shot(p.im,'meet-71')
-            self.save(meet_playing=turn)
-            self.tap('final-meet',(360,1052),limit=1)
+        if self._meet_final_entry(p):
+            self.log.shot(p.im, f'meet-{turn:02d}')
+            self.save(meet_playing=turn, meet_skipped=None)
+            if not on_clock:
+                self._align_resume = True
+            self.tap('final-meet', (360, 1052), limit=2)
             return True
-        if (p.has('实战',898,1158) and (p.has('大赛期待值') or p.has('选拔赛|摸底测试|最终决赛',0,790))
-                and not p.has('赛事|^比赛$',1010)):
-            self.log.shot(p.im,f'meet-{turn:02d}')
-            self.save(meet_playing=turn)
-            self.tap('compete-meet',(360,1084))
+        if self._meet_compete_entry(p):
+            self.log.shot(p.im, f'meet-{turn:02d}')
+            self.save(meet_playing=turn, meet_skipped=None)
+            if not on_clock:
+                self._align_resume = True
+            self.tap('compete-meet', (360, 1084), limit=3)
             return True
-        if p.has('^大赛结束$|^大赛成绩$|^优胜数[0-9]+$') or (p.has('总冠军') and p.has('结果详情')):
-            if p.has('^关闭$',1000):
-                self.tap('meet-details-close',p.point('^关闭$',1000))
+        is_on_clock_result = on_clock and (
+            p.has('^大赛结束$|^大赛成绩$|^优胜数[0-9]+$')
+            or (p.has('结果详情') and (p.has('总冠军|综合优胜|总合优胜') or p.has('^优胜数[0-9]*$', 980, 1130)))
+        ) and not p.has('取消|购买|支付|确认')
+        off_clock_pos = None if on_clock else self._meet_result_button(p)
+        if is_on_clock_result or off_clock_pos is not None:
+            if p.has('^关闭$', 1000):
+                self.tap('meet-details-close', p.point('^关闭$', 1000))
                 return True
-            pos=p.point('^继续$',1020,1270,195,530)
+            pos = off_clock_pos or p.point('^继续$', 1020, 1270, 195, 530)
             if not pos:
                 return False
-            wins=p.info.get('fields',{}).get('大赛获胜项目')
-            self.log.shot(p.im,f'meet-result-{turn:02d}')
-            stage=CLOCKS.index(turn+1)
-            values=list(self.state.get('wins',[]))
-            if wins is not None and len(values)==stage:
-                values.append(wins)
-                self.save(wins=values,meet_playing=None)
-                self.log.event('meet-result',stage=stage,wins=wins,message=f'第 {stage+1} 届 UAF 获胜 {wins} 项')
-            self.tap('meet-continue',pos,limit=3)
+            wins = _extract_meet_wins(p)
+            self.log.shot(p.im, f'meet-result-{turn:02d}')
+            if on_clock:
+                stage = CLOCKS.index(turn + 1)
+                values = list(self.state.get('wins', []))
+                if wins is not None and len(values) == stage:
+                    values.append(wins)
+                    self.save(wins=values, meet_playing=None, meet_skipped=None)
+                    self.log.event('meet-result', stage=stage, wins=wins,
+                                   message=f'第 {stage+1} 届 UAF 获胜 {wins} 项')
+                else:
+                    self.save(meet_playing=None, meet_skipped=None)
+            else:
+                prev_wins = (self.state.get('resumed_meet') or {}).get('wins')
+                eff_wins = wins if wins is not None else prev_wins
+                self.save(resumed_meet=dict(wins=eff_wins), meet_playing=None, meet_skipped=None)
+                self._align_resume = True
+            self.tap('meet-continue', pos, limit=3)
             return True
-        if p.has('选拔赛第1轮|选拔赛第2轮') and p.has('高级12月下半月|最终决赛|摸底测试') and p.has('举办|获胜'):
-            self.tap('meet-overview',(364,1128))
+        if pos := self._meet_overview_button(p, require_green=not on_clock):
+            self.save(meet_playing=None, meet_skipped=None)
+            if not on_clock:
+                self._align_resume = True
+            self.tap('meet-overview', pos, limit=3)
             return True
         return False

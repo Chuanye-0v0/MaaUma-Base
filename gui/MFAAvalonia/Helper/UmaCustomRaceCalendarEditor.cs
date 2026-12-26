@@ -90,14 +90,15 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
         string Subtitle,
         string SpecialKey,
         string AccentStartHex,
-        string AccentEndHex);
+        string AccentEndHex,
+        string? ImageCode = null);
 
     private static readonly Dictionary<int, LarcFixedGoal> LarcFixedGoals = new()
     {
-        [33] = new("全国德比", "G1", "东京 草地 2400米（中距离）· 左", "scenario.derby", "#991B1B", "#DC2626"),
+        [33] = new("全国德比", "G1", "东京 草地 2400米（中距离）· 左", "scenario.derby", "#991B1B", "#DC2626", "1010"),
         [40] = new("尼尔锦标", "G2", "隆尚 草地 2400米（中距离）· 右", "scenario.overseas", "#6B21A8", "#9333EA"),
         [42] = new("凯旋门奖", "G1", "隆尚 草地 2400米（中距离）· 右", "scenario.overseas", "#92400E", "#D97706"),
-        [59] = new("宝塚纪念", "G1", "阪神 草地 2200米（中距离）· 右", "scenario.takarazuka", "#9F1239", "#E11D48"),
+        [59] = new("宝塚纪念", "G1", "阪神 草地 2200米（中距离）· 右", "scenario.takarazuka", "#9F1239", "#E11D48", "1012"),
         [64] = new("福伊锦标", "G2", "隆尚 草地 2400米（中距离）· 右", "scenario.overseas", "#6B21A8", "#9333EA"),
         [66] = new("凯旋门奖", "G1", "隆尚 草地 2400米（最终决战）· 右", "scenario.overseas", "#92400E", "#D97706"),
     };

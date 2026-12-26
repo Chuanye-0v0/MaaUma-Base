@@ -658,3 +658,71 @@ def test_white_only_pacer_keeps_lower_blue_with_better_whites(playback):
     assert out["factor_summary"]["score"]==40
     assert out["factor_selection"]["best_roll"]==1
     assert out["factor_selection"]["history"][0]["score"]==0
+
+
+
+def _manual_card(i, stars, last=3):
+    card=_monthly_card(i,stars)
+    if not i:card["actions"].pop("factor_card_older")
+    if i==last:card["actions"].pop("factor_card_newer")
+    return card
+
+
+def test_resume_carousel_from_middle_scores_every_card_without_spending(playback):
+    p=playback
+    p.bind(plan(rolls=0,tp=0,jewel=0,target=None))
+    p.frames=[_manual_card(i,[1,3,2,1][i]) for i in (2,3,2,1,0,1)]+TAIL
+    out=p.call()
+    assert out["ok"],out.get("reason")
+    state=out["factor_selection"]
+    assert state["best_roll"]==1 and state["retained"]["score"]==90
+    assert state["tp_spent"]==state["jewel_spent"]==state["rolls"]==0
+    assert state["picker_last"]==3
+    assert p.actions==["factor_card_newer"]+["factor_card_older"]*3+[
+        "factor_card_newer","confirm_factors","confirm_factor_choice"]
+
+
+def test_resume_picker_notice_prefers_original_on_tie(playback):
+    p=playback
+    p.bind(plan(rolls=0,tp=0,jewel=0,target=None))
+    p.frames=[_monthly_notice(),_manual_card(1,2,1),_manual_card(0,2,1),*TAIL]
+    out=p.call()
+    assert out["ok"] and out["factor_selection"]["best_roll"]==0,out.get("reason")
+    assert p.actions==["continue_factor_choices","factor_card_older","confirm_factors","confirm_factor_choice"]
+
+
+def test_target_card_single_star_glare_is_reread_before_commit(playback):
+    p=playback
+    p.bind(plan(rolls=1,tp=0,jewel=0,target=None))
+    p.frames=[result(1,price=FREE),confirm(FREE),_monthly_sheet(3,final=True),
+              _monthly_notice(),_manual_card(1,2,1),*TAIL]
+    out=p.call()
+    assert out["ok"],out.get("reason")
+    assert p.actions.count("confirm_factors")==1 and p.actions.count("confirm_factor_reroll")==1
+    assert out["factor_selection"]["best_roll"]==1
+
+
+def test_picker_observation_recovers_missing_heading_and_transient_star(d1,monkeypatch):
+    from core import harvest_factors as hf
+    pending={"rolls":1,"done":True,"multi_result":True,"best_roll":1,"retained":{"rows":[row(3)]}}
+    device=SimpleNamespace(endpoint=ENDPOINT,context={"factor_selection":pending,"harvest_preset":plan()})
+    stale=_manual_card(1,2,1)
+    stale.pop("factor_card")
+    seq=iter([_manual_card(1,2,1),_manual_card(1,3,1)])
+    device.capture=lambda:dict(next(seq),endpoint=ENDPOINT)
+    stop=SimpleNamespace(wait=lambda _:False)
+    frame=hf.prepare_picker(device,dict(stale,endpoint=ENDPOINT),stop)
+    assert frame["factor_card"]==1 and frame["factor_observation"]["rows"]==[row(3)]
+    assert hf._picker_action(frame,pending) is None
+
+
+def test_picker_header_confidence_dedup_and_disagreement(d1):
+    from core.factor_pages import card_controls
+    import numpy as np
+    im=np.zeros((1280,720,3),np.uint8)
+    a=dict(text="新因子 2",confidence=.87,bbox=[270,110,450,164])
+    for tokens,expected in (([a],2),([a,a],2),([dict(a,confidence=.84)],None),
+                            ([a,dict(a,text="原因子")],None)):
+        observation={"actions":{}}
+        card_controls(im,tokens,observation)
+        assert observation.get("factor_card")==expected

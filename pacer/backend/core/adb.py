@@ -45,6 +45,14 @@ _PRE_SHELL_TRANSPORT_ERROR_PATTERNS = (
 )
 
 
+def adb_state_ready(stdout, probe):
+    """A silent, successful get-state needs a second read on the same serial."""
+    if isinstance(stdout, bytes):
+        stdout = stdout.decode('utf-8', errors='replace')
+    state = (stdout or '').strip().lower()
+    return state == 'device' if state else bool(probe())
+
+
 def _verify_silent_adb_connect(adb_path: str, address: str, *, timeout: float = 5) -> bool:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     try:
@@ -60,22 +68,17 @@ def _verify_silent_adb_connect(adb_path: str, address: str, *, timeout: float = 
         )
     except Exception:
         return False
-    state_text = (state.stdout or "").strip().lower()
-    if state.returncode != 0 or (state_text and state_text != "device"):
-        return False
-    if state_text == "device":
-        return True
-    try:
-        probe = subprocess.run(
+    def probe():
+        return subprocess.run(
             [adb_path, "-s", address, "shell", "true"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=timeout,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
             creationflags=flags,
-        )
-    except Exception:
+        ).returncode == 0
+
+    try:
+        return state.returncode == 0 and adb_state_ready(state.stdout, probe)
+    except (OSError, subprocess.SubprocessError):
         return False
-    return probe.returncode == 0
 
 
 def _is_pre_shell_transport_disconnect(stdout: str | None, stderr: str | None) -> bool:
@@ -507,13 +510,7 @@ class ADB:
         result, ok = self._run("get-state")
         if not ok or result is None:
             return False
-        state_text = (result.stdout or "").strip().lower()
-        if state_text == "device":
-            return True
-        if state_text:
-            return False
-        _, probe_ok = self._run("shell", "true", timeout=5)
-        return bool(probe_ok)
+        return adb_state_ready(result.stdout, lambda: self._run("shell", "true", timeout=5)[1])
 
     @_capture_exceptions
     def screenshot(

@@ -101,11 +101,63 @@ public sealed partial class UmaCustomRaceCalendarEditor
         }
     }
 
+    private const double CalendarSlotHeight = 46;
+
+    // Keep grade, tactic and streak outside the title image. The whole slot
+    // remains the existing button, including the hover-only remove control.
+    private static Control CalendarRaceContent(string title, Avalonia.Media.Imaging.Bitmap? art,
+        string badge, string? style, bool streak)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 2 };
+        if (art != null)
+        {
+            var banner = new Image
+            {
+                Source = art, Stretch = Stretch.Uniform, IsHitTestVisible = false,
+                VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            Avalonia.Automation.AutomationProperties.SetName(banner, title);
+            grid.Children.Add(banner);
+        }
+        else
+        {
+            // Overseas and non-race goals may have no matching domestic title.
+            grid.Children.Add(new TextBlock
+            {
+                Text = title, FontSize = 11.5, FontWeight = FontWeight.Bold, Foreground = Brushes.White,
+                TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap,
+                MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+        var tags = new StackPanel
+        {
+            Orientation = Orientation.Vertical, Spacing = 1, MinWidth = 27,
+            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center
+        };
+        Grid.SetColumn(tags, 1);
+        static Border Tag(string text, IBrush brush) => new()
+        {
+            Background = brush, CornerRadius = new CornerRadius(3), Padding = new Thickness(2, 0),
+            Child = new TextBlock
+            {
+                Text = text, Foreground = Brushes.White, FontWeight = FontWeight.Bold,
+                FontSize = text.Length > 4 ? 8.5 : 10, LineHeight = 12,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        tags.Children.Add(Tag(badge, Brushes.Transparent));
+        if (!string.IsNullOrWhiteSpace(style)) tags.Children.Add(Tag(style, StyleTagBg));
+        if (streak) tags.Children.Add(Tag("连", StreakBadgeBg));
+        grid.Children.Add(tags);
+        return grid;
+    }
+
     private Control BuildPreDebutCell(string dateLabel)
     {
         var box = new Border
         {
-            Height = 38,
+            Height = CalendarSlotHeight,
             CornerRadius = new CornerRadius(6),
             Background = SlotMutedBg,
             BorderBrush = CardSurfaceBorder,
@@ -171,47 +223,8 @@ public sealed partial class UmaCustomRaceCalendarEditor
                 ? PerRaceRunningStyles.FirstOrDefault(p => p.Id == spOv).CompactLabel
                 : null;
 
-            var innerGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
-            var topRow = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 3,
-                Children =
-                {
-                    new Border
-                    {
-                        Background = GoalTagBg,
-                        CornerRadius = new CornerRadius(3),
-                        Padding = new Thickness(4, 0),
-                        Child = new TextBlock { Text = "目标", FontSize = 9, FontWeight = FontWeight.Bold, Foreground = Brushes.White },
-                    }
-                },
-            };
-            if (!string.IsNullOrEmpty(spShort))
-            {
-                topRow.Children.Add(new Border
-                {
-                    Background = StyleTagBg,
-                    CornerRadius = new CornerRadius(3),
-                    Padding = new Thickness(4, 0),
-                    Child = new TextBlock { Text = spShort, FontSize = 9, FontWeight = FontWeight.Bold, Foreground = Brushes.White },
-                });
-            }
-            innerGrid.Children.Add(topRow);
-
-            var title = new TextBlock
-            {
-                Text = fixedGoal.Title,
-                FontSize = 11.5,
-                FontWeight = FontWeight.Bold,
-                Foreground = Brushes.White,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            };
-            Grid.SetRow(title, 1);
-            innerGrid.Children.Add(title);
-            boxInner = innerGrid;
+            boxInner = CalendarRaceContent(fixedGoal.Title, RaceTitlePlate.LoadCode(fixedGoal.ImageCode),
+                "目标", spShort, false);
         }
         else if (scheduled != null)
         {
@@ -229,56 +242,8 @@ public sealed partial class UmaCustomRaceCalendarEditor
                 ? PerRaceRunningStyles.FirstOrDefault(p => p.Id == ov).CompactLabel
                 : null;
 
-            var innerGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), Margin = new Thickness(0, 0, 14, 0) };
-            var topRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
-            topRow.Children.Add(new Border
-            {
-                Background = new SolidColorBrush(Color.FromArgb(170, 15, 23, 42)),
-                CornerRadius = new CornerRadius(3),
-                Padding = new Thickness(4, 0),
-                Child = new TextBlock
-                {
-                    Text = DisplayGrade(scheduled.Grade),
-                    FontSize = 9,
-                    FontWeight = FontWeight.Bold,
-                    Foreground = Brushes.White,
-                },
-            });
-            if (!string.IsNullOrEmpty(ovShort))
-            {
-                topRow.Children.Add(new Border
-                {
-                    Background = StyleTagBg,
-                    CornerRadius = new CornerRadius(3),
-                    Padding = new Thickness(4, 0),
-                    Child = new TextBlock { Text = ovShort, FontSize = 9, FontWeight = FontWeight.Bold, Foreground = Brushes.White },
-                });
-            }
-            if (isStreak)
-            {
-                topRow.Children.Add(new Border
-                {
-                    Background = StreakBadgeBg,
-                    CornerRadius = new CornerRadius(3),
-                    Padding = new Thickness(3, 0),
-                    Child = new TextBlock { Text = "连", FontSize = 9, FontWeight = FontWeight.Bold, Foreground = Brushes.White },
-                });
-            }
-            innerGrid.Children.Add(topRow);
-
-            var title = new TextBlock
-            {
-                Text = CompactCalendarTitle(scheduled),
-                FontSize = 11,
-                FontWeight = FontWeight.Bold,
-                Foreground = Brushes.White,
-                HorizontalAlignment = HorizontalAlignment.Left,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            };
-            Grid.SetRow(title, 1);
-            innerGrid.Children.Add(title);
-            boxInner = innerGrid;
+            boxInner = CalendarRaceContent(scheduled.NameZhCn, RaceTitlePlate.LoadTitle(scheduled.RaceId),
+                DisplayGrade(scheduled.Grade), ovShort, isStreak);
         }
         else if (isOverseas)
         {
@@ -346,7 +311,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
         {
             Name = prefix + "CalSlot_" + ordinal,
             Margin = new Thickness(0),
-            Padding = new Thickness(4, 2),
+            Padding = fixedGoal != null || scheduled != null ? new Thickness(2, 1) : new Thickness(4, 2),
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             MinHeight = 0,
@@ -357,6 +322,9 @@ public sealed partial class UmaCustomRaceCalendarEditor
             VerticalContentAlignment = VerticalAlignment.Stretch,
             Content = boxInner,
         };
+        var accessibleName = fixedGoal?.Title ?? scheduled?.NameZhCn;
+        if (accessibleName != null)
+            Avalonia.Automation.AutomationProperties.SetName(slotBtn, dateLabel + " " + accessibleName);
         slotBtn.Click += (_, _) => JumpToTurn(ordinal);
 
         var cellHost = new Grid();
@@ -396,7 +364,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
 
         var slotBorder = new Border
         {
-            Height = 38,
+            Height = CalendarSlotHeight,
             CornerRadius = new CornerRadius(6),
             Background = boxBg,
             BorderBrush = defaultBorder,
@@ -524,14 +492,6 @@ public sealed partial class UmaCustomRaceCalendarEditor
         "Pre-OP" => "Pre-OP",
         _ => grade,
     };
-
-    private static string CompactCalendarTitle(UmaCustomRaceEntry entry)
-    {
-        var raw = !string.IsNullOrWhiteSpace(entry.ShortNameZhCn) ? entry.ShortNameZhCn : entry.NameZhCn;
-        if (raw.EndsWith("锦标赛", StringComparison.Ordinal) && raw.Length > 7)
-            return raw[..^3] + "S";
-        return raw;
-    }
 
     private static string YearTabName(int yearIndex) => yearIndex switch
     {

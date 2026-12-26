@@ -672,6 +672,13 @@ void CheckUafRaceCards()
     File.WriteAllText(Path.Combine(catalogPath,"goals.json"),
         new JObject { ["schema"]=1, ["entries"]=new JArray(new JObject {
             ["card_id"]=104601,["goals"]=new JArray(new JObject{ ["turn"]=24,["type"]="condition",["count"]=2 })
+        }, new JObject {
+            ["card_id"]=103202,
+            ["goals"]=new JArray(new[] {
+                (28,2006,"弥生奖"), (30,1005,"皋月奖"), (43,1015,"菊花奖"),
+                (53,1003,"大阪杯"), (59,1012,"宝冢纪念"), (67,1016,"天王奖（秋）"), (71,1023,"中山大奖赛")
+            }.Select(r => new JObject {["turn"]=r.Item1, ["race_id"]=r.Item2, ["type"]="race",
+                ["name"]=r.Item3, ["grade"]=r.Item2==2006?"G2":"G1"}))
         })}.ToString());
     var typ=typeof(UmaCustomRaceCalendarEditor);
     var flags=BindingFlags.NonPublic|BindingFlags.Instance;
@@ -721,5 +728,70 @@ void CheckUafRaceCards()
         using var warm=host.CaptureRenderedFrame();}
     using(var image=host.CaptureRenderedFrame())image?.Save(Path.Combine(output,"race-cards.png"));
     host.Close();
+
+    // Render the real four-column plan. Fixed goals may occupy dates with
+    // several other races, so validate the title by race ID, not position.
+    var sampleCodes=new[] {1022,1024,1007,1010,1102,1017,1018,1106,1107,1001,1006,1008,1011,1110,1019,1020};
+    var turns=new[] {22,23,32,33,36,44,45,47,50,51,55,56,58,66,69,70};
+    var selected=turns.Select((t,i)=>entries.Single(r=>r.LarcOrdinal==t &&
+        r.RaceId.StartsWith("race."+sampleCodes[i]+".")).RaceId).ToArray();
+    var gridOptions=new JObject { ["setup"]=new JObject { ["character_id"]="103202" },
+        ["custom_races"]=new JArray(selected) };
+    var sample=new UmaCustomRaceCalendarEditor(gridOptions,"career","Art",()=>{},uaf:true);
+    T Art<T>(string key) where T:Control =>sample.GetLogicalDescendants().OfType<T>().Single(x=>x.Name=="Art"+key);
+    void ClickSlot(string id) => Art<Button>(id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    ClickSlot("CalYearTab3");
+    ClickSlot("CalSlot_50");
+    Check(Art<TextBlock>("ActiveTurnTitle").Text!.Contains("2月上半月"),"picture slot keeps calendar navigation");
+    Check(sample.SelectedRaceIds.SequenceEqual(selected),"calendar navigation preserves the running schedule");
+    if(resources.Length>0)
+    {
+        foreach(var (turn,code) in new[]{(50,1107),(53,1003),(55,1006),(59,1012),(66,1110),(67,1016),(71,1023)})
+        {
+            var picture=Art<Button>("CalSlot_"+turn).GetLogicalDescendants().OfType<Image>().Single();
+            Check(ReferenceEquals(picture.Source,load.Invoke(null,["race."+code+".senior"])),
+                "calendar image for turn "+turn);
+        }
+        Check(!Art<Button>("CalSlot_48").GetLogicalDescendants().OfType<Image>().Any(),"no image on empty slots");
+    }
+    var grid = Art<Grid>("CalendarSplitGrid");
+    var preview = new Window{ Content=sample,Width=1056, Height=900, RequestedThemeVariant=ThemeVariant.Light };
+    preview.Show();
+    void CapturePlan(string file)
+    {
+        for(int i=0;i<4;i++)
+        {
+            Dispatcher.UIThread.RunJobs(); preview.UpdateLayout(); AvaloniaHeadlessPlatform.ForceRenderTimerTick(2);
+            using var warm=preview.CaptureRenderedFrame();
+        }
+        var scale=1.5;
+        var size=new PixelSize((int)Math.Ceiling(grid.Bounds.Width*scale),(int)Math.Ceiling(grid.Bounds.Height*scale));
+        using var target=new Avalonia.Media.Imaging.RenderTargetBitmap(size,new Vector(96*scale,96*scale));
+        target.Render(grid);
+        target.Save(Path.Combine(output,file+".png"));
+    }
+    CapturePlan("calendar-senior");
+    preview.RequestedThemeVariant=ThemeVariant.Dark;
+    CapturePlan("calendar-dark");
+    preview.Width = 710;
+    preview.RequestedThemeVariant = ThemeVariant.Light;
+    CapturePlan("calendar-narrow");
+    var imageSlots = Art<Button>("CalSlot_53").GetLogicalDescendants().OfType<Image>().ToArray();
+    if (resources.Length > 0) Check(imageSlots.Length == 1 && imageSlots[0].Bounds.Width >= 55,
+        "title remains visible when the calendar stacks");
+    ClickSlot("SlotRemove_50");
+    Check(!sample.SelectedRaceIds.Contains(selected[8]) && sample.SelectedRaceIds.Count()==15,
+        "hover remove button only removes the selected race");
+    preview.Close();
+
+    var overseas = new UmaCustomRaceCalendarEditor(new JObject(),"career","ArcArt",()=>{});
+    typ.GetMethod("JumpToTurn",flags)!.Invoke(overseas,[33]);
+    Button ArcCell(int t)=>overseas.GetLogicalDescendants().OfType<Button>().Single(x=>x.Name=="ArcArtCalSlot_"+t);
+    if(resources.Length>0)
+        Check(ReferenceEquals(ArcCell(33).GetLogicalDescendants().OfType<Image>().Single().Source,
+            load.Invoke(null,["race.1010.classic.05.second"])),"Arc derby uses corresponding title");
+    Check(!ArcCell(42).GetLogicalDescendants().OfType<Image>().Any() &&
+        ArcCell(42).GetLogicalDescendants().OfType<TextBlock>().Any(t=>t.Text=="凯旋门奖"),
+        "overseas goal with no matching artwork keeps the race name");
 }
 CheckUafRaceCards();

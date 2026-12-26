@@ -230,10 +230,165 @@ def _visible_choice_matches(state,observed):
     return factor_signature(actual[:3])==factor_signature(expected[:3])
 
 
+
+def _has_winner(state):
+    return (not state.get('picker_scan') and state.get('multi_result') and state.get('done') and state.get('retained')
+            and not state.get('pending') and not state.get('needs_comparison'))
+
+
+def _same_target_with_glare(state, observed):
+    """Allow a lost star or incomplete rows, never a conflicting card identity."""
+    expected = (state.get('retained') or {}).get('rows', [])[:3]
+    actual = (observed.get('factor_observation') or {}).get('rows', [])[:3]
+    stars = {r['key']: r['stars'] for r in expected}
+    # The title is authoritative during a partial read. A consistently
+    # different full set must not silently be confirmed as the old result.
+    if not actual:
+        return True  # Only after three independent reads of this exact title.
+    shared = [r for r in actual if r['key'] in stars]
+    return bool(shared and (len(shared) >= 2 or all(abs(stars[r['key']]-r['stars']) <= 1 for r in shared))
+                and (len(shared) == len(expected) or len(actual) < len(expected)
+                     or not (observed.get('factor_observation') or {}).get('complete')))
+
+
+def prepare_picker(device, observed, stop=None, *, dispatch=False):
+    """Only re-read this sheet. No arrows, confirmation, or reroll are sent."""
+    if observed.get('factor_sheet_kind') != 'picker' and not (
+            dispatch and observed.get('page') in ('loading','unknown')):
+        return observed
+    state = device.context.get('factor_selection') or {}
+    if state.get('pending') or state.get('confirmation_submitted'):
+        return observed
+    from .factor_pages import whole_list
+    import time
+    target = state.get('best_roll', 0) if _has_winner(state) else None
+    stable = 0
+    last_edge = None
+    for attempt in range(6):
+        if attempt:
+            if stop is None:
+                time.sleep(.22)
+            elif stop.wait(.22):
+                raise RuntimeError('operator_stop')
+            observed = device.capture()
+        if observed.get('endpoint') != device.endpoint:
+            raise RuntimeError('factor_source_device_changed')
+        if observed.get('page') != 'factor_result' or observed.get('factor_sheet_kind') != 'picker':
+            if observed.get('page') in ('loading', 'unknown'):
+                stable = 0
+                last_edge = None
+                continue
+            return observed
+        active = observed.get('factor_card')
+        actions = observed.get('actions', {})
+        if type(active) is not int or active < 0 or 'confirm_factors' not in actions:
+            stable = 0
+            last_edge = None
+            continue
+        if active > state.get('picker_last',state.get('rolls',0)):
+            target = None
+        if target is not None:
+            if active != target:
+                stable = 0
+                direction = 'factor_card_older' if active > target else 'factor_card_newer'
+                if direction in actions:
+                    return observed
+                continue
+            if _visible_choice_matches(state, observed):
+                return observed
+            stable += 1
+            if stable >= 3 and _same_target_with_glare(state, observed):
+                return dict(observed, rechecked_picker_card=active)
+            continue
+        if dispatch:
+            return observed
+        # Scan only in an active, configured settlement. Ordinary carousel
+        # navigation never needs another vertically scrolled factor list.
+        if not (device.context.get('harvest_preset') or {}).get('factor_profile'):
+            return observed
+        scan = state.get('picker_scan') or {}
+        if active and 'factor_card_older' not in actions:
+            continue
+        if scan.get('last') is None and 'factor_card_newer' not in actions:
+            if active == 0:
+                continue
+            if last_edge != active:
+                last_edge = active
+                continue
+        elif scan.get('last') is None:
+            return observed
+        packet = observed.get('factor_observation') or {}
+        if not packet.get('complete') and packet.get('rail'):
+            observed = whole_list(device, observed, picker=True)
+            if observed.get('factor_card') != active or observed.get('factor_sheet_kind') != 'picker':
+                continue
+            packet = observed.get('factor_observation') or {}
+        if packet.get('complete') and packet.get('rows'):
+            return observed
+    return observed
+
+
+def _scan_picker(observed, context):
+    """Find the newest edge, scan back to the original, then return to the winner."""
+    from core.factor_goals import factor_rank
+    from core.autonomous_training.harvest_direct_settlement import completion_is_bound
+    profile = (context.get('harvest_preset') or {}).get('factor_profile')
+    state = context.get('factor_selection') or {}
+    if (not profile or context.get('mode') != 'harvest' or not context.get('harvest_active')
+            or not completion_is_bound(context, observed.get('endpoint'))
+            or context.get('factors_requested') or context.get('factor_choice_submitted')
+            or state.get('pending') or state.get('confirmation_submitted')):
+        raise RuntimeError('factor_choices_unbound')
+    if not state:
+        state = context['factor_selection'] = dict(rolls=0, tp_spent=0, jewel_spent=0,
+                                                   history=[], done=False)
+    scan = state.setdefault('picker_scan', {'cards':{}})
+    if observed.get('factor_sheet_kind') == 'picker_notice':
+        return 'continue_factor_choices'
+    active = observed.get('factor_card')
+    if type(active) is not int or active < 0:
+        raise RuntimeError('factor_card_not_identified_after_retry')
+    if not scan.get('cards') and active == 0 and 'factor_card_newer' not in observed.get('actions', {}):
+        raise RuntimeError('factor_picker_arrow_not_visible')
+    if 'last' not in scan and 'factor_card_newer' in observed.get('actions', {}):
+        scan.update(cursor=active, action='factor_card_newer')
+        return 'factor_card_newer'
+    last = scan.setdefault('last', active)
+    if active > last or (active < last and str(active+1) not in scan['cards']):
+        raise RuntimeError('factor_picker_card_skipped')
+    parsed = observed.get('factor_observation') or {}
+    if not parsed.get('complete') or not parsed.get('rows'):
+        raise RuntimeError('factor_picker_list_incomplete_after_retry')
+    rows = parsed['rows']
+    score = score_factors(rows, profile)
+    rank = factor_rank(rows, score['score'], profile, context.get('factor_goal'))
+    scan['cards'][str(active)] = dict(rows=rows, rank=list(rank), **score,
+        frame_sha256=observed.get('frame_sha256'), screenshot_path=observed.get('screenshot_path'))
+    if active:
+        scan.update(cursor=active, action='factor_card_older')
+        return 'factor_card_older'
+    cards = scan['cards']
+    best = max(range(last+1), key=lambda n:cards[str(n)]['rank'])
+    keep = cards[str(best)]
+    state.update(multi_result=True, done=True, needs_comparison=False, best_roll=best,
+                 picker_last=last, picker_scores=[cards[str(n)]['score'] for n in range(last+1)],
+                 retained=keep, target_met=bool(any(keep['rank'][:2])), limit_reason='picker_scored')
+    state.pop('picker_scan')
+    return _picker_action(observed, state)
+
+
 def _picker_action(observed,state):
     kind=observed.get('factor_sheet_kind')
-    if not (state.get('multi_result') and state.get('done') and state.get('retained')
-            and not state.get('pending') and not state.get('needs_comparison')):
+    scan = state.get('picker_scan')
+    if scan and not state.get('pending') and not state.get('confirmation_submitted'):
+        if kind == 'picker_notice':
+            return 'continue_factor_choices'
+        if (kind == 'picker' and type(observed.get('factor_card')) is int
+                and observed['factor_card'] == scan.get('cursor')
+                and scan.get('action') in ('factor_card_newer','factor_card_older')):
+            return scan['action']
+        raise RuntimeError('factor_navigation_changed')
+    if not _has_winner(state):
         raise RuntimeError('factor_choices_unbound')
     if kind in ('rerolled','last_reroll'):
         return 'open_factor_choices'
@@ -241,12 +396,14 @@ def _picker_action(observed,state):
         return 'continue_factor_choices'
     active=observed.get('factor_card')
     best=state.get('best_roll',0)
+    last=state.get('picker_last',state.get('rolls',0))
     if (kind!='picker' or type(active) is not int or type(best) is not int
-            or not 0<=active<=state['rolls'] or not 0<=best<=state['rolls']):
+            or not 0<=active<=last or not 0<=best<=last):
         raise RuntimeError('factor_card_not_identified')
     if active!=best:
         return 'factor_card_older' if active>best else 'factor_card_newer'
-    if not _visible_choice_matches(state,observed):
+    if not _visible_choice_matches(state,observed) and not (
+            observed.get('rechecked_picker_card') == best and _same_target_with_glare(state, observed)):
         raise RuntimeError('factor_card_result_mismatch')
     return None  # The normal confirm_factors -> confirm_factor_choice route owns the final input.
 
@@ -254,7 +411,13 @@ def _picker_action(observed,state):
 def next_factor_action(observed, context):
     kind=observed.get('factor_sheet_kind')
     state=context.get('factor_selection') or {}
+    if kind not in ('picker','picker_notice') and ('picker_scan' in state or 'picker_last' in state):
+        raise RuntimeError('factor_picker_scope_only')
     if kind in ('picker','picker_notice'):
+        active=observed.get('factor_card')
+        if (not _has_winner(state) or type(active) is int and
+                active > state.get('picker_last',state.get('rolls',0))):
+            return _scan_picker(observed,context)
         return _picker_action(observed,state)
     if kind in ('rerolled','last_reroll'):
         if not (state.get('rolls') and state.get('retained')):
@@ -394,6 +557,8 @@ def authorize_factor_action(action, observed, context):
         if _picker_action(observed,state)!=action:
             raise RuntimeError('factor_navigation_changed')
         return
+    if 'picker_scan' in state or 'picker_last' in state or context.get('picker_entry'):
+        raise RuntimeError('factor_picker_scope_only')
     if action in {'factor_reroll', 'confirm_factor_reroll'} and not allows_factor_reroll(preset.get('factor_profile')):
         raise RuntimeError('factor_reroll_not_requested')
     if action == 'factor_reroll':

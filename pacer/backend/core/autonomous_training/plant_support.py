@@ -130,6 +130,59 @@ def _deck_index_evidence(image):
                 inactive += 1
         if len(active) == 1 and inactive == 9:
             return (active[0], 'page_dots_neutral_outline')
+    # Bright green grass backgrounds (e.g. Grand Masters) merge with the lime
+    # active dot in plain HSV thresholding. Compare against the local strip
+    # border median so all 10 dots separate cleanly from the grass.
+    border = np.concatenate([region[:4].reshape(-1, 3), region[-4:].reshape(-1, 3)], axis=0)
+    bg_bgr = np.median(border, axis=0).astype(np.float32)
+    border_hsv = np.concatenate([hsv[:4].reshape(-1, 3), hsv[-4:].reshape(-1, 3)], axis=0)
+    bg_hsv = np.median(border_hsv, axis=0).astype(np.float32)
+    dist = np.linalg.norm(region.astype(np.float32) - bg_bgr, axis=2)
+    for dist_thresh in (45.0, 38.0, 52.0):
+        mask = (dist > dist_thresh).astype(np.uint8) * 255
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cand = []
+        for contour in contours:
+            x, y, w, h = cv2.boundingRect(contour)
+            if 3 <= w <= 13 and 3 <= h <= 13 and cv2.contourArea(contour) >= 6:
+                cand.append((x + (w - 1) / 2.0, y + (h - 1) / 2.0))
+        rows = []
+        for pt in sorted(cand, key=lambda p: p[1]):
+            if not rows or abs(pt[1] - float(np.median([p[1] for p in rows[-1]]))) > 4:
+                rows.append([pt])
+            else:
+                rows[-1].append(pt)
+        for row in rows:
+            row.sort(key=lambda p: p[0])
+            if not (len(row) == 10 and max(y for _, y in row) - min(y for _, y in row) <= 4
+                    and all(11 <= b[0] - a[0] <= 21 for a, b in zip(row, row[1:]))):
+                continue
+            active = []
+            inactive = 0
+            for n, (cx, cy) in enumerate(row, 1):
+                rx, ry = round(cx), round(cy)
+                core_hsv = hsv[max(0, ry - 1):ry + 2, max(0, rx - 1):rx + 2]
+                core_bgr = region[max(0, ry - 1):ry + 2, max(0, rx - 1):rx + 2]
+                mean_h, mean_s, _ = np.median(core_hsv.reshape(-1, 3), axis=0)
+                mean_b = float(np.median(core_bgr[:, :, 0]))
+                if 25 <= mean_h <= 90 and mean_s >= max(110.0, float(bg_hsv[1]) + 25.0) and mean_b <= float(bg_bgr[0]) - 25.0:
+                    active.append(n)
+                elif (5 <= mean_h <= 25 and mean_s >= 80) or mean_s < 80:
+                    inactive += 1
+            if len(active) == 1 and inactive == 9:
+                return (active[0], 'page_dots_bg_contrast')
+    # The red athletics track joins the orange dots in both threshold
+    # masks. Compare ten cores with the gaps beside them, avoiding the
+    # editable deck title. A green patch on a flat strip is not a pager.
+    core_x = np.arange(13, 158, 16)
+    pixels = hsv[12:17, core_x[:, None] + np.arange(-2, 3)]
+    hue, sat, val = np.median(pixels, axis=(0, 2)).T
+    gaps = hsv[12:17, core_x[:, None] + np.array([-7,-6,-5,5,6,7]), 2]
+    brighter = np.median(gaps, axis=(0, 2)) > val + 14
+    green = (hue >= 30) & (hue <= 80) & (sat >= 85) & (val >= 120)
+    orange = (hue >= 5) & (hue <= 25) & (sat >= 68) & (val >= 72)
+    if green.sum() == 1 and orange.sum() == 9 and (orange & brighter).sum() >= 7:
+        return int(np.flatnonzero(green)[0]) + 1, 'page_dots_core_contrast'
     return (None, 'page_dots_unverified')
 
 

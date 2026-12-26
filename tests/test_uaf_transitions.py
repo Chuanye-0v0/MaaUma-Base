@@ -84,7 +84,7 @@ def test_event_stays_safe_without_dialog(api,monkeypatch,tmp_path):
     c.page.return_value=scene(api)
     with pytest.raises(api.Hold):
         api.events.Events.handle_options(c,p)
-    assert c.page.call_count==3 and c.tap.call_count==1
+    assert c.page.call_count==8 and c.tap.call_count==1
 
 
 def test_delayed_hud_and_detail_return(api):
@@ -229,3 +229,17 @@ def test_after_close_delayed_effect_panel_never_reclicks_or_picks_unrelated(api,
     with pytest.raises(api.Hold,match='标题或选项变化'):
         api.events.Events.handle_options(c,p)
     assert c.tap.call_count==2
+
+
+
+@pytest.mark.parametrize("title", ["我会注意转角处的！",""])
+def test_relayout_after_slow_close_uses_new_option_centers(api,monkeypatch,tmp_path,title):
+    c,p=event_case(api,monkeypatch,tmp_path,None)
+    modal=scene(api,("选项",322),("关闭",933))
+    fresh=scene(api,(title,260),("上",770),("下",894),("选项效果",992))
+    c.page.side_effect=[scene(api)]*5+[modal]*6+[fresh]*3
+    monkeypatch.setattr(api.events,"_bar",lambda *_:None)
+    monkeypatch.setattr(api.events,"effects",lambda *_:["体力-15","体力+10"])
+    monkeypatch.setattr(api.events,"button_points",lambda t: [(360,770),(360,894)] if t is fresh else [(360,710),(360,830)])
+    assert api.events.Events.handle_options(c,p)
+    assert c.tap.call_count==3 and c.tap.call_args.args[1]==(360,894)

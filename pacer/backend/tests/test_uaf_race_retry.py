@@ -415,3 +415,355 @@ def test_junior_dirt_preop_both_falcon_costumes(tmp_path,cid):
     assert h.find_race_in_list(frame(("G1",293,734),("东京泥地1600米",461,733)),by_turn[21]) is None
     assert h.confirmed_race_title(frame(("嘉德丽雅兰赏",351,541)),h.state["race"])
     assert not h.confirmed_race_title(frame(("京都泥地1800米",230,680),("OP",70,414)),h.state["race"])
+
+def test_manual_retry_after_next_resumes_same_turn_and_does_not_spend(tmp_path):
+    from core.career_runtime.flow import NEXT_HANDLER, REOBSERVE
+    h = host(tmp_path)
+    h.idle = 0
+    h.plan.pop("race_retry")
+    race = "广播协会英里杯"
+    h.state.update(turn=32, pending={"turn":32,"action":"race:"+race},
+                   race=dict(turn=32, name=race, goal=False, phase="result"))
+    assert h.race_screen(result()) and h.state["race"]["phase"] == "ranked"
+    prompt = frame(("重新挑战",360,329), ("是否使用闹钟进行重新挑战？",354,504),
+                   ("重新挑战次数还剩5次",362,843), ("取消",201,919), ("重新挑战",516,917))
+    assert h._loading(prompt) is REOBSERVE
+    assert names(h) == ["rank-next"]
+    # Restart at the lineup after the player has decided on the clock.
+    h = _resume_ranked(h, tmp_path)
+    lineup = frame(("广播协会英里杯",355,42), ("查看结果",254,1174), ("前往赛事",468,1175))
+    assert h._loading(lineup) is NEXT_HANDLER
+    assert h.race_screen(lineup) and h.state["race"]["phase"] == "result"
+    assert h.tap.call_args.args == ("view-race-result",(254,1174))
+    assert h.race_screen(frame(("点击",360,1055)))
+    fade = frame(("GI广播协会英里杯",158,522),("东京草地1600米(英里)逆",184,567),
+                 ("人气第1",623,733), ("3/4身位",630,839), ("人气第7",624,877))
+    for _ in range(10):
+        assert h._loading(fade) is REOBSERVE
+    winner = frame(("第1名",193,321),("人气第1",623,733),("下一页",509,1178),
+                   ("重新挑战",223,1178))
+    assert h._loading(winner) is NEXT_HANDLER
+    assert h.race_screen(winner)
+    assert names(h)==["view-race-result","show-rank","rank-next"]
+    assert h.state["turn"] == 32 and h.state["actions"] == []
+    assert h.state["pending"] == {"turn":32,"action":"race:"+race}
+    assert "clock_budget" not in h.state and not list(tmp_path.iterdir())
+
+
+def _resume_ranked(previous, tmp_path):
+    h = host(tmp_path)
+    h.idle = 0
+    h.plan = previous.plan
+    h.state = json.loads(json.dumps(previous.state))
+    return h
+
+
+def test_manual_retry_during_animation_accepts_click_only_on_race_page(tmp_path):
+    h = host(tmp_path)
+    h.state["race"]["phase"] = "ranked"
+    assert not h.race_screen(frame(("点击",360,1055)))
+    assert h.race_screen(frame(("第1名",183,348),("点击",360,1055)))
+    assert names(h) == ["show-rank"]
+
+
+def test_manual_retry_wait_keeps_clock_choice_with_player(tmp_path):
+    from core.career_runtime.flow import NEXT_HANDLER, REOBSERVE
+    h = host(tmp_path)
+    h.idle = 0
+    q = frame(("重新挑战",360,329),("是否使用闹钟进行重新挑战？",351,504),
+              ("取消",202,917),("重新挑战",516,917))
+    h.state["race"]["phase"] = "ranked"
+    assert h._loading(q) is REOBSERVE
+    with pytest.raises(Hold,match="手动"):
+        h._loading(q)
+    assert h.log.wait.call_count == 1
+    assert not names(h) and not list(tmp_path.iterdir())
+    for phase, retry in (("result","opening"), ("submitted",None), ("result",None)):
+        h.state["race"].update(phase=phase,retry_phase=retry)
+        assert h._loading(q) is NEXT_HANDLER
+        assert h._loading(modal()) is NEXT_HANDLER
+
+
+def test_manual_retry_transition_never_clicks_missing_or_unrelated_controls(tmp_path):
+    from core.career_runtime.flow import NEXT_HANDLER, REOBSERVE
+    h = host(tmp_path)
+    h.idle = 0
+    h.state["race"]["phase"] = "ranked"
+    fade = frame(("东京草地1600米",190,567),("人气第1",623,733),("人气第7",624,877))
+    assert h._loading(fade) is REOBSERVE
+    with pytest.raises(Hold,match="排名"):
+        for _ in range(60):
+            h._loading(fade)
+    assert h._loading(frame(("人气第1",620,733),("人气第2",625,877))) is NEXT_HANDLER
+    assert not h.race_screen(frame(("查看结果",254,1174)))
+    assert not h.race_screen(frame(("取消",201,919),("查看结果",254,1174),("前往赛事",468,1175)))
+    for phase in ("menu","ready"):
+        h.state["race"]["phase"]=phase
+        assert not h.race_screen(frame(("查看结果",254,1174),("前往赛事",468,1175)))
+    assert not names(h)
+
+
+
+def test_fan_banner_missing_runs_the_scheduled_race(tmp_path):
+    h=host(tmp_path)
+    h.plan.update(goals=[],fan_race="race.1010.classic.05.second",schedule={"33":"race.1010.classic.05.second"})
+    h.state.update(turn=33,race=None,pending=None)
+    h.inspect_home=lambda p:(p,dict(turn=33,race_day=False))
+    h.before_action=lambda *args:False
+    h.open_race=Mock()
+    p=frame(("养成",66,33),("训练",360,1017),("技能",603,1018),("比赛",605,1159))
+    assert h.home(p)
+    h.open_race.assert_called_once()
+    assert h.open_race.call_args.args[2]=="东京优骏（全国德比）"
+
+
+def test_consecutive_warning_digit_is_optional_and_acknowledged_once(tmp_path):
+    h=host(tmp_path)
+    h.state.update(pending=None,race_streak=2,race=dict(turn=11,goal=True,phase="menu",name=None))
+    q=frame(("连续参赛",360,395),("可能导致干劲低下",355,620),("取消",204,840),("确定",520,840))
+    q.im[816:860,377:658]=(64,209,73)
+    assert h.race_screen(q)
+    assert names(h)==["planned-consecutive"] and h.state["race_streak"]==2
+    assert h.state["race"]["streak_ack"]
+    h.state.update(race=dict(turn=10,goal=True,phase="menu",name=None))
+    with pytest.raises(Hold):h.race_screen(q)
+    assert names(h)==["planned-consecutive"]
+
+def test_ranked_prompt_explicit_off_only_declines_once(tmp_path,monkeypatch):
+    from core.career_runtime.flow import REOBSERVE
+    h=host(tmp_path,"off")
+    h.state["race"]["phase"]="ranked"
+    q=frame(("重新挑战",360,329),("是否使用闹钟进行重新挑战？",351,504),("取消",202,917),("重新挑战",516,917))
+    monkeypatch.setattr(clock,"decline_retry",lambda *_:dict(layout="modal",screen_size=[720,1280]))
+    assert h._loading(q) is REOBSERVE and h._loading(q) is REOBSERVE
+    assert names(h)==["cancel-race-retry"] and not list(tmp_path.iterdir())
+
+
+
+def _shortfall_list(suitable=False, recommended_reward=1000, *, scroll=False, goal=True):
+    banner = (("获得3000名粉丝",318,90),("达成条件剩余",435,119),("1,679人",557,120)) if goal else ()
+    p=frame(("赛事一览",69,22),("初级12月上半月",240,55),*banner,
+            ("石楠花奖",512,342),("粉丝数",64,544),("1,321人",107,571),
+            ("初级12月上半月",359,649),("推荐!",635,717),
+            ("PRE-OP阪神草地2000米(中距离)顺·内",468,742),
+            ("石楠花奖",144,778),("★草地",613,782),("★中距离",617,812),
+            (f"+{recommended_reward:,}人",382,799),
+            ("G1",293,895),("阪神草地1600米(英里)顺·外",488,894),("朝日杯",147,920),
+            ("未来锦标赛",145,949),("★草地",613,935),("+7,000人",382,952),
+            ("★英里" if suitable else "英里",631,967),
+            ("预测",139,1082),("参赛",361,1084),("参赛计划",604,1081),("返回",88,1232))
+    p.im[1046:1119,220:500]=(39,211,89)
+    if scroll:
+        p.im[692:1010,697:704]=214
+        p.im[692:778,697:704]=124
+    return p
+
+
+def _shortfall_host(tmp_path):
+    h=host(tmp_path)
+    h.state.update(turn=21,pending={"turn":21,"action":"train:0"},race=None,wins=[])
+    h._align_resume=True
+    return h
+
+
+def test_fan_shortfall_dialog_and_resume_to_recommended_preop(tmp_path):
+    h=_shortfall_host(tmp_path)
+    q=frame(("目标粉丝数不足",361,330),("距离目标期限还剩3回合",358,410),
+            ("通过参赛获得粉丝吧。",238,796),("取消",201,919),("前往赛事",519,919))
+    q.im[880:956,377:659]=(64,209,73)
+    assert h.in_career_screen(q) and h.race_screen(q)
+    assert h.state["turn"]==21 and h.state["pending"]["turn"]==21
+    assert h.race_screen(q)
+    assert names(h)==["fan-race-menu"]
+    assert h.race_screen(_shortfall_list())
+    assert h.state["race"]["name"]=="石楠花奖"
+    assert h.state["turn"]==22 and h.state["pending"] is None and len(h.state["actions"])==1
+    assert names(h)==["fan-race-menu","review-race"]
+    assert not h.plan["schedule"]
+    confirm=frame(("参赛确认",360,310),("石楠花奖",361,541),("是否参赛",300,701),("参赛",518,919))
+    confirm.im[880:956,377:659]=(64,209,73)
+    assert h.race_screen(confirm)
+    assert h.state["pending"]=={"turn":22,"action":"race:石楠花奖"}
+    assert h.state["race"]["phase"]=="submitted" and h._clock_category()=="other"
+
+
+def test_fan_shortfall_list_prefers_suitable_covering_alternative(tmp_path):
+    h=_shortfall_host(tmp_path)
+    sheet=_shortfall_list(True)
+    assert h.in_career_screen(sheet) and h.race_screen(sheet)
+    assert h.state["race"]["name"]=="朝日杯未来锦标赛"
+    assert h._clock_category()=="g1"
+    assert names(h)==["select-planned"]
+    assert h.state["pending"] is None
+    sheet.labels=[("朝日杯未来锦标赛" if s=="石楠花奖" and y<400 else s,x,y) for s,x,y in sheet.labels]
+    assert h.race_screen(sheet) and names(h)[-1]=="review-race"
+    assert not h.state["pending"]
+
+
+def test_fan_shortfall_scrolls_before_fallback_and_does_not_steal_other_lists(tmp_path):
+    h=_shortfall_host(tmp_path)
+    assert not h.race_screen(_shortfall_list(goal=False)) and not h.tap.called
+    assert h.race_screen(_shortfall_list(scroll=True))
+    assert names(h)==["scan-fan-races"]
+    assert h.race_screen(_shortfall_list(suitable=True))
+    assert h.state["race"]["name"]=="朝日杯未来锦标赛"
+    assert names(h)[-1]=="select-planned"
+
+
+def test_fan_recovery_resumes_off_clock_meet_without_fabricating_turns(tmp_path):
+    h=_shortfall_host(tmp_path)
+    q=frame(("大赛结束",360,97),("大赛成绩",76,202),("获胜15",130,296),("入围",510,294),
+            ("竞技详情",81,339),("继续",359,1112))
+    q.info["fields"]={"大赛获胜项目":15}
+    q.im[1075:1147,220:501]=(64,209,73)
+    assert h.in_career_screen(q) and h.meet_screen(q)
+    assert names(h)==["meet-continue"] and h.state["wins"]==[]
+    assert not h.state["actions"] and h.state["turn"]==21
+    h.advance(24)
+    assert h.state["turn"]==24 and h.state["wins"]==[15]
+    assert not h.state["actions"] and not h.state["pending"]
+    h.advance(24)
+    assert h.state["wins"]==[15]
+    assert not h.meet_screen(frame(("继续",360,1100),("竞技详情",100,301)))
+
+
+
+def test_follow_up_fans_are_read_not_predicted_and_cannot_replace_a_later_plan(tmp_path):
+    for goal, should_run in [("达成条件剩余679人",True),("达成条件已达成",False)]:
+        h=_shortfall_host(tmp_path)
+        h.state.update(turn=23,pending=None,fan_check_after=22)
+        h.before_action=lambda *_:False
+        h.inspect_home=lambda p:(p,dict(turn=23,race_day=False))
+        h.observe=Mock(return_value=({},{}))
+        h.execute_choice=Mock()
+        h.plan["schedule"]={"32":"race.1007.classic.05.first"}
+        home=frame(("获得3000名粉丝",310,88),(goal,415,117),("赛事",592,1157))
+        assert h.home(home)
+        assert ("fan-race-menu" in names(h)) is should_run
+        assert h.plan["schedule"]=={"32":"race.1007.classic.05.first"}
+        assert not h.state["pending"]
+
+
+def test_fan_list_wrong_month_and_ineligible_race_are_not_chosen(tmp_path):
+    h=_shortfall_host(tmp_path)
+    p=_shortfall_list(suitable=True)
+    p.labels=[("初级12月下半月" if y==649 else t,x,y) for t,x,y in p.labels]
+    assert not h.race_screen(p)
+    assert not h.tap.called and h.state["turn"]==21
+    p=_shortfall_list(suitable=True)
+    p.labels.append(("参赛条件不足",370,912))
+    assert h.race_screen(p)
+    assert h.state["race"]["name"]=="石楠花奖"
+    assert names(h)==["review-race"]
+
+
+def test_fan_shortfall_scroll_fallback_returns_to_top_split_title_race(tmp_path):
+    h=_shortfall_host(tmp_path)
+    def make_page0(selected_top):
+        labels=[("赛事一览",69,22),("初级12月上半月",240,55),
+                ("获得3000名粉丝",318,90),("达成条件剩余",435,119),("1,679人",557,120),
+                *selected_top,("粉丝数",64,544),("1,321人",107,571),
+                ("初级12月上半月",359,649),("推荐!",635,717),
+                ("PRE-OP阪神草地2000米(中距离)顺·内",468,742),
+                ("石楠",96,777),("花奖",174,779),("★草地",613,782),("★中距离",617,812),
+                ("+1,000人",382,799),
+                ("G1",293,895),("阪神草地1600米(英里)顺·外",488,894),
+                ("其他赛事",144,932),("草地",613,935),("+500人",382,952),("英里",631,967),
+                ("预测",139,1082),("参赛",361,1084),("参赛计划",604,1081),("返回",88,1232)]
+        p=frame(*labels)
+        p.im[1046:1119,220:500]=(39,211,89)
+        p.im[692:1010,697:704]=214
+        p.im[692:778,697:704]=124
+        return p
+
+    page0=make_page0([("未选赛事",512,342)])
+    assert h.race_screen(page0)
+    assert names(h)==["scan-fan-races"]
+
+    page1=frame(("赛事一览",69,22),("初级12月上半月",240,55),
+                ("获得3000名粉丝",318,90),("达成条件剩余",435,119),("1,679人",557,120),
+                ("未选赛事",512,342),("粉丝数",64,544),("1,321人",107,571),
+                ("初级12月上半月",359,649),
+                ("OP中京泥地1400米(短距离)左",468,742),
+                ("次要赛事",144,778),("泥地",613,782),("+400人",382,799),("短距离",631,812),
+                ("预测",139,1082),("参赛",361,1084),("参赛计划",604,1081),("返回",88,1232))
+    page1.im[1046:1119,220:500]=(39,211,89)
+    assert h.race_screen(page1)
+    assert h.state["race"]["name"]=="石楠花奖"
+    assert h.state["race"]["scroll"]==7
+    assert names(h)==["scan-fan-races","scroll-races-up"]
+
+    assert h.race_screen(page0)
+    assert names(h)[-1]=="select-planned"
+
+    page0_selected=make_page0([("石楠",472,343),("花奖",548,341)])
+    assert h.race_screen(page0_selected)
+    assert names(h)[-1]=="review-race"
+
+    confirm=frame(("参赛确认",360,310),("石楠",322,542),("花奖",402,540),
+                  ("草地2000米",260,680),("是否参赛",300,701),("参赛",518,919))
+    confirm.im[880:956,377:659]=(64,209,73)
+    assert h.race_screen(confirm)
+    assert names(h)[-1]=="confirm-race"
+    assert h.state["pending"]=={"turn":22,"action":"race:石楠花奖"}
+
+
+def test_off_clock_uaf_meet_advances_all_five_screens_and_syncs_wins_on_next_date(tmp_path):
+    from core.uaf_cn import races as races_mod
+    h=_shortfall_host(tmp_path)
+
+    s1=frame(("U.A.F.",59,22),("摸底测试",556,54),("直播",605,96),
+             ("UIRIF3",353,520),("大赛期待位",356,729),("盛况空前的预感",359,771),
+             ("实战",359,1007),("U.A.F.",363,1109),
+             ("跳过",255,1249),("缩短版",419,1249),("记录",551,1253))
+    assert h.in_career_screen(s1)
+    assert not h.story(s1)
+    assert h.meet_screen(s1)
+    assert names(h)==["compete-meet"]
+
+    s2=frame(("摸底测试",578,54),("机枪接球",587,101),
+             ("U.A.F",367,641),("爱丽速子",306,1093),("特雷森学园",301,1126))
+    with patch.object(races_mod,"meet_skip_button",return_value=(655,1216)):
+        assert h.in_career_screen(s2)
+        assert h.meet_screen(s2)
+        assert names(h)==["compete-meet","skip-uaf-intro"]
+        assert not h.meet_screen(s2)
+
+    s3=frame(("大赛结束",368,100),("大赛成绩",63,197),
+             ("获胜",145,274),("14",220,274),("入围1",523,274),
+             ("竞技详情",63,347),("继续",359,1112))
+    s3.im[1075:1147,220:501]=(64,209,73)
+    assert h.in_career_screen(s3)
+    assert h.meet_screen(s3)
+    assert h.state["resumed_meet"]=={"wins":14}
+    assert names(h)[-1]=="meet-continue"
+
+    s4=frame(("总冠军",359,876),("优胜数14",294,1055),("结果详情",432,1054),("继续",361,1181))
+    s4.im[1145:1215,220:501]=(64,209,73)
+    assert h.in_career_screen(s4)
+    assert h.meet_screen(s4)
+    assert h.state["resumed_meet"]=={"wins":14}
+    assert names(h)[-1]=="meet-continue"
+
+    s5=frame(("TRIALS1STSTAGE",361,238),("摸底测试",361,320),("获胜",591,376),
+             ("选拔赛第1轮",360,456),("最终决赛",361,864),
+             ("举办",103,923),("高级12月下半月结束时",277,924),("继续",360,1113))
+    s5.im[1075:1147,220:501]=(64,209,73)
+    assert h.in_career_screen(s5)
+    assert h.meet_screen(s5)
+    assert names(h)[-1]=="meet-overview"
+
+    h.advance(24)
+    assert h.state["turn"]==24
+    assert h.state["pending"] is None
+    assert h.state["wins"]==[14]
+    assert h.state["resumed_meet"] is None
+
+
+def test_meet_entry_never_trapped_in_story_when_fire_ocr_fluctuates(tmp_path):
+    h=_shortfall_host(tmp_path)
+    for noise in ("UIRIF3","URR","URF","UAR"):
+        p=frame(("U.A.F.",59,22),(noise,360,520),("大赛期待位",356,729),
+                ("实战",359,1007),("U.A.F.",363,1109),
+                ("跳过",255,1249),("缩短版",419,1249),("记录",551,1253))
+        assert not h.story(p)

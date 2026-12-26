@@ -30,7 +30,9 @@ def execute_factors(runner,worker=None):
     progress=dict(run_session_id=root.name,device=endpoint,next_turn=turn,owner_plan_key=scope)
     entry=dict(run_session_id=root.name,device=endpoint,turn_index=turn,status='submitted',
                scope='factors',owner_plan_key=scope,factor_plan=plan)
-    if not (runner.state.get('rating_seen') and runner.state.get('exit_training')
+    if runner.state.get('picker_only'):
+        entry['picker_only']=True
+    if not ((runner.state.get('picker_only') or runner.state.get('rating_seen') and runner.state.get('exit_training'))
             and not runner.state.get('factor_submitted') and runner.state.get('finishing')):
         raise Hold('尚未确认本局已结束并进入因子页')
     runner.log.check()

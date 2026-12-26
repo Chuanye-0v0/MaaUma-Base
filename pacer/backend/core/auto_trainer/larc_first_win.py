@@ -12,7 +12,12 @@ def first_win_required(visible_text):
 
 def selected_first_win_candidate(image, visible_text):
     """Use the already-selected recommended card and its two aptitude stars."""
-    if not first_win_required(visible_text) or image is None:
+    return first_win_required(visible_text) and has_aptitude_stars(image)
+
+
+def has_aptitude_stars(image, reward_y=799):
+    """Read the surface and distance stars relative to this row's fan reward."""
+    if image is None:
         return False
     height, width = image.shape[:2]
     if width >= height:
@@ -20,7 +25,7 @@ def selected_first_win_candidate(image, visible_text):
     image = cv2.resize(image, (720, 1280))
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     # These are the selected card's surface/distance marks, not the next card.
-    for y0, y1 in ((765, 800), (797, 832)):
+    for y0, y1 in ((reward_y-34, reward_y+1), (reward_y-2, reward_y+33)):
         mark = hsv[y0:y1, 571:608]
         gold = ((mark[:, :, 0] >= 12) & (mark[:, :, 0] <= 40)
                 & (mark[:, :, 1] >= 85) & (mark[:, :, 2] >= 100))

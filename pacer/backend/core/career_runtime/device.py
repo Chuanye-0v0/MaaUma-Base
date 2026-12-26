@@ -471,8 +471,15 @@ class Device:
 
     def ensure_connected(self):
         """At real run start only, bind the explicitly selected local endpoint."""
+        from ..adb import adb_state_ready
+
+        def online():
+            # _run raises on nonzero exit, timeout, stop or transport failure.
+            state = self._run('get-state', timeout=3)
+            return adb_state_ready(state, lambda: self._run('shell', 'true', timeout=3) is not None)
+
         try:
-            if self._run('get-state',timeout=3).strip()==b'device':
+            if online():
                 return
         except Halt:
             raise
@@ -481,7 +488,7 @@ class Device:
         if not self.serial.startswith('127.0.0.1:'):
             raise Hold('所选设备不在线')
         self._run('connect',self.serial,timeout=4)
-        if self._run('get-state',timeout=3).strip()!=b'device':
+        if not online():
             raise Hold('原模拟器未连接，请检查游戏和 ADB 端口')
 
     def _read_native_frame(self):

@@ -58,6 +58,12 @@ def _designation_step(pilot, page):
 
 class FreeFinish:
     def terminal(self,p):
+        from .takeover import picker_page
+        if (self.plan.get('factor_plan') and not self.state.get('factor_submitted')
+                and not self.state.get('factor_worker') and picker_page(p)):
+            # Already inside the free carousel: do not synthesize skill, TP,
+            # designation, rating, or reroll receipts.
+            self.save(finishing=True, picker_only=True)
         if not self.state.get('finishing'):
             if not (self.can_finish() and p.has('^养成结束确认$',0,89)
                     and p.has('养成结束',957,1163,323,697)):
@@ -65,7 +71,7 @@ class FreeFinish:
             self.log.shot(p.im,'finish-start')
             self.save(finishing=True)
             self.log.event('finish-start',message='已到育成结束确认，开始收尾')
-        if self.state.get('factor_worker'):
+        if self.state.get('factor_worker') or (self.state.get('picker_only') and not self.state.get('factor_submitted')):
             from .factors import execute_factors
             return execute_factors(self)
         designation=_designation_step(self,p)

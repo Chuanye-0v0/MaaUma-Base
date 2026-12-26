@@ -826,8 +826,8 @@ def test_consult_never_reopens_on_different_turn_count_colors_or_modal(tmp_path,
 def test_consult_never_submits_changed_colors_after_preview(tmp_path,monkeypatch):
     from core.uaf_cn import training
     pilot,before,after,train,menu,preview,confirm=_consult_panels(tmp_path,monkeypatch)
-    pages=iter([menu,preview,confirm,confirm,confirm])
-    pilot.page=lambda *_:next(pages)
+    pages=iter([menu,preview])
+    pilot.page=lambda *_:next(pages,confirm)
     monkeypatch.setattr(training,"dialog_colors",lambda im,y:after if y==612 else before)
     with pytest.raises(Hold,match="确认页"):
         pilot.change_once(49,before,after,3,"blue","yellow")
@@ -1083,3 +1083,58 @@ def test_resumed_single_step_confirmation_uses_regular_receipt(tmp_path):
     h._align_resume=True
     align_resume_day(h,15,77)
     assert h.state["turn"]==14 and h.state.get("pending") and not h.taps
+
+
+
+@pytest.mark.parametrize("serial",["127.0.0.1:16384","emulator-5554"])
+def test_silent_state_confirms_same_transport_with_shell_probe(serial):
+    from core.career_runtime.device import Device
+    from unittest.mock import Mock
+    dev=Device.__new__(Device)
+    dev.serial=serial
+    dev._run=Mock(side_effect=[b"",b""])
+    dev.ensure_connected()
+    assert [v.args for v in dev._run.call_args_list]==[("get-state",),("shell","true")]
+
+
+def test_offline_never_accepted_and_silent_after_connect_is_checked():
+    from core.career_runtime.device import Device
+    from unittest.mock import Mock
+    dev=Device.__new__(Device)
+    dev.serial="127.0.0.1:16384"
+    dev._run=Mock(side_effect=[b"offline", b"", b"  ", b""])
+    dev.ensure_connected()
+    assert [v.args for v in dev._run.call_args_list]==[("get-state",),("connect",dev.serial),("get-state",),("shell","true")]
+    for state in [b"offline",b"unauthorized",b"recovery",b"not-device"]:
+        dev._run=Mock(side_effect=[state,b"",state])
+        with pytest.raises(Hold):dev.ensure_connected()
+        assert dev._run.call_count==3
+    dev.serial="emulator-5554"
+    dev._run=Mock(side_effect=[b"",Hold("failed")])
+    with pytest.raises(Hold):dev.ensure_connected()
+    assert dev._run.call_count==2
+
+
+def test_delayed_consult_tolerates_preview_and_confirm_lag(tmp_path,monkeypatch):
+    pilot,before,after,train,menu,preview,confirm=_consult_panels(tmp_path,monkeypatch)
+    pages=iter([menu]*7+[preview]*6+[confirm])
+    pilot.page=lambda *_:next(pages)
+    pilot.dev.capture=lambda *_:train.im
+    pilot.wait_preview=lambda *a,**kw:(train.im,{"colors":after,"consults":2})
+    assert pilot.change_once(49,before,after,3,"blue","yellow")["consults"]==2
+    assert [x for x,_ in pilot.taps]==["consult-open","convert-blue","consult-review","consult-confirm"]
+
+
+
+def test_uaf_takeover_from_free_factor_carousel_is_picker_only(tmp_path,monkeypatch):
+    from core.career_runtime import factors
+    from core.career_runtime.flow import NEXT_HANDLER
+    pilot=_make_pilot(tmp_path)
+    pilot.plan["factor_plan"]={"factor_profile":{"name":"白因子"},"rerolls":0}
+    p=_opening_screen(("选择因子",354,55),("新因子2",350,148),("请选择希望获得的因子",362,1072),("确定因子",361,1176))
+    records=[]
+    monkeypatch.setattr(factors,"execute_factors",lambda runner:records.append(runner.state.copy()) or True)
+    assert pilot._opening(p) is NEXT_HANDLER
+    assert pilot.terminal(p)
+    assert len(records)==1 and records[0]["picker_only"] and records[0]["finishing"]
+    assert not pilot.taps and not records[0].get("rating_seen") and not records[0].get("exit_training")

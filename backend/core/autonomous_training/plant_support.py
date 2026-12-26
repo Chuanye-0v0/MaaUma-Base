@@ -141,6 +141,18 @@ def _deck_index_evidence(image):
                     inactive += 1
             if len(active) == 1 and inactive == 9:
                 return (active[0], 'page_dots_bg_contrast')
+    # The red athletics track joins the orange dots in both threshold
+    # masks. Compare ten cores with the gaps beside them, avoiding the
+    # editable deck title. A green patch on a flat strip is not a pager.
+    core_x = np.arange(13, 158, 16)
+    pixels = hsv[12:17, core_x[:, None] + np.arange(-2, 3)]
+    hue, sat, val = np.median(pixels, axis=(0, 2)).T
+    gaps = hsv[12:17, core_x[:, None] + np.array([-7,-6,-5,5,6,7]), 2]
+    brighter = np.median(gaps, axis=(0, 2)) > val + 14
+    green = (hue >= 30) & (hue <= 80) & (sat >= 85) & (val >= 120)
+    orange = (hue >= 5) & (hue <= 25) & (sat >= 68) & (val >= 72)
+    if green.sum() == 1 and orange.sum() == 9 and (orange & brighter).sum() >= 7:
+        return int(np.flatnonzero(green)[0]) + 1, 'page_dots_core_contrast'
     return (None, 'page_dots_unverified')
 
 

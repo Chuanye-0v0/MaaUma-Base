@@ -55,13 +55,28 @@ public sealed partial class UmaCustomRaceCalendarEditor
         internal static Avalonia.Media.Imaging.Bitmap? LoadTitle(string id)
         {
             var parts = id.Split('.');
-            if (parts.Length < 2 || parts[0] != "race" || parts[1].Length != 4 ||
-                !parts[1].All(char.IsAsciiDigit)) return null;
-            var code = parts[1];
+            return parts.Length >= 2 && parts[0] == "race" ? LoadCode(parts[1]) : null;
+        }
+
+        internal static Avalonia.Media.Imaging.Bitmap? LoadCode(string? code)
+        {
+            if (code == null || code.Length != 4 || !code.All(char.IsAsciiDigit)) return null;
             if (Titles.TryGetValue(code, out var cached)) return cached;
             using var stream = typeof(RaceTitlePlate).Assembly
                 .GetManifestResourceStream($"MaaUma.RaceTitles.{code}.png");
-            return Titles[code] = stream == null ? null : new Avalonia.Media.Imaging.Bitmap(stream);
+            if (stream != null) return Titles[code] = new Avalonia.Media.Imaging.Bitmap(stream);
+            // Personal goals can reference an alternate edition of the same race.
+            // Substitute only the artwork. The original calendar key is unchanged.
+            return Titles[code] = code switch
+            {
+                "1025" => LoadCode("1012"), // 宝冢纪念
+                "1027" => LoadCode("1006"), // 天王奖（春）
+                "1028" => LoadCode("1005"), // 皋月奖
+                "1029" => LoadCode("1016"), // 天王奖（秋）
+                "1030" => LoadCode("1110"), // 英里冠军南部杯
+                "1031" => LoadCode("1019"), // 全国杯
+                _ => null
+            };
         }
 
         public RaceTitlePlate(UmaCustomRaceEntry race)

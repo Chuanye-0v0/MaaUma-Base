@@ -31,6 +31,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
         Name = prefix + "CustomRaceCalendarEditor";
         Spacing = 10;
         PacerPolishTheme.Install(this);
+        PacerPolishTheme.Bind(this, Avalonia.Controls.Documents.TextElement.ForegroundProperty, PacerPolishTheme.Text);
 
         this.uaf=uaf;
         fixedGoals=uaf?UafFixedGoals(options.SelectToken("setup.character_id")?.ToString()):LarcFixedGoals;
@@ -377,8 +378,8 @@ public sealed partial class UmaCustomRaceCalendarEditor
         // Legend belongs below the calendar, with the existing whole-plan actions underneath.
         var footer = new StackPanel { Spacing = 5, Margin = new Thickness(10, 4, 10, 7) };
         var legend = new WrapPanel { Name = prefix + "CalLegend", VerticalAlignment = VerticalAlignment.Center };
-        legend.Children.Add(LegendItem("目标赛", new SolidColorBrush(Color.Parse("#7A2A2A"))));
-        legend.Children.Add(LegendItem("已排 G1", G1BannerBrush));
+        legend.Children.Add(LegendItem("目标赛", GoalTagBg));
+        legend.Children.Add(LegendItem("已排加赛", G1BannerBrush));
         if(!uaf)legend.Children.Add(LegendItem("远征", null));
         legend.Children.Add(LegendItem("可加赛", null, dashed: true));
         footer.Children.Add(legend);

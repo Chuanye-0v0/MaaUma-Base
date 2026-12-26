@@ -162,3 +162,24 @@ def test_unconfirmed_or_mismatched_friend_never_continues(support, card):
         support.choose(obs, ctx)
     with pytest.raises(RuntimeError, match='borrowed_support_unverified'):
         support.authorize('continue_support', obs, ctx)
+
+
+
+@pytest.mark.parametrize("deck",range(1,11))
+def test_track_background_pager_can_read_each_deck_without_its_title(support,deck):
+    image = frame()
+    image[970:998,275:448] = (69,95,192)
+    image[970:998,389:394] = (252,253,255)
+    for i in range(10):
+        rgb = (29,220,158) if i+1==deck else (24,63,122)
+        cv2.circle(image,(288+16*i,984),4,rgb,-1)
+    assert support.deck_index(image)==deck
+    cv2.circle(image,(288+16*(deck%10),984),4,(29,220,158),-1)
+    assert support.deck_index(image) is None
+
+
+def test_single_green_object_without_a_pager_is_not_a_deck(support):
+    image=frame()
+    image[970:998,275:448]=(69,95,192)
+    cv2.circle(image,(320,984),4,(29,220,158),-1)
+    assert support.deck_index(image) is None

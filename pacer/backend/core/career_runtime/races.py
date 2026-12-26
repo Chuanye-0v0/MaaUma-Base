@@ -1,4 +1,6 @@
 """Common CN race calendar controls. No optional race is selected without an ID."""
+import re
+
 from .screen import Hold, vivid, norm, bright_green
 
 
@@ -8,11 +10,41 @@ def race_home(p):
             and not p.has('取消|确认|关闭|选项效果|参赛计划'))
 
 
+def _view_result_point(p):
+    """The lineup can reappear after the player retries an already ranked race."""
+    point = p.point('查看结果|观看结果|直接显示结果', 1090)
+    if (point and p.has('前往赛事|参赛优俊少女|前往比赛')
+            and not p.has('取消|确认购买|使用闹钟|重赛确认|道具不足|是否重赛|回溯时间|重试比赛')):
+        return point
+    return None
+
+
+def manual_retry_prompt(p, race):
+    """The player opened a clock dialog after Next, or before takeover."""
+    if ((not race or race.get('phase') == 'ranked')
+            and p.has('^重新挑战$|^继续挑战$', 230, 410, 180, 540)
+            and p.has('^取消$', 700, 1030, 38, 368)):
+        from ..auto_trainer.race_clock_retry import retry_prompt_visible
+        return retry_prompt_visible(''.join(label for label, _, _ in p.labels))
+    return False
+
+
+def race_transition_wait(p, race):
+    # In the medal flash the standings and course are readable before the
+    # footer is painted. Do not spend the unknown-page allowance on it.
+    if (p.has('人气第', 625, 785, 500)
+            and p.has('人气第|身位|差距', 790, 1100, 500)
+            and p.has('草地|泥地|[0-9]{3,4}米', 490, 610)
+            and not p.has('下一页|重新挑战|点击|查看结果|取消|继续|关闭|确认|参赛!', 0, 1280)):
+        return '等待比赛排名动画结束，请在结果页继续'
+    return None
+
+
 def post_race_visible(p):
     """Recognize zero-cost post-race lineup, ranking, and table screens for safe takeover."""
     if p.has('取消|使用闹钟|重赛确认|道具不足|是否重赛|回溯时间|重试比赛'):
         return False
-    if p.has('查看结果|观看结果|直接显示结果', 1090) and p.has('前往赛事|参赛优俊少女|前往比赛'):
+    if _view_result_point(p):
         return True
     if p.has('人气第|身位|差距') and (
         p.point('^下一页$', 1100, 1240, 366, 680) is not None
@@ -53,6 +85,79 @@ def title_cluster(p,target,lo,hi,center):
             if word==title:
                 return x,(y+yy)//2
     return None
+
+
+def fan_warning_button(p):
+    """Use the L'Arc warning vocabulary and the current free navigation button."""
+    if not p.has('目标粉丝数不足|粉丝数未达到', 220, 500):
+        return None
+    from ..auto_trainer.race_route import RaceRoutePlanner
+    evidence = {'screen_text': {'normalized_text': p.text.replace('|','')}}
+    point = p.point('^前往赛事$', 740, 1080, 368, 680)
+    if (point and p.has('^取消$', 740, 1080, 36, 360)
+            and not p.has('支付|购买|消耗|充值|闹钟')
+            and (RaceRoutePlanner._has_fan_goal_shortfall_warning_text(evidence)
+                 or p.has('通过参赛获得粉丝|距离目标期限还剩|距离目标赛事剩余',350,855))
+            and bright_green(p.im,*point)):
+        return point
+    return None
+
+
+def fan_gap(p, *, from_warning=False):
+    """Only the goal banner contains the shortfall. The total below is earned fans."""
+    banner = ''.join(s for s,x,y in p.labels if 135 <= x < 711 and 60 <= y < 141)
+    if '已达成' in banner or '目标达成' in banner:
+        return None
+    if not from_warning and not re.search(r'获得[0-9,]+名?粉丝|粉丝(?:达到|数达到|数目标)',banner):
+        return None
+    matched = re.search(r'(?:达成|参赛)条件剩余([1-9][0-9,]*)人', banner)
+    return int(matched[1].replace(',','')) if matched else None
+
+
+def fan_list_visible(p):
+    return (p.has('赛事一览|比赛一览|赛事列表|赛事选择',0,96)
+            and p.has('^参赛$|^出赛$',1000,1134,220,500)
+            and not p.has('参赛确认|出赛确认|^取消$|购买|支付|参赛计划确认'))
+
+
+def fan_candidates(p):
+    """Read even Pre-OP races and split titles from the current list viewport."""
+    from ..auto_trainer.larc_first_win import has_aptitude_stars
+    from ..auto_trainer.race_route import RaceRoutePlanner
+    for label,x,y in p.labels:
+        if not (274 <= x < 514 and 729 <= y <= 1007 and re.fullmatch(r'\+[1-9][0-9,]*人',label)):
+            continue
+        reward = RaceRoutePlanner._positive_rewards(label)[0]
+        row = [(t,xx,yy) for t,xx,yy in p.labels if 684 <= yy < 1022 and y-96 <= yy <= y+43]
+        if any(re.search('不足|不满足|未达到|不可参赛|无法参赛|未解锁',t) for t,_,_ in row):
+            continue
+        name = ''.join(t for yy,xx,t in sorted((yy,xx,t) for t,xx,yy in row
+                       if 35 <= xx <= 243 and abs(yy-y+18) <= 54 and '推荐' not in t))
+        course = ''.join(t for t,xx,yy in row if xx>=247 and y-82<=yy<=y-27)
+        distance = re.search(r'(草地|泥地)([0-9]{3,4})米.*?(短距离|英里|中距离|长距离)',course)
+        if not name or not distance:
+            continue
+        marks = ''.join(t for t,xx,yy in sorted(row,key=lambda v:v[2]) if xx>=545 and y-36<=yy<=y+37)
+        both = (all('★'+item in marks for item in (distance[1],distance[3]))
+                or has_aptitude_stars(p.im,y))
+        grade = re.search(r'^G(III|II|I|[123])',course)
+        recommended = any('推荐' in t and xx>480 and yy<y-25 for t,xx,yy in row)
+        yield dict(name=name, reward=reward, suitable=both, recommended=recommended,
+                   grade=_race_grade(grade[1]) if grade else 'other',
+                   surface=distance[1], meters=int(distance[2]), y=y-18)
+
+
+def _race_grade(value):
+    return {'I':'G1','II':'G2','III':'G3'}.get(value,'G'+value)
+
+
+def fan_scroll_available(p):
+    # Current list's grey thumb and the lighter track below it.
+    if p.im is None or p.im.shape[:2] != (1280,720):
+        return False
+    strip = p.im[690:1010,698:703].mean(axis=(1,2))
+    return bool(((strip>80)&(strip<170)).sum()>=14 and
+                ((strip[-22:]>176)&(strip[-22:]<241)).sum()>=12)
 
 
 class RaceControls:
@@ -131,11 +236,11 @@ class RaceControls:
                     self.log.shot(p.im,f"result-{r['turn']:02d}")
                 self.tap('result-next',(next_x,1215),limit=3)
                 return True
-        if (p.has('查看结果|观看结果|直接显示结果',1090) and p.has('前往赛事|参赛优俊少女|前往比赛')
-                and (r is None or r.get('phase') in ('submitted','result'))):
+        if ((r is None or r.get('phase') in ('submitted','result','ranked'))
+                and (view := _view_result_point(p))):
             if r is not None:
                 self.log.shot(p.im,f"lineup-{r['turn']:02d}")
-            self.tap('view-race-result',p.point('查看结果|观看结果|直接显示结果',1090))
+            self.tap('view-race-result',view)
             if r is not None:
                 self.save(race={**r,'phase':'result'})
             return True

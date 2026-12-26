@@ -486,7 +486,7 @@ class Events:
             points=button_points(p) or points
         if evaluate and not opts and (button:=p.point('选项效果',790,1185)):
             self.tap('event-effects',button)
-            for attempt in range(3):
+            for attempt in range(8):
                 detail=self.page(.5 if not attempt else .22)
                 if detail.has('^选项$') and (back:=detail.point('^关闭$',680)):
                     break
@@ -512,20 +512,45 @@ class Events:
                 more.append(tail)
             opts=effects(detail,more)
             self.tap('hide-effects',back)
-            # The close animation can outlive the panel text or one row.
-            # Reobserve without sending another close or reusing stale taps.
-            for wait in (.42, .30, .38):
-                current = self.page(wait)
+            # Use the live row positions. A fading title can disappear while
+            # the same options slide together by more than one text height.
+            previous = None
+            unrelated = 0
+            old_names = [_key(s) for s in names]
+            for attempt in range(10):
+                current = self.page(.42 if not attempt else .28)
                 fresh = button_points(current)
-                if (current.has('^选项$') or len(fresh) != len(points)
-                        or any(abs(a[1] - b[1]) > 18 for a, b in zip(points, fresh))):
+                if current.has('^选项$') or len(fresh) != len(points):
+                    previous = None
+                    unrelated = 0
                     mismatch = '返回事件后选项布局变化'
                     continue
-                if not any(_key(v) and _key(v) in _key(current.text) for v in [title, *names]):
-                    mismatch = '返回事件后标题或选项变化'
-                    continue
-                points = fresh
-                break
+                current_title = _key(_event_title(current.labels, None))
+                fresh_names = [_key(''.join(s for s, _, yy in current.labels if abs(yy-y)<39))
+                               for _, y in fresh]
+                same_title = bool(_key(title) and _key(title) == current_title)
+                same_rows = any(a and b and (a == b or min(len(a),len(b)) >= 3 and (a in b or b in a))
+                                for a,b in zip(old_names, fresh_names))
+                moved = any(a and a in fresh_names and a != b for a,b in zip(old_names, fresh_names))
+                if not moved and (same_title or same_rows):
+                    p, points = current, fresh
+                    break
+                mismatch = '返回事件后标题或选项变化'
+                changed = moved or bool(current_title and _key(title) and current_title != _key(title))
+                unrelated = unrelated+1 if changed else 0
+                if unrelated >= 3:
+                    raise Hold(mismatch)
+                # No readable identity yet. Two stable, unobscured sets of
+                # option buttons are enough when no text contradicts them.
+                if (not changed and current.has('选项效果',790,1185)
+                        and not any(a and b for a,b in zip(old_names,fresh_names))
+                        and not current.has('取消|关闭|购买|支付|确认',650,1250)):
+                    if previous and all(abs(x-y)<=6 for (_,x),(_,y) in zip(previous,fresh)):
+                        p, points = current, fresh
+                        break
+                    previous = fresh
+                else:
+                    previous = None
             else:
                 raise Hold(mismatch)
             if ckey and len(opts)==len(points) and all(s.strip() for s in opts):

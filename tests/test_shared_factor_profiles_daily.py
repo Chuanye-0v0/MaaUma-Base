@@ -410,3 +410,56 @@ def test_real_seed_loop_uses_only_the_designated_stop_source(api, tmp_path, targ
     assert saved["history"][-1]["factors"]["rows"] == rolled[-1]
     if preserve:
         assert saved["tp_spent"] == saved["jewel_spent"] == 0
+
+
+
+def test_daily_harvest_adopts_carousel_without_buying_any_roll(api):
+    from core.autonomous_training.harvest import HarvestRunner, mark_harvest_dispatch, authorize_harvest_action
+    # Starting on card 1 with a zero budget still allows visiting both sides.
+    def card(i):
+        rows=[factor(W1,3 if i==2 else 1)]
+        value=observation(rows)
+        value.pop("factor_reroll_cost")
+        value.update(factor_sheet_kind="picker",factor_card=i)
+        value["actions"]={"confirm_factors":{}}
+        if i:value["actions"]["factor_card_older"]={}
+        if i<2:value["actions"]["factor_card_newer"]={}
+        return value
+    sequence=[card(i) for i in (1,2,1,0,1,2)]+[
+        dict(endpoint=ADDRESS,page="factor_confirm",actions={"confirm_factor_choice":{}}),
+        dict(endpoint=ADDRESS,page="training_complete",actions={"close_completed_training":{}}),
+        dict(endpoint=ADDRESS,page="home",actions={})]
+    log=[]
+    device=SimpleNamespace(context={},endpoint=ADDRESS,capture=lambda:sequence[0])
+    def step(action,stop):
+        before=sequence.pop(0)
+        authorize_harvest_action(action,before,device.context)
+        mark_harvest_dispatch(action,before,device.context,"offline")
+        log.append(action)
+        return dict(action_id=action,performed=True,endpoint=ADDRESS,observation=sequence[0])
+    device.step=step
+    stop=SimpleNamespace(wait=lambda s:False,is_set=lambda:False)
+    runner=HarvestRunner(device,lambda _:None,stop,preset=preset(profile(),rerolls=0,tp=0,jewels=0))
+    out=runner.run(update_team=False,execute=True,learn_skills=False)
+    assert out["ok"],out.get("reason")
+    assert log==["factor_card_newer","factor_card_older","factor_card_older",
+                 "factor_card_newer","factor_card_newer","confirm_factors",
+                 "confirm_factor_choice","close_completed_training"]
+    assert out["factor_selection"]["best_roll"]==2 and out["factor_selection"]["rolls"]==0
+    assert not device.context.get("completion_submitted")
+
+
+def test_picker_scan_cannot_reopen_a_paid_sheet_or_replay_an_unknown_payment(api):
+    ctx=context(profile())
+    ctx["factor_selection"]={"rolls":1,"tp_spent":0,"jewel_spent":0,"history":[],"done":False,
+                             "picker_scan":{"cards":{},"cursor":1,"action":"factor_card_newer"}}
+    paid=observation([factor(W1)])
+    with pytest.raises(RuntimeError,match="picker_scope"):
+        api.choose(paid,ctx)
+    with pytest.raises(RuntimeError,match="picker_scope"):
+        api.factors.authorize_factor_action("factor_reroll",paid,ctx)
+    ctx["factor_selection"]={"pending":{"resource":"tp","amount":30},"confirmation_submitted":True}
+    unowned=dict(paid,factor_sheet_kind="picker",factor_card=0)
+    with pytest.raises(RuntimeError):
+        api.choose(unowned,ctx)
+    assert "picker_scan" not in ctx["factor_selection"]

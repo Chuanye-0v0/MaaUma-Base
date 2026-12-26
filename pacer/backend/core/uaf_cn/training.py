@@ -333,8 +333,9 @@ class Training:
         col = COLORS.index(color)
         offset = -52 if [c for c in COLORS if c!=color].index(target)==0 else 52
         self.tap('convert-'+color,((133,360,587)[col]+offset,1020))
-        for n in range(3):
-            p=self.page(.28 if not n else .2)
+        # Inspect slow transitions without selecting the colour a second time.
+        for n in range(10):
+            p=self.page(.28 if not n else .24)
             if (p.has('^商量$',0,129) and not p.has('商量内容确认|进行商量')
                     and bright_green(p.im,518,1183) and p.has('确定',1125)
                     and dialog_colors(p.im,612)==after):
@@ -343,8 +344,8 @@ class Training:
             raise Hold('商量预览与目标不一致，未确认')
         self.log.shot(p.im,f'preview-change-{turn:02d}')
         self.tap('consult-review',(518,1183))
-        for n in range(3):
-            p=self.page(.34 if not n else .2)
+        for n in range(10):
+            p=self.page(.34 if not n else .24)
             if (p.has('商量内容确认') and p.has('进行商量') and bright_green(p.im,514,922)
                     and dialog_colors(p.im,475)==before and dialog_colors(p.im,658)==after):
                 break

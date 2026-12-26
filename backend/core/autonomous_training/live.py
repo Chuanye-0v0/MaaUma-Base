@@ -463,6 +463,18 @@ class AutonomousDevice(SupportDevice):
             raise ReobserveRequired(action_id, before)
         if action_id in ('select_autonomous', 'start_autonomous') and event_boost_change_required(before, self.context):
             raise ReobserveRequired(action_id, before)
+        if (action_id in ('confirm_factors','factor_card_older','factor_card_newer')
+                and (before.get('factor_sheet_kind') == 'picker'
+                     or (self.context.get('factor_selection') or {}).get('multi_result'))
+                and before.get('page') in ('factor_result','loading','unknown')):
+            from core.harvest_factors import prepare_picker
+            before = prepare_picker(self, before, stop, dispatch=True)
+            if before.get('factor_sheet_kind') == 'picker':
+                active = before.get('factor_card')
+                state = self.context.get('factor_selection') or {}
+                if (action_id not in before.get('actions', {}) or active is None
+                        or action_id == 'confirm_factors' and active != state.get('best_roll', 0)):
+                    raise ReobserveRequired(action_id, before)
         if action_id not in before['actions']:
             before = await_candidate(capture, stop, action_id, before, 'exam_list' if action_id.startswith('course_') else before['page'] if action_id == 'toggle_event_boost' else ACTION_PAGES.get(action_id), reason='action_not_allowed:' + action_id)
         candidate = before['actions'].get(action_id)

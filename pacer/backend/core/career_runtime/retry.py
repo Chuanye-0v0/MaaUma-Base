@@ -55,18 +55,33 @@ def _dispatch(host, page, race, budget, role, proof):
     return True
 
 
-def handle_retry(host, page, role):
+def decline_disabled_retry(host, page):
+    """Only a saved explicit off rule may dismiss an unsolicited dialog."""
+    race = host.state.get('race') or {}
+    config = host.plan.get('race_retry')
+    if not race or not config or race.get('phase') != 'ranked':
+        return False
+    role = host._clock_category()
+    if not role or retry_mode(config, role) != 'off':
+        return False
+    # A ranked page never authorizes an additional retry or clock use.
+    return handle_retry(host, page, role, decline_only=True)
+
+
+def handle_retry(host, page, role, *, decline_only=False):
     """Return True only when this frame is owned by retry handling."""
     state = host.state
     race, pending = state.get('race') or {}, state.get('pending') or {}
     config = host.plan.get('race_retry')
     if (not race or not pending or race.get('turn') != state['turn'] or pending.get('turn') != state['turn']
             or pending.get('action') != 'race:' + (race.get('name') or 'goal')
-            or race.get('phase') not in ('submitted','result')):
+            or race.get('phase') not in (('ranked',) if decline_only else ('submitted','result'))):
         return False
     phase = race.get('retry_phase')
     text = '\n'.join(s for s, _, _ in page.labels)
     prompt = clock.retry_prompt_visible(text)
+    if decline_only and (not prompt or not config or retry_mode(config, role) != 'off'):
+        return False
     paired = page.has('重新挑战', 1050, 1265, 0, 360) and page.has('下一页', 1060, 1265, 361, 704)
     if phase == 'sent' and not prompt:
         if paired and not page.has('首战告捷|^第?1名$', 0, 431):

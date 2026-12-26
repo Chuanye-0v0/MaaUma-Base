@@ -43,7 +43,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
             int turn=(int?)g["turn"]??-1;
             if(turn is <12 or >=72)continue;
             fixedRaces[turn]=new(g.Str("name")??"个人目标",g.Str("grade")??"目标",
-                g.Str("description")??"按目标参赛","goal."+turn,"#9F1239","#E11D48");
+                g.Str("description")??"按目标参赛","goal."+turn,"#9F1239","#E11D48",g.Str("race_id"));
         }
         return fixedRaces;
     }

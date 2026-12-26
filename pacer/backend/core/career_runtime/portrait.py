@@ -13,7 +13,7 @@ import re
 
 from .flow import NEXT_HANDLER, REOBSERVE, PageRoute, save_consumption
 from .screen import Page, Hold, Halt, bright_green
-from .races import post_race_visible, race_home
+from .races import manual_retry_prompt, race_home, race_transition_wait
 from .support import advance_support, prepare_support, SupportRequest
 
 
@@ -247,6 +247,19 @@ class PortraitCareer:
     def _loading(self,p):
         if p.has('正在下载|加载中|连接中') and not self.home_visible(p):
             return self._wait('等待加载超时，当前进度已保留',25,.6)
+        race = self.state.get('race')
+        if manual_retry_prompt(p, race):
+            from .retry import decline_disabled_retry
+            if decline_disabled_retry(self, p):
+                return self._acted()
+            if getattr(self, '_manual_retry_seen', False):
+                raise Hold('请手动确认或取消重赛，再点继续原局')
+            self._manual_retry_seen = True
+            self.log.wait(.28)
+            return REOBSERVE
+        self._manual_retry_seen = False
+        if reason := race_transition_wait(p, race):
+            return self._wait(reason, 30, .4)
         return NEXT_HANDLER
 
     def in_career_screen(self, p):

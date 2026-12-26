@@ -76,6 +76,8 @@ def card_controls(image, tokens, result):
     """Arrows on the all-results picker point from the newest roll to the original."""
     labels=[]
     for token in tokens:
+        if token.get('confidence', 0) < .85 or len(token.get('bbox', ())) != 4:
+            continue
         x, y, r, b = token['bbox']
         if not (130 < x < r < 600 and 100 <= y < b <= 185):
             continue
@@ -84,7 +86,7 @@ def card_controls(image, tokens, result):
             labels.append(0)
         elif match := re.fullmatch(r'新因子([1-9][0-9]?)',name):
             labels.append(int(match[1]))
-    if len(labels)!=1:return
+    if len(set(labels))!=1:return
     result['factor_card']=labels[0]
     for action,x in (('factor_card_newer',59),('factor_card_older',661)):
         patch=image[114:187,x-28:x+29]
@@ -241,17 +243,21 @@ def stitch(all_rows,following):
     return None
 
 
-def whole_list(device,observed):
+def whole_list(device,observed,*,picker=False):
     """Only swipe the sheet; return its freshest visible controls even on a partial read."""
     first=observed.get('factor_observation') or {}
+    original_index = observed.get('factor_card')
     def sheet(frame):
+        if picker and (frame.get('factor_sheet_kind') != 'picker' or
+                       frame.get('factor_card') != original_index):
+            return False
         controls=frame.get('actions') or {}
         return (frame.get('page')=='factor_result' and frame.get('endpoint')==device.endpoint
                 and ('confirm_factors' in controls or 'select_original_factors' in controls or 'open_factor_choices' in controls)
                 and (frame.get('factor_observation') or {}).get('rail'))
-    if observed.get('factor_sheet_kind') in ('picker','picker_notice'):
+    if not picker and observed.get('factor_sheet_kind') in ('picker','picker_notice'):
         return observed  # Contents were scored on the result sheet, before this carousel.
-    if first.get('complete') or not first.get('coverage') or not sheet(observed) or not _at_top(first):
+    if first.get('complete') or not sheet(observed) or (not picker and (not first.get('coverage') or not _at_top(first))):
         return observed
 
     current=observed
@@ -271,6 +277,15 @@ def whole_list(device,observed):
         current=after
         return bool(sheet(current))
 
+    if picker:
+        # A player may leave the card halfway down its white-factor list.
+        for _ in range(8):
+            first=current['factor_observation']
+            if _at_top(first):break
+            if not move(False):return current
+        first=current['factor_observation']
+        if first.get('complete') or not first.get('coverage') or not _at_top(first):
+            return current
     rows=first.get('rows',[])
     complete=False
     for step in range(8):
