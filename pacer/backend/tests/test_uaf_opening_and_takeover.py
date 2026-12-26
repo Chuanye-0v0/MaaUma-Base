@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import sys
 
 import cv2
+import numpy as np
 import pytest
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -915,3 +916,95 @@ def test_intro_double_triangle_skip_and_no_blind_tap(tmp_path):
         assert not fresh.movie_skip(blocked)
         assert not fresh.taps
     assert not _make_pilot(tmp_path).movie_skip(page)
+
+
+@pytest.mark.parametrize("x,y", [(650,1215),(656,1216),(643,1208),(665,1220)])
+def test_intro_icon_tracks_visible_glyph_after_slow_start(tmp_path,x,y):
+    from core.career_runtime.flow import REOBSERVE
+    actor=_make_pilot(tmp_path)
+    actor.idle=0
+    actor.allow_start=True
+    actor.state.update(checked_deck=True, spent_tp=15, entry_pending=True, locked_deck=LOCKED_DECK)
+    video=_opening_screen(("@Sonon Elfie",214,886),("【U.A.F.】终于开赛啦!!!!",234,938))
+    for _ in range(8):
+        assert actor._opening(video) is REOBSERVE
+    assert actor.taps==[]
+    cv2.circle(video.im, (x,y), 37, (255,255,255), -1)
+    for dx in (x-16,x-4):
+        cv2.fillConvexPoly(video.im,np.array([[dx,y-15],[dx+12,y],[dx,y+15]],np.int32),(22,71,141))
+    cv2.rectangle(video.im,(x+8,y-15),(x+15,y+15),(22,71,141),-1)
+    for _ in range(8):
+        assert actor._opening(video) is REOBSERVE
+    assert actor.taps==[("film-control",(x,y))]
+    dialog=_opening_screen(("缩短事件设置",360,327),("缩短所有事件",239,573),("确定",361,902))
+    dialog.im[540:602,43:91]=(78,211,88)
+    dialog.im[874:946,231:482]=(78,211,88)
+    assert actor._opening(dialog) is NEXT_HANDLER and actor.story(dialog)
+    assert actor.taps==[("film-control",(x,y)),("shorten-ok",(360,920))]
+    assert actor.state["entered"] and not actor.state["entry_pending"] and actor.state["spent_tp"]==15
+
+
+def test_first_intro_skip_after_initial_wait_uses_actual_offset(tmp_path):
+    actor=_make_pilot(tmp_path)
+    actor.idle=5
+    actor.allow_start=True
+    actor.state.update(checked_deck=True,spent_tp=15,entry_pending=True,locked_deck=LOCKED_DECK)
+    video=_opening_screen(("艾尔菲",618,49),("@Sonon Elfie",214,886))
+    cv2.circle(video.im,(656,1216),37,(255,255,255),-1)
+    for dx in (640,652):
+        cv2.fillConvexPoly(video.im,np.array([[dx,1201],[dx+12,1216],[dx,1231]],np.int32),(22,71,141))
+    cv2.rectangle(video.im,(664,1201),(671,1231),(22,71,141),-1)
+    actor._opening(video)
+    assert actor.taps==[('film-control',(656,1216))]
+
+
+@pytest.mark.parametrize("accept_y,skip_y", [(717,829),(829,717)])
+def test_uaf_tutorial_uses_decline_label_before_reward_scoring(tmp_path,accept_y,skip_y):
+    from core.career_runtime.flow import REOBSERVE
+    pilot=_make_pilot(tmp_path)
+    pilot.state.update(checked_deck=True,locked_deck=LOCKED_DECK,spent_tp=15,entry_pending=True)
+    pilot.idle=5
+    pilot.allow_start=True
+    page=_opening_screen(("新手教程",174,222),("U.A.F. Ready GO!",245,260),
+                         ("听取说明",180,accept_y),("不听取说明",192,skip_y),("跳过",244,1243))
+    # Reaching the offer is sufficient to finish the introduction.
+    assert pilot._opening(page) is NEXT_HANDLER
+    assert pilot.state["entered"] and not pilot.state["entry_pending"]
+    assert pilot.route(page)
+    assert pilot.taps==[("tutorial-decline",(192,skip_y))]
+    assert pilot.route(page)
+    assert len(pilot.taps)==1 and pilot.state["spent_tp"]==15
+    assert not pilot.state.get("pending")
+
+
+def test_tutorial_handoff_without_top_title_and_after_topic_selection(tmp_path):
+    pilot=_make_pilot(tmp_path)
+    pilot.state.update(entered=True)
+    pair=_opening_screen(("听取说明",182,717),("不听取说明",196,829),("记录",552,1224))
+    assert pilot.route(pair)
+    topic=_opening_screen(("新手教程",163,215),("了解养成目标",189,491),
+                          ("了解竞技项目",171,607),("不需要了",176,838),("跳过",238,1245))
+    assert pilot.route(topic)
+    assert pilot.taps==[("tutorial-decline",(196,829)),("tutorial-end",(176,838))]
+
+
+def test_tutorial_cannot_select_unrelated_dialog_or_text(tmp_path):
+    from core.career_runtime.choices import tutorial_navigation
+    for labels in [
+        [("不需要了",182,829),("跳过",211,1247)],
+        [("是否听取说明？",142,933),("记录",571,1247)],
+        [("不听取说明",180,831),("选项效果",632,920),("记录",551,1245)],
+        [("新手教程",171,217),("听取说明",188,716),("不听取说明",194,828),("购买",507,1065)],
+        [("新手教程",171,217),("听取说明",188,716),("不听取说明",194,828),("取消",100,1080)],
+    ]:
+        assert tutorial_navigation(_opening_screen(*labels)) is None
+
+
+def test_missing_cards_distinguishes_a_new_record_from_a_resume(tmp_path,monkeypatch):
+    pilot=_make_pilot(tmp_path)
+    monkeypatch.setattr(pilot,"_recover_sibling_deck",lambda:(None,None))
+    with pytest.raises(Hold) as err:
+        pilot.adopt_active_career(_opening_screen(("初级出道前",267,55)))
+    msg=str(err.value)
+    assert "继续原局" in msg and "五张" in msg and "借卡" in msg
+    assert "编成" in msg and not pilot.taps

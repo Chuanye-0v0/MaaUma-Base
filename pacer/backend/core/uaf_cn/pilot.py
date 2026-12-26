@@ -1,6 +1,7 @@
 """UAF's scenario adapter for the common CN portrait controller."""
 from pathlib import Path
 from ..career_runtime.portrait import PortraitCareer
+from ..career_runtime.choices import tutorial_navigation
 from ..career_runtime.races import race_home
 from .device import Hold, vivid
 from .opening import auto_plan_dismiss_action, bright_green, final_trainee_matches, normal_tab_action, setup_action, ready_to_spend
@@ -98,6 +99,16 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 and normal_tab_action(p)):
             self.save(entered=False, verified_variant=None)
             self.log.event('restore-opening', message='仍在自主训练最终确认页，切回普通养成后重新核对')
+        # A visible broadcast is still playing after the five-frame setup
+        # timeout. Keep the original TP receipt until the first in-career page.
+        if (st.get('entry_pending') and st.get('turn') == 0 and not self.in_career_screen(p)
+                and not p.has('最终确认|选择剧本|协助卡编成|开始养成|^主页$|取消|购买|支付|确认执行|训练值不足|网络错误')):
+            if p.has(r'SONONELFIE|艾尔菲频道|终于开赛'):
+                self._intro_playing = True
+            if getattr(self, '_intro_playing', False) or getattr(self, '_opening_skip_sent', False):
+                if self.movie_skip(p):
+                    return self._acted()
+                return self._wait('等待 UAF 片头结束，已保留本局开局记录', 60, .4)
         return super()._opening(p)
 
     def in_career_screen(self, p):
@@ -106,6 +117,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         if auto_plan_dismiss_action(p) is not None:
             return False
         return bool(super().in_career_screen(p)
+                    or tutorial_navigation(p)
                     or training_visible(p)
                     or (p.has('^竞技项目详情$', 0, 120) and p.has('关闭', 1120))
                     or (p.has('^商量$', 0, 112) and p.has('可商量次数'))
@@ -204,7 +216,9 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             self.save(**updates)
             self.log.event('entered', message='已复用最近本机卡组记录，直接接管当前 UAF 局内进度')
             return True
-        raise Hold('已在育成局内，但新记录尚未读取本局 6 张支援卡；请点「继续本轮」接管原记录，或在方案开启「按方案配卡」')
+        raise Hold('已在育成局内，缺少本局六张支援卡。若有开局记录，请用原记录点「继续原局」或「继续本轮」。'
+                   '手动开局时请按实际阵容填好卡组编号、五张自有卡和好友借卡，开启「按方案配卡」并保存。'
+                   '下局也可从编成确认前交给脚本读取。')
 
     def movie_skip(self, p):
         if p.has('跳过确认'):
@@ -219,7 +233,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 or st.get('turn') != 0 or st.get('pending') or st.get('actions')
                 or p.has('取消|确认|购买|支付|返回|主页|养成!|下载|加载|训练值不足|选择剧本|选项效果')):
             return False
-        button = meet_skip_button(p.im, center_x=650)
+        button = meet_skip_button(p.im, center_x=653, tolerance=18)
         if not button or getattr(self, '_opening_skip_sent', False):
             return False
         self._opening_skip_sent = True
@@ -461,6 +475,22 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         return True
 
     def route(self,p):
+        # These offers are ordinary story buttons but carry no skill or
+        # attribute rewards. Use their visible label even during entry.
+        tutorial = tutorial_navigation(p)
+        if tutorial:
+            action, point = tutorial
+            if getattr(self, '_tutorial_choice', None) == action:
+                self._tutorial_reads += 1
+                if self._tutorial_reads % 4:
+                    self.log.wait(.35)
+                    return True
+            else:
+                self._tutorial_choice, self._tutorial_reads = action, 0
+            self.tap(action, point)
+            self.log.wait(.45)
+            return True
+        self._tutorial_choice = None
         if auto_act := auto_plan_dismiss_action(p):
             self.tap(auto_act[0], auto_act[1], limit=3)
             self.log.wait(0.45)

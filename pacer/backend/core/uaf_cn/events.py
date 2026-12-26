@@ -512,16 +512,22 @@ class Events:
                 more.append(tail)
             opts=effects(detail,more)
             self.tap('hide-effects',back)
-            current=self.page(.42)
-            fresh=button_points(current)
-            if not fresh and current.has('选项效果'):
-                current=self.page(.46)
-                fresh=button_points(current)
-            if len(fresh)!=len(points) or any(abs(a[1]-b[1])>18 for a,b in zip(points,fresh)):
-                raise Hold('返回事件后选项布局变化')
-            if not any(_key(v) and _key(v) in _key(current.text) for v in [title,*names]):
-                raise Hold('返回事件后标题或选项变化')
-            points=fresh
+            # The close animation can outlive the panel text or one row.
+            # Reobserve without sending another close or reusing stale taps.
+            for wait in (.42, .30, .38):
+                current = self.page(wait)
+                fresh = button_points(current)
+                if (current.has('^选项$') or len(fresh) != len(points)
+                        or any(abs(a[1] - b[1]) > 18 for a, b in zip(points, fresh))):
+                    mismatch = '返回事件后选项布局变化'
+                    continue
+                if not any(_key(v) and _key(v) in _key(current.text) for v in [title, *names]):
+                    mismatch = '返回事件后标题或选项变化'
+                    continue
+                points = fresh
+                break
+            else:
+                raise Hold(mismatch)
             if ckey and len(opts)==len(points) and all(s.strip() for s in opts):
                 learned=dict(self.state.get('learned_events') or {})
                 learned[ckey]=list(opts)

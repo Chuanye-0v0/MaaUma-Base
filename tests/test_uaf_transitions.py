@@ -193,3 +193,39 @@ def test_duplicate_title_unresolved_without_deck(api,tmp_path):
     assert api.events.lookup(tmp_path/'uaf',p,plan,2) is None
     plan['deck']=[dict(card_id=1)]
     assert api.events.lookup(tmp_path/'uaf',p,plan,2)['story_id']=='1'
+
+
+@pytest.mark.parametrize('scale', [1,2])
+def test_return_light_effect_does_not_extend_option_hitbox(api,scale):
+    from core.auto_trainer.event_options import detect_event_option_layout,event_option_rows_ready
+    im=np.full((1280,720,3),64,np.uint8)
+    for top in (681,793):
+        im[top:top+73,26:694]=246
+    # A narrow bright trail after closing the effects panel touches row 2.
+    im[864:911,331:347]=250
+    im=np.repeat(np.repeat(im,scale,0),scale,1)
+    assert event_option_rows_ready(im)
+    result=detect_event_option_layout(im)
+    assert result['option_count']==2
+    assert all(abs(y/scale-want)<=1 for (_,y),want in zip(result['ordered_points'], [717,829]))
+
+
+def test_after_close_delayed_effect_panel_never_reclicks_or_picks_unrelated(api,monkeypatch,tmp_path):
+    c,p=event_case(api,monkeypatch,tmp_path,None)
+    modal=scene(api,('选项',322),('关闭',933))
+    c.page.side_effect=[modal,modal,scene(api),p]
+    monkeypatch.setattr(api.events,'_bar',lambda *_:None)
+    monkeypatch.setattr(api.events,'effects',lambda *_:['体力-15','体力+10'])
+    monkeypatch.setattr(api.events,'button_points',lambda candidate: [(360,717),(360,829)] if candidate is p else [])
+    assert api.events.Events.handle_options(c,p)
+    assert c.tap.call_count==3
+    assert c.tap.call_args_list[0].args[0]=='event-effects'
+    assert c.tap.call_args_list[1].args[0]=='hide-effects'
+    assert c.tap.call_args_list[2].args[1]==(360,829)
+    c.tap.reset_mock()
+    other=scene(api, ('陌生标题',260),('不同甲',717),('不同乙',829),('选项效果',945))
+    c.page.side_effect=[modal,other,other,other]
+    monkeypatch.setattr(api.events,'button_points',lambda _: [(360,717),(360,829)])
+    with pytest.raises(api.Hold,match='标题或选项变化'):
+        api.events.Events.handle_options(c,p)
+    assert c.tap.call_count==2

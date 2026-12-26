@@ -145,6 +145,15 @@ def detect_event_option_layout(img: np.ndarray, *, visible_text=None) -> dict[st
     for contour in contours:
         x, y, w, h = cv2.boundingRect(contour)
         if w > width * 0.65 and h > height * 0.02:
+            # A narrow sparkle can touch the white card while the effects
+            # popup fades out. Locate the full-width body, not the trailing
+            # glow. Keep both the original width and regular-spacing checks.
+            if h > height * .07:
+                across = np.count_nonzero(mask[y:y+h, x:x+w], axis=1)
+                body = np.flatnonzero(across > w * .5)
+                if body.size and body[-1] - body[0] + 1 > height * .02:
+                    y += int(body[0])
+                    h = int(body[-1] - body[0] + 1)
             boxes.append((x, y, w, h))
     boxes.sort(key=lambda item: item[1])
     option_boxes: list[tuple[int, int, int, int]] = []

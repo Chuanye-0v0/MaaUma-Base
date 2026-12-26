@@ -19,6 +19,26 @@ def option_layout(image, visible_text=None, *, detector=detect_event_option_layo
     return {'points':{'top':point},'ordered_points':[point],'option_count':1}
 
 
+def tutorial_navigation(p):
+    """Handle system tutorial choices without looking for reward details."""
+    if not p.has('听取|聽取|不需要了|无需说明|跳过说明', 345, 1090, 45, 688):
+        return None
+    if p.has('取消|购买|支付|使用道具|消耗训练值|重赛确认|指定因子'):
+        return None
+    title = p.has('新手教[程学學]|新手引导|玩法说明|剧本说明|新手指引', 0, 366)
+    accept = p.point(r'^(?:听取|聽取)(?:详细)?[说說]明[!。]?$',
+                     345, 1090, 45, 688)
+    decline = p.point(r'^(?:(?:暂时|暂)?不(?:听取|聽取)(?:详细)?[说說]明|无需说明|跳过说明)[!。]?$',
+                      345, 1090, 45, 688)
+    if decline and (title or (accept and abs(decline[1] - accept[1]) > 45)):
+        return 'tutorial-decline', decline
+    if title and p.has('^了解|^关于|^如何', 320, 1000):
+        end = p.point(r'^不需要了[!。]?$', 345, 1090, 45, 688)
+        if end:
+            return 'tutorial-end', end
+    return None
+
+
 def button_points(p):
     if not event_option_rows_ready(p.im):
         return []

@@ -12,19 +12,24 @@ from .opening import bright_green
 from .vision import parse_turn, CLOCKS
 
 
-def meet_skip_button(image, *, center_x=655):
+def meet_skip_button(image, *, center_x=655, tolerance=5):
     """White disk, two right-facing triangles and a vertical bar, not the menu."""
     if image.shape != (1280,720,3):
         return None
-    left=center_x-38
-    disk=image[1177:1253,left:left+76]
-    if (disk.min(axis=2)>220).mean()<.50:
-        return None
-    h,s,v=cv2.split(cv2.cvtColor(disk,cv2.COLOR_BGR2HSV))
+    # The introductory movie and the meet camera place this glyph a few
+    # pixels apart. Locate it first, then check the white disc around it.
+    top = 1177
+    left = center_x - 38
+    tile = image[top:top+76, left:left+76]
+    h,s,v=cv2.split(cv2.cvtColor(tile,cv2.COLOR_BGR2HSV))
     brown=(h>=3)&(h<=27)&(s>=96)&(v>72)&(v<233)
     for dx,dy,w,hgt,area in cv2.connectedComponentsWithStats(brown.astype(np.uint8))[2][1:]:
         if not (28<=w<=36 and 25<=hgt<=34 and 490<=area<=801 and
-                abs(dx+w/2-38)<5 and abs(dy+hgt/2-39)<5):
+                abs(dx+w/2-38)<tolerance and abs(dy+hgt/2-39)<tolerance):
+            continue
+        x, y = int(left+dx+w//2), int(top+dy+hgt//2)
+        disk = image[y-38:y+38, x-38:x+38]
+        if disk.shape[:2] != (76,76) or (disk.min(axis=2)>220).mean()<.50:
             continue
         glyph=cv2.resize(brown[dy:dy+hgt,dx:dx+w].astype('uint8'),(32,30),
                          interpolation=cv2.INTER_NEAREST)
@@ -34,7 +39,7 @@ def meet_skip_button(image, *, center_x=655):
                glyph[12:18,k+4:k+9].mean()>.74 and
                glyph[:6,k+7:k+11].mean()<.28 and glyph[-6:,k+7:k+11].mean()<.28
                for k in (0,12)):
-            return (int(left+dx+w//2),int(1177+dy+hgt//2))
+            return x, y
     return None
 
 
