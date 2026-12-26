@@ -202,7 +202,7 @@ def _has_runnable_skills(snapshot) -> bool:
 
 
 def filter_parent_terminal_list(snapshot, aptitudes, *, backend_root=None) -> dict:
-    """Filter D/E/F/G skills to avoid and demote B/C skills behind universal/A/S tiers."""
+    """Demote low aptitude requests without treating explicit entries as bans."""
     if not isinstance(snapshot, dict) or not aptitudes:
         return snapshot
     if 'tiers' not in snapshot and isinstance(snapshot.get('skill_ids'), list):
@@ -245,9 +245,9 @@ def filter_parent_terminal_list(snapshot, aptitudes, *, backend_root=None) -> di
             kept_active.append({**tier, 'skills': merged})
 
     for sid in low_skills:
-        if sid not in avoid_set:
-            avoid_set.add(sid)
-            avoid.append(sid)
+        if sid not in bc_seen:
+            bc_seen.add(sid)
+            bc_skills.append(sid)
 
     inactive = tiers[through:]
     if not kept_active and not bc_skills:
@@ -319,7 +319,7 @@ class Skills(TerminalSkills):
             if not resuming:
                 filtered = self.terminal_list()
                 if not _has_runnable_skills(filtered):
-                    self.log.event('skill-skip', message='终局学技 · 清单内无高适性可购技能，跳过购买')
+                    self.log.event('skill-skip', message='终局学技 · 清单内没有允许购买的技能，跳过购买')
                     self.save(skills_done=True)
                     return True
                 # Apply the same aptitude reading to the first purchase and its saved goal.

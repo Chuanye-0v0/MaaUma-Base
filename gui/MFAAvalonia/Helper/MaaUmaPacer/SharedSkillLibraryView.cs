@@ -308,6 +308,9 @@ public sealed partial class SharedSkillLibraryView : UserControl
             item.Click += async (_, _) => await FileAction(operation);
             menu.Items.Add(item);
         }
+        var text = new MenuItem { Name="SkillListPaste", Header="粘贴群消息…", IsEnabled=!IsHistory };
+        text.Click += async (_, _) => await PasteSkills();
+        menu.Items.Add(text);
         Option("从 JSON 文件导入…", Import);
         if(!StrategyPackCatalog.IsSessionLaunch && StrategyPackCatalog.SkillLadderPresets.Count>0)
         {
@@ -326,6 +329,22 @@ public sealed partial class SharedSkillLibraryView : UserControl
         if (File.Exists(harvest)) Option("从本机收菜清单导入…", _ => ImportLocal(harvest));
         if (File.Exists(pacer)) Option("从本机育成方案导入…", _ => ImportLocal(pacer));
         menu.ShowAt(button);
+    }
+
+    private async Task PasteSkills()
+    {
+        if (IsHistory || TopLevel.GetTopLevel(this) is not Window owner) return;
+        var currentDraft = draft;
+        var destinations = Tiers.OfType<JObject>().Select((tier,i) =>
+            $"{tier["id"]}  {GroupName(i)}").ToArray();
+        var result = await SharedTextImport.Skills(owner,destinations,
+            selected < Tiers.Count ? selected : 0,membership.Keys);
+        if (result == null || IsHistory || !ReferenceEquals(draft,currentDraft)) return;
+        selected = result.Destination;
+        var changes = result.Items.Where(item => !membership.ContainsKey(item.Id)).ToArray();
+        foreach (var item in changes) Group(selected).Add(item.Id);
+        UpdateContent();
+        Feedback($"已将 {changes.Length} 项加入「{GroupName(selected)}」，保存清单后生效。");
     }
 
     private async Task ImportLocal(string path)

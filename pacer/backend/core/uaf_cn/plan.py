@@ -132,6 +132,8 @@ def compile_request(request,reference=REFERENCE):
     if finish not in ('skip','manual','list'):
         raise Hold('请选择育成结束时的处理方式')
     learn=None
+    if "spend_down" in request and type(request["spend_down"]) is not bool:
+        raise Hold("终局补学开关无效")
     if finish=='list':
         from ..shared_skill_list import normalize_skill_list
         src=request.get('skill_list')
@@ -169,15 +171,21 @@ def compile_request(request,reference=REFERENCE):
     from ..career_runtime.services import freeze_services
     from ..career_runtime.tp import freeze
     budget=freeze(request.get("tp_refill"))
-    return dict(**freeze_services(request),schema='maauma.uaf.plan.v1',uma_id=int(cid),name=row['name'],outfit=row['outfit'],mode=mode,
+    local={}
+    if strategy['id'].startswith('uaf.r5.'):
+        if type(request.get('dynamic_risk',True)) is not bool:
+            raise Hold('动态风险开关无效')
+        local.update(strategy_version=strategy['version'],dynamic_risk=request.get('dynamic_risk',True))
+    return dict(**freeze_services(request),**local,schema='maauma.uaf.plan.v1',uma_id=int(cid),name=row['name'],outfit=row['outfit'],mode=mode,
                 strategy=strategy['name'],strategy_id=strategy['id'],variant=strategy['variant'],
                 profile=profile_for(mode,request),
                 goals=fixed,branch_days=branch,schedule=schedule,fan_race=fan_race,consult=True,select_variant=True,
                 support_deck=support,borrow_card_id=borrowed,owned_ids=owned,
                 borrow_min_level=number(request.get('borrow_min_level') or 1,1,50,'好友卡等级'),
                 borrow_min_break=number(request.get('borrow_min_break',0),0,4,'好友卡突破'),
-                max_risk=number(request.get('max_risk',28 if strategy['name'] in ('R3','R3-Local') else (9 if mode=='parent' else 28)),0,100,'失败率'),
+                max_risk=number(request.get('max_risk',28 if strategy['name'] in ('R3','R3-Local','R5','R5-L') else (9 if mode=='parent' else 28)),0,100,'失败率'),
                 tp_limit=30,tp_budget=budget,use_items=any(budget.values()),finish=finish,skill_list=learn,
+                spend_down=finish=='list' and request.get('spend_down',True),
                 skill_target=target,evolution_policy=evolution,event_choices=events,
                 condition_days=[r['turn'] for r in goals if r['type']=='condition'],
                 label=str(request.get('label',''))[:80])

@@ -194,11 +194,12 @@ def test_reverse_target_correction_and_physical_top_are_bounded(backend, tmp_pat
             adapter.swipe_backward()
             adapter._reverse_drift = -60.0
             n_swipes = len(adb.swipes)
+            before_adjustments = adapter.reverse_feedback_swipe_count
             adapter.capture_page(('gold',))
             assert len(adb.swipes) == n_swipes + 1
             assert adb.swipes[-1][0:2] == ('nudge', True)
             assert abs(adapter._reverse_drift) <= 12
-            assert adapter.reverse_feedback_swipe_count == 1
+            assert adapter.reverse_feedback_swipe_count == before_adjustments+1
             # Simulate a previous navigation that actually reached the top.
             adapter._reverse_page_index = 1
             adb.offset = 0
@@ -212,16 +213,16 @@ def test_reverse_target_correction_and_physical_top_are_bounded(backend, tmp_pat
 
 @pytest.mark.parametrize('backend', _BACKENDS, ids=('base', 'bridge'))
 @pytest.mark.parametrize('shifts', ([360, 350], [350]), ids=('overlap-tail', 'single-tail'))
-def test_reverse_first_step_preserves_legacy_low_gain_calibration(backend, shifts, tmp_path):
+def test_reverse_first_step_uses_current_360px_profile(backend, shifts, tmp_path):
     with _backend_modules(backend) as (mod, scroll):
         adapter, adb, session = _adapter(mod, scroll, shifts, tmp_path)
         adb.first_gain = adb.regular_gain = 0.735
         with patch.object(mod.time, 'sleep'), patch.object(scroll, 'measure_skill_overlap', side_effect=_synthetic_measure):
             assert adapter.begin_reverse_selection(shifts, 4)
             adapter.swipe_backward()
-            # Legacy calibration used 490 * 350 / 360 for the tail, and
-            # 490 for a one-step list. A universal .82 would undershoot.
-            assert adb.swipes[0] == ('overlap', True, 476 if len(shifts) > 1 else 490)
+            # The first reverse stroke tracks the current 360 px profile,
+            # shortened only when the final forward movement was partial.
+            assert adb.swipes[0] == ('overlap', True, 350 if len(shifts) > 1 else 360)
             assert adapter._reverse_page_index == len(shifts) - 1
             assert abs(adb.offset - sum(shifts[:-1])) <= 16
 

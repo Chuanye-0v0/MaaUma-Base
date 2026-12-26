@@ -38,7 +38,7 @@ public sealed partial class UmaWorkflowLibraryView
             bool parent=modeId==ParentPlan;
             items.Add(new("策略",UafRunOptions.StrategyTitle(parent,opt),1,[UafRunOptions.StrategyId(parent,opt)]));
             items.Add(new("目标属性",UafRunOptions.GoalLine(opt,parent),1));
-            var defRisk=UafRunOptions.StrategyId(parent,opt).StartsWith("uaf.r3.",StringComparison.Ordinal)?"28":(parent?"9":"28");
+            var defRisk=UafRunOptions.DefaultRisk(parent,UafRunOptions.StrategyId(parent,opt)).ToString();
             items.Add(new("训练失败率",((string?)opt["failure_limit"]??defRisk)+"% 以内",2));
         }
         var eq=EquipmentText(setup);
@@ -89,12 +89,13 @@ public sealed partial class UmaWorkflowLibraryView
         if(IsUaf){
             cost.Insert(0,new("开局 TP","每局最多 30",2));
             cost.Insert(1,new("整轮补给",CareerRunSettings.RefillSummary(career),2));
+            cost.Insert(2,new("重赛闹钟",CareerRunSettings.ClockSummary(career),2));
             return new(title,name,detail,$"UAF · 连续 {CareerCount(doc)} 局 · "+(modeId==ParentPlan?RerollSummary(career):"保留初次因子"),
                 dirty,items.ToArray(),cost.ToArray());
         }
         var retry=opt.Obj("race_retry");
         var clock=retry==null?(!cut?"沿用原设置 · 已开":setup.Bool("debut_clock_retry")==true?"出道重赛":"关闭"):
-            retry.Bool("enabled")==true?$"最多 {retry["max_clock_uses"]??3} 个":"关闭";
+            CareerRunSettings.ClockSummary(opt);
         cost.Add(new("重赛闹钟",clock,2));
         return new(title,name,detail,string.Join("　",cost.Select(c=>c.Title+" "+c.Value)),dirty||MissingStrategy!=null,items.ToArray(),cost.ToArray());
     }

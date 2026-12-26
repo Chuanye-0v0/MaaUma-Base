@@ -134,7 +134,7 @@ def validate_store(value, library=None):
         seen_ids, seen_names = (set(), set())
         for row in rows:
             fields = {'id', 'name', 'skill_ids'} if kind == 'skills' else {'id', 'name', 'weights', 'star_weights'}
-            optional = {'requirements', 'designated_factor'} if kind == 'factors' else set()
+            optional = {'requirements', 'designated_factor', 'score_scope'} if kind == 'factors' else set()
             if not isinstance(row, dict) or set(row) - optional != fields:
                 raise ValueError('harvest_preset_fields_invalid')
             identity, name = (_text(row['id'], 'harvest_preset_id_invalid'), _text(row['name'], 'harvest_preset_name_invalid'))
@@ -171,6 +171,10 @@ def validate_store(value, library=None):
                         item['scores'] = list(scores)
                     clean.append(item)
                 profile = dict(id=identity, name=name, weights=clean, star_weights=list(stars))
+                if 'score_scope' in row:
+                    if row['score_scope'] != 'white':
+                        raise ValueError('harvest_factor_score_scope_invalid')
+                    profile['score_scope'] = 'white'
                 if 'requirements' in row:
                     profile['requirements'] = validate_requirements(row['requirements'], factor_keys)
                 # The pass selects one factor across both colors. The game rolls its stars.
@@ -232,7 +236,7 @@ def snapshot(value):
     return dict(version=1, skill_list=copy.deepcopy(next((r for r in value['skills'] if r['id'] == selected['skill_list_id']), None)), factor_profile=copy.deepcopy(next((r for r in value['factors'] if r['id'] == selected['factor_profile_id']), None)), **_limits(selected))
 
 def validate_snapshot(value, library=None):
-    if not isinstance(value, dict) or set(value) - {'reroll_sources'} != {'version', 'skill_list', 'factor_profile', 'rerolls', 'tp_budget', 'jewel_budget'}:
+    if not isinstance(value, dict) or set(value) - {'reroll_sources','spend_down'} != {'version', 'skill_list', 'factor_profile', 'rerolls', 'tp_budget', 'jewel_budget'}:
         raise ValueError('harvest_snapshot_invalid')
     skill, factor = value['skill_list'], value['factor_profile']
     if any(item is not None and not isinstance(item, dict) for item in (skill, factor)):
@@ -257,6 +261,10 @@ def validate_snapshot(value, library=None):
     result = snapshot(validate_store(store, library))
     if shared is not None:
         result['skill_list'] = shared
+    if 'spend_down' in value:
+        if type(value['spend_down']) is not bool:
+            raise ValueError('harvest_snapshot_invalid')
+        result['spend_down']=value['spend_down']
     return result
 
 
@@ -278,46 +286,185 @@ def harvest_learning_request(context, prior):
     return actual
 
 
+SCENARIO_EVOLUTION_GOLDS = frozenset({
+    'cn-db:210301', 'cn:全神贯注', 'cn:弧线大师', 'cn:好转一息',
+    'cn:全身全灵', 'cn:脱颖而出', 'cn:疾风一文字', 'cn:一鼓作气', 'cn:领先一步',
+})
+
+MINOR_FILLER_GREENS = frozenset({
+    'cn:阴天○', 'cn:雨天○', 'cn:雪天○', 'cn:晴天○', 'cn:路况不佳○',
+    'cn:夏季优俊少女○', 'cn:冬季优俊少女○', 'cn:春季优俊少女○', 'cn:秋季优俊少女○',
+    'cn:擅长外道○', 'cn:擅长内道○', 'cn:非标准距离○', 'cn:逆时针○',
+})
+
+_STYLE_NAME_TO_KEY = {'领跑': 'leader', '跟前': 'front', '居中': 'betweener', '后追': 'chaser'}
+_DIST_FIELD_TO_KEY = {
+    'short_distance': 'short',
+    'mile': 'mile',
+    'middle_distance': 'middle',
+    'long_distance': 'long',
+}
+_HIGH_GRADES = frozenset({'A', 'S', 'SS'})
+
+
+def _chain_eligible(skill, planner_catalog, avoid, held):
+    pending, seen = [skill], set()
+    while pending:
+        current = pending.pop()
+        if current in seen or current in held:
+            continue
+        if current in avoid:
+            return False
+        seen.add(current)
+        row = planner_catalog.maybe_get(current)
+        if row is None or not row.is_verified:
+            return False
+        pending.extend(row.relations.get('lower', []))
+    return True
+
+
+def _list_scope(skill_list):
+    from core.shared_skill_list import resolve_skill_list
+    if isinstance(skill_list, dict) and 'tiers' not in skill_list and 'skill_ids' in skill_list:
+        avoid=list(skill_list.get('avoid',()))
+        return dict(skill_ids=[s for s in skill_list['skill_ids'] if s not in avoid],avoid=avoid)
+    return resolve_skill_list(skill_list)
+
+
 def listed_targets(skill_list, planner_catalog, owned=()):
     """Allowed direct purchases, including only chains without banned new steps."""
-    from core.shared_skill_list import resolve_skill_list
-    scope = resolve_skill_list(skill_list)
+    scope = _list_scope(skill_list)
     avoid, held = set(scope['avoid']), set(owned)
+    return [sid for sid in scope['skill_ids'] if sid not in held and _chain_eligible(sid, planner_catalog, avoid, held)]
 
-    def eligible(skill):
-        pending, seen = [skill], set()
-        while pending:
-            current = pending.pop()
-            if current in seen or current in held:
-                continue
-            if current in avoid:
-                return False
-            seen.add(current)
-            row = planner_catalog.maybe_get(current)
-            if row is None or not row.is_verified:
-                return False
-            pending.extend(row.relations.get('lower', []))
-        return True
 
-    return [sid for sid in scope['skill_ids'] if sid not in held and eligible(sid)]
+def spend_down_targets(skill_list, planner_catalog, owned=()):
+    """All verified, non-avoid skills allowed for list-first + A+B spend-down."""
+    scope = _list_scope(skill_list)
+    avoid, held = set(scope['avoid']), set(owned)
+    if not scope['skill_ids']:
+        return []
+    return [
+        sid for sid, row in planner_catalog.rows.items()
+        if sid not in held and row.is_verified and not row.name_zh_cn.endswith('×')
+        and _chain_eligible(sid, planner_catalog, avoid, held)
+    ]
 
-def prioritize_skills(profile, skill_list, planner_catalog):
-    """Keep the ordered list as the only targets. A lower is not an independent click."""
+
+def prioritize_skills(
+    profile,
+    skill_list,
+    planner_catalog,
+    *,
+    spend_down=False,
+    finish_summary=None,
+    owned_skills=(),
+    available_skills=(),
+):
+    """Keep the ordered list as top priority; optionally fill leftover Pt with A+B."""
     from dataclasses import asdict
     from core.skill_planner.preferences import parse_skill_preference_profile
-    from core.shared_skill_list import resolve_skill_list
-    ids = resolve_skill_list(skill_list)['skill_ids']
+    scope = _list_scope(skill_list)
+    ids = scope['skill_ids']
     usable = [i for i in ids if planner_catalog.maybe_get(i) is not None]
     priorities = {identity: len(usable) - n for n, identity in enumerate(usable)}
     rules = [dict(selector=asdict(r.selector), mode=r.mode, priority=r.priority, weight=r.weight)
              for r in profile.rules if r.mode == 'avoid']
     banned = {rule['selector']['value'] for rule in rules if rule['selector']['kind'] == 'skill_id'}
+    for sid in scope.get('avoid', ()):
+        if sid not in banned:
+            rules.append(dict(selector=dict(kind='skill_id', value=sid), mode='avoid', priority=100))
+            banned.add(sid)
     for sid in banned:
         priorities.pop(sid, None)
-    rules += [dict(selector=dict(kind='skill_id', value=sid), mode='avoid', priority=100)
-              for sid in planner_catalog.rows if sid not in priorities and sid not in banned]
+    if not spend_down or not priorities:
+        rules += [dict(selector=dict(kind='skill_id', value=sid), mode='avoid', priority=100)
+                  for sid in planner_catalog.rows if sid not in priorities and sid not in banned]
+        rules += [dict(selector=dict(kind='skill_id', value=i), mode='must_buy_if_safe', priority=p) for i, p in priorities.items()]
+        return parse_skill_preference_profile(dict(schema_version=profile.schema_version, profile_id=profile.profile_id, base_profile=profile.base_profile, reserve_skill_pt=profile.reserve_skill_pt, filler_policy=profile.filler_policy, max_batch_size=profile.max_batch_size, rules=rules))
+
+    list_distances = set()
+    list_styles = set()
+    for sid in usable:
+        row = planner_catalog.maybe_get(sid)
+        if row is None:
+            continue
+        for d in (row.conditions.get('distance') or ()):
+            if d and d != 'any':
+                list_distances.add(d)
+        for s in (row.conditions.get('style') or ()):
+            if s and s != 'any':
+                list_styles.add(s)
+
+    horse_styles = set()
+    horse_distances = set()
+    if isinstance(finish_summary, dict):
+        if isinstance(finish_summary.get('finish_summary'),dict):
+            finish_summary=finish_summary['finish_summary']
+        run_styles = finish_summary.get('run_styles') or {}
+        if isinstance(run_styles, dict):
+            for cn_name, grade in run_styles.items():
+                key = _STYLE_NAME_TO_KEY.get(cn_name)
+                if key and grade in _HIGH_GRADES:
+                    horse_styles.add(key)
+        for field, key in _DIST_FIELD_TO_KEY.items():
+            if finish_summary.get(field) in _HIGH_GRADES:
+                horse_distances.add(key)
+
+    allowed_styles = list_styles | horse_styles
+    allowed_distances = list_distances | horse_distances
+    owned_set = set(owned_skills or ())
+    hint_map = {}
+    for item in (available_skills or ()):
+        if isinstance(item, dict) and item.get('skill_id'):
+            hint_map[str(item['skill_id'])] = int(item.get('hint_level') or item.get('observed_hint_level') or 0)
+
+    for sid, row in planner_catalog.rows.items():
+        if sid in priorities or sid in banned:
+            continue
+        if not row.is_verified or row.name_zh_cn.endswith('×'):
+            rules.append(dict(selector=dict(kind='skill_id', value=sid), mode='avoid', priority=100))
+            continue
+        dists = [d for d in (row.conditions.get('distance') or ('any',)) if d]
+        styles = [s for s in (row.conditions.get('style') or ('any',)) if s]
+        is_any_dist = 'any' in dists
+        is_any_style = 'any' in styles
+        is_universal = is_any_dist and is_any_style
+        if allowed_styles and not is_any_style and not (set(styles) & allowed_styles):
+            rules.append(dict(selector=dict(kind='skill_id', value=sid), mode='avoid', priority=90))
+            continue
+        if (
+            allowed_distances
+            and not is_any_dist
+            and sid not in SCENARIO_EVOLUTION_GOLDS
+            and not (set(dists) & allowed_distances)
+        ):
+            rules.append(dict(selector=dict(kind='skill_id', value=sid), mode='avoid', priority=90))
+            continue
+
+        w = 0
+        if sid in SCENARIO_EVOLUTION_GOLDS:
+            w += 340
+        if row.rarity == 'gold':
+            lowers = row.relations.get('lower', [])
+            if lowers and any(low in owned_set for low in lowers):
+                w += 150
+            else:
+                w += 55
+        if is_universal:
+            w += 40
+        elif (set(dists) & list_distances) or (set(styles) & list_styles):
+            w += 35
+        else:
+            w += 15
+        if sid in MINOR_FILLER_GREENS:
+            w -= 35
+        w += hint_map.get(sid, 0) * 12
+        if w > 0:
+            rules.append(dict(selector=dict(kind='skill_id', value=sid), mode='prefer', priority=10, weight=float(int(w))))
+
     rules += [dict(selector=dict(kind='skill_id', value=i), mode='must_buy_if_safe', priority=p) for i, p in priorities.items()]
-    return parse_skill_preference_profile(dict(schema_version=profile.schema_version, profile_id=profile.profile_id, base_profile=profile.base_profile, reserve_skill_pt=profile.reserve_skill_pt, filler_policy=profile.filler_policy, max_batch_size=profile.max_batch_size, rules=rules))
+    return parse_skill_preference_profile(dict(schema_version=profile.schema_version, profile_id=profile.profile_id, base_profile=profile.base_profile, reserve_skill_pt=profile.reserve_skill_pt, filler_policy='spend_all_safe', max_batch_size=profile.max_batch_size, rules=rules))
 
 def import_white_factors(skill_list, library, weight=10):
     by_id = {row['id']: row for row in library['skills']}

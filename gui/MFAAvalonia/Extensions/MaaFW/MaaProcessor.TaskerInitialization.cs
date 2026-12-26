@@ -115,6 +115,7 @@ public partial class MaaProcessor
         }
         try
         {
+            _dailyAttempt?.At("pretask_failed");
             var preTaskExecuted = await RunPreTasksAsync(token);
             if (preTaskExecuted && ViewModel?.CurrentController != MaaControllerTypes.PlayCover && ViewModel?.CurrentDevice == null)
             {
@@ -124,6 +125,7 @@ public partial class MaaProcessor
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
+            _dailyAttempt?.At("pretask_failed", ex);
             LoggerHelper.Error("执行 PI pretask 失败", ex);
             AddLog($"pretask failed: {ex.Message}", Brushes.OrangeRed, changeColor: false);
             return (null, true, false);
@@ -131,6 +133,7 @@ public partial class MaaProcessor
         MaaResource maaResource = null;
         try
         {
+            _dailyAttempt?.At("resource_load_failed");
             var currentResource = ViewModel?.CurrentResources
                 .FirstOrDefault(c => c.Name == ViewModel?.CurrentResource);
             // 优先使用 ResolvedPath（运行时路径），如果没有则使用 Path
@@ -210,6 +213,7 @@ public partial class MaaProcessor
         MaaController controller = null;
         try
         {
+            _dailyAttempt?.At("controller_init_failed");
             controller = await TaskManager.RunTaskAsync(() =>
             {
                 token.ThrowIfCancellationRequested();
@@ -277,6 +281,7 @@ public partial class MaaProcessor
             MaaJobStatus? linkStatus;
             try
             {
+                _dailyAttempt?.At("controller_link_failed");
                 linkStatus = tasker.Controller?.LinkStart().Wait();
             }
             catch (OperationCanceledException)
@@ -327,6 +332,7 @@ public partial class MaaProcessor
                 try
                 {
                     AgentHelper.KillAllAgents(_agentContexts);
+                    _dailyAttempt?.At("agent_start_failed");
                     _agentContexts = await AgentHelper.StartAgentsAsync(tasker, agentConfigs!, InstanceConfiguration, this, token);
                     if (_agentContexts.Count == 0 && agentConfigs!.Any(a => a.ChildExec != null))
                     {
@@ -346,6 +352,7 @@ public partial class MaaProcessor
                 catch (Exception ex)
                 {
                     AddLogByKey(LangKeys.AgentStartFailed, Brushes.OrangeRed, changeColor: false);
+                    _dailyAttempt?.At("agent_start_failed", ex);
                     LoggerHelper.Error($"启动 Agent 失败：reason={ex.Message}", ex);
                     var isNullReference = ex is NullReferenceException
                         || ex.Message.Contains("Object reference not set to an instance of an object.", StringComparison.OrdinalIgnoreCase);
@@ -359,6 +366,7 @@ public partial class MaaProcessor
                     return (null, InvalidResource, ShouldRetry);
                 }
             }
+            _dailyAttempt?.At("queue_execution_failed");
             RegisterCustomRecognitionsAndActions(tasker);
             ViewModel?.SetConnected(true);
             //  tasker.Utility.SetOption_Recording(ConfigurationManager.Maa.GetValue(ConfigurationKeys.Recording, false));

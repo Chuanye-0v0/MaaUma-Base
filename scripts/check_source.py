@@ -139,7 +139,9 @@ def _validate_approved_png(name: str, data: bytes, policy: dict, assets: dict) -
 def _collect_source_files(root: Path) -> list[str]:
     paths: list[Path] = []
     for directory, folders, names in os.walk(root, followlinks=False):
-        folders[:] = [folder for folder in folders if folder not in SKIP and not (Path(directory) / folder).is_symlink()]
+        folders[:] = [folder for folder in folders if folder not in SKIP
+                      and not (Path(directory) == root and folder.casefold() == 'logs')
+                      and not (Path(directory) / folder).is_symlink()]
         paths.extend(Path(directory) / name for name in names)
     return sorted(p.relative_to(root).as_posix() for p in paths if p.name not in SKIP and p.is_file())
 
@@ -234,7 +236,9 @@ def check(root=ROOT, *, strict_legacy=False, verify_inventory=False):
             path = Path(directory) / folder
             if folder not in SKIP and path.is_symlink():
                 issues.append({'path': path.relative_to(root).as_posix(), 'kind': 'linked_source'})
-        folders[:] = [folder for folder in folders if folder not in SKIP and not (Path(directory) / folder).is_symlink()]
+        folders[:] = [folder for folder in folders if folder not in SKIP
+                      and not (Path(directory) == root and folder.casefold() == 'logs')
+                      and not (Path(directory) / folder).is_symlink()]
         paths.extend(Path(directory) / name for name in names)
 
     if verify_inventory:

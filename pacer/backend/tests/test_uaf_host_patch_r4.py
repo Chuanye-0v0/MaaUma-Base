@@ -132,6 +132,17 @@ class ScenarioEvolutionTests(unittest.TestCase):
         self.assertEqual(r2["styles"], {"front"})
         self.assertEqual(r2["surfaces"], {"dirt"})
 
+    def test_scenario_evolution_numeric_remaining_is_not_a_fixed_phrase(self):
+        for number in (0, 1, 2, 3, 10):
+            with self.subTest(remaining=number):
+                tokens = [dict(t, text=f"还可选择 {number} 个") if "还可选择" in t["text"] else t
+                          for t in self.tokens]
+                result = finish.resolve_scenario_evolution_page(
+                    self.im, tokens, {"mode": "parent", "uma_id": 103202}
+                )
+                self.assertEqual(result["remaining"], number)
+                self.assertEqual(result["action"], "toggle" if number else "confirm")
+
     def test_scenario_evolution_parent_and_regular(self):
         res_parent = finish.resolve_scenario_evolution_page(
             self.im, self.tokens, {"mode": "parent", "uma_id": 103202}
@@ -149,6 +160,13 @@ class ScenarioEvolutionTests(unittest.TestCase):
             self.im, tokens_zero, {"mode": "parent", "uma_id": 103202}
         )
         self.assertEqual(res_done["action"], "confirm")
+        full = [dict(t, text="无法选择更多") if "还可选择" in t["text"] else t
+                for t in self.tokens]
+        res_full = finish.resolve_scenario_evolution_page(
+            self.im, full, {"mode": "parent", "uma_id": 103202}
+        )
+        self.assertEqual(res_full["remaining"], 0)
+        self.assertEqual(res_full["action"], "confirm")
 
         res_mile = finish.resolve_scenario_evolution_page(
             self.im,
@@ -265,10 +283,10 @@ class ParentTerminalSkillsAptitudeTests(unittest.TestCase):
         else:
             with patch.object(skills, "_planner_skill_restrictions", return_value=fake_meta):
                 filtered = skills.filter_parent_terminal_list(snap, apts)
-        self.assertIn("cn:先发制人", filtered["avoid"])
+        self.assertNotIn("cn:先发制人", filtered["avoid"])
         self.assertEqual(filtered["tiers"][0]["skills"], ["cn:圆弧艺术家", "cn:游刃有余"])
         self.assertEqual(filtered["through"], 2)
-        self.assertEqual(filtered["tiers"][1]["skills"], ["cn:换挡"])
+        self.assertEqual(filtered["tiers"][1]["skills"], ["cn:换挡","cn:先发制人"])
 
         actor = skills.Skills()
         actor.plan = {"mode": "regular", "finish": "list", "skill_list": snap}
@@ -288,7 +306,7 @@ class ParentTerminalSkillsAptitudeTests(unittest.TestCase):
         self.assertEqual(apts["middle"], "A")
         self.assertEqual(apts["front"], "A")
 
-    def test_parent_all_low_aptitude_returns_empty_and_skips_purchase(self):
+    def test_parent_explicit_low_aptitude_still_allowed_with_real_bans_preserved(self):
         snap = {
             "id": "all-low",
             "name": "全低适性",
@@ -303,23 +321,23 @@ class ParentTerminalSkillsAptitudeTests(unittest.TestCase):
         }
         with patch.object(skills, "_planner_skill_restrictions", return_value=fake_meta):
             filtered = skills.filter_parent_terminal_list(snap, apts)
-        self.assertEqual(filtered["tiers"][0]["skills"], [])
+        self.assertEqual(filtered["tiers"][0]["skills"], ["cn:短距A","cn:泥地B"])
         self.assertEqual(filtered["through"], 1)
-        self.assertEqual(set(filtered["avoid"]), {"cn:短距A", "cn:泥地B"})
-        self.assertFalse(skills._has_runnable_skills(filtered))
-
-        actor = skills.Skills()
-        actor.plan = {"mode": "parent", "finish": "list", "skill_list": snap, "uma_id": 103202}
-        folder = tempfile.TemporaryDirectory()
+        self.assertEqual(filtered["avoid"], [])
+        self.assertTrue(skills._has_runnable_skills(filtered))
+        with patch.object(skills, "_planner_skill_restrictions", return_value=fake_meta):
+            banned=skills.filter_parent_terminal_list(dict(snap,avoid=["cn:短距A","cn:泥地B"]),apts)
+        self.assertFalse(skills._has_runnable_skills(banned))
+        actor=skills.Skills()
+        actor.plan={"mode":"parent","finish":"list","skill_list":banned,"uma_id":103202}
+        folder=tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        actor.log = Mock(root=Path(folder.name))
-        actor.state = {}
-        actor.save = Mock()
-        with patch.object(skills, "read_terminal_aptitudes", return_value=apts), \
-                patch.object(skills, "_planner_skill_restrictions", return_value=fake_meta), \
-                patch.object(skills.TerminalSkills, "run_terminal_session") as base_run:
-            self.assertTrue(actor.run_terminal_session(Page(np.zeros((1280, 720, 3), np.uint8), {"tokens": []})))
-            base_run.assert_not_called()
+        actor.log=Mock(root=Path(folder.name))
+        actor.state={}
+        actor.save=Mock()
+        with patch.object(skills.TerminalSkills,"run_terminal_session") as shared:
+            self.assertTrue(actor.run_terminal_session(Page(np.zeros((1280,720,3),np.uint8),{"tokens":[]})))
+            shared.assert_not_called()
         actor.save.assert_called_once_with(skills_done=True)
 
     def test_parent_empty_after_restart_cannot_skip_pending_receipts(self):

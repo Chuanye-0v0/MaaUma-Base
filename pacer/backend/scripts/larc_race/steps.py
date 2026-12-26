@@ -70,7 +70,19 @@ def _execute_race_step(race: RaceRun):
             row['result'].get('performed') is True
             and row['result'].get('decision', {}).get('reason') == 'confirm_larc_unupgraded_entry'
             for row in steps))
-    race.step_policy = replace(race.policy, clock_retry_remaining=clock_budget.remaining,
+    # The preflight may have contained only a loading frame. Reclassify a
+    # locked debut or scripted final when its own race title first appears.
+    if (race.goal.race_retry or {}).get('rules') and not report.get('goal_catalog_read_error_resume'):
+        from core.auto_trainer.race_retry_budget import larc_race_kind
+        visible='\n'.join(str(x.get('result',{}).get('frame_safety',{}).get('visible_text','')) for x in steps)
+        kind=larc_race_kind(visible, debut=report.get('retry_kind')=='debut',
+            maiden=race.first_win_rescue or report.get('retry_kind')=='maiden',
+            arc=report.get('retry_kind')=='finals', custom=race.custom_race, fan=fan_goal is not None)
+        mode=clock_budget.for_race(kind)
+        report.update(retry_kind=kind, retry_mode=mode)
+        race.policy=replace(race.policy, allow_clock_retry=mode!='off',
+            allow_debut_retry_entry=mode!='off' and kind=='debut', allow_result_retry_entry=mode!='off')
+    race.step_policy = replace(race.policy, clock_retry_remaining=clock_budget.allowed_remaining,
         clock_retry_unresolved=clock_budget.retry_pending, allow_larc_unupgraded_entry=
         optional_upgrade is not None or approved_first_arc or continuing_entered
         or (fan_goal is None and _confirmed_race_warning_pending(steps, run_root)

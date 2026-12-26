@@ -172,7 +172,13 @@ class PortraitCareer:
                 label=decision['support_action']
                 params=([*decision['gesture'],decision['duration_ms']] if decision.get('gesture')
                         else decision['center'])
-                self.tap(label,params,limit=16 if label=='support_scroll' else 3)
+                # Repeated searches are normal on a sparse friend list. The
+                # selector owns the per-list limit and validates each refresh.
+                if label in ('support_refresh', 'support_scroll'):
+                    limit = self.support.api.SEARCH_ACTION_LIMITS[label]
+                else:
+                    limit = 3
+                self.tap(label, params, limit=limit)
                 self.support.submitted(label)
                 if label in ('support_settings','support_filter_apply'):
                     self.save(support_settings=label=='support_settings')

@@ -381,35 +381,129 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
     private Control RaceRetry(JObject options,JObject settings,string kind,string prefix)
     {
         var start=dirtyFieldDots.Count;
+        var uaf=(string?)document["scenario_id"]=="uaf";
+        var saved=options["race_retry"] as JObject;
         var baseline=(BaselineFor(options) as JObject)?["race_retry"] as JObject;
         var savedSettings=BaselineFor(settings) as JObject;
-        var baselineEnabled=baseline==null?(kind=="career"||kind=="cut"&&(bool?)savedSettings?["debut_clock_retry"]==true):(bool?)baseline["enabled"]==true;
-        var baselineCount=baseline?["max_clock_uses"]?.Type==JTokenType.Integer?(int)baseline["max_clock_uses"]!:3;
-        var saved=options["race_retry"] as JObject;
-        var legacy=saved==null&&(kind=="career"||kind=="cut"&&(bool?)settings["debut_clock_retry"]==true);
-        var enabled=new CheckBox{Name=prefix+"RaceRetryEnabled",Content="启用比赛失败重赛（使用已有闹钟）",IsChecked=saved==null?legacy:(bool?)saved["enabled"]==true};
-        var count=new NumericUpDown{Name=prefix+"RaceRetryMaxClockUses",Minimum=1,Maximum=5,Increment=1,FormatString="0",Value=saved?["max_clock_uses"]?.Type==JTokenType.Integer?(int)saved["max_clock_uses"]!:3,Height=34,MinHeight=0,Width=120};
-        var status=Note(saved==null?"当前沿用旧版重赛设置；编辑此处后才按整局闹钟预算生效。":"");
-        var body=new StackPanel{Spacing=5,Children={
-            WithDirtyDot(enabled,BoolDirty(baselineEnabled,enabled)),
-            SettingRow("闹钟预算","本局最多使用 1—5 次",count,
-                ScalarDirty(NumberDisplay(baselineCount),()=>NumberDisplay(count.Value))),status}};
-        ToolTip.SetTip(count,"整局累计，恢复或切换培养步骤不会重置。免费重赛不计入闹钟次数；只使用已有资源，不购买。");
-        var dirty=false;
-        polishPendingReaders.Add(()=>dirty?new[]{"race_retry.max_clock_uses"}:Array.Empty<string>());
-        bool Commit(){
+        bool DefaultEnabled(JObject? obj,JObject? setup)=>obj!=null
+            ? (bool?)obj["enabled"]==true
+            : !uaf && (kind=="career" || kind=="cut" && (bool?)setup?["debut_clock_retry"]==true);
+        var enabled=new CheckBox { Name=prefix+"RaceRetryEnabled", Content="比赛失利时按以下规则重赛",
+            IsChecked=DefaultEnabled(saved,settings) };
+        var count=new NumericUpDown { Name=prefix+"RaceRetryMaxClockUses", Minimum=1, Maximum=5, Increment=1,
+            FormatString="0",Value=saved?["max_clock_uses"]?.Type==JTokenType.Integer?(int)saved["max_clock_uses"]!:3,
+            Height=34,MinHeight=0,Width=120 };
+        var rescue=new CheckBox { Name=prefix+"RaceRetryRescueMaiden", Content="仍未首胜时，优先补跑推荐零胜战",
+            IsChecked=(bool?)saved?["rescue_maiden"]==true, IsVisible=uaf };
+        var entries=new (string key,string title,string hint)[] {
+            ("debut","出道战","初级新人战。未首胜可能无法报名后续 G1。"),
+            ("maiden","零胜战","首胜前的补赛。"),
+            ("goal","个人目标赛","包括目标赛程里的 G1，不含出道战与剧本决赛。"),
+            ("g1","自选 G1","赛程安排里的 G1。"),
+            ("other","其他自选赛","含 G2、G3 和补粉赛事。"),
+            ("finals","剧本决赛",uaf?"URA 总决赛预赛、半决赛和决赛，不含 UAF 竞技大会。":"凯旋门奖。")
+        };
+        string[] modes={"off","free","clock"};
+        int Initial(JObject? source,string key)
+        {
+            if (source?["rules"] is JObject rules)
+                return Math.Max(0,Array.IndexOf(modes,(string?)rules[key]??"off"));
+            if (source!=null || !uaf && kind=="career") return 2;
+            return key is "debut" or "maiden" ? 2 : (uaf ? 1 : 0);
+        }
+        var status=Note("");
+        status.Name=prefix+"RaceRetryStatus";
+        var pickers=new Dictionary<string,ComboBox>();
+        var buttons=new WrapPanel { Orientation=Orientation.Horizontal };
+        Button Preset(string name,string label)
+        {
+            var b=new Button {Name=prefix+name,Content=label,Margin=new Thickness(0,0,8,4)};
+            PacerPolishTheme.Secondary(b);
+            buttons.Children.Add(b);
+            return b;
+        }
+        var debut=Preset("RaceRetryFirstWin","仅出道和零胜可用闹钟");
+        var free=Preset("RaceRetryFree","全部仅免费");
+        var every=Preset("RaceRetryEvery","全部可用闹钟");
+        var rulesPanel=new StackPanel { Spacing=3,Children={buttons} };
+        foreach (var (key,title,hint) in entries)
+        {
+            var picker=new ComboBox { Name=prefix+"RaceRetry_"+key,
+                ItemsSource=new[]{"不重赛","仅免费","可用已有闹钟"}, SelectedIndex=Initial(saved,key),Width=174 };
+            pickers[key]=picker;
+            rulesPanel.Children.Add(SettingRow(title,hint,picker,ScalarDirty(
+                modes[Initial(baseline,key)],()=>picker.SelectedIndex<0?"":modes[picker.SelectedIndex])));
+        }
+        var intro=Note("每局共用预算。免费重赛不扣次数，恢复原局不会重置。只使用已有闹钟，不购买、不用萝卜。");
+        var body=new StackPanel{Spacing=8,Children={
+            WithDirtyDot(enabled,BoolDirty(DefaultEnabled(baseline,savedSettings),enabled)),
+            SettingRow("每局闹钟上限","1 到 5 个，达到上限后仅可免费重赛。",count,
+                ScalarDirty(NumberDisplay((int?)baseline?["max_clock_uses"]??3),()=>NumberDisplay(count.Value))),
+            intro,rulesPanel
+        }};
+        if (uaf)
+        {
+            body.Children.Add(WithDirtyDot(rescue,BoolDirty((bool?)baseline?["rescue_maiden"]==true,rescue)));
+            body.Children.Add(Note("补赛会占用一个非目标日，只在游戏明确要求首胜且已选赛事适性匹配时参赛。补赛不授权使用闹钟。"));
+        }
+        body.Children.Add(status);
+        bool dirty=false, filling=false;
+        void Refresh()
+        {
+            rulesPanel.IsEnabled=enabled.IsChecked==true;
+            count.IsEnabled=rulesPanel.IsEnabled && pickers.Values.Any(p=>p.SelectedIndex==2);
+            status.Text=enabled.IsChecked!=true ? "重赛已关闭，不使用闹钟。"
+                : !count.IsEnabled ? "当前没有赛事允许消耗闹钟。"
+                : "可使用闹钟　"+string.Join("、",entries.Where(e=>pickers[e.key].SelectedIndex==2).Select(e=>e.title));
+        }
+        bool Commit()
+        {
             if(!dirty)return true;
-            if(count.Value is not decimal value||value!=decimal.Truncate(value)||value<1||value>5){status.Text="请输入1—5之间的整数；当前输入保留。";return false;}
-            var target=Object(options,"race_retry");target["enabled"]=enabled.IsChecked==true;target["max_clock_uses"]=(int)value;
-            dirty=false;status.Text="已修改到当前配置草稿，请保存配置。";Emit();return true;
+            if(count.Value is not decimal value || value!=decimal.Truncate(value)||value<1||value>5 ||
+                pickers.Values.Any(p=>p.SelectedIndex<0))
+            {
+                status.Text="请核对每类赛事和 1 至 5 的闹钟上限。";
+                return false;
+            }
+            var config=Object(options,"race_retry");
+            config["enabled"]=enabled.IsChecked==true;
+            config["max_clock_uses"]=(int)value;
+            var rules=new JObject();
+            foreach(var pair in pickers)rules[pair.Key]=modes[pair.Value.SelectedIndex];
+            config["rules"]=rules;
+            if (uaf) config["rescue_maiden"]=rescue.IsChecked==true;
+            dirty=false;
+            Refresh();
+            Emit();
+            return true;
         }
-        void Changed(){dirty=true;PendingChanged?.Invoke();Commit();}
-        enabled.IsCheckedChanged+=(_,_)=>Changed();count.ValueChanged+=(_,_)=>Changed();handoffCommits.Add(Commit);
-        string Summary(){
-            if(options["race_retry"] is not JObject current)return legacy?(kind=="career"?"沿用旧设置 · 原育成重赛已开":"沿用旧设置 · 原新人赛重赛已开"):"沿用旧设置";
-            return (bool?)current["enabled"]==true?"已开启 · 整局最多 "+(current["max_clock_uses"]?.ToString()??"未填")+" 次闹钟":"关闭";
+        void Changed()
+        {
+            if(filling)return;
+            dirty=true;
+            PendingChanged?.Invoke();
+            Commit();
         }
-        return CommonGroup(prefix+"RaceRetry","失败重赛",Summary,body,"比赛失利时使用已有闹钟重赛",DirtyCountSince(start));
+        void SetAll(int mode,bool first=false)
+        {
+            filling=true;
+            try { foreach(var pair in pickers)pair.Value.SelectedIndex=first && (pair.Key is "debut" or "maiden")?2:mode; }
+            finally { filling=false; }
+            Changed();
+        }
+        enabled.IsCheckedChanged+=(_,_)=>Changed();
+        count.ValueChanged+=(_,_)=>Changed();
+        rescue.IsCheckedChanged+=(_,_)=>Changed();
+        foreach(var picker in pickers.Values)picker.SelectionChanged+=(_,_)=>Changed();
+        debut.Click+=(_,_)=>SetAll(1,true);
+        free.Click+=(_,_)=>SetAll(1);
+        every.Click+=(_,_)=>SetAll(2);
+        polishPendingReaders.Add(()=>dirty?new[]{"race_retry.max_clock_uses"}:Array.Empty<string>());
+        handoffCommits.Add(Commit);
+        Refresh();
+        string Summary()=>CareerRunSettings.ClockSummary(options,defaultEnabled:DefaultEnabled(saved,settings));
+        return CommonGroup(prefix+"RaceRetry","失败重赛 · 闹钟设置",Summary,body,
+            "按比赛类型指定是否使用闹钟",DirtyCountSince(start));
     }
     private static string HandoffSummary(JObject options)
     {

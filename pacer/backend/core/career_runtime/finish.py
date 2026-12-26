@@ -15,6 +15,47 @@ def initial_factor_button(p):
         return 512,1180
 
 
+def _designation_step(pilot, page):
+    """Use the same single-page free-pass recognizer as daily harvest."""
+    plan=pilot.plan.get('factor_plan') or {}
+    target=(plan.get('factor_profile') or {}).get('designated_factor')
+    if not target:return None
+    previous=pilot.state.get('designation_action')
+    if pilot.state.get('exit_training'):
+        if page.has('^确认指定因子$|^因子选择$|指定因子后结束'):
+            return False  # fade-out after the only confirmation
+        return None
+    if not page.has('指定因子|因子指定|^因子选择$'):
+        return None
+    from bridges.skills.backend.core import factor_designation as designation
+    context=dict(mode='harvest',harvest_active=True,harvest_preset=plan,
+                 finish_entry_verified=True,designation_action=previous)
+    obs=dict(page='finish_confirm' if page.has('^养成结束确认$',230,460) else 'unknown',actions={})
+    designation.observe((getattr(page,'info',None) or {}).get('tokens') or [],obs,context)
+    if obs['page'] not in designation.PAGES.values():
+        if previous or obs['page']=='finish_confirm':return False
+        return None
+    # A one-frame old modal may remain visible after switching to the chooser.
+    if ((previous=='change_designation' and obs['page']=='designation_pass') or
+            (previous=='apply_designation' and obs['page']=='designation_choices')):
+        return False
+    try:
+        action=designation.choose(obs,context)
+    except RuntimeError as exc:
+        if obs.get('designation_pass_valid') is False:
+            raise Hold('未确认指定因子通行证免费有效，未消耗萝卜或指定券') from exc
+        return False
+    pos=tuple(obs['actions'][action]['point'])
+    if action=='use_designation':
+        pilot.log.shot(page.im,'designation-finish')
+        pilot.save(exit_training=True,designation_action=action)
+    else:
+        pilot.save(designation_action=action)
+    pilot.tap(action.replace('_','-'),pos,limit=1)
+    pilot.log.wait(.63 if action=='use_designation' else .35)
+    return True
+
+
 class FreeFinish:
     def terminal(self,p):
         if not self.state.get('finishing'):
@@ -27,6 +68,8 @@ class FreeFinish:
         if self.state.get('factor_worker'):
             from .factors import execute_factors
             return execute_factors(self)
+        designation=_designation_step(self,p)
+        if designation is not None:return designation
         if p.has('^确认指定因子$|^因子选择$|^确定重新获得因子$'):
             raise Hold('出现指定或重抽因子页面，已暂停')
         if (self.state.get('exit_training') and p.has('技能进化!?',766,1025)

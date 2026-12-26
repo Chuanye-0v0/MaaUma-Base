@@ -422,6 +422,9 @@ NEXT_PAGES = {'factor_reroll': {'factor_reroll_confirm', 'factor_result'}, 'conf
 
 from core import factor_designation
 
+from core.harvest_factors import FACTOR_NAVIGATION
+HARVEST_ACTION_PAGES.update({name:'factor_result' for name in FACTOR_NAVIGATION})
+NEXT_PAGES.update({name:{'factor_result'} for name in FACTOR_NAVIGATION})
 HARVEST_ACTION_PAGES.update(factor_designation.PAGES)
 NEXT_PAGES.update(factor_designation.NEXT)
 for _step in ('complete_training','confirm_training_rating','confirm_skill_evolution_selection',
@@ -578,7 +581,8 @@ def authorize_harvest_action(action, observed, context):
     if observed.get('page') != HARVEST_ACTION_PAGES.get(action):
         raise RuntimeError('harvest_action_forbidden')
     if action in factor_designation.PAGES:
-        if (not context.get('completion_submitted') or context.get('factors_requested')
+        allowed = completed or (context.get('finish_submitted') is True and context.get('finish_entry_verified') is True)
+        if (not allowed or context.get('factors_requested')
                 or context.get('factor_choice_submitted') or context.get('factor_selection')
                 or observed.get('endpoint') != _public_endpoint()
                 or factor_designation.choose(observed, context) != action):
@@ -605,6 +609,11 @@ def authorize_harvest_action(action, observed, context):
             verify_dispatch(observed, context)
         if not completed:
             raise RuntimeError('training_completion_not_bound')
+        if action == 'confirm_factors' and (observed.get('factor_sheet_kind')
+                or (context.get('factor_selection') or {}).get('multi_result')):
+            from core.harvest_factors import _picker_action
+            if _picker_action(observed, context.get('factor_selection') or {}) is not None:
+                raise RuntimeError('factor_card_result_mismatch')
         if action == 'confirm_factors' and context.get('factors_requested'):
             raise RuntimeError('factors_already_requested')
         if action == 'confirm_factor_choice' and (not context.get('factors_requested') or context.get('factor_choice_submitted')):
@@ -633,7 +642,8 @@ def mark_harvest_dispatch(action, observed, context, receipt_path):
         mark_factor_dispatch(action, observed, context)
     if action in factor_designation.PAGES:
         context['designation_action'] = action
-    flags = {'complete_training': 'completion_submitted', 'confirm_factors': 'factors_requested', 'confirm_factor_choice': 'factor_choice_submitted', 'open_completed_formation': 'formation_requested', 'open_team_formation': 'formation_requested', 'formation_home': 'formation_home_submitted', 'close_completed_training': 'harvest_home_submitted', 'cancel_exam_complete_notice': 'harvest_home_submitted'}
+    flags = {'complete_training': 'completion_submitted', 'use_designation': 'completion_submitted',
+             'skip_designation': 'completion_submitted', 'confirm_factors': 'factors_requested', 'confirm_factor_choice': 'factor_choice_submitted', 'open_completed_formation': 'formation_requested', 'open_team_formation': 'formation_requested', 'formation_home': 'formation_home_submitted', 'close_completed_training': 'harvest_home_submitted', 'cancel_exam_complete_notice': 'harvest_home_submitted'}
     if action in flags:
         context[flags[action]] = True
     if action == 'auto_team_formation':
@@ -728,6 +738,8 @@ class HarvestRunner:
         preset = context.get('harvest_preset') or self.preset or {}
         if preset.get('skill_list'):
             build['harvest_skill_list'] = preset['skill_list']
+            build['policy']['spend_down'] = preset.get('spend_down',True) is True
+            build['harvest_summary'] = context.get('harvest_summary') or {}
             report['skill_list'] = preset['skill_list']
         if self.external_skill_db_path is not None:
             build['external_skill_db_path'] = str(self.external_skill_db_path)
@@ -828,7 +840,7 @@ class HarvestRunner:
             raise RuntimeError(finish.get('stop_reason') or 'finish_entry_not_verified')
         context['finish_entry_verified'] = True
         observed = self.device.capture()
-        if observed.get('page') != 'finish_confirm':
+        if observed.get('page') not in ('finish_confirm', 'designation_offer'):
             raise RuntimeError('finish_confirmation_page_not_verified')
         return observed
 
@@ -854,7 +866,7 @@ class HarvestRunner:
             raise RuntimeError(finish.get('stop_reason') or 'finish_entry_not_verified')
         self.device.context['finish_entry_verified'] = True
         observed = self.device.capture()
-        if observed.get('page') != 'finish_confirm':
+        if observed.get('page') not in ('finish_confirm', 'designation_offer'):
             raise RuntimeError('finish_confirmation_page_not_verified')
         return observed
 
@@ -938,6 +950,13 @@ class HarvestRunner:
                 context['formation_requested'] = True
             replans = ReobserveBudget()
             for _ in range(80):
+                if self.stop.is_set():
+                    raise RuntimeError('operator_stop')
+                packet=observed.get('factor_observation') or {}
+                if (observed.get('page')=='factor_result' and packet.get('coverage')
+                        and not packet.get('complete') and (context.get('harvest_preset') or {}).get('factor_profile')):
+                    from core.factor_pages import whole_list
+                    observed=whole_list(self.device,observed)
                 report['last_observation'] = observed
                 if context.get('direct_settlement_entry'):
                     report['direct_settlement_entry'] = context['direct_settlement_entry']
@@ -971,6 +990,11 @@ class HarvestRunner:
                     self.emit(dict(type='progress',phase='harvest',
                         message='维护前的养成数据已失效，清理旧档并返回主页'))
                 action = choose_harvest_action(observed, context)
+                if action=='factor_reroll':
+                    from core.factor_pages import signature
+                    packet=observed.get('factor_observation') or {}
+                    context['expected_reroll_cost']=dict(observed['factor_reroll_cost'])
+                    context['expected_reroll_rows']=packet.get('visible_signature') or signature(packet)
                 if context.get('factor_selection'):
                     report['factor_selection'] = context['factor_selection']
                     factor_state = context['factor_selection']
@@ -980,7 +1004,9 @@ class HarvestRunner:
                         retained = factor_state.get('retained') or {}
                         message = f"因子方案评分：{retained['score']:g}；保留已识别的当前结果" if retained else '因子清单未读全：保留初次结果，不使用重抽资源'
                         comparison = factor_state.get('comparison_decision')
-                        if comparison:
+                        if comparison and (comparison.get('original_score') is None or comparison.get('new_score') is None):
+                            message = '因子对比未读全，保留原因子，停止重抽。'
+                        elif comparison:
                             basis = {'cycle_target': '连续育成总目标优先', 'profile_requirements': '方案达标优先',
                                      'score': '按分数选择', 'tie': '同分'}.get(comparison.get('reason'), '因子比较')
                             choice = '选择新因子' if comparison['action'] == 'select_new_factors' else '保留原因子'
@@ -1024,6 +1050,7 @@ class HarvestRunner:
                 counts[action] = counts.get(action, 0) + 1
                 limit = (
                     1 if action == 'cancel_factor_reroll'
+                    else max(1,factor_limit) if action in FACTOR_NAVIGATION
                     else factor_limit if action in FACTOR_ACTIONS
                     else 80 if action in REPEATABLE_RESULT_ACTIONS
                     else 20 if action == 'advance_skill_evolution'

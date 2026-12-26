@@ -52,7 +52,7 @@ def _empty_cart(observed):
     return bool(np.mean((h >= 35) & (h <= 85) & (s >= 130) & (v >= 90) & (v < 165)) > .7)
 
 
-def learn_once(device, selection, root, stop, database):
+def learn_once(device, selection, root, stop, database, *, spend_down=True):
     """Leave both the user's ending and any pre-existing cart untouched."""
     from core.autonomous_training.harvest_skills import learn_harvest_skills
     from core.skill_ocr_performance import harvest_skill_ocr
@@ -77,7 +77,9 @@ def learn_once(device, selection, root, stop, database):
         raise RuntimeError('skill_once_cart_not_empty')
     context = dict(turn_id=root.name, target_mode='race', single_skill_learning=True,
                    race_profile=dict(distance_type='harvest_unbound', style='any'),
-                   policy=dict(harvest_only=True), harvest_skill_list=selection,
+                   policy=dict(harvest_only=True, spend_down=spend_down is True),
+                   harvest_summary=observed.get('finish_summary') or device.context.get('harvest_summary'),
+                   harvest_skill_list=selection,
                    external_skill_db_path=str(database))
     with harvest_skill_ocr():
         return learn_harvest_skills(device, root / 'batch', context, stop_event=stop,
@@ -127,7 +129,7 @@ def _execute(request, selection):
         if stop.is_set():
             raise RuntimeError('operator_stop')
         device = _device(address, os.environ['UMA_ADB_PATH'], root / 'capture', stop)
-        report = learn_once(device, selection, root, stop, database)
+        report = learn_once(device, selection, root, stop, database, spend_down=request.get("spend_down", True))
         (root / 'result.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf8')
         if report.get('ok') is not True:
             return _fail(report.get('reason'))

@@ -56,6 +56,10 @@ def harvest_eligible_skill_ids(planner_catalog: str | Path, build_context: Mappi
     if profile.get('style') not in _STYLE_MAP.values() and not (
             profile.get('style') == 'any' and build_context.get('single_skill_learning') is True):
         return set()
+    policy = build_context.get('policy') if isinstance(build_context, Mapping) else None
+    if isinstance(policy, Mapping) and policy.get('spend_down') is True:
+        from core.harvest_presets import spend_down_targets
+        return set(spend_down_targets(build_context.get('harvest_skill_list'), SkillCatalog.load(planner_catalog)))
     ids = set(resolve_skill_list(build_context.get('harvest_skill_list'))['skill_ids'])
     return {sid for sid, row in SkillCatalog.load(planner_catalog).rows.items() if sid in ids and row.is_verified}
 
@@ -96,9 +100,12 @@ def learn_harvest_skills(device: Any, output_dir: Path, build_context: dict, sto
         return {**base, 'reason': 'prepared_plan_action_mapping_invalid', 'remaining_skill_points': remaining}
     selected_skill_ids = {str(item['skill_id']) for item in items}
     if actions:
-        from core.harvest_presets import listed_targets
-        targets = listed_targets(build_context.get('harvest_skill_list'), SkillCatalog.load(catalog_path),
-                                 inventory.get('owned_skill_ids', []))
+        from core.harvest_presets import listed_targets, spend_down_targets
+        policy = build_context.get('policy') if isinstance(build_context, Mapping) else None
+        use_spend_down = isinstance(policy, Mapping) and policy.get('spend_down') is True
+        target_fn = spend_down_targets if use_spend_down else listed_targets
+        targets = target_fn(build_context.get('harvest_skill_list'), SkillCatalog.load(catalog_path),
+                            inventory.get('owned_skill_ids', []))
         if not selected_skill_ids <= (set(targets) & set(planner_context['harvest_planner_allowed_skill_ids'])):
             return {**base, 'reason': 'harvest_plan_policy_violation', 'remaining_skill_points': remaining}
     if not actions:

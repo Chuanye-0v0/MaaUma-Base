@@ -1,5 +1,6 @@
 """Offline UAF event, animation, receipt and relocation regressions."""
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
@@ -28,7 +29,8 @@ def scene(api, *labels):
 def event_case(api, monkeypatch, tmp_path, known):
     p=scene(api,('我会注意转角处的！',260),('上',710),('下',830),('选项效果',945))
     c=NS(assets=tmp_path/'uaf', plan=dict(uma_id=100101,deck=[dict(card_id=10001)]),
-         log=Mock(), tap=Mock(), page=Mock(), state={},policy=NS(profile={}))
+         log=Mock(root=tmp_path/"events"), tap=Mock(), page=Mock(), state={},policy=NS(profile={}))
+    c.save=c.state.update
     monkeypatch.setattr(api.events,'lookup',lambda *_: known)
     monkeypatch.setattr(api.events,'vitality',lambda *_:(51,100,None))
     monkeypatch.setattr(api.events,'button_points',lambda _:[(310,710),(310,830)])
@@ -70,7 +72,10 @@ def test_missing_effects_wait_three_frames(api,monkeypatch,tmp_path,known):
     monkeypatch.setattr(api.events,'_bar',lambda _:None)
     monkeypatch.setattr(api.events,'effects',lambda *_:['','耐力+15'])
     assert api.events.Events.handle_options(c,p)
-    assert [v.args[0] for v in c.tap.call_args_list]==['event-effects','hide-effects','event-830']
+    actions = [v.args[0] for v in c.tap.call_args_list]
+    assert len(actions) == 3 and actions[:2] == ['event-effects', 'hide-effects']
+    assert re.fullmatch(r'event-830-[a-f0-9]{6}', actions[2])
+    assert c.tap.call_args.args[1] == (310, 830)
     assert api.events.rank_effect('纯剧情',3,70,[1]*5)==0
 
 
@@ -84,7 +89,8 @@ def test_event_stays_safe_without_dialog(api,monkeypatch,tmp_path):
 
 def test_delayed_hud_and_detail_return(api):
     p=NS(im=np.zeros((1280,720,3),np.uint8))
-    c=NS(eyes=Mock(),dev=Mock(),log=Mock(),tap=Mock(),state={'turn':12},page=Mock(return_value=p))
+    c=NS(eyes=Mock(),dev=Mock(),log=Mock(),tap=Mock(),state={'turn':12},page=Mock(return_value=p),
+         home_visible=lambda page: page is p)
     hud=dict(turn=12,vital=64,totals=[126,135,140])
     c.eyes.hud.side_effect=[dict(turn=None)]*5+[hud]
     assert api.training.Training.inspect_home(c,p)==(p,hud)
@@ -99,7 +105,8 @@ def test_delayed_hud_and_detail_return(api):
 def test_final_risk_still_applies_with_stat_noise(api,risk):
     row=dict(risk=risk,stats=[1,2,3,4,999],gain=[],color=2,level_gain=1,consults=1)
     c=NS(log=Mock(),tap=Mock(),plan={'max_risk':9},mark_action=Mock(),wait_preview=Mock(return_value=(None,row)))
-    entry=dict(decision={'index':0,'action':'train'},board=dict(turn=5,stats=[1,2,3,4,9],cards=[]),tabs=[row]*5)
+    entry=dict(decision={'index':0,'action':'train'},board=dict(turn=5,stats=[1,2,3,4,9],cards=[],
+               discipline_levels=[[8]*5 for _ in range(3)]),tabs=[row]*5)
     if risk>9:
         with pytest.raises(api.Hold):
             api.training.Training.execute_choice(c,entry,{'slot':0})

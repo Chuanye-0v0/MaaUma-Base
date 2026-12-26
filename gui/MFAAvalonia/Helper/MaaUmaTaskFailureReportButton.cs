@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using MFAAvalonia.ViewModels.Pages;
 using System;
 
 namespace MFAAvalonia.Helper;
@@ -24,7 +25,8 @@ public sealed class MaaUmaTaskFailureReportButton : Button
         reporting=true;IsEnabled=false;
         try {
             using var panel=MaaUmaRuntimeStopReportPanel.Local(AppContext.BaseDirectory);
-            panel.SetDailyFailure();
+            var current = (DataContext as TaskQueueViewModel)?.Processor.DailyReportContext;
+            panel.SetDailyFailure(current);
             var dialog=panel.CreateWindow("日活 · 任务失败报告");
             var closing=new System.Threading.Tasks.TaskCompletionSource<bool>();
             dialog.Closed+=(_,_)=>closing.TrySetResult(true);

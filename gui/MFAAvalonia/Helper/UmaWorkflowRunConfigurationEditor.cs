@@ -346,7 +346,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
             var modeGuide=Note("设置本模式的育成次数、重赛与人工停点。");
             modeGuide.Name=prefix+"ModeGuideBanner";
             if(Uaf)modeGuide.Text="优先使用现有 TP 和自有种马。未确认结算或触发暂停时不会继续开局。";
-            ToolTip.SetTip(modeGuide,Uaf?"补体按本轮预算执行，不使用重赛闹钟。":modeGuideText+"\n恢复官方策略不会改动连开局数、停点计划与预算设置。");
+            ToolTip.SetTip(modeGuide,Uaf?"补体按本轮预算执行。重赛按本局的闹钟设置执行。":modeGuideText+"\n恢复官方策略不会改动连开局数、停点计划与预算设置。");
             cycleStack.Children.Add(modeGuide);
             if(useExtraCycle&&extraCycleControl!=null)
             {
@@ -394,7 +394,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                 cycleStack.Children.Add(ManualHandoff(careerOpts,prefix));
             }
             else cycleStack.Children.Add(CommonGroup(prefix+"ManualHandoff","人工交接",()=>"出切即停机保留",Note("此模式为刷切保留（出切即停机），无需设置后期人工交接。")));
-            if(!Uaf)cycleStack.Children.Add(RaceRetry(options,settings,kind,prefix));
+            cycleStack.Children.Add(RaceRetry(options,settings,kind,prefix));
             if(kind=="cut")cycleStack.Children.Add(ContinuationSettings(settings,true,prefix,ordinary:true));
             else if(hasAceCycle)cycleStack.Children.Add(ContinuationSettings(options,true,prefix,ordinary:true,aceCycle:true));
             else if(kind=="career")cycleStack.Children.Add(ContinuationSettings(options,false,prefix,ordinary:true,aceCycle:false));
@@ -409,7 +409,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                 if(Uaf){
                     limits.Children.RemoveAt(1);
                     var field=limits.GetLogicalDescendants().OfType<TextBox>().FirstOrDefault(x=>x.Name==prefix+"failure_limit");
-                    if(field!=null)field.Watermark=(string?)document["purpose_id"]=="parent_career"?"默认 9":"默认 28";
+                    var parent=(string?)document["purpose_id"]=="parent_career";
+                    if(field!=null)field.Watermark="默认 "+UafRunOptions.DefaultRisk(parent,UafRunOptions.StrategyId(parent,options));
                     cycleStack.Children.Add(limits);
                 }
                 else cycleStack.Children.Add(CommonGroup(prefix+"RunThresholds","单局保护阈值",()=>{

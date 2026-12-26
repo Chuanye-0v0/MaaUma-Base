@@ -98,6 +98,12 @@ def _configure_race_policy(race: RaceRun):
             allow_clock_retry=False, allow_debut_retry_entry=False,
             desired_run_style=None, solo_leader_to_front=False)
     if goal.race_retry is not None:
-        retry_enabled=goal.race_retry["enabled"]
+        from core.auto_trainer.race_retry_budget import larc_race_kind
+        kind = larc_race_kind('\n'.join(visible_chunks), debut=cut_debut,
+                              maiden=race.first_win_rescue, arc=race.incomplete_first_arc_turn is not None,
+                              custom=race.custom_race, fan=fan_goal is not None)
+        mode = race.clock_budget.for_race(kind)
+        report.update(retry_kind=kind, retry_mode=mode)
+        retry_enabled=mode!='off' and not report.get('goal_catalog_read_error_resume')
         race.policy=replace(race.policy,allow_clock_retry=retry_enabled,
             allow_debut_retry_entry=retry_enabled and cut_debut,allow_result_retry_entry=retry_enabled)

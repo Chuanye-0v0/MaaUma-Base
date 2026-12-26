@@ -354,6 +354,16 @@ class SelectionPasses:
         t_idx = self.eff_tier.get(sid, self.fallback_tier_idx)
         if t_idx >= len(self.tier_defs):
             r = self.cand_ratings[sid]
+            if self.spend_down:
+                row=self.rows[sid]
+                cond=row.get("conditions") or {}
+                generic=all("any" in (cond.get(key) or ["any"]) for key in ("distance","style"))
+                discount=self.discount_percent(self.learnable_clickable[sid],self.cand_quotes[sid].get("cost_pt")) or 0
+                gold=row.get("rarity")=="gold"
+                special=sid in {"cn-db:210301","cn:全神贯注","cn:弧线大师","cn:好转一息","cn:全身全灵",
+                                "cn:脱颖而出","cn:疾风一文字","cn:一鼓作气","cn:领先一步"}
+                rank=4 if special or gold and discount>0 else 3 if generic else 2
+                return rank*1000+min(999,max(1,int(r.utility))+int(max(0,discount)*5))
             return min(8000, max(1, int(r.utility)))
         order_mode = self.tier_defs[t_idx]["within_tier_order"]
         rank = self.eff_rank.get(sid, 0)
@@ -508,7 +518,8 @@ class SelectionPasses:
                 step_utilities[sid] = int(band + bonus + gold_bonus)
             else:
                 r = self.cand_ratings[sid]
-                step_utilities[sid] = int(max(1, min(150, round(r.utility))))
+                step_utilities[sid] = (min(150,max(1,bonus//35)) if self.spend_down
+                                       else int(max(1, min(150, round(r.utility)))))
 
         utilities = dict(step_utilities)
         if self.planner_policy.get("allow_gold_without_lower", True) is not False:
@@ -585,6 +596,8 @@ class SelectionPasses:
             "exclusive_recovery_combos": self.exclusive_combo_ids,
             "skills": list(self.decisions.values()),
         }
+        if self.spend_down:
+            diagnostic.update(spend_down=True,spend_down_skill_ids=sorted(self.eligible-set(self.explicit_assignment)))
         if self.list_only:
             diagnostic.update(
                 list_only=True,

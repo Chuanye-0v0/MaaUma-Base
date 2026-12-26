@@ -288,11 +288,14 @@ def observe_current(ctx, output, *, adb=None, persist_route=True):
     retry_config=getattr(ctx.goal,'race_retry',None)
     budget=ClockBudget(ctx.root,retry_config)
     if retry_config is not None:
-        allow_retry=retry_config['enabled'];ordinary_retry=allow_retry
+        from core.auto_trainer.race_retry_budget import larc_race_kind
+        scope=larc_race_kind(packet.visible_text,debut=debut)
+        allow_retry=budget.for_race(scope)!='off'
+        ordinary_retry=allow_retry
     race = RaceRoutePlanner().plan(source, policy=RaceRoutePolicy(scenario='larc',
         post_entry_only=True, allow_locked_race_entry=True,
         allow_quick_result=True, allow_skip_race_scene=True,
-        allow_result_continue=True, allow_clock_retry=allow_retry,clock_retry_remaining=budget.remaining,clock_retry_unresolved=budget.retry_pending,
+        allow_result_continue=True, allow_clock_retry=allow_retry,clock_retry_remaining=budget.allowed_remaining,clock_retry_unresolved=budget.retry_pending,
         allow_debut_retry_entry=allow_retry and debut,allow_result_retry_entry=ordinary_retry,
         visible_text=packet.visible_text),
         session=RaceRouteSession())

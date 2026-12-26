@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Reflection;
+using Newtonsoft.Json.Linq;
 using System.Runtime.CompilerServices;
 using Avalonia;
 using Avalonia.Headless;
@@ -26,6 +27,10 @@ var marker = Path.Combine(AppContext.BaseDirectory, "runs", "queue-stopped.txt")
 Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
 var generation = Guid.NewGuid().ToString("N");
 var execute = typeof(MaaProcessor).GetMethod("ExecuteTasks", PrivateMembers)!;
+var attemptType = typeof(MaaProcessor).Assembly.GetType("MFAAvalonia.Helper.DailyFailureAttempt", true)!;
+var report = typeof(MaaProcessor).GetProperty("DailyReportContext", PrivateMembers)!;
+var folder = Path.Combine(AppContext.BaseDirectory, "logs", "task-failures");
+var pointer = Path.Combine(folder, "latest-launch.json");
 
 async Task Scenario(string title, string? stoppedId, bool firstSuccess, bool continueOnError,
     bool canceled, int expectedRuns, MFATask.MFATaskStatus status)
@@ -34,6 +39,8 @@ async Task Scenario(string title, string? stoppedId, bool firstSuccess, bool con
     var processor = Blank<MaaProcessor>();
     var queue = new ObservableQueue<MFATask>();
     SetField(processor, "<TaskQueue>k__BackingField", queue);
+    var attempt = Activator.CreateInstance(attemptType, true)!;
+    SetField(processor, "_dailyAttempt", attempt);
     var calls = 0;
     for (int index = 0; index < 3; index++)
         queue.Enqueue(new MFATask {
@@ -48,6 +55,13 @@ async Task Scenario(string title, string? stoppedId, bool firstSuccess, bool con
     Check(calls == expectedRuns && queue.Count == 3 - calls, title + " dispatch");
     var actual = (MFATask.MFATaskStatus)typeof(MaaProcessor).GetField("Status", PrivateMembers)!.GetValue(processor)!;
     Check(actual == status, title + " status=" + actual);
+    var context = (JObject?)report.GetValue(processor);
+    Check((context!=null)==(status==MFATask.MFATaskStatus.FAILED), title+" failure context");
+    if(context!=null) {
+        Check((string?)context["reason"]=="task_dispatch_failed", title+" dispatch stage");
+        var disk=JObject.Parse(File.ReadAllText(pointer));
+        Check((string?)disk["queue_id"]==(string?)context["queue_id"], title+" current failure only");
+    }
     Console.WriteLine($"{title}: {calls} dispatched, {queue.Count} pending, {actual}");
 }
 
@@ -75,3 +89,36 @@ vm.MarkTaskRunning(items[0], next);
 vm.FinalizeTaskRun(next);
 Check(items[0].IsRunStopped && items.Skip(1).All(row => row.IsRunSkipped), "running row confused with waiting rows");
 Console.WriteLine("visible queue: previous results, skipped, cancellation and generation isolation passed");
+
+// A late failure in a subsequent node must not hide the real worker's
+// matching pointer (or bring back an earlier node when the worker never ran).
+foreach(var fixture in new[]{"current-worker","current-agent","prior-worker","old-queue","write-denied"})
+{
+    var processor=Blank<MaaProcessor>();
+    var queue=new ObservableQueue<MFATask>();
+    SetField(processor,"<TaskQueue>k__BackingField",queue);
+    var attempt=Activator.CreateInstance(attemptType,true)!;
+    SetField(processor,"_dailyAttempt",attempt);
+    var ticket=(string)attemptType.GetProperty("Generation",PrivateMembers)!.GetValue(attempt)!;
+    var earlier=File.ReadAllText(pointer);
+    queue.Enqueue(new MFATask { Name="test-secret",Type=MFATask.MFATaskType.MAAFW, MaaAction=()=>{
+        var stamp=DateTimeOffset.UtcNow.AddSeconds(fixture=="prior-worker"?-10:0);
+        bool agent=fixture=="current-agent";
+        var evidence=new JObject {
+            ["schema_version"]=agent?"maauma.task_launch_failure_pointer.v1":"maauma.task_failure_pointer.v1",
+            ["queue_id"]=fixture is "old-queue" or "write-denied"?Guid.NewGuid().ToString("N"):ticket,
+            ["failed_at"]=stamp.ToString("O"),["reason"]=agent?"worker_start_failed":"worker_failure"
+        };
+        File.WriteAllText(agent?pointer:Path.Combine(folder,"latest.json"),evidence.ToString());
+        return Task.FromResult(MaaJobStatus.Failed);
+    }});
+    using(var guard=fixture=="write-denied"?File.Open(pointer,FileMode.Open,FileAccess.Read,FileShare.None):null)
+        await (Task)execute.Invoke(processor,new object[]{CancellationToken.None,ticket})!;
+    var current=(JObject?)report.GetValue(processor);
+    Check(current!=null&&(string?)current["queue_id"]==ticket&&!current.ToString().Contains("test-secret"),fixture+" in-memory copy");
+    var saved=File.ReadAllText(pointer);
+    if(fixture is "current-worker" or "write-denied")
+        Check(saved==earlier,fixture+" does not overwrite evidence");
+    else Check((string?)JObject.Parse(saved)["reason"]==(fixture=="current-agent"?"worker_start_failed":"task_dispatch_failed"),fixture+" reason");
+    Console.WriteLine("PASS "+fixture);
+}

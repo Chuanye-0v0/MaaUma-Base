@@ -486,9 +486,31 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
     elif exact("完成养成", (180, 300, 540, 480)) and contains("是否跳转至活动首页", (80, 480, 640, 790)):
         result["page"] = "exam_complete_notice"
         add_action("cancel_exam_complete_notice", "取消", (50, 580, 360, 910))
-    elif exact("因子获取", (100, 0, 620, 130)) and exact("确定因子", (400, 1100, 650, 1240)):
+    elif (exact("因子选择", (195, 315, 525, 503))
+          and exact("请选择希望获得的因子", (128, 510, 592, 755))
+          and exact("继续", (206, 755, 514, 915))):
+        result.update(page="factor_result", factor_sheet_kind="picker_notice")
+        add_action("continue_factor_choices", "继续", (206, 755, 514, 915))
+    elif (exact("选择因子", (85, 0, 653, 115))
+          and exact("请选择希望获得的因子", (140, 1000, 586, 1135))
+          and exact("确定因子", (214, 1120, 506, 1255))):
+        result.update(page="factor_result", factor_sheet_kind="picker")
+        from core.factor_pages import card_controls
+        card_controls(image, good, result)
+        if "factor_card" in result:
+            add_action("confirm_factors", "确定因子", (214, 1120, 506, 1255))
+    elif (exact("重新获得因子", (60, 0, 666, 130)) and exact("因子一览", (412, 890, 704, 980))
+          and exact("继续", (230, 1100, 510, 1240))):
+        result.update(page="factor_result", factor_sheet_kind="last_reroll")
+        add_action("open_factor_choices", "继续", (230, 1100, 510, 1240))
+    elif ((exact("因子获取", (100, 0, 620, 130)) or exact("重新获得因子", (60, 0, 666, 130)))
+            and exact("确定因子", (400, 1100, 650, 1240))):
         result["page"] = "factor_result"
-        add_action("confirm_factors", "确定因子", (400, 1100, 650, 1240))
+        if exact("重新获得因子", (60, 0, 666, 130)):
+            result["factor_sheet_kind"] = "rerolled"
+            add_action("open_factor_choices", "确定因子", (400, 1100, 650, 1240))
+        else:
+            add_action("confirm_factors", "确定因子", (400, 1100, 650, 1240))
     elif ((contains("自主训练优俊少女", (250, 160, 620, 260))
            or (exact("优俊少女详情", (220, 20, 500, 110))
                and exact("场地适应性", (20, 380, 160, 450))

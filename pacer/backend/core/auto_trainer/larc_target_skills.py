@@ -123,6 +123,10 @@ def normalize_arc_policy(value=None):
             "classic_allowlist": list(dict.fromkeys(v.strip() for v in entries)), "preset_id": preset_id,
             "auto_cm": auto_cm, "mid_reserve_pt": mid_reserve_pt, "min_mid_discount_percent": min_mid_discount,
             "mode": mode}
+    if "spend_down" in value:
+        if type(value["spend_down"]) is not bool:
+            raise ValueError("arc_policy_spend_down_invalid")
+        result["spend_down"] = value["spend_down"]
     if ladder_preset_id is not None:
         result["ladder_preset_id"] = ladder_preset_id
     if value.get("classic_only"):
@@ -210,6 +214,8 @@ def list_only_policy(policy, *, year=None, terminal=False):
         raise ValueError("arc_skill_year_invalid")
     result = normalize_arc_policy(policy)
     result["list_only"] = True
+    if not terminal:
+        result.pop("spend_down", None)
     result["auto_cm"] = False
 
     def skip(reason):
@@ -368,8 +374,12 @@ def validate_target_plan(actions, diagnostic, *, remaining_skill_points=None):
     if not diagnostic.get("enabled"):
         return
     selected = set(actions)
-    if diagnostic.get("list_only") and not selected <= set(diagnostic["listed_skill_ids"]):
-        raise ValueError("arc_target_plan_outside_user_list")
+    if diagnostic.get("list_only"):
+        allowed=set(diagnostic["listed_skill_ids"])
+        if diagnostic.get("terminal_build") and diagnostic.get("spend_down"):
+            allowed.update(diagnostic.get("spend_down_skill_ids", ()))
+        if not selected <= allowed:
+            raise ValueError("arc_target_plan_outside_user_list")
     if not selected <= set(diagnostic["eligible_skill_ids"]):
         raise ValueError("arc_target_plan_outside_qualified_inventory")
     if (selected and remaining_skill_points is not None

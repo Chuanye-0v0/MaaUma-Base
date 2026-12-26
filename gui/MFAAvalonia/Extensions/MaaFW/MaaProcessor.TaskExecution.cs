@@ -4,6 +4,7 @@ using MFAAvalonia.Configuration;
 using MFAAvalonia.Helper;
 using MFAAvalonia.Helper.ValueType;
 using Microsoft.WindowsAPICodePack.Taskbar;
+using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -187,28 +188,56 @@ public partial class MaaProcessor
         EnqueueCommand(() => StartInternal(dragItemViewModels, onlyStart, checkUpdate, ignoreCheckedState));
     }
 
+    private DailyFailureAttempt? _dailyAttempt;
+    internal JObject? DailyReportContext { get; private set; }
+
+    private void RecordDailyFailure(Exception? error = null)
+    {
+        // Report locally only. The queue keeps its original status and stop behavior.
+        try
+        {
+            var attempt = _dailyAttempt;
+            if (attempt?.Snapshot(error) is not { } snapshot) return;
+            DailyReportContext = snapshot;
+            bool saved = attempt.Persist(snapshot);
+            if (!saved)
+                AddLog("本地失败记录未能保存。请在关闭面板前打开「查看并提交失败报告」。", Brushes.OrangeRed, changeColor: false);
+            else if (error is not UmaPublicRuntime.DailyRuntimeDirectoryException
+                     && (string?)snapshot["reason"] != "task_dispatch_failed")
+                AddLog(DailyFailureAttempt.Summary(snapshot) + "可在日志旁查看失败报告。", Brushes.OrangeRed, changeColor: false);
+        }
+        catch (Exception failure)
+        {
+            LoggerHelper.Warning($"保存日活失败记录时发生异常：{failure.GetType().Name}");
+        }
+    }
+
     private Task StartInternal(List<DragItemViewModel>? dragItemViewModels, bool onlyStart, bool checkUpdate, bool ignoreCheckedState = false)
     {
         using var logScope = BeginInstanceLogScope("StartTask", "Worker");
-        // 保存当前的任务列表，以便在重新加载时保留用户调整的顺序和 check 状态
-        var currentTasks = new Collection<DragItemViewModel>(ViewModel?.TaskItemViewModels.ToList() ?? new List<DragItemViewModel>());
-
-        if (InitializeData(currentTasks))
+        // Connection tests and update checks are not user-initiated daily queues.
+        _dailyAttempt = onlyStart ? null : new DailyFailureAttempt();
+        if (_dailyAttempt != null) DailyReportContext = null;
+        try
         {
-            List<DragItemViewModel> tasks;
-            if (dragItemViewModels == null)
+            var currentTasks = new Collection<DragItemViewModel>(ViewModel?.TaskItemViewModels.ToList() ?? new List<DragItemViewModel>());
+            if (InitializeData(currentTasks))
             {
-                tasks = FilterExecutableTasks(ViewModel?.TaskItemViewModels);
+                _dailyAttempt?.At("queue_prepare_failed");
+                var tasks = dragItemViewModels == null
+                    ? FilterExecutableTasks(ViewModel?.TaskItemViewModels)
+                    : FilterExecutableTasks(dragItemViewModels, ignoreCheckedState);
+                _ = RunTaskChainAsync(tasks, onlyStart, checkUpdate);
+                return Task.CompletedTask;
             }
-            else
-            {
-                tasks = FilterExecutableTasks(dragItemViewModels, ignoreCheckedState);
-            }
-
-            _ = RunTaskChainAsync(tasks, onlyStart, checkUpdate);
-            return Task.CompletedTask;
+            RecordDailyFailure();
         }
-
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            RecordDailyFailure(ex);
+            LoggerHelper.Error("准备任务队列失败", ex);
+        }
         EndTaskRun();
         return Task.CompletedTask;
     }
@@ -228,6 +257,7 @@ public partial class MaaProcessor
 
     private void EndTaskRun()
     {
+        _dailyAttempt = null;
         Interlocked.Exchange(ref _isTaskRunActive, 0);
         DispatcherHelper.PostOnMainThread(() =>
         {
@@ -250,11 +280,10 @@ public partial class MaaProcessor
         {
             Status = MFATask.MFATaskStatus.FAILED;
             LoggerHelper.Error($"任务链执行异常：reason={ex.Message}", ex);
-            if(ex is UmaPublicRuntime.DailyRuntimeDirectoryException runtimeFailure) {
-                AddLog(runtimeFailure.Message,Brushes.OrangeRed,changeColor:false);
-                if(!UmaPublicRuntime.RecordDailyRuntimeFailure(runtimeFailure))
-                    AddLog("本地失败报告也无法写入；请提供上面的错误提示。",Brushes.OrangeRed,changeColor:false);
-            }
+            if (ex is UmaPublicRuntime.DailyRuntimeDirectoryException runtimeFailure)
+                AddLog(runtimeFailure.Message, Brushes.OrangeRed, changeColor: false);
+            if (CancellationTokenSource?.IsCancellationRequested != true)
+                RecordDailyFailure(ex);
             Stop(Status, true, onlyStart);
         }
         finally
@@ -326,8 +355,10 @@ public partial class MaaProcessor
             LoggerHelper.Info($"准备执行任务队列：任务数量={tasks.Count}");
             try
             {
+                _dailyAttempt?.At("task_options_failed");
                 var taskAndParams = tasks.Select((task, index) => CreateNodeAndParam(task, index + 1, runId)).ToList();
-                queueGeneration = await UmaPublicRuntime.PrepareQueue(taskAndParams, Config.AdbDevice.AdbPath, Config.AdbDevice.AdbSerial, InstanceId);
+                queueGeneration = await UmaPublicRuntime.PrepareQueue(taskAndParams, Config.AdbDevice.AdbPath, Config.AdbDevice.AdbSerial, InstanceId, _dailyAttempt);
+                _dailyAttempt?.At("queue_execution_failed");
                 InitializeConnectionTasksAsync(token);
                 AddCoreTasksAsync(taskAndParams, token);
             }
@@ -395,7 +426,11 @@ public partial class MaaProcessor
             }
             if (token.IsCancellationRequested) break;
 
+            if (task.Type == MFATask.MFATaskType.MAAFW)
+                _dailyAttempt?.At("task_dispatch_failed");
             var result = await task.Run(token);
+            if (result.Status == MFATask.MFATaskStatus.FAILED && !task.IsUpdateRelated && !token.IsCancellationRequested)
+                RecordDailyFailure();
             // A stopped agent rejects all remaining nodes before dispatch.
             // Leave them queued for FinalizeTaskRun to mark as skipped.
             if (task.Type == MFATask.MFATaskType.MAAFW
@@ -469,6 +504,7 @@ public partial class MaaProcessor
         {
             TaskQueue.Enqueue(CreateMFATask(LangKeys.Postscript.ToLocalization(), async () =>
             {
+                _dailyAttempt?.At("post_script_failed");
                 await TaskManager.RunTaskAsync(async () => await RunScript("Post-script"), token: token, name: "启动附加结束脚本");
             }));
         }

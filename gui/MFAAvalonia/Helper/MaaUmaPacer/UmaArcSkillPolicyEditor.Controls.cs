@@ -127,6 +127,7 @@ public sealed partial class UmaArcSkillPolicyEditor
     private void WireEvents()
     {
         terminalModePicker.SelectionChanged += (_, _) => Notify();
+        terminalSpendDown.IsCheckedChanged += (_, _) => Notify();
         classicMaxSkills.ValueChanged += (_, _) => Notify();
         mergeClassic.Click += (_, _) => ResolveClassicList(merge: true);
         clearClassic.Click += (_, _) => ResolveClassicList(merge: false);

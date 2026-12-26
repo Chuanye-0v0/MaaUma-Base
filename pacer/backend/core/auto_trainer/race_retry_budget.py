@@ -11,6 +11,41 @@ DEFAULT_MAX_CLOCK_USES = 3
 SCHEMA = 'larc.race_clock_budget.v1'
 
 
+RACE_KINDS = ('debut', 'maiden', 'goal', 'g1', 'other', 'finals')
+RETRY_MODES = ('off', 'free', 'clock')
+
+
+def classify_race(*, debut=False, maiden=False, final=False, goal=False, grade=None):
+    """Mutually exclusive categories. A personal goal outranks its grade."""
+    if debut:
+        return 'debut'
+    if maiden:
+        return 'maiden'
+    if final:
+        return 'finals'
+    if goal:
+        return 'goal'
+    return 'g1' if str(grade).upper() in ('G1', 'GI', 'GⅠ') else 'other'
+
+
+def larc_race_kind(text, *, debut=False, maiden=False, arc=False, custom=None, fan=False):
+    compact = ''.join((text or '').split())
+    if custom:
+        return classify_race(grade=custom.get('grade'))
+    return classify_race(debut=debut or '初级新人战' in compact,
+                         maiden=maiden or '零胜战' in compact,
+                         final=arc or '凯旋门奖' in compact or '凯旋门赏' in compact,
+                         goal=not fan)
+
+
+def retry_mode(config, kind):
+    if not config or not config.get('enabled') or kind not in RACE_KINDS:
+        return 'off'
+    if 'rules' not in config:
+        return 'clock'  # Legacy enabled L'Arc options covered all races.
+    return config['rules'].get(kind, 'off')
+
+
 def normalize(value):
     if value is None:
         return None
@@ -18,8 +53,19 @@ def normalize(value):
             or type(value.get('max_clock_uses', DEFAULT_MAX_CLOCK_USES)) is not int
             or not 1 <= value.get('max_clock_uses', DEFAULT_MAX_CLOCK_USES) <= 5):
         raise ValueError('race_retry_requires_enabled_and_1_to_5_clock_uses')
-    return {'enabled': value['enabled'],
-            'max_clock_uses': value.get('max_clock_uses', DEFAULT_MAX_CLOCK_USES)}
+    result = {'enabled': value['enabled'],
+              'max_clock_uses': value.get('max_clock_uses', DEFAULT_MAX_CLOCK_USES)}
+    if 'rules' in value:
+        rules = value['rules']
+        if (not isinstance(rules, dict) or any(k not in RACE_KINDS or v not in RETRY_MODES
+                                               for k, v in rules.items())):
+            raise ValueError('race_retry_rules_invalid')
+        result['rules'] = {k: rules.get(k, 'off') for k in RACE_KINDS}
+    if 'rescue_maiden' in value:
+        if type(value['rescue_maiden']) is not bool:
+            raise ValueError('race_retry_rescue_invalid')
+        result['rescue_maiden'] = value['rescue_maiden']
+    return result
 
 
 def save_goal_option(run_root, value):
@@ -79,14 +125,24 @@ def _prior_uses(root, endpoint):
 
 
 class ClockBudget:
-    def __init__(self, run_root, config):
+    def __init__(self, run_root, config, *, portrait=None):
         self.root = Path(run_root)
         self.config = normalize(config)
-        progress = json.loads(_io(self.root / 'progress.json').read_text(encoding='utf-8-sig'))
-        self.run_id, self.endpoint = self.root.name, progress['device']
-        self.turn_index = progress.get('next_turn')
-        if progress.get('run_session_id') != self.run_id:
-            raise ValueError('race_clock_budget_run_mismatch')
+        self.run_id = self.root.name
+        self.kind = None
+        self.portrait = portrait is not None
+        if portrait is None:
+            progress = json.loads(_io(self.root / 'progress.json').read_text(encoding='utf-8-sig'))
+            self.endpoint = progress['device']
+            self.turn_index = progress.get('next_turn')
+            if progress.get('run_session_id') != self.run_id:
+                raise ValueError('race_clock_budget_run_mismatch')
+        else:
+            # A portrait career already owns its run directory, per-device
+            # lock and state. Do not fabricate an L'Arc progress file.
+            self.endpoint, self.turn_index = portrait
+            if not self.endpoint or type(self.turn_index) is not int or self.turn_index < 0:
+                raise ValueError('race_clock_budget_run_mismatch')
         self.path = self.root / 'session/race_clock_budget.json'
         self.tracking_warning = None
         self.writable = True
@@ -107,7 +163,7 @@ class ClockBudget:
         if self.data is None:
             # A legacy race already in progress may carry a confirmed local
             # total. New runs start at zero; subsequent races share this file.
-            count = _prior_uses(self.root, self.endpoint)
+            count = _prior_uses(self.root, self.endpoint) if portrait is None else 0
             self.data = {'schema_version': SCHEMA, 'run_session_id': self.run_id,
                          'device': self.endpoint, 'initial_clock_uses': count, 'entries': {}}
 
@@ -123,6 +179,18 @@ class ClockBudget:
             return None
         return max(0, self.config['max_clock_uses'] - self.used) if self.config['enabled'] else 0
 
+    def for_race(self, kind):
+        if kind not in RACE_KINDS:
+            raise ValueError('race_clock_scope_invalid')
+        self.kind = kind
+        return retry_mode(self.config, kind)
+
+    @property
+    def allowed_remaining(self):
+        if self.kind is None or self.config is None:
+            return self.remaining
+        return self.remaining if retry_mode(self.config, self.kind) == 'clock' else 0
+
     @property
     def unresolved(self):
         return any(row.get('outcome') in {'pending','unknown','failed'} and not row.get('resolved')
@@ -131,6 +199,35 @@ class ClockBudget:
     @property
     def retry_pending(self):
         return self.config is not None and self.unresolved
+
+    def observe_retry_progress(self, remaining):
+        """A later race or a decremented retry count closes the send uncertainty.
+
+        Keep the item's full reservation. The change only permits another
+        distinct attempt within the original limit. Old entries without a
+        known turn are still handled by the verified successor page path.
+        """
+        if not self.portrait or not self.unresolved:
+            return False
+        changed = False
+        for row in self.data['entries'].values():
+            if row.get('resolved') or row.get('outcome') not in ('pending','unknown','failed'):
+                continue
+            turn, left = row.get('turn_index'), row.get('remaining')
+            if type(turn) is not int:
+                continue
+            if turn < self.turn_index:
+                reason = 'later_race'
+            elif (turn == self.turn_index and type(left) is int
+                  and type(remaining) is int and 0 < remaining < left):
+                reason = 'retry_count_decreased'
+            else:
+                continue
+            row.update(resolved=True, resolution=dict(reason=reason, turn_index=self.turn_index))
+            changed = True
+        if changed:
+            self._save()
+        return changed
 
     def observe_page(self, decision, packet):
         """Resolve uncertainty from an existing typed successor observation.
@@ -183,9 +280,15 @@ class ClockBudget:
         if prior is not None and new_input and self.config is not None:
             raise ValueError('race_clock_input_already_reserved')
         if prior is None:
-            if self.config is not None and (not self.config['enabled'] or cost > self.remaining):
-                raise ValueError('race_clock_budget_exhausted')
-            self.data['entries'][key] = {'cost': cost, 'outcome': receipt['outcome']}
+            if self.config is not None:
+                if ('rules' in self.config and retry_mode(self.config, self.kind) == 'off'):
+                    raise ValueError('race_clock_scope_disabled')
+                if not self.config['enabled'] or cost > self.allowed_remaining:
+                    raise ValueError('race_clock_budget_exhausted')
+            row = {'cost': cost, 'outcome': receipt['outcome']}
+            if self.portrait:
+                row.update(turn_index=self.turn_index, remaining=proof.get('remaining'))
+            self.data['entries'][key] = row
         elif prior['outcome'] != 'confirmed':
             prior['outcome'] = receipt['outcome']
         # A pending/uncertain send reserves the item across a crash. It is

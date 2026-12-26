@@ -69,16 +69,19 @@ public partial class MaaProcessor
     {
         TaskQueue.Enqueue(CreateMFATask(LangKeys.Prescript.ToLocalization(), async () =>
         {
+            _dailyAttempt?.At("startup_script_failed");
             await TaskManager.RunTaskAsync(async () => await RunScript(), token: token, name: "启动附加开始脚本");
         }));
 
         TaskQueue.Enqueue(CreateMFATask(LangKeys.Connection.ToLocalization(), async () =>
         {
+            _dailyAttempt?.At("device_connect_failed");
             await HandleDeviceConnectionAsync(token);
         }));
 
         TaskQueue.Enqueue(CreateMFATask(LangKeys.PerformanceBenchmark.ToLocalization(), async () =>
         {
+            _dailyAttempt?.At("capture_test_failed");
             await MeasureScreencapPerformanceAsync(token);
         }));
     }
@@ -170,6 +173,9 @@ public partial class MaaProcessor
             if (!connected)
             {
                 _suppressConnectionAttemptErrorToast = previousSuppressConnectionAttemptErrorToast;
+                // Exhausted connection retries may call Stop(STOPPED) before
+                // the MFATask result is delivered. Save the cause first.
+                if (!token.IsCancellationRequested) RecordDailyFailure();
                 if (!tuple.Item2 && shouldRetry)
                     HandleConnectionFailureAsync(controllerType, token);
                 var connectionException = new InvalidOperationException(ConnectionFailedAfterAllRetriesMessage);

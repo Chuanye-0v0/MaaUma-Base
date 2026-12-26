@@ -180,11 +180,15 @@ def _factor_choice(factors, observed, context, report):
     if is_prompt != bool(previous.get("pending")):
         return None, None  # Wait for the exact prompt; never adopt another cart.
     comparison = {"select_original_factors", "select_new_factors"}
-    if previous.get("needs_comparison") and not comparison.issubset(controls):
+    sheet=observed.get("factor_sheet_kind")
+    if sheet and not previous:
+        return None, None
+    if (previous.get("needs_comparison") and "select_original_factors" not in controls
+            and sheet not in ("rerolled","last_reroll")):
         return None, None
     if comparison.intersection(controls) and not previous:
         return None, None
-    trial = {"harvest_preset": context["harvest_preset"]}
+    trial = {"harvest_preset": context["harvest_preset"], "factor_goal": context.get("factor_goal")}
     if previous:
         trial["factor_selection"] = deepcopy(previous)
     action = factors.policy.next_factor_action(observed, trial)

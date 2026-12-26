@@ -553,10 +553,11 @@ class _TieredCompilation(_CandidatePasses, _PromotionPasses, _SelectionPasses):
         self.senior_pre = (year == 3 and not terminal)
 
         self.list_only = policy.get("list_only") is True
+        self.spend_down = self.terminal and self.list_only and policy.get("spend_down") is True
         self.ladder = normalize_ladder_policy(policy.get("ladder"))
         if self.list_only:
             # A saved ladder may still carry older automatic purchase options.
-            self.ladder["unlisted_policy"] = "skip"
+            self.ladder["unlisted_policy"] = "safe_cm_fallback" if self.spend_down else "skip"
             self.ladder["allow_lower_fallback"] = False
         self.stage_policy = normalize_stage_policy(policy.get("stage_policy"), mode="tiered_ladder")
         self.target, self.geometry = self.cm.resolve_cm_target(policy.get("final_target") or {}, policy.get("preset_id"))
@@ -695,7 +696,7 @@ def compile_tiered_skill_profile(
 ) -> tuple[dict, dict]:
     """Compile the ladder into a CM profile.
 
-    With policy.list_only, only explicit positive tiers can nominate a purchase.
+    Explicit tiers stay first. Only an enabled terminal spend-down can add fillers.
     Prerequisites reported per target apply to that combined purchase only.
     """
     compilation = _TieredCompilation(
@@ -706,7 +707,14 @@ def compile_tiered_skill_profile(
     compilation.resolve_ladder()
     compilation.rate_candidates(inventory)
     compilation.assign_tiers()
+    # Unlisted rows may fill leftover points, never displace a requested row
+    # through a quota, bonus or promotion. Bans and prerequisite checks run
+    # for both groups in rate_candidates.
+    candidates = compilation.learnable_clickable
+    if compilation.spend_down:
+        compilation.learnable_clickable = {k:v for k,v in candidates.items() if k in compilation.explicit_assignment}
     compilation.apply_promotions()
+    compilation.learnable_clickable = candidates
     compilation.add_unlisted_fallbacks()
     compilation.select_stage_skills()
     compilation.bundle_groundwork()

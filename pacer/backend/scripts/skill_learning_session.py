@@ -17,7 +17,7 @@ from scripts.larc_d1_skill_worker import (
 )
 
 
-def freeze_terminal_stage(root, *, scenario, endpoint, turn, skill_list, target=None, rules=None):
+def freeze_terminal_stage(root, *, scenario, endpoint, turn, skill_list, target=None, rules=None, spend_down=False):
     """Create one skill-only run directory. Never overwrite a pending run or its policy."""
     from core.shared_skill_list import normalize_skill_list
     from core.auto_trainer.larc_target_skills import list_only_policy, policy_from_timing
@@ -27,6 +27,8 @@ def freeze_terminal_stage(root, *, scenario, endpoint, turn, skill_list, target=
         raise ValueError('invalid_terminal_stage_binding')
     timing = {"arc_policy": {"enabled": bool(skill_list), "mode": "tiered_ladder",
                              "final_target": target or {}, "ladder": rules or {}}}
+    if spend_down and skill_list:
+        timing["arc_policy"]["spend_down"]=True
     if skill_list is not None:
         timing["shared_skill_lists"] = {"terminal": normalize_skill_list(skill_list)}
     stage = list_only_policy(policy_from_timing(timing), terminal=True)
@@ -48,7 +50,7 @@ def freeze_terminal_stage(root, *, scenario, endpoint, turn, skill_list, target=
 
 
 def run_listed_terminal(root, *, scenario, endpoint, turn, skill_list, adb_path, target=None, rules=None,
-                        observed_identity=None, on_batch=None, retry_unconfirmed=False):
+                        observed_identity=None, on_batch=None, retry_unconfirmed=False, spend_down=False):
     """Use the same D1 scan, planner, purchase checks and receipts as ordinary Pacer.
 
     The caller owns the controller lock and must already be on the terminal HUD.
@@ -56,7 +58,7 @@ def run_listed_terminal(root, *, scenario, endpoint, turn, skill_list, adb_path,
     """
     root = Path(root).resolve()
     freeze_terminal_stage(root, scenario=scenario, endpoint=endpoint, turn=turn,
-                          skill_list=skill_list, target=target, rules=rules)
+                          skill_list=skill_list, target=target, rules=rules, spend_down=spend_down)
     backend = Path(__file__).resolve().parents[1]
     return run_terminal_skills(run_root=root, output_dir=root/"skills",
                                d1_root=backend/"bridges/skills/backend",

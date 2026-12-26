@@ -47,6 +47,9 @@ public sealed partial class UmaArcSkillPolicyEditor
     private readonly TextBlock classicNote = Note("");
     private readonly TextBlock seniorNote = Note("");
     private readonly TextBlock terminalNote = Note("");
+    private readonly CheckBox terminalSpendDown = new() {
+        Name="TerminalSpendDown", Content="用剩余 Pt 补技能", IsChecked=true
+    };
     private readonly List<string> legacyClassic = new();
     private readonly TextBlock legacyNote = Note("");
     private readonly StackPanel legacyRow = new() { Spacing = 4 };
@@ -137,6 +140,7 @@ public sealed partial class UmaArcSkillPolicyEditor
         Children.Add(legacyStages);
         Children.Add(StageRow("育成结束时",terminalNote,terminalModePicker));
         Children.Add(terminalList);
+        Children.Add(terminalSpendDown);
         status.Name="ArcSkillListSummary";
         advanced.Children.Add(status);
         advanced.Children.Add(courseHost);
@@ -160,6 +164,7 @@ public sealed partial class UmaArcSkillPolicyEditor
         seniorList.IsVisible=useShared&&SeniorModeKey!="skip";
         seniorList.LimitToFirst(SeniorModeKey=="t0_only");
         terminalList.IsVisible=useShared&&LearnAtFinish;
+        terminalSpendDown.IsVisible=LearnAtFinish;
         var source = classicList.SelectedId != null ? "所选清单" : legacyClassic.Count > 0 ? "首凯专用名单" : $"方案内清单（{TierNames(preservedClassicAllowedTiers)}）";
         classicNote.Text = (ClassicModeKey == "stat_rescue" ? rescue : "") + $"只看{source}。";
         legacyRow.IsVisible = legacyClassic.Count > 0 && classicList.SelectedId==null;
@@ -171,7 +176,9 @@ public sealed partial class UmaArcSkillPolicyEditor
             : "跳过赛前学习，不影响终局。";
         terminalNote.Text = terminalModePicker.SelectedIndex switch
         {
-            1 => "仅买所选清单内技能，不受中途折扣、数量和 Pt 限制；自动结算后剩余 Pt 会作废。",
+            1 => terminalSpendDown.IsChecked==true
+                ? "终局先按清单购买，再用剩余 Pt 补学清单外的合适技能。保留禁买，空清单跳过。"
+                : "终局只买所选清单内的技能，剩余 Pt 在结算后作废。",
             2 => "在结算前停下，由你手动学技和收尾。",
             _ => "不购买技能，直接自动结算；剩余 Pt 会作废。",
         };

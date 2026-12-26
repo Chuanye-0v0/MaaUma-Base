@@ -87,13 +87,19 @@ class BackendTaskAction(CustomAction):
             if detail is None:
                 raise RuntimeError('receipt_delivery_failed')
 
+        stage = 'agent_parameters_invalid'
         try:
             options = json.loads(argv.custom_action_param)
             execute = options.pop('_execute', self.execute) if isinstance(options, dict) else self.execute
             if type(execute) is not bool:
                 raise ValueError('invalid_execution_mode')
+            stage = 'agent_receipt_failed'
             emit(dict(type='started', message=self.task))
+            # ProcessBackend can distinguish spawn, execution and result failures.
+            stage = None
             self.last_result = self.backend.run(self.task, options, emit, stop, execute=execute)
+            if self.last_result.get('ok') is True:
+                stage = 'agent_receipt_failed'
             emit(dict(type='finished', message=self.last_result))
             advance = (self.task == 'loh' and self.last_result.get('queue_continue') is True
                        and self.last_result.get('pending') is False)
@@ -104,9 +110,16 @@ class BackendTaskAction(CustomAction):
                 self._stop_queue(context, generation)
             return (self.last_result.get('ok') is True or advance) and (
                 not stop.is_set() or self.last_result.get('stop_queue') is True)
-        except (ValueError, RuntimeError, OSError) as error:
+        except (ValueError, TypeError, RuntimeError, OSError) as error:
+            record = getattr(self.backend, 'remember_launch_failure', None)
+            if stage and record and not stop.is_set():
+                record(self.task, stage, error, generation)
             if str(error) != 'receipt_delivery_failed' and not stop.is_set():
-                emit(dict(type='error', message=str(error)))
+                try:
+                    emit(dict(type='error', message=str(error)))
+                except Exception:
+                    # Do not lose the original stop when the receipt channel is down.
+                    pass
             self.last_result = dict(ok=False, game_task_complete=False,
                                     reason=str(error), device_action_count_complete=False)
             self._stop_queue(context, generation)

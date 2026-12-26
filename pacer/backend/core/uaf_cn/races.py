@@ -1,4 +1,4 @@
-"""CN race-day and UAF meet routes; never select retry, currency or purchases."""
+"""CN race-day and UAF meet routes. Clock handling belongs to the common race host."""
 import json
 from pathlib import Path
 import re
@@ -12,11 +12,12 @@ from .opening import bright_green
 from .vision import parse_turn, CLOCKS
 
 
-def meet_skip_button(image):
+def meet_skip_button(image, *, center_x=655):
     """White disk, two right-facing triangles and a vertical bar, not the menu."""
     if image.shape != (1280,720,3):
         return None
-    disk=image[1177:1253,617:693]
+    left=center_x-38
+    disk=image[1177:1253,left:left+76]
     if (disk.min(axis=2)>220).mean()<.50:
         return None
     h,s,v=cv2.split(cv2.cvtColor(disk,cv2.COLOR_BGR2HSV))
@@ -33,7 +34,7 @@ def meet_skip_button(image):
                glyph[12:18,k+4:k+9].mean()>.74 and
                glyph[:6,k+7:k+11].mean()<.28 and glyph[-6:,k+7:k+11].mean()<.28
                for k in (0,12)):
-            return (int(617+dx+w//2),int(1177+dy+hgt//2))
+            return (int(left+dx+w//2),int(1177+dy+hgt//2))
     return None
 
 
@@ -74,7 +75,28 @@ def adapt_goal_day(plan,state,turn):
 
 
 class Races(RaceControls):
+    def _clock_category(self):
+        from ..auto_trainer.race_retry_budget import classify_race
+        race = self.state.get('race') or {}
+        name, turn = race.get('name'), race.get('turn')
+        event = self._planned_race_row(name) if name and name != '零胜战' else None
+        return classify_race(debut=turn==11 and race.get('goal') is True,
+                             maiden=name=='零胜战', final=turn in (73,75,77),
+                             goal=race.get('goal') is True, grade=(event or {}).get('grade'))
+
     def race_screen(self,p):
+        from ..auto_trainer.larc_first_win import first_win_required
+        current = self.state.get('race') or {}
+        if (current.get('phase')=='menu' and current.get('turn')==self.state['turn']
+                and current.get('name') and current['name']!='零胜战'
+                and p.has('赛事一览|比赛一览|赛事列表',0,100)
+                and first_win_required(''.join(s for s,_,y in p.labels if y<152))
+                and p.has('零胜战',245,473)):
+            if not (self.plan.get('race_retry') or {}).get('rescue_maiden'):
+                raise Hold('尚未取得首胜，本场无法报名。请先完成零胜战，再核对粉丝要求')
+            self.log.event('maiden-required',turn=self.state['turn'],blocked=current['name'],
+                           message='目前只能参加零胜战，改为核对推荐补赛')
+            self.save(race={**current, 'name':'零胜战','goal':False,'scroll':0})
         if p.has('^连续参赛$',280,510):
             r=self.state.get('race') or {}
             turn=self.state['turn']
@@ -107,11 +129,19 @@ class Races(RaceControls):
         rid = calendar.get(str(self.state.get('turn')))
         if not rid:
             return None
+        rid = str(rid).removeprefix('race:')
         catalog = Path(__file__).resolve().parents[1] / 'auto_trainer/assets/cn_larc_custom_races_v1.json'
         return next((v for v in json.loads(catalog.read_bytes())['races']
                      if v['race_id'] == rid and v['name_zh_cn'] == name), None)
 
     def selected_race_visible(self, p, name):
+        if name=='零胜战':
+            from ..auto_trainer.larc_first_win import selected_first_win_candidate
+            title=''.join(s for s,_,y in p.labels if y<152)
+            if (p.has('零胜战',245,474) and p.has('零胜',675,853)
+                    and selected_first_win_candidate(p.im,title)):
+                return True
+            raise Hold('请核对已选零胜战的场地和距离适性，不随意替换赛事')
         if super().selected_race_visible(p, name):
             return True
         row = self._planned_race_row(name)
@@ -144,19 +174,16 @@ class Races(RaceControls):
         return None
 
     def confirmed_race_title(self,p,race):
+        if race.get('name')=='零胜战':
+            return (race.get('phase')=='ready' and race.get('turn')==self.state.get('turn')
+                    and p.has('零胜战',340,665,100,640))
         if super().confirmed_race_title(p,race):
             return True
         # A stylised title can read differently at full screen resolution.
         # Retry on the plaque only after the menu and course have matched.
         if race['phase']!='ready' or race['turn']!=self.state.get('turn'):
             return False
-        calendar=self.state.get('uaf_schedule',self.plan.get('schedule',{}))
-        rid=calendar.get(str(race['turn']))
-        if not rid:
-            return False
-        catalog=Path(__file__).resolve().parents[1]/'auto_trainer/assets/cn_larc_custom_races_v1.json'
-        row=next((v for v in json.loads(catalog.read_bytes())['races']
-                  if v['race_id']==rid and v['name_zh_cn']==race['name']),None)
+        row=self._planned_race_row(race['name'])
         if not row or row['grade']!='G1' or not p.has('^G[I1]$',340,472,0,140):
             return False
         course=''.join(s for s,x,y in p.labels if 650<=y<=718 and x<470)
@@ -177,13 +204,17 @@ class Races(RaceControls):
         # both complete segments must independently reconstruct the title.
         if row['apk_code']=='1110' and p.has('^英里冠军$',452,517,286,429):
             hsv=cv2.cvtColor(p.im,cv2.COLOR_BGR2HSV)
-            tail=[(195,517,535,642),(196,517,530,655)]
+            # Edge antialiasing varies across frames. Require the exact
+            # suffix in two different masks, not one exact mask pair.
+            tail=[(195,517,535,642),(196,517,530,655),(211,521,520,625)]
             matches=0
-            for threshold in (70,113):
+            for threshold in (70,113,85,130):
                 ink=cv2.inRange(hsv,(125,threshold,10),(168,255,255))
                 suffix=self.eyes.read(cv2.cvtColor(255-ink,cv2.COLOR_GRAY2BGR),tail,.90)
-                matches+=int(any('英里冠军'+s==race['name'] for s in suffix))
-            return matches==2
+                if any('英里冠军'+s==race['name'] for s in suffix):
+                    matches+=1
+                    if matches>=2:
+                        return True
         return False
 
     def race_day(self,p):

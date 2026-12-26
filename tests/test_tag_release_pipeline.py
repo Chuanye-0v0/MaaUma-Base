@@ -32,6 +32,17 @@ def _make_png(width: int = 16, height: int = 16, pad_bytes: int = 0) -> bytes:
 
 
 class TagReleasePipelineTests(unittest.TestCase):
+    def test_local_ocr_replay_logs_do_not_enter_source_archives(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ('logs/numeric_ocr/sample.jsonl', 'backend/core/sample.py',
+                         'backend/runs/support-card-library/catalog.json'):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('{}', encoding='utf-8')
+            self.assertEqual(cs._collect_source_files(root), [
+                'backend/core/sample.py', 'backend/runs/support-card-library/catalog.json'])
+
     def test_approved_png_policy_accepts_valid_and_rejects_bad_entries(self):
         good = _make_png(32, 32)
         sha = hashlib.sha256(good).hexdigest()
@@ -139,9 +150,17 @@ class TagReleasePipelineTests(unittest.TestCase):
         # Re-checking seeded repo baselines.json.
         seeded = json.loads((ROOT / 'release/baselines.json').read_text(encoding='utf-8'))
         self.assertEqual(seeded['schema_version'], 'maauma.release_baselines.v1')
-        latest_seeded = sorted(seeded['versions'], key=brp._version_key)[-1]
-        self.assertEqual(len(brp.select_window(seeded, latest_seeded, 12)), 12)
-        self.assertEqual(len(brp.select_window(seeded, '0.8.17', 12)), 12)
+        versions = sorted(seeded['versions'], key=brp._version_key, reverse=True)
+        self.assertEqual(seeded['window_size'], 12)
+        self.assertGreaterEqual(len(versions), 13)
+        # The baseline rolls forward after each release. Check the exact prior
+        # window and the next candidate without pinning a retired patch.
+        latest = versions[0]
+        self.assertEqual(brp.select_window(seeded, latest, 12), versions[1:13])
+        prefix, patch_number = latest.split('-')[0].rsplit('.', 1)
+        target = f'{prefix}.{int(patch_number) + 1}'
+        for tag in (target, target + '-beta.1'):
+            self.assertEqual(brp.select_window(seeded, tag, 12), versions[:12])
 
     def test_prepare_github_draft_stage_and_refuses_published_release(self):
         with TemporaryDirectory() as tmp:

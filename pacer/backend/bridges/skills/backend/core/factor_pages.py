@@ -1,6 +1,7 @@
 """Read a CN factor sheet. No recommendation, price guessing or confirmation taps."""
 from __future__ import annotations
 import re
+import subprocess
 import time
 import cv2
 import numpy as np
@@ -22,26 +23,121 @@ def exact_crop(ocr,im,rect,*,minimum=.95):
     return texts[0] if texts[0] and texts[0]==texts[1] else None
 
 
-def verified_zero_cost(image,tokens,ocr):
-    """A pass banner or isolated '0' is never sufficient for a free attempt."""
-    compact=lambda s:re.sub(r'\s','',s)
-    prices=[]
+def price_lines(tokens,roi):
+    """Read one price row at a time. The count and expiry banners are separate."""
+    x0,y0,x1,y1=roi
+    labels=[]
     for t in tokens:
-        x,y,r,b=t['bbox']
-        if not (40<=x<r<=360 and 1135<=y<b<=1240):
+        box=t.get('bbox') or ()
+        if len(box)!=4 or t.get('confidence',0)<.85:
             continue
-        raw=compact(t['text'])
-        if re.search('宝石|萝卜|消耗|训练值|体力|TP|免费|[0-9]',raw):
-            prices.append(t)
-    if len(prices)!=1:
+        x,y,r,h=box
+        cx,cy=(x+r)/2,(y+h)/2
+        if x0<=cx<=x1 and y0<=cy<=y1:
+            value=re.sub(r'[\s:：,，]','',t.get('text',''))
+            if value and not re.search(r'还可|还剩|剩余次数|天截止|通行证生效',value):
+                labels.append((cy,x,value))
+    rows=[]
+    for cy,x,value in sorted(labels):
+        if not rows or cy-rows[-1][0]>13:
+            rows.append((cy,[]))
+        rows[-1][1].append((x,value))
+    return [''.join(v for _,v in sorted(row)) for _,row in rows]
+
+
+def visible_cost(tokens,roi):
+    lines=price_lines(tokens,roi)
+    paid=any(re.search('宝石|萝卜|钻石',s) for s in lines)
+    costs=set()
+    for s in lines:
+        if re.fullmatch(r'(?:本次)?免费(?:重新获得(?:因子)?)?',s):
+            costs.add(('free',0))
+        match=re.fullmatch(r'(训练值|体力|TP|宝石|萝卜|钻石)(?:消耗|使用)?([0-9]+)',s)
+        if match:
+            unit,n=match[1],int(match[2])
+        else:
+            match=re.fullmatch(r'(?:消耗|使用)([0-9]+)(训练值|体力|TP|宝石|萝卜|钻石)',s)
+            if not match:continue
+            unit,n=match[2],int(match[1])
+        costs.add(('jewel' if unit in ('宝石','萝卜','钻石') else ('tp' if n else 'free'),n))
+    if len(costs)!=1:return None
+    resource,amount=costs.pop()
+    if paid and resource!='jewel':return None
+    return dict(resource=resource,amount=amount)
+
+
+def verified_zero_cost(image,tokens,ocr=None):
+    # A complete zero-cost phrase (including a split line) is sufficient;
+    # neither a pass banner nor a bare zero proves the next roll is free.
+    return visible_cost(tokens,(40,1120,360,1245))==dict(resource='free',amount=0)
+
+
+def card_controls(image, tokens, result):
+    """Arrows on the all-results picker point from the newest roll to the original."""
+    labels=[]
+    for token in tokens:
+        x, y, r, b = token['bbox']
+        if not (130 < x < r < 600 and 100 <= y < b <= 185):
+            continue
+        name = re.sub(r'[\s：:]', '', token['text'])
+        if name in ('原因子','原来的因子','原本的因子','初次因子','最初的因子','初始因子','原始因子','初次获得的因子'):
+            labels.append(0)
+        elif match := re.fullmatch(r'新因子([1-9][0-9]?)',name):
+            labels.append(int(match[1]))
+    if len(labels)!=1:return
+    result['factor_card']=labels[0]
+    for action,x in (('factor_card_newer',59),('factor_card_older',661)):
+        patch=image[114:187,x-28:x+29]
+        h,s,v=cv2.split(cv2.cvtColor(patch,cv2.COLOR_BGR2HSV))
+        if np.mean((h>27)&(h<80)&(s>80)&(v>118))>.02:
+            result['actions'][action]={'point':[x,151]}
+
+
+def free_reroll_balance(image, tokens, ocr, *, pending_free=False):
+    """The CN pass modal shows the current and resulting TP, never their concatenated price."""
+    if image.shape[:2] != (1280, 720):
         return False
-    row=prices[0]
-    if compact(row['text']) not in ('训练值消耗0','体力消耗0','TP消耗0') or row['confidence']<.90:
+    labels = [(re.sub(r'\s', '', t['text']), t['bbox']) for t in tokens
+              if len(t.get('bbox', [])) == 4 and t.get('confidence', 0) >= .8]
+    if not any(re.fullmatch(r'重新(?:获得|获取)因子通行证生效中', s) for s, _ in labels):
         return False
-    x,y,r,b=row['bbox']
-    if r-x<95 or x<72 or r>332:
+    all_text = ''.join(s for s, _ in labels)
+    if re.search(r'宝石|萝卜|钻石|支付|购买|(?:消耗|使用)[:：]?[1-9]', all_text):
         return False
-    return exact_crop(ocr,image,(x-3,y-2,r+4,b+1))==compact(row['text'])
+    # A verified free preview, a current pass and the same free-roll prompt
+    # are enough when the faded balance is absent. A visible debit overrides them.
+    offered_free = pending_free and bool(re.search(r'还可重新(?:获得|获取)[1-9]\d*次', all_text))
+    anchors = [(t+b)//2 for s,(x,t,r,b) in labels
+               if s in ('训练值', '体力', 'TP') and 180 < x < 320 and 520 < t < b < 810]
+    if not anchors:
+        return offered_free and not re.search(r'训练值|体力|TP|消耗', all_text)
+    if len(anchors) != 1:
+        return False
+    y = anchors[0]
+    values = sorted((x,s) for s,(x,t,r,b) in labels if abs((t+b)//2-y) <= 13 and x >= 330 and r < 520)
+    line = ''.join(s for _,s in values)
+    pair = re.fullmatch(r'(\d{1,3})[>▶▸→](\d{1,3})', line)
+    if pair and pair[1] != pair[2]:
+        return False
+    if len(values)==2 and all(s.isdecimal() for _,s in values) and values[0][1]!=values[1][1]:
+        return False
+    marker = image[y-10:y+10,411:429]
+    if .07 < (marker.max(axis=2)<150).mean() < .48:
+        left = exact_crop(ocr,image,(337,y-18,407,y+18))
+        right = exact_crop(ocr,image,(433,y-18,503,y+18))
+        if left and right and left.isdecimal() and right.isdecimal():
+            return left==right and len(left)<=3
+    # Never interpret an isolated nonzero number as a free price.
+    return offered_free and (not line or bool(pair) or bool(re.fullmatch(r'(\d{1,3})\1',line)))
+
+
+def reroll_card_enabled(image,box):
+    """Use white space to either side of the dense ink, away from both banners."""
+    cy=(box[1]+box[3])//2
+    panel=image[max(0,cy-11):cy+27,76:337]
+    if not panel.size:return False
+    white=panel.min(axis=2)>215
+    return bool(white.mean()>.44 and (white[:,:30].mean()+white[:,-30:].mean())*.5>.55)
 
 
 def factor_tokens(image,tokens,ocr,library):
@@ -54,11 +150,13 @@ def factor_tokens(image,tokens,ocr,library):
             continue
         x,y,right,b=row['bbox']
         text=normalize(row['text'])
-        if (45<=x<=72 and 146<=y<b<440 and 87<=right<=380 and
-                _row_kind(image,(y+b)//2) in {'blue','pink'} and text not in names):
-            clean=exact_crop(ocr,image,(74,y-1,right+4,b+3))
-            if clean and normalize(clean) in names and re.sub(r'^[O0QoD°•·\-_]+','',text)==normalize(clean):
-                row=dict(row,text=clean,confidence=.95,bbox=[74,y,right,b],source='factor_label_recheck')
+        if (38<=x<=72 and 146<=y<b<440 and 87<=right<=380 and
+                _row_kind(image,(y+b)//2) in {'blue','pink'} and
+                (x<45 or text not in names or row.get('confidence',0)<.85)):
+            left=66 if x<45 else 74
+            clean=exact_crop(ocr,image,(left,y-1,right+4,b+3))
+            if clean and normalize(clean) in names and re.sub(r'^[O0QoD°•·()（）\-_]+','',text)==normalize(clean):
+                row=dict(row,text=clean,confidence=.95,bbox=[left,y,right,b],source='factor_label_recheck')
         result.append(row)
     return result
 
@@ -66,57 +164,65 @@ def factor_tokens(image,tokens,ocr,library):
 def rail(image):
     if image.shape[:2]!=(1280,720):
         return None
-    lane=image[130:884,701:707].astype('int16')
-    rows=(((lane.min(axis=2)>60)&(lane.max(axis=2)<185)&(np.ptp(lane,axis=2)<62)).sum(axis=1)>=4)
-    positions=np.flatnonzero(rows)
-    if not len(positions):
-        return None
-    groups=[g for g in np.split(positions,np.where(np.diff(positions)>1)[0]+1) if len(g)>=25]
-    if len(groups)!=1:return None
-    thumb=groups[0]
-    return dict(top=int(thumb[0]+130),bottom=int(thumb[-1]+130))
+    lane=image[123:895,701:707].astype('int16')
+    chroma=np.ptp(lane,axis=2)
+    neutral=(lane.min(axis=2)>60)&(chroma<62)
+    def spans(high,minimum):
+        active=(neutral&(lane.max(axis=2)<high)).sum(axis=1)>=4
+        pos=np.flatnonzero(active)
+        return [g+123 for g in np.split(pos,np.where(np.diff(pos)>2)[0]+1) if len(g)>=minimum]
+    thumbs=spans(185,25)
+    if not thumbs:return None
+    thumb=max(thumbs,key=len)
+    top,bottom=int(thumb[0]),int(thumb[-1])
+    # On the comparison screen the two tabs push down the entire track.
+    # The light grey trough and the darker thumb have the same x coordinate.
+    track=next((g for g in spans(237,25) if g[0]<=top and g[-1]>=bottom),thumb)
+    start,end=int(track[0]),int(track[-1])
+    if end<820:end=880
+    return dict(top=top,bottom=bottom,start=start,end=end)
 
 
-def whole_view(image,rows):
-    """Require a matching OCR row for each fully visible group of filled stars."""
+def _at_top(view):
+    r=view['rail']
+    return r['top']<=r.get('start',134)+7
+
+
+def _at_bottom(view):
+    r=view['rail']
+    return r['bottom']>=r.get('end',880)-7
+
+
+def whole_view(image,rows,limits=(172,863)):
+    """Match complete star clusters to complete OCR rows, excluding cut edges."""
     if not rows:return False
-    panel=cv2.cvtColor(image[145:899,530:647],cv2.COLOR_BGR2HSV)
+    lo,hi=limits
+    panel=cv2.cvtColor(image[lo-18:hi+19,530:647],cv2.COLOR_BGR2HSV)
     mask=cv2.inRange(panel,(12,105,160),(34,255,255))
     _,_,parts,_=cv2.connectedComponentsWithStats(mask)
     centers=[]
     for x,y,w,h,area in parts[1:]:
-        cy=int(y+h//2+145)
-        if 70<=area<=900 and 8<=w<=34 and 8<=h<=40 and 172<=cy<=863:
+        cy=int(y+h//2+lo-18)
+        if 70<=area<=900 and 8<=w<=34 and 8<=h<=40 and lo<=cy<=hi:
             if all(abs(cy-v)>12 for v in centers):centers.append(cy)
     return len(centers)==len(rows) and all(any(abs(c-r['y'])<16 for r in rows) for c in centers)
 
 
-def mark_view(image,parsed,profile):
-    rows=sorted(parsed.get('rows',[]),key=lambda x:x['y'])
+def mark_view(image,parsed,profile,*,goals=False):
     thumb=rail(image)
-    if not thumb or not rows:
+    if not thumb:return
+    lo,hi=thumb['start']+25,thumb['end']-17
+    rows=sorted((r for r in parsed.get('rows',[]) if lo<=r['y']<=hi),key=lambda r:r['y'])
+    unknown=[r for r in parsed.get('unknown',[]) if lo<=r.get('y',lo)<=hi]
+    parsed.update(rail=thumb,rows=rows,unknown=unknown,complete=False,coverage=False)
+    if not rows:return
+    # Even a colour-only target may carry a white-factor tie-breaker.
+    # Keep all visible colours and scroll whenever the track continues.
+    if unknown or len({r['key'] for r in rows})!=len(rows) or not whole_view(image,rows,(lo,hi)):
         return
-    parsed['rail']=thumb
-    parsed['rows']=rows
-    parsed['complete']=False
-    parsed['coverage']=False
-    relevant={str(q.get('key','')).split(':')[0] for q in profile.get('weights',[])}
-    relevant.update((profile.get('requirements') or {}).keys())
-    header={kind:[r for r in rows if r['key'].startswith(kind+':')] for kind in relevant}
-    if (thumb['top']<=141 and relevant and relevant<={'blue','pink','green'}
-            and all(len(v)==1 for v in header.values())
-            and any(r['key'].startswith('blue:') and r['y']<320 for r in rows)
-            and all(q[0]['y']<=490 for q in header.values())):
-        # Each of these single-valued colours occurs once. A white row below
-        # the fold cannot change the configured score or the requirements.
-        parsed.update(complete=True,scope='required_colors',rows=[r for r in rows if r['key'].split(':')[0] in relevant])
-        return
-    if parsed.get('unknown') or len({r['key'] for r in rows})!=len(rows) or not whole_view(image,rows):
-        return
-    if any(not 66<=b['y']-a['y']<=92 for a,b in zip(rows,rows[1:])):
-        return
+    if any(not 66<=b['y']-a['y']<=92 for a,b in zip(rows,rows[1:])):return
     parsed['coverage']=True
-    if thumb['top']<=141 and thumb['bottom']>=873:
+    if _at_top(parsed) and _at_bottom(parsed):
         parsed.update(complete=True,scope='full')
 
 
@@ -127,57 +233,68 @@ def signature(parsed):
 def stitch(all_rows,following):
     first=signature({'rows':all_rows})
     second=signature(following)
-    matches=[n for n in range(2,min(len(first),len(second))+1) if first[-n:]==second[:n]]
-    if len(matches)!=1 or matches[0]==len(second):return None
-    combined=all_rows+following['rows'][matches[0]:]
-    if len({r['key'] for r in combined})!=len(combined):return None
-    return combined
+    for n in range(min(len(first),len(second)),0,-1):
+        if first[-n:]!=second[:n]:continue
+        combined=all_rows+following['rows'][n:]
+        if len({r['key'] for r in combined})!=len(combined):return None
+        return combined
+    return None
 
 
 def whole_list(device,observed):
-    """Read-only swipes in the sheet, matching overlap and returning to the same first page."""
-    if observed.get('page')!='factor_result':
-        return observed
+    """Only swipe the sheet; return its freshest visible controls even on a partial read."""
     first=observed.get('factor_observation') or {}
-    if (first.get('complete') or not first.get('coverage') or first['rail']['top']>141
-            or 'confirm_factors' not in observed.get('actions',{})):
+    def sheet(frame):
+        controls=frame.get('actions') or {}
+        return (frame.get('page')=='factor_result' and frame.get('endpoint')==device.endpoint
+                and ('confirm_factors' in controls or 'select_original_factors' in controls or 'open_factor_choices' in controls)
+                and (frame.get('factor_observation') or {}).get('rail'))
+    if observed.get('factor_sheet_kind') in ('picker','picker_notice'):
+        return observed  # Contents were scored on the result sheet, before this carousel.
+    if first.get('complete') or not first.get('coverage') or not sheet(observed) or not _at_top(first):
         return observed
-    def move(current,down):
-        if (current.get('page')!='factor_result' or current.get('endpoint')!=device.endpoint
-                or 'confirm_factors' not in current.get('actions',{})
-                or not (current.get('factor_observation') or {}).get('rail')
-                or time.monotonic()-current.get('captured_monotonic',0)>4):
-            raise ValueError('factor_scan_sheet_changed')
-        a,b=('745','420') if down else ('420','745')
-        device.command('-s',device.endpoint,'shell','input','swipe','365',a,'365',b,'630')
-        time.sleep(.56)
-        after=device.capture()
-        if (after.get('page')!='factor_result' or after.get('endpoint')!=device.endpoint
-                or not (after.get('factor_observation') or {}).get('rail')):
-            raise ValueError('factor_scan_no_longer_on_sheet')
-        return after
+
     current=observed
-    rows=first['rows']
+    def move(down):
+        nonlocal current
+        if not sheet(current) or time.monotonic()-current.get('captured_monotonic',0)>15:
+            return False
+        a,z=('745','420') if down else ('420','745')
+        try:
+            device.command('-s',device.endpoint,'shell','input','swipe','365',a,'365',z,'630')
+            time.sleep(.56)
+            after=device.capture()
+        except (OSError, ValueError, RuntimeError, StopIteration, subprocess.SubprocessError, cv2.error) as error:
+            if str(error)=='operator_stop':raise
+            return False
+        if not isinstance(after,dict) or after.get('endpoint')!=device.endpoint:return False
+        current=after
+        return bool(sheet(current))
+
+    rows=first.get('rows',[])
     complete=False
     for step in range(8):
         prior=current['factor_observation']
-        current=move(current,True)
+        if not move(True):break
         data=current['factor_observation']
-        if not data.get('coverage') or data['rail']['top']<=prior['rail']['top']+2:
-            break
+        if not data.get('coverage') or data['rail']['top']<=prior['rail']['top']+2:break
         rows=stitch(rows,data)
         if not rows:break
-        if data['rail']['bottom']>=873:
+        if _at_bottom(data):
             complete=True
             break
     for _ in range(step+2):
-        if current['factor_observation']['rail']['top']<=141:break
-        current=move(current,False)
-    top=current['factor_observation']
-    if (top['rail']['top']>141 or signature(top)!=signature(first)
-            or current.get('factor_reroll_cost')!=observed.get('factor_reroll_cost')
-            or set(current.get('actions',{}))!=set(observed['actions'])):
-        raise ValueError('factor_scan_original_page_unverified')
-    if complete and top.get('coverage'):
+        if not sheet(current) or _at_top(current['factor_observation']):break
+        previous=current['factor_observation']['rail']['top']
+        if not move(False) or current['factor_observation']['rail']['top']>=previous-2:break
+    if current.get('page')!='factor_result':return current
+    top=current.get('factor_observation') or {}
+    if (complete and top.get('coverage') and top.get('rail') and _at_top(top)
+            and signature(top)==signature(first)
+            and current.get('factor_reroll_cost')==observed.get('factor_reroll_cost')
+            and set(current.get('actions',{}))==set(observed['actions'])):
         top.update(rows=rows,complete=True,scope='all_pages',visible_signature=signature(first))
+    else:
+        top.update(complete=False,scope='partial')
+    current['factor_observation']=top
     return current

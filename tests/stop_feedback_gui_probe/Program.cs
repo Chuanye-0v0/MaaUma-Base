@@ -1,6 +1,11 @@
 // A real Avalonia panel, synthetic game frame, and in-memory report service.
 using System.Security.Cryptography;
+using System.Reflection;
+using System.Diagnostics;
+using System.Text;
+using MFAAvalonia.Extensions.MaaFW;
 using Avalonia;
+using Avalonia.Input;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.LogicalTree;
@@ -12,7 +17,7 @@ using SkiaSharp;
 AppBuilder.Configure<Application>().UseSkia()
     .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing=false }).SetupWithoutStarting();
 Application.Current!.Styles.Add(new SukiUI.SukiTheme {ThemeColor=SukiUI.Enums.SukiColor.Blue});
-var output=Path.GetFullPath(args.Single());
+var output=Path.GetFullPath(args[0]);
 var root=Path.Combine(output,"fixture-"+Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
 File.WriteAllText(Path.Combine(root,"interface.json"),"""{"version":"0.8.18"}""");
@@ -141,4 +146,95 @@ foreach(var change in new[]{false,true})
         Check(uploads==2&&reads==3&&Find<TextBox>(panel,"StopFeedbackId").Text==feedback,"Pacer retries same draft");
     }
     window.Close();
+}
+
+// Reproduce an exception before any worker exists and exercise the actual
+// button states. Native controllers and the upload transport are never started.
+const BindingFlags Hidden=BindingFlags.Instance|BindingFlags.NonPublic;
+var attemptType=typeof(UmaPublicRuntime).Assembly.GetType("MFAAvalonia.Helper.DailyFailureAttempt",true)!;
+var attempt=Activator.CreateInstance(attemptType,true)!;
+var prepare=typeof(UmaPublicRuntime).GetMethod("PrepareQueue",BindingFlags.NonPublic|BindingFlags.Static)!;
+JObject snapshot;
+try {
+    var nodes=new List<MaaProcessor.NodeAndParam>{new(){Param="{}"}};
+    await (Task)prepare.Invoke(null,new object[]{nodes,Path.Combine(root,"private-test-adb.exe"),"127.0.0.1:12345","test",attempt})!;
+    throw new Exception("a missing executable cannot be accepted");
+} catch(InvalidOperationException e){
+    Check(e.Message.Contains("ADB"),"missing ADB preflight reproduced");
+    snapshot=(JObject)attemptType.GetMethod("Snapshot",Hidden)!.Invoke(attempt,new object[]{e})!;
+}
+Check((string?)snapshot["reason"]=="adb_not_found"&&!snapshot.ToString().Contains("private-test")&&!snapshot.ToString().Contains("12345"),
+      "only an allowlisted launch code is recorded");
+var select=typeof(MaaUmaRuntimeStopReportPanel).GetMethod("SetDailyFailure",Hidden)!;
+foreach(var mode in new[]{"offline","local","no-storage"})
+{
+    if(mode!="offline"&&args.Length<3)continue;
+    int reads=0,sends=0;
+    string? prepared=null;
+    Task<JObject> Route(JObject req)
+    {
+        if((string?)req["action"]=="submit"){
+            Check(++sends==1&&prepared!=null&&(string?)req["report_id"]==prepared&&
+                (bool?)req["include_screenshot"]==false&&req["screenshot_sha256"]==null,"one explicit text submission");
+            Check((req["unsaved_launch"] is JObject)==(mode=="no-storage"),mode+" transient draft used only if storage failed");
+            return Task.FromResult(Ack(0));
+        }
+        reads++;
+        Check((string?)req["action"]=="prepare_task_failure"&&JToken.DeepEquals(snapshot,req["launch_context"]),"bound daily context");
+        if(mode=="offline")throw new IOException("missing local reporter");
+        // Real local Python preview called only when interpreter + script are provided.
+        var info=new ProcessStartInfo(args[1]){UseShellExecute=false,CreateNoWindow=true,
+            RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
+            StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+        foreach(var a in new[]{"-I","-B","-X","utf8",args[2],"--root",root})info.ArgumentList.Add(a);
+        using var p=Process.Start(info)!;
+        p.StandardInput.Write(req.ToString(Newtonsoft.Json.Formatting.None));p.StandardInput.Close();
+        var textOut=p.StandardOutput.ReadToEnd();var err=p.StandardError.ReadToEnd();p.WaitForExit();
+        if(p.ExitCode!=0)throw new Exception("offline preview "+textOut+" "+err);
+        var answer=JObject.Parse(textOut);
+        prepared=(string?)answer["report_id"];
+        return Task.FromResult(answer);
+    }
+    // Simulate a previous failed job in this installation. It is not this stop.
+    var folder=Path.Combine(root,"logs","task-failures");
+    Directory.CreateDirectory(folder);
+    File.WriteAllText(Path.Combine(folder,"latest.json"),new JObject{
+        ["schema_version"]="maauma.task_failure_pointer.v1",["task"]="harvest",["job_id"]="job-stale",
+        ["failed_at"]="2026-01-02T00:00:00Z",["fallback"]=new JObject{["reason"]="previous_failure"}
+    }.ToString());
+    if(mode=="no-storage"){
+        var readonlyRoot=Path.Combine(root,"unwritable");
+        Directory.CreateDirectory(readonlyRoot);
+        File.Copy(Path.Combine(root,"interface.json"),Path.Combine(readonlyRoot,"interface.json"));
+        // A file instead of a directory is deterministic even with elevated test permissions.
+        File.WriteAllText(Path.Combine(readonlyRoot,"logs"),"blocked");
+        root=readonlyRoot;
+    }
+    using var panel=new MaaUmaRuntimeStopReportPanel(root,Route);
+    select.Invoke(panel,new object[]{snapshot});
+    var win=panel.CreateWindow("日活 · 任务失败报告");win.Show();await panel.LoadEvidenceAsync();
+    var submit=Find<Button>(panel,"StopReportSubmit");
+    var preview=Find<TextBox>(panel,"PacerStopReportPreviewText").Text!;
+    var attach=Find<CheckBox>(panel,"StopIncludeScreenshot");
+    Check(preview.Contains("ADB")&&!preview.Contains("previous_failure")&&!preview.Contains("job-stale")&&
+        !preview.Contains(root)&&!preview.Contains("private-test"),mode+" sanitized current cause, no stale job");
+    Check(reads==1&&sends==0&&Find<Button>(panel,"PacerCopyStopReport").IsEnabled&&
+        !attach.IsVisible&&!attach.IsEnabled&&submit.IsEnabled==(mode!="offline"),mode+" copy, submit and screenshot states");
+    Dispatcher.UIThread.RunJobs();
+    using(var first=win.CaptureRenderedFrame()) { }
+    Thread.Sleep(340);
+    Render(win,Path.Combine(output,"launch-"+mode+".png"));
+    string? copied=null;
+    await panel.CopyCurrentAsync(x=>{copied=x;return Task.CompletedTask;});
+    Check(copied==preview,mode+" copies exactly the preview");
+    var center=submit.TranslatePoint(new Point(submit.Bounds.Width/2,submit.Bounds.Height/2),win)!.Value;
+    win.MouseMove(center,RawInputModifiers.None);
+    win.MouseDown(center,MouseButton.Left,RawInputModifiers.LeftMouseButton);
+    win.MouseUp(center,MouseButton.Left,RawInputModifiers.None);
+    Dispatcher.UIThread.RunJobs();
+    Check(sends==(mode=="offline"?0:1),mode+" submit by pointer click");
+    await panel.SubmitCurrentAsync();
+    Check(sends==(mode!="offline"?1:0)&&!submit.IsEnabled,mode+" no duplicate or hidden submission");
+    if(mode!="offline")Check(Find<TextBox>(panel,"StopFeedbackId").Text==feedback,"text-only BF receipt");
+    win.Close();
 }

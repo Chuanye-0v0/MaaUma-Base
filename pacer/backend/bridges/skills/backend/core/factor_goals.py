@@ -13,12 +13,19 @@ _POLICY = ContextVar('umaa_seed_policy', default=None)
 SEED_OBSERVER_ID = 'seed-goals'
 
 
+def scoring_rules(profile):
+    """Only filter comparison scores. Requirements and batch goals keep their own scope."""
+    if profile.get('score_scope') == 'white':
+        return [rule for rule in profile['weights'] if rule['key'].startswith(('white:', 'custom:'))]
+    return profile['weights']
+
+
 def allows_factor_reroll(profile):
     if not profile or profile.get('id') == SEED_OBSERVER_ID:
         return False
     if profile.get('requirements'):
         return True
-    for rule in profile['weights']:
+    for rule in scoring_rules(profile):
         start = rule['min_stars'] - 1
         scores = rule.get('scores')
         if scores is not None:

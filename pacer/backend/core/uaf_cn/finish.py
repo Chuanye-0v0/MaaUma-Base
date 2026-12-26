@@ -137,7 +137,7 @@ def resolve_scenario_evolution_page(image, tokens, plan, *, assets=None, scroll_
     m_rem = re.search(r'还可选择\s*(\d+)', banner_text)
     if m_rem:
         remaining_choices = int(m_rem.group(1))
-    elif any(k in banner_text for k in ('已达', '上限', '0个')):
+    elif any(k in banner_text for k in ('已达', '上限', '0个', '无法选择更多')):
         remaining_choices = 0
     else:
         return {'error': 'banner_unreadable'}

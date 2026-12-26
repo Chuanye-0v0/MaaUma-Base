@@ -3,14 +3,14 @@ from pathlib import Path
 from ..career_runtime.portrait import PortraitCareer
 from ..career_runtime.races import race_home
 from .device import Hold, vivid
-from .opening import auto_plan_dismiss_action, bright_green, final_trainee_matches, setup_action, ready_to_spend
-from .policy import Policy
+from .opening import auto_plan_dismiss_action, bright_green, final_trainee_matches, normal_tab_action, setup_action, ready_to_spend
+from .policy import Policy, pending_conversion
 from .presets import ExistingDeck, deck_page
 from .vision import Vision
-from .training import Training
+from .training import Training,visible_uaf_home
 from .turn_hooks import TurnHooks
 from .events import Events
-from .races import Races, due_race
+from .races import Races, due_race, meet_skip_button
 from .finish import Finish
 
 def skip_button_state(im):
@@ -33,9 +33,7 @@ def skip_button_state(im):
 
 
 def home_visible(p):
-    return (p.has('^养成$',0,54,0,140) and p.has('^训练$',970,1070,270,446)
-            and p.has('^技能$',960,1070,520,710)
-            and p.has('比赛|出赛|赛事',1080,1210,510,710) and not p.has('取消|确定|关闭|大赛开始|可商量!'))
+    return visible_uaf_home(p)
 
 
 def training_visible(p):
@@ -89,9 +87,25 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
     def run_label(self):
         return 'UAF · '+self.plan['name']+' · '+self.policy.version+' · '+self.policy.strategy_id
 
+    def _opening(self, p):
+        # Earlier builds could mistake the pre-start race-plan popup for
+        # proof of a live career. Repair only an untouched turn-zero record
+        # on this exact auto tab. Never clear a start or a spending receipt.
+        st = self.state
+        if (st.get('entered') and st.get('turn') == 0
+                and not any(st.get(k) for k in ('entry_pending','spent_tp','opening','actions',
+                                                'pending','finishing','done','refill_flow'))
+                and normal_tab_action(p)):
+            self.save(entered=False, verified_variant=None)
+            self.log.event('restore-opening', message='仍在自主训练最终确认页，切回普通养成后重新核对')
+        return super()._opening(p)
+
     def in_career_screen(self, p):
+        # The same plan dialog occurs before entry and in a live career.
+        # Leave it to entry()/route(), never use it to infer entry.
+        if auto_plan_dismiss_action(p) is not None:
+            return False
         return bool(super().in_career_screen(p)
-                    or auto_plan_dismiss_action(p) is not None
                     or training_visible(p)
                     or (p.has('^竞技项目详情$', 0, 120) and p.has('关闭', 1120))
                     or (p.has('^商量$', 0, 112) and p.has('可商量次数'))
@@ -192,6 +206,27 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             return True
         raise Hold('已在育成局内，但新记录尚未读取本局 6 张支援卡；请点「继续本轮」接管原记录，或在方案开启「按方案配卡」')
 
+    def movie_skip(self, p):
+        if p.has('跳过确认'):
+            return super().movie_skip(p)
+        # The opening movie has the same double-triangle icon as UAF meets.
+        # It can sit left of the generic movie hotspot. A plain white patch
+        # or the toolbar on a setup screen is not a skip control.
+        st = self.state
+        inside_intro = (st.get('entered') and st.get('turn') == 0
+                        and p.has(r'SONONELFIE|U\.A\.F\.|都留岐凉花'))
+        if (not (st.get('entry_pending') or inside_intro) or st.get('refill_flow')
+                or st.get('turn') != 0 or st.get('pending') or st.get('actions')
+                or p.has('取消|确认|购买|支付|返回|主页|养成!|下载|加载|训练值不足|选择剧本|选项效果')):
+            return False
+        button = meet_skip_button(p.im, center_x=650)
+        if not button or getattr(self, '_opening_skip_sent', False):
+            return False
+        self._opening_skip_sent = True
+        self.tap('film-control',button,limit=1)
+        self.log.wait(.4)
+        return True
+
     def entry(self,p,allow_start=False):
         if auto_act := auto_plan_dismiss_action(p):
             if self.state.get('entry_pending'):
@@ -200,6 +235,14 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             self.tap('setup-' + auto_act[0], auto_act[1], limit=3)
             self.log.wait(0.55)
             return True
+        # After the one real start input, the outgoing deck and lobby are
+        # briefly superimposed. Keep the pending receipt and only reobserve.
+        if (self.state.get('entry_pending') and self.state.get('turn') == 0
+                and self.state.get('checked_deck') and self.state.get('spent_tp') in (15, 30)
+                and not self.state.get('refill_flow') and getattr(self,'idle',0) < 5
+                and p.has('最终确认|选择剧本|协助卡编成|开始养成|^主页$')
+                and not p.has('确认执行|余额不足|购买|支付|训练值不足|回复训练值|网络错误')):
+            return None
         if not self.state.get('entry_pending'):
             pre = setup_action(p, self.plan, self.assets, self.state)
             if pre and pre[0] in ('cancel-auto-plan', 'close-auto-plan', 'switch-normal-career'):
@@ -249,7 +292,11 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         return super().entry(p,allow_start)
 
     def before_settlement(self,state,action,observed_turn):
+        # The confirmed next date closes the preceding colour-change receipt.
+        # Do not infer whether a consult succeeded from its estimated costs.
+        state.pop('conversion', None)
         if action['action']=='ryoka_outing':
+            state.pop('outing_confirmed_turn',None)
             nxt=state.pop('outing_next')
             state['outings']=nxt
             if nxt==3:
@@ -312,8 +359,25 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 return True
         return False
 
+    def _active_turn(self,p):
+        # Acknowledging a consecutive-race warning briefly reveals the old
+        # training HUD before the race menu paints. Do not open it twice or
+        # start a six-frame HUD scan across the transition.
+        race=self.state.get('race') or {}
+        if (race.get('phase') in ('menu','ready') and race.get('turn')==self.state.get('turn')
+                and not self.state.get('pending')):
+            if p.has('赛事一览|比赛一览|赛事列表|赛事选择',0,96):
+                from ..career_runtime.flow import NEXT_HANDLER
+                return NEXT_HANDLER
+            if ((race.get('streak_ack') and p.has('^连续参赛$',280,510))
+                    or self.home_visible(p) or race_home(p)):
+                return self._wait('等待赛事列表加载，已保留选赛进度',20,.35)
+        return super()._active_turn(p)
+
     def home(self,p):
         p,hud=self.inspect_home(p)
+        if hud is None:
+            return False
         if (isinstance(hud.get('stats'), list) and len(hud['stats']) >= 5
                 and all(type(x) is int for x in hud['stats'][:5])):
             self.save(stats=list(hud['stats'][:5]))
@@ -336,6 +400,19 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         route=self.plan
         if 'uaf_fixed' in self.state:
             route=dict(route,goals=self.state['uaf_fixed'],schedule=self.state['uaf_schedule'])
+        # Losing the debut can still complete the "participate" goal.
+        # React to the current locked eligibility, not to a predicted result.
+        from ..auto_trainer.larc_first_win import first_win_required
+        if (12 <= turn < 72 and first_win_required(''.join(s for s,_,y in p.labels if y<152))
+                and p.has('^零胜$',688,832,25,192)):
+            scheduled = due_race(route,hud,p)
+            if (self.plan.get('race_retry') or {}).get('rescue_maiden'):
+                self.log.event('maiden-required',turn=turn,blocked=scheduled,
+                               message='尚未首胜，本回合优先参加推荐零胜战，赛后重新核对资格')
+                self.open_race(p,turn,'零胜战')
+                return True
+            if scheduled:
+                raise Hold('尚未取得首胜，无法报名'+scheduled+'。请先完成零胜战，再核对粉丝要求')
         # A conditional fan race is visible in the preview and in future W2 menus.
         # Never skip an explicitly selected race merely because a goal is complete.
         if route.get('fan_race') and route['schedule'].get(str(turn))==route['fan_race']:
@@ -374,6 +451,15 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         self.execute_choice(entry,current)
         return True
 
+    def _wait_outing_transition(self):
+        # The list can linger both before and after the confirmation fades.
+        # Keep the single pending turn until its actual successor is observed.
+        self._outing_waits=getattr(self,'_outing_waits',0)+1
+        if self._outing_waits>30:
+            raise Hold('凉花外出尚未切换画面，已保留本次选择，请核对后继续')
+        self.log.wait(.45)
+        return True
+
     def route(self,p):
         if auto_act := auto_plan_dismiss_action(p):
             self.tap(auto_act[0], auto_act[1], limit=3)
@@ -385,12 +471,22 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             self.tap('inherit',inherit,limit=1)
             return True
         if self.state.get('outing_requested') is not None:
+            pending=self.state.get('pending') or {}
+            selected=(pending.get('action')=='ryoka_outing' and
+                      pending.get('turn')==self.state['turn']==self.state['outing_requested'])
             if p.has('^外出确认$') and p.has('是否外出') and p.has('消耗回合数') and bright_green(p.im,518,835):
-                if (self.state.get('pending') or {}).get('action')!='ryoka_outing':
+                if not selected:
                     raise Hold('没有确认凉花外出节点')
+                if self.state.get('outing_confirmed_turn')==self.state['turn']:
+                    return self._wait_outing_transition()
+                self.save(outing_confirmed_turn=self.state['turn'])
+                self._outing_waits=0
                 self.tap('outing-confirm',(518,835),limit=1)
+                self.log.wait(.55)
                 return True
             if p.has('^外出$',250,424,220,540) and p.has('事件进度|都留岐[凉涼]花'):
+                if selected:
+                    return self._wait_outing_transition()
                 fields = p.info['fields']
                 count = fields.get('凉花已完成次数')
                 number = fields.get('凉花可选节点')
@@ -401,6 +497,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 if not p.has('都留岐[凉涼]花',365,498):
                     raise Hold('外出首行不是都留岐凉花')
                 self.log.shot(p.im,f'ryoka-{number}')
+                self._outing_waits=0
                 self.state['outing_next']=number
                 prev_grid = self.state.get('tracked_grid')
                 next_grid = [[min(100, int(v) + 1) for v in row] for row in prev_grid] if prev_grid else None
@@ -409,7 +506,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 return True
         if self.meet_screen(p) or self.race_screen(p):
             return True
-        if p.has('^商量$',0,112) and p.has('可商量次数') and not p.has('进行商量|商量内容确认') and not self.state.get('conversion'):
+        if p.has('^商量$',0,112) and p.has('可商量次数') and not p.has('进行商量|商量内容确认') and not pending_conversion(self.state, self.state['turn']):
             self.tap('consult-dismiss',(200,1182))
             return True
         if training_visible(p) and not self.state.get('pending'):

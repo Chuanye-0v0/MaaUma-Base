@@ -46,25 +46,26 @@ def backend(request, monkeypatch):
 
 def test_default_and_legacy_held_gesture(backend):
     s = backend.scroll
-    assert s.SKILL_OVERLAP_TRAVEL_PX == 460
+    assert s.SKILL_OVERLAP_TRAVEL_PX == 360
     assert s.MAX_SKILL_OVERLAP_TRAVEL_PX == 490
-    assert s.MAX_SKILL_OVERLAP_SHIFT == 450
-    assert s.SKILL_OVERLAP_SWIPE['start'] == [360, 980]
-    assert s.SKILL_OVERLAP_SWIPE['end'] == [360, 520]
+    assert s.MAX_SKILL_OVERLAP_SHIFT == 378
+    assert s.SKILL_OVERLAP_SWIPE['start'] == [360, 860]
+    assert s.SKILL_OVERLAP_SWIPE['end'] == [360, 500]
     assert s.LEGACY_SKILL_OVERLAP_SWIPE['end'] == [360, 490]
-    assert s.skill_overlap_profile_for_points([360, 980], [360, 520]) == s.SKILL_OVERLAP_SWIPE
+    assert s.skill_overlap_profile_for_points([360, 980], [360, 520]) == s.LEGACY_SKILL_OVERLAP_SWIPE_460
+    assert s.skill_overlap_profile_for_points([360, 860], [360, 500]) == s.SKILL_OVERLAP_SWIPE
     assert s.skill_overlap_profile_for_points([360, 980], [360, 490]) == s.LEGACY_SKILL_OVERLAP_SWIPE
     assert s.skill_overlap_profile_for_points([360, 980], [360, 500]) is None
     assert tuple(s.SKILL_OVERLAP_SWIPE[k] for k in ('duration_ms', 'hold_ms', 'start_nudge_px', 'release_settle_ms')) == (120, 240, 12, 60)
     command = s.skill_overlap_shell()
-    assert 'motionevent DOWN 360 980' in command
-    assert 'motionevent UP 360 520' in command
+    assert 'motionevent DOWN 360 860' in command
+    assert 'motionevent UP 360 500' in command
     assert command.count('sleep 0.020') == 6 and 'sleep 0.240' in command and 'sleep 0.060' in command
-    assert 'motionevent UP 360 490' in s.skill_overlap_shell(travel_px=490)
-    assert 'motionevent UP 360 940' in s.skill_overlap_shell(travel_px=40)
-    assert 'motionevent DOWN 360 490' in s.skill_overlap_shell(reverse=True, travel_px=490)
-    assert 'motionevent UP 360 980' in s.skill_overlap_shell(reverse=True, travel_px=490)
-    assert 'motionevent UP 360 502' in s.skill_overlap_shell(reverse=True, travel_px=12)
+    assert 'motionevent UP 360 370' in s.skill_overlap_shell(travel_px=490)
+    assert 'motionevent UP 360 820' in s.skill_overlap_shell(travel_px=40)
+    assert 'motionevent DOWN 360 500' in s.skill_overlap_shell(reverse=True, travel_px=490)
+    assert 'motionevent UP 360 940' in s.skill_overlap_shell(reverse=True, travel_px=490)
+    assert 'motionevent UP 360 512' in s.skill_overlap_shell(reverse=True, travel_px=12)
     with pytest.raises(ValueError, match='skill_overlap_gesture_invalid'):
         s.skill_overlap_shell(reverse=True, travel_px=491)
     with pytest.raises(ValueError, match='skill_overlap_gesture_invalid'):
@@ -101,11 +102,11 @@ def test_transport_defaults_use_shared_shorter_gesture(backend):
     dev = SimpleNamespace(endpoint=endpoint, command=Mock())
     facade = backend.purchase.ExplicitDeviceTransportFacade(dev, expected_endpoint=endpoint)
     assert facade.swipe_skill_overlap()
-    assert 'motionevent UP 360 520' in dev.command.call_args.args[-1]
+    assert 'motionevent UP 360 500' in dev.command.call_args.args[-1]
     assert facade.swipe_skill_overlap(reverse=True, travel_px=490)
-    assert 'motionevent UP 360 980' in dev.command.call_args.args[-1]
+    assert 'motionevent UP 360 940' in dev.command.call_args.args[-1]
     adb = SimpleNamespace(address=endpoint, _skill_scroll_endpoint=endpoint, _run=Mock(return_value=(None, True)))
     assert backend.adb.ADB.swipe_skill_overlap(adb)
-    assert 'motionevent UP 360 520' in adb._run.call_args.args[-1]
+    assert 'motionevent UP 360 500' in adb._run.call_args.args[-1]
     assert backend.adb.ADB.swipe_skill_overlap(adb, reverse=True, travel_px=490)
-    assert 'motionevent UP 360 980' in adb._run.call_args.args[-1]
+    assert 'motionevent UP 360 940' in adb._run.call_args.args[-1]

@@ -80,7 +80,9 @@ Check(Find<StackPanel>("SkillListHistoryRows").Children.Count == 2 &&
       Find<TextBlock>("SkillListHeading").Text!.Contains("新"), "saved list empty state and history visible together");
 Check(!editor.GetLogicalDescendants().OfType<Control>().Any(c => c.Name is "SkillListApply" or "SkillListCutoff" or "SkillListRangeSummary"),
     "editor does not apply to a task or choose a cutoff");
-Check(SharedSkillAssets.Catalog.Count == 666 && Find<TextBlock>("SkillListMatchCount").Text == "666 项", "full skill catalog");
+Check(SharedSkillAssets.Catalog.Count >= 667 &&
+    SharedSkillAssets.Catalog.Count(t=>(string?)t["i"]=="cn-db:202801" && (string?)t["n"]=="抢占先机")==1 &&
+    Find<TextBlock>("SkillListMatchCount").Text == $"{SharedSkillAssets.Catalog.Count} 项", "full skill catalog");
 Check(SharedSkillAssets.Icon("cn:弧线大师", 32).Source != null, "embedded game icon");
 Check(editor.GetVisualDescendants().Count(c => c is Button b && b.Name?.StartsWith("SkillListAdd_") == true) < 130,
     "virtualized list");
@@ -257,6 +259,15 @@ Check((int?)savedHarvest.SelectToken("skill_list.through")==2 &&
     (string?)savedHarvest.SelectToken("skill_list.id")==firstId &&
     (string?)savedHarvest.SelectToken("factor_profile.id")=="keep" && (int?)savedHarvest["tp_budget"]==6 &&
     (int?)savedHarvest["jewel_budget"]==0 && (int?)savedHarvest["rerolls"]==2,"daily preserves factor, rerolls and budgets");
+Check((bool?)savedHarvest["spend_down"]==true,"daily default fills spare Pt");
+var dailyControls=UmaHarvestPresets.CreateControls(()=>false);
+var dailyFill=dailyControls.GetLogicalDescendants().OfType<CheckBox>().Single(x=>x.Name=="HarvestSpendDown");
+Check(dailyFill.IsChecked==true,"daily toggle defaults on");
+dailyFill.IsChecked=false;
+var overridden=JObject.Parse(File.ReadAllText(Path.Combine(runs,"skill-list-uses.json")));
+Check((bool?)overridden["harvest_spend_down"]==false && overridden["single_spend_down"]==null,
+    "daily opt-out persists independently of single purchase");
+dailyFill.IsChecked=true;
 UmaSeedCycle.Apply(queue);
 var cycle=Harvest("UmaSeedCycle","[0].UmaSeedCycle.custom_action_param.harvest");
 Check(JToken.DeepEquals(cycle["preset"],savedHarvest)&&(bool?)cycle["learn_skills"]==true,"continuous and daily freeze the same list");
@@ -284,6 +295,13 @@ Check((bool?)opt.SelectToken("mid_skill_learning.enabled")==true &&
       (string?)opt.SelectToken("arc_policy.stage_policy.classic_arc.mode")=="allowlist" &&
       (string?)opt.SelectToken("arc_policy.stage_policy.senior_arc.mode")=="full" &&
       (string?)opt.SelectToken("arc_policy.stage_policy.terminal.mode")=="full_ladder","explicit stage settings remain independent of list selection");
+var terminalFill=Stage<CheckBox>("TerminalSpendDown");
+Check(terminalFill.IsChecked==true && (bool?)opt.SelectToken("arc_policy.spend_down")==true,
+    "terminal opt-in defaults on");
+terminalFill.IsChecked=false;
+Check(stages.TryCommitPending() &&
+    (bool?)workflow.SelectToken("policies.default.career_options.arc_policy.spend_down")==false,
+    "terminal opt-out commits to policy");
 var roundTrip=UmaWorkflowLibraryModel.CreateBlankBuild("测试",null);
 UmaWorkflowLibraryModel.CaptureV2(roundTrip,"direct_career",workflow);
 var restored=UmaWorkflowLibraryModel.CompileV2(roundTrip,"direct_career");
@@ -292,6 +310,8 @@ Check(JToken.DeepEquals(opt["shared_skill_lists"],restored.SelectToken("policies
 var uses=typeof(SharedSkillLibraryStore).Assembly.GetType("MFAAvalonia.Helper.SharedSkillUse",true)!;
 var resolve=uses.GetMethod("RefreshForStart",BindingFlags.Static|BindingFlags.NonPublic)!;
 var older=(JObject)resolve.Invoke(null,[restored])!;
+Check((bool?)older.SelectToken("policies.default.career_options.arc_policy.spend_down")==false,
+    "terminal opt-out survives save and freeze");
 var path=Path.Combine(runs,"shared-skill-lists.json");
 var data=JObject.Parse(File.ReadAllText(path));
 var row=data["lists"]!.OfType<JObject>().Single(r=>(string?)r["id"]==firstId);
@@ -305,3 +325,332 @@ var afterDelete=(JObject)resolve.Invoke(null,[restored])!;
 Check(!afterDelete.SelectTokens("policies.default.career_options.shared_skill_lists.*.tiers[*].skills[*]").Any(),
     "a removed list cannot authorize new purchases");
 stageWindow.Close();
+
+// Factor imports use arbitrary tiers, independent of the purchase cutoff.
+void CheckWhiteTierImport()
+{
+    File.WriteAllText(path, """
+    {"version":1,"lists":[{"id":"race","name":"长距离领跑","avoid":["never"],"tiers":[
+    {"id":"T0","label":"必学","skills":["prime","base"]},
+    {"id":"T1","label":"优先","skills":["speed","line","no-match"]},
+    {"id":"T2","label":"备选","skills":["line-plus","base-plus","rain"]},
+    {"id":"T3","label":"补充","skills":[]}]}]}
+    """);
+    var keys = new Dictionary<string,string> {
+        ["prime"]="打基础", ["base"]="长距离直线", ["speed"]="位置感", ["line"]="领跑直线",
+        ["line-plus"]="领跑直线", ["base-plus"]="长距离直线", ["rain"]="雨天", ["never"]="禁买"
+    };
+    var catalog = new JObject {
+        ["factors"]=new JArray(keys.Values.Distinct().Select(v=>new JObject {
+            ["key"]="white:"+v, ["kind"]="白因子", ["name"]=v
+        }).Append(new JObject { ["key"]="blue:速度", ["kind"]="蓝因子", ["name"]="速度" })),
+        ["skills"]=new JArray(keys.Select(p=>new JObject { ["id"]=p.Key,["factor_key"]="white:"+p.Value }))
+    };
+    var original=JObject.Parse("""
+    {"version":1,"selection":{"factor_profile_id":"p"},"skills":[{"name":"旧清单","id":"flat","skill_ids":["prime"]}],
+     "factors":[{"id":"p","name":"长距离测试","star_weights":[1,2,3],
+      "weights":[{"key":"blue:速度","min_stars":1,"weight":100},{"key":"white:位置感","weight":31,"min_stars":2}],
+      "requirements":{"white":{"min_groups":1,"groups":[[{"key":"white:位置感","min_stars":3}]]}}}]}
+    """);
+    var factor = new SharedFactorEditor(original,catalog);
+    var host = new Window { Content=factor,Width=1170,Height=802,RequestedThemeVariant=ThemeVariant.Light };
+    host.Show();
+    void Layout(Window target)
+    {
+        for(int i=0;i<3;i++) { Dispatcher.UIThread.RunJobs(); target.UpdateLayout(); }
+    }
+    T Ctrl<T>(Window target,string id) where T:Control =>
+        target.GetVisualDescendants().OfType<T>().Single(x=>x.Name==id);
+    void ClickIn(Window target,string id)
+    {
+        var b=Ctrl<Button>(target,id);
+        Check(b.IsEffectivelyVisible && b.IsEffectivelyEnabled,"enabled "+id);
+        b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(host);
+    }
+    Window OpenImport(string id)
+    {
+        ClickIn(host,id);
+        var picker=host.OwnedWindows.OfType<Window>().Single();
+        Layout(picker);
+        return picker;
+    }
+    JObject Active()=> (JObject)factor.ReadStore()["factors"]![0]!;
+    Layout(host);
+    var dlg=OpenImport("GoalImportWhites");
+    Check(!Ctrl<CheckBox>(dlg,"FactorTier_3").IsEnabled &&
+        Ctrl<TextBlock>(dlg,"FactorImportCount").Text!.Contains("选中 5 项"),"empty tier disabled and all tiers deduplicated");
+    ClickIn(dlg,"FactorTierNone");
+    Check(!Ctrl<Button>(dlg,"FactorConfirmImport").IsEnabled,"no empty import");
+    Ctrl<CheckBox>(dlg,"FactorTier_2").IsChecked=true;
+    Check(Ctrl<TextBlock>(dlg,"FactorImportCount").Text!.Contains("新增 3 项"),"T2 includes an upgrade of unchecked T0");
+    Ctrl<CheckBox>(dlg,"FactorTier_1").IsChecked=true;
+    Check(Ctrl<TextBlock>(dlg,"FactorImportCount").Text!.Contains("选中 4 项  ·  已有 1 项  ·  新增 3 项"),
+        "T1 plus T2 excludes already present goals");
+    Ctrl<ComboBox>(dlg,"WhiteGroupPlacement").SelectedIndex=1;
+    Layout(dlg);
+    using(var pic=dlg.CaptureRenderedFrame()) pic?.Save(Path.Combine(output,"tier-import.png"));
+    ClickIn(dlg,"FactorConfirmImport");
+    var groups=(JArray)Active().SelectToken("requirements.white.groups")!;
+    Check(groups.Count==2 && groups[1].Count()==3 &&
+        (int)groups[0][0]!["min_stars"]! == 3 &&
+        groups[1].Select(x=>(string)x["key"]!).SequenceEqual(new[]{"white:领跑直线","white:长距离直线","white:雨天"}),
+        "combined import preserves earlier stars, order and exclusions");
+    dlg=OpenImport("GoalImportWhites");
+    Ctrl<ComboBox>(dlg,"HarvestWhiteSource").SelectedIndex=1;
+    Layout(dlg);
+    Check(!Ctrl<Control>(dlg,"FactorTierPanel").IsVisible &&
+        Ctrl<TextBlock>(dlg,"FactorImportCount").Text!.Contains("新增 1 项"),"flat history imports without synthetic tier");
+    ClickIn(dlg,"FactorCancel");
+    Check(JToken.DeepEquals(groups,Active().SelectToken("requirements.white.groups")),"cancel leaves goals alone");
+    ClickIn(host,"FactorScoreTab");
+    Check(Ctrl<ComboBox>(host,"FactorScoreScope").SelectedIndex==0,"legacy profiles keep all colors");
+    Ctrl<ComboBox>(host,"FactorScoreScope").SelectedIndex=1;
+    Layout(host);
+    Check((string?)Active()["score_scope"]=="white","white-only mode is opt-in");
+    dlg=OpenImport("HarvestImportWhites");
+    ClickIn(dlg,"FactorTierNone");
+    Ctrl<CheckBox>(dlg,"FactorTier_0").IsChecked=true;
+    Ctrl<CheckBox>(dlg,"FactorTier_2").IsChecked=true;
+    Check(Ctrl<TextBlock>(dlg,"FactorImportCount").Text!.Contains("新增 4 项"),"score import accepts noncontiguous tiers");
+    ClickIn(dlg,"FactorConfirmImport");
+    var scored=(JArray)Active()["weights"]!;
+    Check(scored.Count==6 && (int)scored[0]["weight"]! == 100 &&
+          (int)scored[1]["weight"]! == 31 && (int)scored[1]["min_stars"]! == 2,
+          "score import preserves all earlier scores including the hidden blue score");
+    Ctrl<ComboBox>(host,"FactorScoreScope").SelectedIndex=0;
+    Layout(host);
+    Check(Active()["score_scope"]==null && JToken.DeepEquals(scored,Active()["weights"]),
+        "switch back restores all colors without rewriting weights");
+    Check(original["factors"]![0]!["weights"]!.Count()==2,"editor never writes through to the input profile");
+    host.Close();
+}
+CheckWhiteTierImport();
+
+// Plain-text imports never write before the editor's own Save. Unresolved
+// duplicate values are omitted, never chosen by ordering of pasted rows.
+void CheckTextImport()
+{
+    var savedSkills="""
+    {"version":1,"lists":[{"id":"unrelated","name":"原清单","avoid":["cn:弧线大师"],"tiers":[
+    {"id":"T0","label":"必学","skills":["cn:直线能手"]},{"id":"T1","label":"优先","skills":[]},
+    {"id":"T2","label":"备选","skills":[]}]}]}
+    """;
+    File.WriteAllText(path,savedSkills);
+    var list=new SharedSkillLibraryView();
+    var parent=new Window { Content=list,Width=1230,Height=825,RequestedThemeVariant=ThemeVariant.Light };
+    parent.Show();
+    void Layout(Window target) {
+        for(int i=0;i<4;i++) { Dispatcher.UIThread.RunJobs(); target.UpdateLayout(); }
+    }
+    T ControlOf<T>(Window w,string id) where T:Control =>
+        w.GetVisualDescendants().OfType<T>().Single(x=>x.Name==id);
+    void ClickIn(Window w,string id)
+    {
+        var button=ControlOf<Button>(w,id);
+        Check(button.IsEffectivelyEnabled && button.IsEffectivelyVisible, "clickable "+id);
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(parent);
+    }
+    Window TypeText(string text)
+    {
+        var dialog=parent.OwnedWindows.OfType<Window>().Single();
+        Layout(dialog);
+        ControlOf<TextBox>(dialog,"GroupText").Text=text;
+        Layout(dialog);
+        return dialog;
+    }
+    Layout(parent);
+    var paste=typeof(SharedSkillLibraryView).GetMethod("PasteSkills",BindingFlags.NonPublic|BindingFlags.Instance)!;
+    var pending=(Task)paste.Invoke(list,null)!;
+    var dlg=TypeText("顺时针，顺时针○；顺时针◎、直线能手\n弧线大师, 未知技能名\t马力全开！,马力全开");
+    ControlOf<ComboBox>(dlg,"GroupDestination").SelectedIndex=2;
+    Layout(dlg);
+    Check(ControlOf<TextBlock>(dlg,"GroupWarnings").Text!.Contains("未知技能名"),"unrecognized text visible");
+    Check(ControlOf<TextBlock>(dlg,"GroupSummary").Text!.Contains("新增 4 项"),"exact punctuation and circle fallback");
+    ClickIn(dlg,"GroupImport");
+    Check(pending.IsCompletedSuccessfully && list.HasChanges && File.ReadAllText(path)==savedSkills,
+        "paste modifies a draft only");
+    var draft=(JObject)typeof(SharedSkillLibraryView).GetField("draft",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(list)!;
+    Check(draft["tiers"]![2]!["skills"]!.Values<string>().SequenceEqual(
+        new[]{"cn:顺时针○","cn:顺时针◎","cn:马力全开！","cn:马力全开"}) &&
+        draft["avoid"]!.First!.ToString()=="cn:弧线大师" && draft["tiers"]![0]!["skills"]!.Count()==1,
+        "correct destination, existing and banned skills unchanged");
+
+    var store=JObject.Parse("""
+    {"version":1,"selection":{"factor_profile_id":"p"},"skills":[],"factors":[
+     {"id":"p","name":"文本试验","star_weights":[1,2.2,4.5],"weights":[{"key":"white:位置感","weight":31,"min_stars":2}]}]}
+    """);
+    var catalog=JObject.Parse("""
+    {"factors":[{"name":"位置感","key":"white:位置感","kind":"白因子"},
+        {"name":"打基础","key":"white:打基础","kind":"白因子"},
+        {"name":"弯道能手","key":"white:弯道能手","kind":"白因子"}],
+     "skills":[{"id":"cn:弧线大师","factor_key":"white:弯道能手"}]}
+    """);
+    var editor=new SharedFactorEditor(store,catalog);
+    parent.Content=editor;
+    Layout(parent);
+    ClickIn(parent,"GoalPasteWhites");
+    dlg=TypeText("弧线大师、弯道能手；打基础，位置感");
+    ControlOf<ComboBox>(dlg,"GroupDestination").SelectedIndex=1;
+    ClickIn(dlg,"GroupImport");
+    JObject Active()=> (JObject)editor.ReadStore()["factors"]![0]!;
+    var groups=Active().SelectToken("requirements.white.groups")!;
+    Check(groups.Count()==1 && groups[0]!.Count()==3,"alias and upgrade map to one goal with shared grouping");
+    ClickIn(parent,"FactorScoreTab");
+    ClickIn(parent,"ScorePasteWhites");
+    dlg=TypeText("打基础=25，打基础=10，位置感＝35；弧线大师：15, 不认识=10, 未知=-8");
+    var summary=ControlOf<TextBlock>(dlg,"GroupSummary").Text!;
+    Check(summary.Contains("新增 1 项") && summary.Contains("已有 1 项") && summary.Contains("未匹配 2 项"),
+        "conflicting points skipped until explicitly chosen");
+    ControlOf<ComboBox>(dlg,"GroupConflict0").SelectedIndex=2;
+    ControlOf<ComboBox>(dlg,"GroupDestination").SelectedIndex=1;
+    Layout(dlg);
+    ClickIn(dlg,"GroupImport");
+    var weights=(JArray)Active()["weights"]!;
+    Check(weights.Count==3 && (int)weights[0]["weight"]! == 31 && (int)weights[1]["weight"]! == 10
+        && weights[1]["scores"]!.Values<int>().SequenceEqual(new[]{10,10,10}),
+        "literal per-hit score and existing scores protected");
+    ClickIn(parent,"ScorePasteWhites");
+    dlg=TypeText("位置感 = 42.5");
+    Check(!ControlOf<Button>(dlg,"GroupImport").IsEnabled,"existing-only input cannot silently overwrite");
+    ControlOf<CheckBox>(dlg,"GroupReplace").IsChecked=true;
+    ClickIn(dlg,"GroupImport");
+    var first=Active()["weights"]![0]!;
+    Check((decimal)first["weight"]! == 42.5m && (int)first["min_stars"]! == 2 && first["scores"]==null,
+        "explicit replacement preserves the star threshold");
+    ClickIn(parent,"ScorePasteWhites");
+    dlg=TypeText("位置感=-1,打基础=1000001,弯道能手=NaN");
+    Check(!ControlOf<Button>(dlg,"GroupImport").IsEnabled,"malformed scores blocked");
+    ClickIn(dlg,"GroupCancel");
+    Check((decimal)Active()["weights"]![0]!["weight"]! == 42.5m,"cancel preserves previous edit");
+    parent.Close();
+}
+CheckTextImport();
+
+// Run the real configuration editor and save/reopen without starting a device.
+void CheckRaceSettings()
+{
+    var uiAssembly=typeof(SharedSkillLibraryStore).Assembly;
+    var runType=uiAssembly.GetType("MFAAvalonia.Helper.UafRunOptions",true)!;
+    var flags=BindingFlags.Static|BindingFlags.NonPublic;
+    var choices=runType.GetMethod("StrategyChoices",flags)!;
+    var risk=runType.GetMethod("DefaultRisk",flags)!;
+    var send=uiAssembly.GetType("MFAAvalonia.Helper.CareerRunSettings",true)!.GetMethod("Apply",flags)!;
+    (string Id,string Label)[] Menu(bool parent)=>((string,string)[])choices.Invoke(null,[parent])!;
+    void CheckRoles(bool parent,string[] expected)
+    {
+        Check(Menu(parent).Select(c=>c.Id).SequenceEqual(expected),"stable choices "+(parent?"parent":"ace"));
+        foreach(var entry in Menu(parent))
+            Check((int)risk.Invoke(null,[parent,entry.Id])! == (entry.Id=="uaf.w2.parent"?9:28),"risk default "+entry.Id);
+    }
+    CheckRoles(false,["uaf.r3.reserve","uaf.r3.vote","uaf.w2.regular","uaf.r5.reserve"]);
+    CheckRoles(true,["uaf.r3.gauge_ue","uaf.r3.gauge_safe","uaf.r3.gauge","uaf.w2.parent","uaf.r5.gauge_ue","uaf.r5.gauge_ue_1link"]);
+    foreach(var scenario in new[]{"uaf","larc"})
+    {
+        var build=UmaWorkflowLibraryModel.CreateBlankBuild("重赛回放",null);
+        build["scenario_id"]=scenario;
+        build["purpose_id"]="parent_career";
+        var doc=UmaWorkflowLibraryModel.CompileV2(build,"parent_career");
+        const string opts="policies.default.career_options";
+        ((JObject)doc.SelectToken(opts)!).Remove("race_retry");
+        var view=new UmaWorkflowRunConfigurationEditor(doc,value=>doc=value,section:"cycle");
+        var host=new Window{Content=new ScrollViewer{Content=view},Width=1008,Height=1000,RequestedThemeVariant=ThemeVariant.Light};
+        host.Show();
+        void Tick(){
+            for(int i=0;i<3;i++){Dispatcher.UIThread.RunJobs();host.UpdateLayout();}
+        }
+        Tick();
+        T FindControl<T>(string suffix) where T:Control => view.GetLogicalDescendants().OfType<T>()
+            .Single(z=>z.Name?.EndsWith(suffix,StringComparison.Ordinal)==true);
+        var expand=FindControl<Expander>("RaceRetry");
+        expand.IsExpanded=true;Tick();
+        var master=FindControl<CheckBox>("RaceRetryEnabled");
+        Check(master.IsChecked==(scenario=="larc"),scenario+" preserves legacy opt-in");
+        Check(view.TryCommitPending() && doc.SelectToken(opts+".race_retry")==null,"opening clock settings does not dirty a draft");
+        master.IsChecked=true;
+        FindControl<NumericUpDown>("RaceRetryMaxClockUses").Value=2;
+        FindControl<Button>("RaceRetryFirstWin").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        FindControl<ComboBox>("RaceRetry_other").SelectedIndex=0;
+        FindControl<ComboBox>("RaceRetry_finals").SelectedIndex=2;
+        if(scenario=="uaf")FindControl<CheckBox>("RaceRetryRescueMaiden").IsChecked=true;
+        Tick();
+        Check(view.TryCommitPending(),"commit clock settings");
+        if(scenario=="uaf")
+        {
+            Check(FindControl<TextBox>("failure_limit").Watermark=="默认 28","UAF parent watermark matches default");
+            var scroller=(ScrollViewer)host.Content!;
+            host.Height=900;
+            // Allow the expander's animation to settle before recording layout.
+            for (int i=0;i<36;i++)
+            {
+                System.Threading.Thread.Sleep(16);
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(2);
+                Tick();
+            }
+            scroller.Offset=new Vector(0,scroller.Extent.Height-scroller.Viewport.Height);
+            for (int i=0;i<4;i++)
+            {
+                Tick();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(2);
+                using var middle=host.CaptureRenderedFrame();
+            }
+            var bottom=FindControl<CheckBox>("RaceRetryRescueMaiden");
+            var point=bottom.TranslatePoint(new Point(0,0),host);
+            Check(point.HasValue && point.Value.Y>0 && point.Value.Y+bottom.Bounds.Height<=host.Bounds.Height,
+                "maiden rescue fits after expansion and scrolling");
+            using(var frame=host.CaptureRenderedFrame())frame?.Save(Path.Combine(output,"clock.png"));
+        }
+        var config=(JObject)doc.SelectToken(opts)!;
+        var selected=(JObject)config["race_retry"]!;
+        Check((int?)selected["max_clock_uses"]==2 && (bool?)selected["enabled"]==true &&
+              (string?)selected.SelectToken("rules.debut")=="clock" &&
+              (string?)selected.SelectToken("rules.goal")=="free" &&
+              (string?)selected.SelectToken("rules.g1")=="free" &&
+              (string?)selected.SelectToken("rules.other")=="off" &&
+              (string?)selected.SelectToken("rules.finals")=="clock",scenario+" per-category settings");
+        Check(((bool?)selected["rescue_maiden"]==true)==(scenario=="uaf"),"only UAF adds maiden rescue preference");
+        if(scenario=="uaf")config["uaf_strategy_id"]="uaf.r5.gauge_ue_1link";
+        UmaWorkflowLibraryModel.CaptureV2(build,"parent_career",doc);
+        var back=UmaWorkflowLibraryModel.CompileV2(build,"parent_career");
+        var restored=(JObject)back.SelectToken(opts)!;
+        Check(JToken.DeepEquals(selected,restored["race_retry"]),scenario+" save/reload retry policy");
+        if(scenario=="uaf")
+        {
+            Check((string?)restored["uaf_strategy_id"]=="uaf.r5.gauge_ue_1link","R5-L save/reopen");
+            var request=new JObject { ["mode"]="parent", ["finish"]="manual" };
+            send.Invoke(null,[restored,request,2]);
+            Check(JToken.DeepEquals(request["race_retry"],selected) &&
+                (int?)request.SelectToken("career_batch.max_careers")==2,"UAF frozen request for consecutive runs");
+            if(args.Length>1)
+            {
+                var buildRequest=runType.GetMethod("BuildRequest",flags)!;
+                foreach(var entry in new[] {(false,"uaf.r5.reserve"),(true,"uaf.r5.gauge_ue"),
+                                              (true,"uaf.r5.gauge_ue_1link"),(true,"uaf.w2.parent")})
+                {
+                    var testDoc=(JObject)back.DeepClone();
+                    var config2=(JObject)testDoc.SelectToken(opts)!;
+                    config2["setup"]=new JObject { ["character_id"]="103202" };
+                    config2["uaf_strategy_id"]=entry.Item2;
+                    config2.Remove("failure_limit");
+                    config2["custom_races"]=new JArray("race.1022.junior.12.first");
+                    JObject Build()=> (JObject)buildRequest.Invoke(null,
+                        [testDoc,"127.0.0.1:65535",entry.Item1,"离线",args[1]])!;
+                    var snapshot=Build();
+                    Check(snapshot["strategy_id"]!.ToString()==entry.Item2 &&
+                          JToken.DeepEquals(snapshot["race_retry"],selected) &&
+                          (int)snapshot["max_risk"]! == (entry.Item2=="uaf.w2.parent"?9:28),
+                        "real UAF request "+entry.Item2);
+                    config2["failure_limit"]=10;
+                    var strict=Build();
+                    Check((int)strict["max_risk"]! == 10,"explicit cap 10 "+entry.Item2);
+                    File.WriteAllText(Path.Combine(output,entry.Item2+".json"),strict.ToString());
+                }
+            }
+            restored["race_retry"]!["enabled"]=false;
+            Check((bool?)request.SelectToken("race_retry.enabled")==true,"frozen request immune to subsequent edits");
+        }
+        host.Close();
+    }
+}
+CheckRaceSettings();

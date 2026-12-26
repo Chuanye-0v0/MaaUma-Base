@@ -94,7 +94,13 @@ public static class UmaHarvestPresets
         void LegacyVisibility() => legacyNote.IsVisible = legacy != null && shared.SelectedId == null;
         shared.Refreshed += LegacyVisibility;
         LegacyVisibility();
-        var lists = new StackPanel { Spacing = 6, Children = { shared, legacyNote } };
+        var fill = new CheckBox { Name="HarvestSpendDown", Content="用剩余 Pt 补技能",
+            IsChecked=SharedSkillUse.SpendDown(SharedSkillUse.Daily), IsEnabled=!running() };
+        fill.IsCheckedChanged+=(_,_)=>{
+            if(!running())SharedSkillUse.SaveSpendDown(SharedSkillUse.Daily,fill.IsChecked==true);
+        };
+        var lists = new StackPanel { Spacing = 6, Children = { shared, legacyNote, fill,
+            PacerPolishTheme.TextBlock("收菜时先买清单内技能。开启后再用余下的 Pt 补学清单外的合适技能，禁买仍生效。",13,PacerPolishTheme.Sub) } };
         root.Children.Add(PacerPolishTheme.Card(learning?.Editor(lists, save) ?? lists, 14));
 
         var factors=new FactorPlanPicker("Harvest",running:running);

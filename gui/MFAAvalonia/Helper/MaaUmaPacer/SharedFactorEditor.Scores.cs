@@ -51,8 +51,26 @@ public sealed partial class SharedFactorEditor
         calculated.Clear();
         var add = MakeButton("FactorAddScores", "＋ 添加评分因子", true);
         add.Click += async (_, _) => await PickFactors(Page.Scores);
-        var heading = Columns("*,Auto,Auto", Text("选择保留哪一份结果",16,T.Text,true), ImportButton(false), add);
-        var note = Text("达到条件即停止重抽。未达标时保留总分更高的结果，低于各自星级门槛的因子不计分。", 13, T.Sub);
+        var active = current!;
+        var whiteOnly = FactorPlanPicker.WhiteOnly(active);
+        var scored = FactorPlanPicker.ScoredRows(active).ToArray();
+        var scope = new ComboBox
+        {
+            Name = "FactorScoreScope", ItemsSource = new[] { "全部因子", "仅白因子" },
+            SelectedIndex = whiteOnly ? 1 : 0, MinWidth = 138
+        };
+        scope.SelectionChanged += (_, _) =>
+        {
+            if (!ReferenceEquals(current, active) || scope.SelectedIndex < 0 || (scope.SelectedIndex == 1) == whiteOnly) return;
+            if (scope.SelectedIndex == 1) active["score_scope"] = "white";
+            else active.Remove("score_scope");
+            ShowPage(Page.Scores);
+        };
+        var heading = Columns("Auto,*,Auto,Auto,Auto", Text("评分范围",15,T.Text,true), scope,
+            PasteWhiteButton(false), ImportButton(false), add);
+        var note = Text(whiteOnly
+            ? "只计白因子和自定义项。其余颜色的分数保留，切回全部即可查看。达标条件仍会提前停抽。"
+            : "达标即停止重抽。未达标时保留总分更高的结果，低于星级门槛的因子不计分。", 13, T.Sub);
         var scale = new WrapPanel { Children = { Text("权重模式的星级倍率　", 14, T.Text, true) } };
         for (int i = 0; i < 3; i++)
         {
@@ -70,12 +88,12 @@ public sealed partial class SharedFactorEditor
         }
         scale.Children.Add(Text("只影响按权重计分的行", 12, T.Sub));
         var titles = Columns(ScoreColumns,
-            Text($"评分因子 · {Weights.Count}", 13, T.Sub, true), Text("计分门槛",13,T.Sub),
+            Text($"评分因子 · {scored.Length}", 13, T.Sub, true), Text("计分门槛",13,T.Sub),
             Text("计分方式",13,T.Sub), Text("权重",13,T.Sub), Text("1 星",13,T.Sub),
             Text("2 星",13,T.Sub), Text("3 星",13,T.Sub), new Border());
         titles.Margin = new Thickness(0,0,6,0);
         Control lines;
-        if (!Weights.HasValues)
+        if (scored.Length == 0)
             lines = Text("没有评分项。可从目录添加，也可从技能清单导入白因子。", 14, T.Sub);
         else
         {
@@ -95,7 +113,7 @@ public sealed partial class SharedFactorEditor
                 if (item != null) Fill(item);
                 return holder;
             });
-            repeater.ItemsSource = Weights.OfType<JObject>().ToArray();
+            repeater.ItemsSource = scored;
             lines = Scroll(repeater);
         }
         var table = Vertical("Auto,Auto,Auto,Auto,*", heading, note, scale, titles, lines);

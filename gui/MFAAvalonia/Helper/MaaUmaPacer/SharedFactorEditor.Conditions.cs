@@ -152,9 +152,13 @@ public sealed partial class SharedFactorEditor
     {
         var add = MakeButton("FactorAddWhiteGroup", "＋ 新建组", true);
         add.Click += async (_, _) => await PickFactors(Page.Goals);
-        var commands = new WrapPanel { Children = { ImportButton(true), add } };
-        add.Margin = new Thickness(6,0,0,0);
-        var header = Columns("*,Auto", Text("白因子", 16, T.Text, true), commands);
+        var importer = ImportButton(true);
+        importer.Margin = add.Margin = new Thickness(6,0,0,0);
+        var header = new WrapPanel { Children = {
+            new Border { Margin = new Thickness(0,0,10,0), VerticalAlignment=VerticalAlignment.Center,
+                Child=Text("白因子", 16, T.Text, true) },
+            PasteWhiteButton(true), importer, add
+        }};
         var count = WhiteGroups?.Count ?? 0;
         var list = new StackPanel { Spacing = 9 };
         Control status;

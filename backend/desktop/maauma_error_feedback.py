@@ -139,6 +139,9 @@ def _load(root,report_id):
 
 def _preview(report):
     body=report['payload']
+    if report.get('task_failure') and report['task_failure'].get('job_id') is None:
+        return '\n'.join(('MaaUma 日活失败报告','版本：'+body['app_version'],body['title'],
+                          body['actual'],'仅提交上述文字，不含截图、配置或历史日志。'))
     return '\n'.join(('MaaUma 错误报告','版本：'+body['app_version'],body['title'],
         '最近操作：\n'+(body['steps'] or '未提供'), '异常详情：\n'+body['actual'],NOTICE))
 
@@ -173,7 +176,64 @@ def _failed(value):
     return isinstance(value,dict) and value.get('ok') is False and value.get('reason')!='operator_stop'
 
 
-def record_task_failure(root,task,result,job_id,failed_at=None):
+# These are codes, not client-provided descriptions. No exception text, ADB
+# address, configuration, command line or arbitrary task name crosses this path.
+_QUEUE_ID = re.compile(r"[0-9a-f]{32}")
+_LAUNCH_REASONS = {
+    "pipeline_load_failed": "加载日活任务列表失败",
+    "queue_prepare_failed": "准备日活队列失败",
+    "device_selection_failed": "未能确认当前模拟器",
+    "adb_not_found": "找不到所选的 ADB 程序",
+    "seed_preflight_failed": "连续育成启动前检查失败",
+    "seed_previous_unverified": "上一次连续育成尚未核实",
+    "connection_save_failed": "保存本次连接信息失败",
+    "task_options_failed": "准备任务选项失败",
+    "startup_script_failed": "执行开始脚本失败",
+    "device_connect_failed": "连接模拟器失败",
+    "pretask_failed": "执行启动前检查失败",
+    "resource_load_failed": "载入任务资源失败",
+    "controller_init_failed": "初始化控制器失败",
+    "controller_link_failed": "控制器连接失败",
+    "agent_start_failed": "启动 Agent 失败",
+    "capture_test_failed": "测试截图失败",
+    "agent_parameters_invalid": "Agent 解析任务参数失败",
+    "connection_config_failed": "读取本次连接信息失败",
+    "worker_request_failed": "创建后台任务或写入请求失败",
+    "worker_start_failed": "启动后台任务进程失败",
+    "agent_receipt_failed": "传递任务回执失败",
+    "worker_monitor_failed": "读取后台任务进度失败",
+    "worker_result_invalid": "后台任务结果无法解析",
+    "task_dispatch_failed": "任务执行失败，未取得本次后台结果",
+    "queue_execution_failed": "日活队列执行异常",
+    "post_script_failed": "执行结束脚本失败",
+}
+_ERROR_KINDS = {
+    "permission": "访问受限", "missing": "找不到文件或目录", "io": "文件读写异常",
+    "timeout": "操作超时", "invalid": "数据或设置无效", "process": "进程异常",
+    "runtime": "运行异常",
+}
+# After dispatch we cannot infer from a lost receipt whether any input occurred.
+_UNCERTAIN = {"agent_receipt_failed","worker_monitor_failed","worker_result_invalid",
+              "task_dispatch_failed","queue_execution_failed","post_script_failed"}
+
+
+def _queue_id(value):
+    return value if isinstance(value,str) and _QUEUE_ID.fullmatch(value) else None
+
+
+def record_launch_failure(root,task,reason,error,queue_id=None):
+    if reason not in _LAUNCH_REASONS or task not in TASK_NAMES:
+        raise FeedbackError("error_feedback_invalid")
+    kind=next((name for cls,name in ((PermissionError,"permission"),(FileNotFoundError,"missing"),
+              (TimeoutError,"timeout"),(OSError,"io"),(ValueError,"invalid"),(TypeError,"invalid"))
+              if isinstance(error,cls)),"runtime")
+    pointer={"schema_version":TASK_LAUNCH_FAILURE_SCHEMA,"stage":"launch","reason":reason,
+             "failed_at":datetime.now(timezone.utc).isoformat(),"task":task,"error_kind":kind}
+    if _queue_id(queue_id):pointer["queue_id"]=queue_id
+    write_json(contained(Path(root).resolve(strict=True),TASK_LAUNCH_FAILURE_POINTER),pointer)
+
+
+def record_task_failure(root,task,result,job_id,failed_at=None,*,queue_id=None):
     """Point at this completed failure only; the caller keeps reporting errors nonfatal."""
     if not _failed(result):return False
     if not isinstance(task,str) or task not in TASK_NAMES:raise FeedbackError('error_feedback_invalid')
@@ -183,6 +243,7 @@ def record_task_failure(root,task,result,job_id,failed_at=None):
     pointer={'schema_version':TASK_FAILURE_SCHEMA,'job_id':job_id,'task':task,
         'failed_at':_text(failed_at,100) or datetime.now(timezone.utc).isoformat(),
         'fallback':{key:text for key,text in fallback.items() if text}}
+    if _queue_id(queue_id):pointer["queue_id"]=queue_id
     write_json(contained(Path(root).resolve(strict=True),TASK_FAILURE_POINTER),pointer)
     return True
 
@@ -232,7 +293,11 @@ def _recent_task_actions(result,events):
 
 def _failure_datetime(stamp):
     try:
-        date=datetime.fromisoformat(stamp) if isinstance(stamp,str) and len(stamp)<=100 else None
+        if not isinstance(stamp,str) or len(stamp)>100:return None
+        # The panel uses .NET round-trip dates; Python 3.9 accepts at most six
+        # fractional digits and expects an explicit UTC offset.
+        if stamp.endswith("Z"):stamp=stamp[:-1]+"+00:00"
+        date=datetime.fromisoformat(re.sub(r"(\.\d{6})\d(?=[+-])",r"\1",stamp))
         return date if date is not None and date.tzinfo is not None else None
     except ValueError:
         return None
@@ -265,24 +330,82 @@ def _latest_task_pointer(root):
     return pointer
 
 
+def _launch_failure(pointer):
+    if not isinstance(pointer,dict) or pointer.get("schema_version")!=TASK_LAUNCH_FAILURE_SCHEMA:
+        raise FeedbackError("error_feedback_no_task_failure")
+    code=pointer.get("reason")
+    stage=pointer.get("stage")
+    date=_failure_datetime(pointer.get("failed_at"))
+    stamp=date.isoformat() if date is not None else ""
+    display_time=date.astimezone().strftime("%Y-%m-%d %H:%M:%S %z") if date else "未记录"
+    task="preflight"
+    if stage=="preflight" and code in ("daily_runtime_access_denied","daily_runtime_io_error"):
+        scope=pointer.get("scope")
+        if scope not in ("runs","runs/queue-generation.txt"):
+            raise FeedbackError("error_feedback_no_task_failure")
+        title="任务启动失败：运行目录不可写"
+        details=["日活任务尚未启动（无任务记录）。","失败阶段：preflight",
+                 "失败时间："+(stamp or "未记录"),"目录或文件："+scope,"原因："+code]
+        actions=[]
+    elif stage=="launch" and isinstance(code,str) and code in _LAUNCH_REASONS:
+        requested=pointer.get("task")
+        if isinstance(requested,str) and requested in TASK_NAMES:task=requested
+        label=_LAUNCH_REASONS[code]
+        uncertain=code in _UNCERTAIN
+        title=("日活任务异常：" if uncertain else "任务启动失败：")+label
+        details=["任务："+TASK_NAMES.get(task,"日活队列"),"失败时间："+display_time,"错误代码："+code]
+        category=pointer.get("error_kind")
+        if isinstance(category,str) and category in _ERROR_KINDS and category!="runtime":
+            details.append("异常类别："+_ERROR_KINDS[category])
+        advice={
+            "adb_not_found":"请在连接设置中重新选择 ADB 程序。",
+            "device_selection_failed":"请在连接设置中重新选择本机模拟器。",
+            "seed_previous_unverified":"请在开种设置中核实上次连续育成的进度。",
+            "agent_start_failed":"请检查程序包是否已完整解压。",
+            "worker_start_failed":"请检查安装目录的权限及程序文件是否完整。",
+        }
+        if uncertain:details.append("请先核对游戏进度，再决定是否重试。")
+        elif code in advice:details.append(advice[code])
+        else:details.append("本次任务未进入后台执行。")
+        actions=[label]
+    else:
+        raise FeedbackError("error_feedback_no_task_failure")
+    generation=_queue_id(pointer.get("queue_id"))
+    # Different attempts can fail the same step within one second.
+    key=":".join(("launch",generation,stamp,code)) if generation else None
+    return dict(task=task,job_id=None,failed_at=stamp,details="\n".join(details),
+                recent_actions=actions,launch_title=title,launch_key=key)
+
+
 def _task_failure(root,value):
     root=Path(root).resolve(strict=True)
-    pointer={}
-    if value.get('job_id') is None:
-        pointer=_latest_task_pointer(root)
-        if pointer.get('schema_version')==TASK_LAUNCH_FAILURE_SCHEMA:
-            # A GUI preflight failed before the worker could create a job.
-            # Read only allowlisted diagnostic fields from this separate schema.
-            code=pointer.get('reason');scope=pointer.get('scope')
-            if (pointer.get('stage')!='preflight' or code not in ('daily_runtime_access_denied','daily_runtime_io_error')
-                    or scope not in ('runs','runs/queue-generation.txt')):
-                raise FeedbackError('error_feedback_no_task_failure')
-            date=_failure_datetime(pointer.get('failed_at'))
-            failed_at=date.isoformat() if date is not None else ''
-            details='日活任务尚未启动（无任务记录）。\n失败阶段：preflight\n失败时间：'+(failed_at or '未记录')+'\n目录或文件：'+scope+'\n原因：'+code
-            return {'task':'preflight','job_id':None,'failed_at':failed_at,'details':details,'recent_actions':[]}
-        if pointer.get('schema_version')!=TASK_FAILURE_SCHEMA:
-            raise FeedbackError('error_feedback_no_task_failure')
+    context=value.get("launch_context")
+    if context is not None:
+        # An in-memory snapshot also covers an unwritable pointer folder.
+        # A more precise agent result must be from this dispatch in this queue.
+        fallback=_launch_failure(context)
+        generation=_queue_id(context.get("queue_id"))
+        if not generation or context.get("reason")!="task_dispatch_failed":
+            return fallback
+        try:
+            pointer=_latest_task_pointer(root)
+            since=_failure_datetime(context.get("started_at"))
+            failed=_failure_datetime(pointer.get("failed_at"))
+            if pointer.get("queue_id")!=generation or (since and (not failed or failed<since)):
+                return fallback
+            return _pointer_failure(root,{},pointer)
+        except (FeedbackError,UpdateError,OSError,ValueError,TypeError):
+            return fallback
+    pointer={} if value.get("job_id") is not None else _latest_task_pointer(root)
+    return _pointer_failure(root,value,pointer)
+
+
+def _pointer_failure(root,value,pointer):
+    if value.get("job_id") is None:
+        if pointer.get("schema_version")==TASK_LAUNCH_FAILURE_SCHEMA:
+            return _launch_failure(pointer)
+        if pointer.get("schema_version")!=TASK_FAILURE_SCHEMA:
+            raise FeedbackError("error_feedback_no_task_failure")
     job_id=_job_id(value.get('job_id') or pointer.get('job_id'))
     task=value.get('task') or pointer.get('task')
     result_path=contained(root,'runs/jobs/'+job_id+'/result.json')
@@ -339,27 +462,48 @@ def _task_failure(root,value):
             'details':'\n'.join(details),'recent_actions':actions}
 
 
+def _daily_draft(failure,version):
+    # Opening the same stop twice must not create two tickets. The queue ID is
+    # local input only; the outgoing payload contains no queue or device IDs.
+    key=failure["job_id"] or failure.get("launch_key") or failure["details"]
+    report_id=str(uuid.uuid5(uuid.NAMESPACE_URL,"maauma:daily:"+key))
+    task=failure["task"]
+    payload={"submission_id":report_id,
+        "app_version":_text(version,100) or "unknown",
+        "area":"日活停机报告","title":_excerpt(failure.get("launch_title") or "任务失败："+TASK_NAMES[task],160),
+        "steps":"\n".join(_text(action,300) for action in failure["recent_actions"]),
+        "expected":"当前任务正常执行并返回完成结果。",
+        "actual":_excerpt(failure["details"],4000),"contact":""}
+    return {"schema_version":SCHEMA,"report_id":report_id,
+            "created_at":datetime.now(timezone.utc).isoformat(),"payload":payload,
+            "task_failure":{k:failure.get(k) for k in ("task","job_id","failed_at","frame_sha256")}}
+
+
+def _unsaved_draft(context):
+    # Reconstruct the fixed text only. Never trust client-supplied report text,
+    # paths, receipts, screenshots or a reference to a different job.
+    if not isinstance(context,dict) or not _queue_id(context.get("queue_id")):
+        raise FeedbackError("error_feedback_invalid")
+    return _daily_draft(_launch_failure(context),context.get("app_version"))
+
+
 def prepare_task_failure(root,value):
-    if not isinstance(value,dict):raise FeedbackError('error_feedback_invalid')
-    if value.get('report_id') is not None:
-        report_id=_report_id(value['report_id']);report=_load(root,report_id)
+    if not isinstance(value,dict):raise FeedbackError("error_feedback_invalid")
+    if value.get("report_id") is not None:
+        report=_load(root,_report_id(value["report_id"]))
     else:
         failure=_task_failure(root,value)
-        # Opening the same stop twice must not create two tickets.
-        key=failure['job_id'] or failure['details']
-        report_id=str(uuid.uuid5(uuid.NAMESPACE_URL,'maauma:daily:'+key))
-        task=failure['task']
-        payload={'submission_id':report_id,
-            'app_version':_text(value.get('app_version'),100) or 'unknown',
-            'area':'日活停机报告','title':_excerpt('任务启动失败：运行目录不可写' if task=='preflight' and failure['job_id'] is None else '任务失败：'+TASK_NAMES[task],160),
-            'steps':'\n'.join(_text(action,300) for action in failure['recent_actions']),
-            'expected':'当前任务正常执行并返回完成结果。',
-            'actual':_excerpt(failure['details'],4000),'contact':''}
-        report={'schema_version':SCHEMA,'report_id':report_id,
-            'created_at':datetime.now(timezone.utc).isoformat(),'payload':payload,
-            'task_failure':{key:failure.get(key) for key in ('task','job_id','failed_at','frame_sha256')}}
-        report=_save_stop(root,report)
-    if not isinstance(report.get('task_failure'),dict):raise FeedbackError('error_feedback_invalid')
+        draft=_daily_draft(failure,value.get("app_version"))
+        try:
+            report=_save_stop(root,draft)
+        except OSError:
+            # A read-only install can still preview and submit the panel's
+            # in-memory launch snapshot through the existing report client.
+            context=value.get("launch_context")
+            if not isinstance(context,dict):raise
+            report=_unsaved_draft({**context,"app_version":value.get("app_version")})
+            return dict(_stop_preview(root,report),unsaved_launch=True)
+    if not isinstance(report.get("task_failure"),dict):raise FeedbackError("error_feedback_invalid")
     return _stop_preview(root,report)
 
 
@@ -370,13 +514,16 @@ def _save_stop(root,report):
 
 
 def _stop_preview(root,report):
-    from desktop.stop_evidence import image_for
-    image=image_for(root,report)
+    image=None
+    if report.get('task_failure',{}).get('job_id') or 'uaf_failure' in report:
+        from desktop.stop_evidence import image_for
+        image=image_for(root,report)
     preview=_preview(report)
     result={'ok':True,'report_id':report['report_id'],'preview_text':preview,'notice':NOTICE,
             'preview_sha256':hashlib.sha256(preview.encode('utf8')).hexdigest(),
             'include_screenshot_default':False,'image':image,'network_requests':0}
     if 'task_failure' in report:
+        if report['task_failure'].get('job_id') is None:result['launch_failure']=True
         result.update({key:report['task_failure'].get(key) for key in ('task','job_id','failed_at')})
     previous=report.get('acknowledgement')
     if isinstance(previous,dict) and FEEDBACK_ID.fullmatch(str(previous.get('feedback_id',''))):
@@ -405,8 +552,14 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def submit(root,report_id,*,endpoint=DEFAULT_ENDPOINT,timeout=20,include_screenshot=False,
-           screenshot_sha256=None,preview_sha256=None):
-    report_id=_report_id(report_id);report=_load(root,report_id)
+           screenshot_sha256=None,preview_sha256=None,unsaved_launch=None):
+    report_id=_report_id(report_id)
+    if unsaved_launch is not None:
+        report=_unsaved_draft(unsaved_launch)
+        if not preview_sha256 or report["report_id"]!=report_id or include_screenshot or screenshot_sha256 is not None:
+            raise FeedbackError("error_feedback_stop_changed")
+    else:
+        report=_load(root,report_id)
     if type(include_screenshot) is not bool or (not include_screenshot and screenshot_sha256 is not None):
         raise FeedbackError('error_feedback_invalid')
     if preview_sha256 is not None and preview_sha256!=hashlib.sha256(_preview(report).encode('utf8')).hexdigest():
@@ -456,8 +609,9 @@ def submit(root,report_id,*,endpoint=DEFAULT_ENDPOINT,timeout=20,include_screens
     ack={key:answer[key] for key in ('feedback_id','status')}
     ack.update(submission_confirmed=True,screenshot_count=int(include_screenshot))
     report['acknowledgement']=ack
-    try:write_json(_path(root,report_id),report)
-    except OSError:pass  # Keep the verified receipt visible even if the local disk is full.
+    if unsaved_launch is None:
+        try:write_json(_path(root,report_id),report)
+        except OSError:pass  # Keep the verified receipt visible even if the local disk is full.
     return {'ok':True,**ack,'idempotent':answer.get('idempotent') is True}
 
 
@@ -467,8 +621,9 @@ def dispatch(root,value):
     if value.get('action')=='prepare_task_failure':return prepare_task_failure(root,value)
     if value.get('action')=='prepare_uaf_failure':return prepare_uaf_failure(root,value)
     if value.get('action')=='submit':
-        if set(value)-{'action','report_id','include_screenshot','screenshot_sha256','preview_sha256'}:
+        if set(value)-{'action','report_id','include_screenshot','screenshot_sha256','preview_sha256','unsaved_launch'}:
             raise FeedbackError('error_feedback_invalid')
         return submit(root,value.get('report_id'),include_screenshot=value.get('include_screenshot',False),
-                      screenshot_sha256=value.get('screenshot_sha256'),preview_sha256=value.get('preview_sha256'))
+                      screenshot_sha256=value.get('screenshot_sha256'),preview_sha256=value.get('preview_sha256'),
+                      unsaved_launch=value.get('unsaved_launch'))
     raise FeedbackError('error_feedback_invalid')

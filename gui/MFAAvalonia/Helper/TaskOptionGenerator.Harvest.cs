@@ -162,7 +162,7 @@ internal sealed class HarvestLearning
             details.IsVisible = enabled.IsChecked == true;
             threshold.IsVisible = method.SelectedIndex >= 0 && (bool?)Value(Flow, method.SelectedIndex, "refine_skills") == true;
             hint.Text = details.IsVisible
-                ? "仅购买清单范围内的技能。清单为空时跳过，结算后剩余 Pt 作废。"
+                ? "清单为空时跳过。关闭补学后只买清单内技能，结算后剩余 Pt 作废。"
                 : "不购买技能，直接结算。已选清单和档位会保留。";
         }
         enabled.IsCheckedChanged += (_, _) =>

@@ -86,7 +86,7 @@ public partial class MaaProcessor
             }
             token.ThrowIfCancellationRequested();
             if (process.ExitCode == 78)
-                throw new InvalidOperationException("日活组件与面板版本不匹配，未启动任务。请重新安装同一版本的完整包。");
+                throw new InvalidOperationException("日活启动检查未通过，组件与面板版本不匹配，未启动任务。请重新安装同一版本的完整包。");
         }
         else
             await process.WaitForExitAsync(token);

@@ -643,3 +643,275 @@ def test_universal_post_race_branch_reward_and_event_cache(tmp_path):
     # Learned cache persists and reloads cleanly
     _store_cached_event(tmp_path, "103202:501032800:2", ["速度+10", "体力+10"])
     assert _load_cached_event({}, tmp_path, "103202:501032800:2", 2) == ["速度+10", "体力+10"]
+
+
+def _opening_screen(*labels, selected=None):
+    import numpy as np
+    im=np.zeros((1280,720,3),dtype=np.uint8)
+    if selected:
+        left=10 if selected=="normal" else 365
+        im[192:240,left:left+337]=(21,210,103)
+    return Page(im,dict(tokens=[dict(text=label,confidence=.99,bbox=[x-20,y-12,x+20,y+12])
+                                for label,x,y in labels]))
+
+
+def _auto_confirmation():
+    return _opening_screen(("最终确认",361,68),("U.A.F. Ready GO!",255,134),
+                           ("普通养成",187,220),("自主训练养成",536,221),
+                           ("自主训练养成开始！",524,1211),selected="auto")
+
+
+def test_plan_prompt_before_uaf_final_does_not_adopt_a_career(tmp_path):
+    from core.career_runtime.flow import REOBSERVE
+    from core.uaf_cn.opening import ready_to_spend
+    pilot=_make_pilot(tmp_path)
+    pilot.state.update(locked_deck=LOCKED_DECK,checked_deck=True,verified_variant=103202)
+    pilot.allow_start=True
+    prompt=_opening_screen(("读取确认",357,356),("我的参赛计划",345,516),("取消",204,839))
+    plan=_opening_screen(("参赛计划",365,66),("我的参赛计划",341,1068),("关闭",358,1201))
+    for page in (prompt,plan,_auto_confirmation()):
+        assert pilot._opening(page) is REOBSERVE
+        assert not pilot.state["entered"] and not pilot.state["entry_pending"]
+    assert [a[0] for a in pilot.taps]==["setup-cancel-auto-plan","setup-close-auto-plan","setup-switch-normal-career"]
+    assert not ready_to_spend(_auto_confirmation(),pilot.plan)
+
+
+def test_restore_only_unspent_turn_zero_from_auto_confirmation(tmp_path):
+    from core.career_runtime.flow import REOBSERVE
+    pilot=_make_pilot(tmp_path)
+    pilot.allow_start=True
+    pilot.state.update(entered=True,locked_deck=LOCKED_DECK,checked_deck=True,verified_variant=103202)
+    assert pilot._opening(_auto_confirmation()) is REOBSERVE
+    assert pilot.taps==[("setup-switch-normal-career",(190,215))]
+    assert not pilot.state["entered"] and not pilot.state.get("verified_variant")
+    for marker in ({"turn":1},{"spent_tp":15},{"opening":"confirmed"},{"entry_pending":True},
+                   {"pending":{"action":"train"}},{"actions":[1]},{"done":True}):
+        old=_make_pilot(tmp_path)
+        old.state.update(entered=True,**marker)
+        assert old._opening(_auto_confirmation()) is NEXT_HANDLER
+        assert old.state["entered"] and not old.taps
+
+
+def test_normal_and_other_scenario_are_not_switched():
+    from core.uaf_cn.opening import normal_tab_action
+    assert not normal_tab_action(_opening_screen(("最终确认",361,68),("运动员闪耀",235,135),
+        ("普通养成",187,220),("自主训练养成",536,221),selected="normal"))
+    assert not normal_tab_action(_opening_screen(("最终确认",361,68),("凯旋门",235,135),
+        ("普通养成",187,220),("自主训练养成开始！",524,1211),selected="auto"))
+
+
+def test_ryoka_transient_list_after_confirm_never_repeats_turn(tmp_path):
+    pilot=_make_pilot(tmp_path, state={"entered":True,"turn":35,"outings":0,"outing_requested":35,"actions":[]})
+    menu=_opening_screen(("外出",360,310),("都留岐凉花",220,401),("事件进度",237,449))
+    menu.info["fields"]={"凉花已完成次数":0,"凉花可选节点":1}
+    confirm=_opening_screen(("外出确认",345,318),("是否外出",276,520),("消耗回合数",277,585))
+    confirm.im[800:865,431:611]=(20,219,112)
+    for frame in (menu,menu,confirm,confirm,menu,menu):
+        assert pilot.route(frame) is True
+    assert pilot.state["pending"]=={"turn":35,"action":"ryoka_outing"}
+    assert [item[0] for item in pilot.taps]==["select-ryoka","outing-confirm"]
+    again=_make_pilot(tmp_path,state=dict(pilot.state))
+    for frame in (menu,confirm,menu):
+        assert again.route(frame)
+    assert not again.taps
+    again.log.root=tmp_path
+    again._settle_turn(36)
+    again._settle_turn(36)
+    assert again.state['outings']==1 and len(again.state['actions'])==1
+    assert again.state['pending'] is None and 'outing_confirmed_turn' not in again.state
+
+
+def test_turn_41_can_go_out_before_header_finishes_fading(tmp_path):
+    from core.uaf_cn.pilot import home_visible
+    pilot=_make_pilot(tmp_path)
+    pilot.state.update(entered=True,turn=40)
+    menu=[("还剩",81,53),("经典级9月上半月",241,54),("休息",119,1016),
+          ("训练",360,1017),("技能",603,1018),("医务室",98,1157),("外出",276,1156),
+          ("商量",442,1156),("比赛",605,1159)]
+    assert home_visible(_opening_screen(*menu))
+    assert not home_visible(_opening_screen(*menu,("取消",360,900)))
+    assert not home_visible(_opening_screen(*menu[:6]))
+    pilot.page=lambda *_:_opening_screen(*menu)
+    pilot.rest_or_out(_opening_screen(*menu[:2]),40,"outing")
+    assert pilot.taps==[("outing-menu",(279,1122))]
+    assert pilot.state["outing_requested"]==40 and not pilot.state.get("pending")
+    with pytest.raises(Hold):
+        pilot.rest_or_out(_opening_screen(*menu,("外出确认",350,560)),40,"outing")
+    assert len(pilot.taps)==1
+
+
+def test_race_menu_transition_does_not_read_training_hud_or_reconfirm(tmp_path):
+    from core.career_runtime.flow import REOBSERVE
+    pilot=_make_pilot(tmp_path,state={"turn":45,"entered":True,"actions":[],
+        "race":{"turn":45,"name":"英里冠军赛","streak_ack":True,"phase":"menu","scroll":0}})
+    pilot.idle=0
+    pilot.until_home=False
+    menu=_opening_screen(("养成",66,33),("训练",360,1017),("技能",603,1018),("比赛",605,1159))
+    warning=_opening_screen(("连续参赛",360,407))
+    races=_opening_screen(("赛事一览",86,28),("参赛",360,1082),("英里冠军赛",136,943))
+    for frame in (warning,menu,menu):
+        assert pilot._active_turn(frame) is REOBSERVE
+    assert pilot._active_turn(races) is NEXT_HANDLER
+    assert not pilot.taps
+    assert pilot.race_screen(races)
+    assert pilot.taps==[("select-planned",(136,943))]
+    assert not pilot.state.get("pending")
+
+
+def _consult_panels(tmp_path,monkeypatch):
+    from core.uaf_cn import training
+    pilot=_make_pilot(tmp_path)
+    pilot.state.update(entered=True,turn=49)
+    before=["yellow","blue","yellow","blue","blue"]
+    after=["yellow"]*5
+    train=_opening_screen(("训练",46,22),("返回",88,1232),("失败率",584,932))
+    train.im[680:728,18:140]=(12,163,251)
+    menu=_opening_screen(("商量",360,55),("更换",320,992))
+    preview=_opening_screen(("商量",360,55),("更换",320,992),("确定",520,1183))
+    confirm=_opening_screen(("商量内容确认",353,409),("进行商量",511,923))
+    pilot.eyes.hud=lambda im,**k:{"turn":49}
+    pilot.eyes.preview=lambda im,slot,**k:{"colors":before,"consults":3}
+    monkeypatch.setattr(training,"selected_slot",lambda *a:4)
+    monkeypatch.setattr(training,"bright_green",lambda im,x,y:im is preview.im or im is confirm.im)
+    monkeypatch.setattr(training,"dialog_colors",lambda im,y:before if y in (370,475) else after)
+    return pilot,before,after,train,menu,preview,confirm
+
+
+@pytest.mark.parametrize("old_frames,opens",[(0,1),(1,1),(2,2)])
+def test_consult_waits_for_navigation_and_never_resends_confirmation(tmp_path,monkeypatch,old_frames,opens):
+    pilot,before,after,train,menu,preview,confirm=_consult_panels(tmp_path,monkeypatch)
+    pages=iter([train]*old_frames+[menu,menu,preview,preview,confirm])
+    pilot.page=lambda *_:next(pages)
+    pilot.dev.capture=lambda *_:train.im
+    pilot.wait_preview=lambda *a,**k:(train.im,{"colors":after,"consults":2})
+    changed=pilot.change_once(49,before,after,3,"blue","yellow")
+    assert changed["consults"]==2 and pilot.state["converted_turn"]==49
+    assert [x for x,_ in pilot.taps]==(["consult-open","consult-open-retry"][:opens]+
+        ["convert-blue","consult-review","consult-confirm"])
+
+
+def test_consult_never_reopens_on_different_turn_count_colors_or_modal(tmp_path,monkeypatch):
+    pilot,before,after,train,menu,preview,confirm=_consult_panels(tmp_path,monkeypatch)
+    assert pilot._same_consult_entry(train,49,before,3)
+    assert not pilot._same_consult_entry(train,49,before,2)
+    assert not pilot._same_consult_entry(train,49,after,3)
+    assert not pilot._same_consult_entry(train,48,before,3)
+    pilot.eyes.hud=lambda *a,**k:{"turn":50}
+    assert not pilot._same_consult_entry(train,49,before,3)
+    for screen in (train,confirm,menu,_opening_screen(("取消",365,996))):
+        pilot.taps.clear()
+        pilot.prev=None
+        pilot.page=lambda *_:screen
+        with pytest.raises(Hold):
+            pilot.change_once(49,after,before,3,"blue","yellow")
+        assert pilot.taps==[("consult-open",(86,709))]
+        assert not pilot.state.get("conversion")
+
+
+def test_consult_never_submits_changed_colors_after_preview(tmp_path,monkeypatch):
+    from core.uaf_cn import training
+    pilot,before,after,train,menu,preview,confirm=_consult_panels(tmp_path,monkeypatch)
+    pages=iter([menu,preview,confirm,confirm,confirm])
+    pilot.page=lambda *_:next(pages)
+    monkeypatch.setattr(training,"dialog_colors",lambda im,y:after if y==612 else before)
+    with pytest.raises(Hold,match="确认页"):
+        pilot.change_once(49,before,after,3,"blue","yellow")
+    assert [x for x,_ in pilot.taps]==["consult-open","convert-blue","consult-review"]
+    assert not pilot.state.get("conversion")
+
+
+def test_consult_level_sparkle_uses_verified_peer_labels_only():
+    from core.uaf_cn.training import peer_level_evidence, tabs_match_grid
+    colors=["yellow","blue","yellow","blue","blue"]
+    tabs=[dict(slot=i,color=c,level=None) for i,c in enumerate(colors)]
+    current=dict(tabs[4],selected=True,colors=colors)
+    grid=[[1,65,1,54,34],[1]*5,[36,1,24,1,1]]
+    def read(im,boxes,threshold):
+        assert [b[1] for b in boxes]==[1020,1004,1020,1004]
+        assert threshold>=.8
+        return ["LV36","LV65","LV24","LV54"]
+    peers=peer_level_evidence(SimpleNamespace(read=read),None,tabs,current)
+    assert peers=={0:36,1:65,2:24,3:54} and all(t["level"] is None for t in tabs)
+    check=[dict(t,level=peers.get(i)) for i,t in enumerate(tabs)]
+    assert tabs_match_grid(check,grid)
+    check[2]["level"]=33
+    assert not tabs_match_grid(check,grid)
+    eyes=SimpleNamespace(read=lambda *a:["LV00","LV101","LV2X","54"])
+    assert peer_level_evidence(eyes,None,tabs,current)=={}
+    tabs[0]["level"]=44
+    assert peer_level_evidence(SimpleNamespace(read=lambda *a:["LV65","LV24","LV54"]),
+                               None,tabs,current)=={1:65,2:24,3:54}
+    assert tabs[0]["level"]==44
+    assert peer_level_evidence(eyes,None,tabs,dict(current,selected=False))=={}
+
+
+def test_mile_south_cup_review_checks_course_and_two_exact_suffix_reads(tmp_path):
+    pilot=_make_pilot(tmp_path)
+    pilot.state.update(turn=66,entered=True)
+    race=dict(turn=66,phase='ready',name='英里冠军南部杯')
+    pilot.plan.update(schedule={"66":"race.1110.senior.10.first"})
+    logo=[("GI",65,390),("英里冠军",363,496),("南都杯",394,571)]
+    screen=_opening_screen(*logo,("盛冈泥地1600米",180,686))
+    def readings(values):
+        results=iter(values)
+        def read(im,boxes,confidence):
+            if boxes[0][0]==195:
+                assert confidence>=.90
+                return [next(results)]*len(boxes)
+            return [""]*len(boxes)
+        return read
+    pilot.eyes.read=readings(["南部杯","南都杯","南部杯"])
+    assert pilot.confirmed_race_title(screen,race)
+    pilot.eyes.read=readings(["南部杯","南都杯","","南都杯"])
+    assert not pilot.confirmed_race_title(screen,race)
+    pilot.eyes.read=readings([])
+    for wrong in ("盛冈草地1600米","盛冈泥地1800米","中山泥地1600米"):
+        assert not pilot.confirmed_race_title(_opening_screen(*logo,(wrong,180,686)),race)
+    assert not pilot.confirmed_race_title(screen,dict(race,turn=65))
+    assert not pilot.confirmed_race_title(screen,dict(race,phase='submitted'))
+    assert not pilot.confirmed_race_title(screen,dict(race,name='英里冠军赛'))
+
+def test_after_start_fade_waits_without_another_tp_or_setup_input(tmp_path):
+    from core.career_runtime.flow import REOBSERVE
+    pilot = _make_pilot(tmp_path)
+    pilot.idle = 0
+    pilot.allow_start = True
+    pilot.state.update(checked_deck=True, spent_tp=15, entry_pending=True, locked_deck=LOCKED_DECK)
+    fade = _opening_screen(("币、训练值开始养成？",360,1017),("主页",360,1250),("返回",96,1082))
+    assert pilot._opening(fade) is REOBSERVE
+    assert pilot.idle == 1 and pilot.state["entry_pending"] and pilot.state["spent_tp"] == 15
+    pilot.idle = 5
+    with pytest.raises(Hold, match="已经提交"):
+        pilot._opening(fade)
+    pilot.idle = 0
+    problem = _opening_screen(("购买",310,555),("主页",360,1250))
+    with pytest.raises(Hold, match="已经提交"):
+        pilot._opening(problem)
+    assert not pilot.taps
+
+
+def test_intro_double_triangle_skip_and_no_blind_tap(tmp_path):
+    import numpy as np
+    from core.career_runtime.flow import REOBSERVE
+    pilot = _make_pilot(tmp_path)
+    pilot.idle = 0
+    pilot.allow_start = True
+    pilot.state.update(entry_pending=True,checked_deck=True,locked_deck=LOCKED_DECK,spent_tp=15)
+    page = _opening_screen(("@Sonon Elfie",200,885),("都留岐凉花",201,1006))
+    cv2.circle(page.im,(650,1215),37,(255,255,255),-1)
+    assert not pilot.movie_skip(page)
+    for dx in (634,646):
+        cv2.fillConvexPoly(page.im,np.array([[dx,1200],[dx+12,1215],[dx,1230]],np.int32),(22,71,141))
+    cv2.rectangle(page.im,(658,1200),(665,1230),(22,71,141),-1)
+    assert pilot._opening(page) is REOBSERVE
+    assert pilot._opening(page) is REOBSERVE
+    assert pilot.taps == [("film-control",(650,1215))]
+    assert pilot.state["entry_pending"] and pilot.state["spent_tp"] == 15
+    for extra in ("取消","购买","主页","选项效果"):
+        blocked = _opening_screen((extra,315,780))
+        blocked.im[:] = page.im
+        fresh = _make_pilot(tmp_path)
+        fresh.state.update(entry_pending=True,spent_tp=15,checked_deck=True)
+        assert not fresh.movie_skip(blocked)
+        assert not fresh.taps
+    assert not _make_pilot(tmp_path).movie_skip(page)

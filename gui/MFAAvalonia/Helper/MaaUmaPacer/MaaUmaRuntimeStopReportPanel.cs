@@ -40,7 +40,7 @@ public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
     private readonly Grid comparison = new() { RowSpacing=12, ColumnSpacing=12 };
     private readonly TextBlock privacy = Text("点击提交后，维护者可在奇宝子工单中查看报告。");
     private bool? sideBySide;
-    private JObject? context, localRequest;
+    private JObject? context, localRequest, unsavedLaunch;
     private string mode="career", runId="", message="", details="";
     private string? reportId, previewText, previewSha, imageSha, frozenImageReport;
     private byte[]? jpeg;
@@ -171,7 +171,7 @@ public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
         comparison.RowDefinitions=new(split?"Auto":"Auto,Auto");
         Grid.SetColumn(comparison.Children[1],split?1:0);
         Grid.SetRow(comparison.Children[1],split?0:1);
-        preview.MaxHeight=split?363:210;
+        preview.MaxHeight=split?363:jpeg==null?300:210;
         preview.Height=split?363:double.NaN;
         image.Height=split?304:285;
     }
@@ -179,12 +179,12 @@ public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
     private void Buttons()
     {
         var ready=!busy&&!disposed&&!StrategyPackCatalog.IsSessionLaunch&&reportId!=null;
-        copy.IsEnabled=ready;
+        copy.IsEnabled=!busy&&!disposed&&!StrategyPackCatalog.IsSessionLaunch&&previewText!=null;
         submit.IsEnabled=ready&&!sent;
         submit.Content=sent?"已提交":"一键提交报告";
         attach.IsVisible=jpeg!=null&&!sent;
         attach.IsEnabled=ready&&!sent&&jpeg!=null;
-        privacy.IsVisible=!sent;
+        privacy.IsVisible=!sent&&(reportId!=null||previewText==null);
         privacy.Text=jpeg==null?"只有点击提交，维护者才会在奇宝子工单中看到下方文字。":
             "报告仅供维护者排查。截图不会自动打码，勾选前请核对昵称和账号信息。";
         ArrangePreview();
@@ -197,7 +197,7 @@ public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
     {
         if(busy||disposed)return;
         this.mode=mode;this.runId=runId??"";this.message=Limited(message,8000);this.details=Limited(details,24000);
-        localRequest=context=null;
+        localRequest=context=unsavedLaunch=null;
         previewSha=reportId=previewText=frozenImageReport=imageSha=null;
         sent=false;attach.IsChecked=false;receipt.Text=null;
         zoomWindow?.Close();zoomWindow=null;
@@ -205,11 +205,27 @@ public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
         Buttons();
     }
 
-    public void SetDailyFailure()
+    public void SetDailyFailure() => SetDailyFailure(null);
+
+    internal void SetDailyFailure(JObject? current)
     {
         if(busy||disposed)return;
         SetReport("daily",null,null,null);
         localRequest=new JObject {["action"]="prepare_task_failure",["app_version"]=AppVersion()};
+        if(current!=null)localRequest["launch_context"]=current.DeepClone();
+    }
+
+    // The reporter itself may be the missing component. Permit copying a
+    // minimal local summary, but never simulate a submission or a receipt.
+    private bool ShowLocalFailure()
+    {
+        if(mode!="daily"||localRequest?["launch_context"] is not JObject current)return false;
+        var summary=DailyFailureAttempt.Summary(current);
+        preview.Text=previewText="MaaUma 日活失败报告\n版本："+AppVersion()+
+            "\n失败时间："+Time(current["failed_at"])+"\n"+summary;
+        status.Text="报告组件暂不可用。可以复制下方文字反馈。";
+        imageNotice.Text="未读取当前屏幕，未提交任何内容。";
+        return true;
     }
 
     public void SetUafFailure(string run,int round,string stamp)
@@ -291,6 +307,7 @@ public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
             if(disposed)return;
             if((bool?)draft["ok"]!=true)
             {
+                if(ShowLocalFailure())return;
                 status.Text=S(draft["code"]) switch {
                     "error_feedback_no_task_failure"=>"尚无可查看的失败记录。",
                     "error_feedback_stop_changed"=>"本次停机记录已变化，请返回总览重新打开。",
@@ -306,10 +323,24 @@ public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
             reportId=id;
             try {ShowImage(evidence);}
             catch {imageNotice.Text="截图未能核对，只可提交文字。不会补截当前画面。";}
+            if(mode=="daily"&&draft["launch_failure"]?.Value<bool>()==true)
+                imageNotice.Text="本次没有关联的停机截图，提交时只发送上方文字。";
             status.Text=jpeg!=null?"本地预览 · 默认只提交文字":"本地预览 · 本次仅有文字";
+            if(mode=="daily"&&draft["unsaved_launch"]?.Type==JTokenType.Boolean&&(bool)draft["unsaved_launch"]!
+               &&localRequest?["launch_context"] is JObject snapshot)
+            {
+                unsavedLaunch=(JObject)snapshot.DeepClone();
+                unsavedLaunch["app_version"]=localRequest["app_version"]?.DeepClone();
+                status.Text="本机无法保存报告。仍可提交下方文字，请保留反馈单号。";
+            }
             if(draft["acknowledgement"] is JObject ack)ShowReceipt(ack);
         }
-        catch {status.Text="脱敏摘要暂时不可用，请重新打开报告。";preview.Text="未提交任何内容。";}
+        catch {
+            if(!disposed&&!ShowLocalFailure()){
+                status.Text="脱敏摘要暂时不可用，请重新打开报告。";
+                preview.Text="未提交任何内容。";
+            }
+        }
         finally {busy=false;Buttons();}
     }
 
@@ -340,6 +371,7 @@ public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
                 input=new JObject {["action"]="submit",["report_id"]=reportId,
                     ["preview_sha256"]=previewSha,["include_screenshot"]=include};
                 if(include)input["screenshot_sha256"]=imageSha;
+                if(unsavedLaunch!=null)input["unsaved_launch"]=unsavedLaunch.DeepClone();
             }
             else
             {

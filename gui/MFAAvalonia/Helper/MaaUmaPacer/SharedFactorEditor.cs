@@ -194,8 +194,10 @@ public sealed partial class SharedFactorEditor : UserControl
     private void UpdateSummary()
     {
         var kinds = Conditions?.Count ?? 0;
+        var scope = FactorPlanPicker.WhiteOnly(current!)
+            ? $"仅白因子 {FactorPlanPicker.ScoredRows(current!).Count()} 项" : $"{Weights.Count} 项评分";
         summary.Text = (SelectedByDaily ? "收菜已选  ·  " : "") +
-            (kinds == 0 ? "未设达标条件" : $"{kinds} 类条件") + $"  ·  {Weights.Count} 项评分" +
+            (kinds == 0 ? "未设达标条件" : $"{kinds} 类条件") + $"  ·  {scope}" +
             (current?["designated_factor"]?.ToString() is { Length: > 0 } key ? $"  ·  指定 {Resolve(key).Name}" : "");
     }
 
@@ -213,6 +215,8 @@ public sealed partial class SharedFactorEditor : UserControl
             var title = ((string?)row["name"] ?? "").Trim();
             if (title.Length == 0 || !names.Add(title))
                 throw new FormatException("请为每个因子方案填写不同的名称。");
+            if (row["score_scope"] != null && !FactorPlanPicker.WhiteOnly(row))
+                throw new FormatException($"「{title}」评分范围无效。");
             var multipliers = ValidateThree(row["star_weights"], title);
             if (multipliers[0] > multipliers[1] || multipliers[1] > multipliers[2])
                 throw new FormatException($"「{title}」的星级倍率应从低到高排列。");

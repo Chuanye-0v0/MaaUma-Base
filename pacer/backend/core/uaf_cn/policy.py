@@ -21,6 +21,12 @@ def _consensus(candidates):
     return value if hits*2 > sum(values.values()) else None
 
 
+def pending_conversion(state, turn):
+    """A persisted pre-confirmation marker only owns its original turn."""
+    record = state.get('conversion')
+    return bool(record) and record.get('turn', turn) == turn
+
+
 def assemble_board(plan, state, hud, tabs, grid):
     """Keep raw observations immutable; attach all live approximations to the model copy."""
     if len(tabs) != 5 or [t['slot'] for t in tabs] != list(range(5)):
@@ -107,7 +113,7 @@ def assemble_board(plan, state, hud, tabs, grid):
                  discipline_levels=grid, heat_remaining=heat, trainings=trainings, cards=cards,
                  last_action=state.get('last_action'), estimated_fields=estimates,
                  legal_controls=dict(train=safe, consultation=consult > 0 and plan.get('consult', True)
-                                     and turn!=state.get('converted_turn') and not state.get('conversion'),
+                                     and turn!=state.get('converted_turn') and not pending_conversion(state, turn),
                                      rest=not available, outing=available,
                                      race=False, infirmary=False))
     wins = state.get('wins', [])
@@ -143,6 +149,10 @@ class Policy:
         self.engine,rule,self.digest=load_strategy(self.branch,self.strategy_id)
         self.purpose=rule['purpose']
         self.variant=rule['variant']
+        self.local_version=rule.get('version') if self.strategy_id.startswith('uaf.r5.') else None
+        if self.local_version and plan.get('strategy_version', self.local_version)!=self.local_version:
+            raise ValueError('UAF 方案中的权重版本不匹配')
+        self.dynamic_risk=plan.get('dynamic_risk',True) if self.local_version else True
         self.version=rule['name']
         r3_alias = {'R3', 'R3-Local'}
         name_ok = plan['strategy'] == self.version or (plan['strategy'] in r3_alias and self.version in r3_alias)
@@ -158,7 +168,9 @@ class Policy:
         self.forecast=Forecast(self.assets)
 
     def snapshot(self):
-        return dict(model=self.version,strategy_id=self.strategy_id,variant=self.variant,
+        identity = dict(strategy_version=self.local_version,dynamic_risk=self.dynamic_risk,
+                        module=self.engine.__name__.rsplit('.',1)[-1]) if self.local_version else {}
+        return dict(**identity,model=self.version,strategy_id=self.strategy_id,variant=self.variant,
                     sha256=self.digest,rule=self.rule,branch=self.branch,max_risk=self.max_risk,
                     profile=deepcopy(self.profile),inputs=dict(DIGESTS),
                     fixed=self.parent_goals,elective=self.parent_races,extra_races=False)
@@ -187,7 +199,7 @@ class Policy:
             level=self.initial_unique+sum(turn>day for day in (49,53,70))
             obs.update(fixed=sorted(fixed),elective=sorted(elective),skill_pt=board['skill_pt'],
                        unique=170*level)
-        elif self.version in ('R3','R3-Local'):
+        elif self.version in ('R3','R3-Local','R5','R5-L'):
             level=self.initial_unique+sum(turn>day for day in (49,53,70))
             obs.update(skill_pt=board['skill_pt'],unique=170*level)
         levels = board['discipline_levels']
@@ -205,16 +217,20 @@ class Policy:
         # action budget, race routing, control recognition and dispatch.
         start=perf_counter()
         obs=self.current_menu(board,wins)
-        if self.version in ('R3','R3-Local'):
+        if self.version in ('R3','R3-Local','R5','R5-L'):
             scores=self.engine.decide(
                 obs,
                 role='parent' if self.parent else 'ace',
                 risk_limit=self.max_risk,
                 variant=self.variant,
-                dynamic_risk=True,
+                dynamic_risk=self.dynamic_risk,
             )
             if scores.get('variant')!=self.variant:
-                raise ValueError('UAF R3 策略变体不匹配')
+                raise ValueError('UAF 本地策略变体不匹配')
+            if self.local_version and (scores.get('version')!=self.local_version
+                    or scores.get('role')!=self.purpose or scores.get('risk_limit')!=self.max_risk
+                    or scores.get('dynamic_risk') is not self.dynamic_risk):
+                raise ValueError('UAF 本地策略、用途或失败率上限不符')
         else:
             scores=self.engine.decide(obs,purpose=self.purpose,risk_limit=self.max_risk,
                                       variant=self.variant,detail=True)
@@ -222,14 +238,27 @@ class Policy:
                 raise ValueError('UAF 策略返回格式不匹配')
         i = scores['pick']
         if type(i) is not int or not 0<=i<52 or not obs['mask'][i] or scores.get('action')!=obs['actions'][i]:
-            raise ValueError('W2 返回了不可用的动作')
+            raise ValueError('UAF 策略返回了不可用的动作')
+        if self.local_version and i<50:
+            z=obs['options'].get(i)
+            if (not z or z.get('fail',101)>self.max_risk or z.get('cost',0)>obs['consults']):
+                raise ValueError('UAF 动作超过本回合风险上限或商量余量')
         names = obs['actions']
         estimates = dict(board['estimated_fields'],training_cost='按卡片效果及联动数推算，失败率使用画面值')
         if 'stat_caps' not in board:
             estimates['caps']='开局参考上限'
-        if self.parent:
+        if self.parent or self.local_version:
             estimates['unique']=f"固有技能按每级 170 分估算，当前估算 {obs['unique']} 分"
-        return dict(turn=board['turn'],index=i,action=names[i],raw_index=i,raw_action=names[i],
+        detail={}
+        if self.local_version:
+            detail=dict(strategy_version=self.local_version, strategy_module=self.engine.__name__.rsplit('.',1)[-1],
+                        risk_limit=self.max_risk,dynamic_risk=self.dynamic_risk,
+                        link_flags=[v['link'] for v in obs['people']],
+                        friend_link=next((v['link'] for v in obs['people'] if v['kind']=='ryoka'), None),
+                        support_types=[v['typ'] for v in obs['people']],
+                        link_source='cardDB.charaId + scenario_link_chara_ids',
+                        consults_before=obs['consults'],vital_before=obs['vital'],skill_pt_before=obs['skill_pt'])
+        return dict(**detail,turn=board['turn'],index=i,action=names[i],raw_index=i,raw_action=names[i],
                     strategy_id=self.strategy_id,variant=self.variant,applied_rule=self.rule,
                     legal=[j for j,ok in enumerate(obs['mask']) if ok],
                     top3=[(x['action'],x['total']) for x in scores['choices'][:3]],

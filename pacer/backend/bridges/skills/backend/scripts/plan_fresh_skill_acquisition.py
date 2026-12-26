@@ -69,11 +69,12 @@ def _planner_available_skills(observation: dict[str, Any], build_context: dict[s
     diagnostic = {'mode': 'harvest_allowlist', 'observed_available_skill_ids': sorted(item['skill_id'] for item in available),
                   'deferred_gold_until_lower_owned': []}
     if 'harvest_skill_list' in build_context:
-        from core.harvest_presets import listed_targets
+        from core.harvest_presets import listed_targets, spend_down_targets
         if catalog is None:
             raise ValueError('harvest_planner_catalog_missing')
-        allowed_ids.intersection_update(listed_targets(build_context['harvest_skill_list'], catalog,
-                                                       observation.get('owned_skills', [])))
+        target_fn = spend_down_targets if policy.get('spend_down') is True else listed_targets
+        allowed_ids.intersection_update(target_fn(build_context['harvest_skill_list'], catalog,
+                                                  observation.get('owned_skills', [])))
         diagnostic['target_skill_names'] = sorted(catalog.get(sid).name_zh_cn for sid in allowed_ids)
     filtered = [item for item in available if item['skill_id'] in allowed_ids]
     diagnostic.update(allowed_skill_ids=sorted(allowed_ids),
@@ -86,7 +87,17 @@ def _planner_preference_from_build_context(build_context: dict[str, Any], catalo
         return profile
     profile = parse_skill_preference_profile({'schema_version': profile.schema_version, 'profile_id': 'harvest-terminal-spenddown', 'base_profile': 'race', 'reserve_skill_pt': 0, 'filler_policy': 'safe_useful_only', 'max_batch_size': 48, 'rules': []})
     from core.harvest_presets import prioritize_skills
-    return prioritize_skills(profile, build_context.get('harvest_skill_list'), catalog)
+    policy = build_context.get('policy') if isinstance(build_context, dict) else None
+    use_spend_down = isinstance(policy, dict) and policy.get('spend_down') is True
+    return prioritize_skills(
+        profile,
+        build_context.get('harvest_skill_list'),
+        catalog,
+        spend_down=use_spend_down,
+        finish_summary=build_context.get('finish_identity') or build_context.get('harvest_summary'),
+        owned_skills=build_context.get('_owned_skills', ()),
+        available_skills=build_context.get('_available_skills', ()),
+    )
 
 def _plan_harvest_styles(context_data, build_context, catalog, preference_profile=None):
     styles = build_context.get('harvest_style_candidates') if _harvest_spenddown_requested(build_context) else None
@@ -142,7 +153,8 @@ def run_fresh_dry_run(*, pages: list[Path], resolver_catalog: Path, planner_cata
         context_data = dict(build_context)
         context_data.update({'schema_version': 'uma.skill_purchase_context.v1', 'trigger': 'final_build', 'source_capture_sha256': binding['capture_sha256'], 'current_skill_pt': parsed['current_skill_points'], 'owned_skills': observation['owned_skills'], 'available_skills': planner_available_skills, 'policy': _planner_policy_from_build_context(build_context)})
         catalog = SkillCatalog.load(planner_catalog)
-        plan = _plan_harvest_styles(context_data, build_context, catalog, preference_profile)
+        plan_ctx = dict(build_context, _owned_skills=observation['owned_skills'], _available_skills=planner_available_skills)
+        plan = _plan_harvest_styles(context_data, plan_ctx, catalog, preference_profile)
         dry_run = {'executed': True, **plan.to_dict()}
     inventory_packet: dict[str, Any] | None = None
     batch_plan: dict[str, Any] | None = None

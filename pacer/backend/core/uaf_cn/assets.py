@@ -1,4 +1,4 @@
-"""Pinned UAF course data and the bundled W2 decision module."""
+"""Pinned UAF course data and the bundled local strategy modules."""
 from __future__ import annotations
 from hashlib import sha256
 import json
@@ -33,12 +33,24 @@ LOCAL_R3_STRATEGIES = {
 }
 
 
+LOCAL_R5_STRATEGIES = {
+    'uaf.r5.reserve': {'id': 'uaf.r5.reserve', 'mode': 'regular', 'name': 'R5', 'purpose': 'ace', 'variant': 'Reserve', 'label': 'R5 · 战马',
+        'module': 'uaf_r5_strategy', 'version': 'UAF-R5-20261226',
+        'tree_sha256': 'd587aa136672cc1163820e2e933f77b1d8fbaba6c944107cf24992e819cd3200'},
+    'uaf.r5.gauge_ue': {'id': 'uaf.r5.gauge_ue', 'mode': 'parent', 'name': 'R5', 'purpose': 'parent', 'variant': 'GaugeUE', 'label': 'R5 · 历战种马',
+        'module': 'uaf_r5_strategy', 'version': 'UAF-R5-20261226',
+        'tree_sha256': 'd587aa136672cc1163820e2e933f77b1d8fbaba6c944107cf24992e819cd3200'},
+    'uaf.r5.gauge_ue_1link': {'id': 'uaf.r5.gauge_ue_1link', 'mode': 'parent', 'name': 'R5-L', 'purpose': 'parent', 'variant': 'GaugeUE', 'label': 'R5-L · 单链接种马（试验）',
+        'module': 'uaf_r5_single_link', 'version': 'UAF-R5-L-20261226',
+        'tree_sha256': 'f3e3d4428f5f6338380923925019b45eb06d15ed3f59bec59a09f63c1aa9a667'},
+}
+
 def strategy_catalog():
     return json.loads(checked(DATA/'strategies.json'))
 
 
 def resolve_strategy_spec(mode, strategy_id):
-    local = LOCAL_R3_STRATEGIES.get(strategy_id)
+    local = LOCAL_R3_STRATEGIES.get(strategy_id) or LOCAL_R5_STRATEGIES.get(strategy_id)
     if local is not None and local['mode'] == mode:
         return dict(local)
     catalog = strategy_catalog()
@@ -49,6 +61,21 @@ def resolve_strategy_spec(mode, strategy_id):
 
 
 def load_strategy(mode, strategy_id):
+    if strategy_id in LOCAL_R5_STRATEGIES:
+        spec = resolve_strategy_spec(mode, strategy_id)
+        folder = Path(__file__).resolve().parents[1] / spec['module']
+        files = {f.relative_to(folder).as_posix(): sha256(f.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+                 for f in folder.rglob('*') if f.suffix in ('.py', '.json') and f.is_file()}
+        digest = sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        if digest != spec['tree_sha256']:
+            raise ValueError('UAF 策略文件不完整或版本混用')
+        if spec['module'] == 'uaf_r5_single_link':
+            from .. import uaf_r5_single_link as engine
+        else:
+            from .. import uaf_r5_strategy as engine
+        if engine.VERSION != spec['version'] or Path(engine.__file__).resolve().parent != folder:
+            raise ValueError('UAF 本地策略版本不匹配')
+        return engine, spec, digest
     local = LOCAL_R3_STRATEGIES.get(strategy_id)
     if local is not None and local['mode'] == mode:
         from .. import uaf_local_strategy

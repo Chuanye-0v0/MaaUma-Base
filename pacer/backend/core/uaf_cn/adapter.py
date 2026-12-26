@@ -20,7 +20,8 @@ def preflight(plan):
     policy=Policy(DATA,plan)
     if plan.get('owned_ids'):
         _owned(plan)
-    return dict(character=plan['name'],strategy=policy.version,strategy_id=policy.strategy_id,
+    identity = dict(strategy_version=policy.local_version) if policy.local_version else {}
+    return dict(**identity,character=plan['name'],strategy=policy.version,strategy_id=policy.strategy_id,
                 variant=policy.variant,fixed=plan['goals'],schedule=plan['schedule'],
                 careers=normalize(plan.get('career_batch'))['max_careers'],
                 mid_dates=len((plan.get('mid_skill_learning') or {}).get('dates',[])),

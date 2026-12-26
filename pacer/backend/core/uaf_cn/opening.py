@@ -51,14 +51,22 @@ def auto_plan_dismiss_action(p):
     return None
 
 
+def normal_tab_action(p):
+    """The built-in trainer remembers its tab between careers."""
+    if not (p.has('^最终确认$',0,114) and p.has(r'U\.?A\.?F\.?READYGO|运动员闪耀',90,206)):
+        return False
+    if bright_green(p.im,162,215) or p.has('^开始养成!?$',1120,1250,392):
+        return False
+    auto = p.has('自主训练养成开始',1100,1255,355)
+    return bool((p.has('普通养成',180,260) or auto)
+                and (bright_green(p.im,530,215) or auto))
+
+
 def setup_action(p, plan, assets, state):
     """Return a non-spending navigation action. TP submission is a distinct step."""
     if act := auto_plan_dismiss_action(p):
         return act
-    if (p.has('^最终确认$', 0, 114) and p.has(r'U\.?A\.?F\.?READYGO|运动员闪耀', 90, 206)
-            and p.has('普通养成', 180, 260) and not bright_green(p.im, 162, 215)
-            and (bright_green(p.im, 530, 215) or p.has('自主训练养成', 180, 260)
-                 or p.has('自主训练养成开始', 1100, 1255))):
+    if normal_tab_action(p):
         return 'switch-normal-career', (190, 215)
     if pos := home_portal(p):
         if state.get('entered'):

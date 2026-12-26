@@ -35,7 +35,11 @@ def freeze_services(request):
     if not isinstance(allow,list) or any(not isinstance(item,str) or not item.strip() for item in allow):
         raise ValueError('请检查中途学习的技能清单')
     continuation=enforce_pause_only(coerce_continuation_numbers(request.get('continuation')))
-    return dict(career_batch=batch,continuation=continuation,pause_turns=stops,conserve_energy=conserve,
+    from ..auto_trainer.race_retry_budget import normalize as normalize_retry
+    retry = normalize_retry(request.get('race_retry'))
+    # Omit an absent option so existing run keys stay compatible on resume.
+    return dict(**({'race_retry': retry} if retry is not None else {}),
+                career_batch=batch,continuation=continuation,pause_turns=stops,conserve_energy=conserve,
                 factor_plan=freeze_factor_plan(request),mid_skill_learning=timing,
                 early_skill_allowlist=allow,mid_list=common)
 

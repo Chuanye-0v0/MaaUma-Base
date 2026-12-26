@@ -14,7 +14,8 @@ BRIDGE = PACER / "bridges/skills/backend"
 ENDPOINT = "127.0.0.1:16416"
 ACTIONS = ("factor_reroll", "confirm_factor_reroll", "cancel_factor_reroll",
            "select_original_factors", "select_new_factors", "confirm_factors", "confirm_factor_choice",
-           "open_designation","skip_designation","change_designation","pick_designation","apply_designation","use_designation")
+           "open_designation","skip_designation","change_designation","pick_designation","apply_designation","use_designation",
+           "open_factor_choices","continue_factor_choices","factor_card_older","factor_card_newer")
 
 
 def plan(*, rolls=2, tp=30, jewel=20, target=3):
@@ -415,18 +416,245 @@ def test_long_factor_sheet_requires_contiguous_overlap_and_same_price(d1,monkeyp
     joined=play([other,deepcopy(first)])
     assert joined['complete'] and len(joined['rows'])==13
     assert not play([page(312,880,'nopqrstuv'),deepcopy(first)])['complete']
-    with pytest.raises(ValueError,match='original_page_unverified'):
-        play([other,page(134,695,'abcdefghi',TP)])
+    changed=play([other,page(134,695,'abcdefghi',TP)])
+    assert not changed['complete'] and changed['scope']=='partial'
+    assert play([page(312,880,'ijklmn'),deepcopy(first)])['complete']
 
 
-def test_zero_price_requires_context_and_independent_read(d1):
+def test_free_pass_price_excludes_counters_and_nonzero_prices(d1):
     import numpy as np
     from core import factor_pages
     im=np.zeros((1280,720,3),np.uint8)
     row=dict(text='训练值 消耗0',confidence=.93,bbox=[135,1184,278,1208])
     def reader(text,confidence=.99):return lambda *_a,**_k:([[text,confidence]],None)
     assert factor_pages.verified_zero_cost(im,[row],reader('训练值消耗0'))
-    for tokens,engine in [([row],None),([row],reader('训练值消耗30')),([row],reader('训练值消耗0',.72)),
-                          ([row,dict(row,text='宝石20')],reader('训练值消耗0')),
-                          ([dict(row,text='0')],reader('0')),([dict(row,text='训练值消耗30')],reader('训练值消耗0'))]:
-        assert not factor_pages.verified_zero_cost(im,tokens,engine)
+    assert factor_pages.verified_zero_cost(im,[row],None)
+    for label in ('免费','TP消耗0','体力消耗0','训练值消耗0'):
+        assert factor_pages.verified_zero_cost(im,[dict(row,text=label)],None)
+    split=[dict(row,text='训练值',bbox=[123,1184,190,1208]),
+           dict(row,text='消耗0',bbox=[199,1183,292,1207]),
+           dict(row,text='还可重新获得3次！',bbox=[125,1124,285,1145]),
+           dict(row,text='还剩4天截止',bbox=[156,1235,266,1258])]
+    assert factor_pages.verified_zero_cost(im,split,None)
+    for words in (['宝石20','训练值消耗0'],['萝卜','免费'],['0'],['训练值消耗30'],['还剩4天截止']):
+        assert not factor_pages.verified_zero_cost(im,[dict(row,text=w) for w in words],reader('0'))
+
+
+def test_comparison_tabs_downshifted_one_overlap_and_incomplete_scroll(d1,monkeypatch):
+    from core import factor_pages
+    from types import SimpleNamespace
+    monkeypatch.setattr(factor_pages.time,'sleep',lambda _:None)
+    def page(top,bottom,keys):
+        return dict(page='factor_result',endpoint=ENDPOINT,captured_monotonic=time.monotonic()-7,
+                    actions=controls('confirm_factors','select_original_factors','select_new_factors'),
+                    factor_observation=dict(rail=dict(top=top,bottom=bottom,start=227,end=880),
+                                            coverage=True,complete=False,rows=[row(2,'white:'+k) for k in keys]))
+    first=page(228,668,'abcdefgh')
+    last=page(438,880,'hijkl')
+    def play(frames):
+        ops=[];it=iter(frames)
+        fake=SimpleNamespace(endpoint=ENDPOINT,command=lambda *args:ops.append(args[6:9]),capture=lambda:next(it))
+        frame=factor_pages.whole_list(fake,deepcopy(first))
+        return frame['factor_observation'],ops
+    result,ops=play([last,deepcopy(first)])
+    assert [x['key'] for x in result['rows']]==['white:'+k for k in 'abcdefghijkl']
+    assert result['complete'] and len(ops)==2
+    for queue in ([last],[last,last],[page(438,880,'zuvw'),deepcopy(first)]):
+        incomplete,_=play(queue)
+        assert not incomplete['complete']
+    assert not factor_pages.stitch(first['factor_observation']['rows'],page(438,880,'hijkha')['factor_observation'])
+
+
+@pytest.mark.parametrize("failure", ["timeout", "command", "image", "stop"])
+def test_read_only_factor_scroll_errors_preserve_original_and_operator_stop(d1, monkeypatch, failure):
+    import cv2
+    import subprocess
+    from core import factor_pages
+    from types import SimpleNamespace
+    monkeypatch.setattr(factor_pages.time, "sleep", lambda _: None)
+    initial = dict(page="factor_result", endpoint=ENDPOINT, captured_monotonic=time.monotonic(),
+                   actions=controls("select_original_factors", "select_new_factors"),
+                   factor_observation=dict(coverage=True, complete=False, rail=dict(top=227, bottom=622,
+                        start=227, end=880), rows=[row(2, "white:测试")]))
+    errors = {"timeout": subprocess.TimeoutExpired("mock", 1),
+              "command": subprocess.CalledProcessError(1, "mock"),
+              "image": cv2.error("bad frame"),
+              "stop": RuntimeError("operator_stop")}
+    def broken(*args):
+        raise errors[failure]
+    gestures = []
+    def swipe(*args):
+        gestures.append(args[4])
+        if failure == "command":
+            broken()
+    device = SimpleNamespace(endpoint=ENDPOINT, command=swipe, capture=broken)
+    if failure == "stop":
+        with pytest.raises(RuntimeError, match="operator_stop"):
+            factor_pages.whole_list(device, initial)
+    else:
+        result = factor_pages.whole_list(device, initial)
+        assert not result["factor_observation"]["complete"]
+        assert result["factor_observation"]["scope"] == "partial"
+        assert "select_original_factors" in result["actions"]
+    assert gestures == ["swipe"]
+
+
+def test_low_confidence_badge_needs_two_matching_name_crops(d1):
+    import numpy as np
+    from core import factor_pages
+    im = np.zeros((1280,720,3),np.uint8)
+    im[171:236,32:688] = (255,180,40)
+    token = dict(text="○力量",confidence=.79,bbox=[45,187,128,221])
+    catalog = dict(factors=[dict(name="力量",key="blue:力量"),dict(name="耐力",key="blue:耐力")])
+    def reread(*labels):
+        answers=iter(labels)
+        def engine(*a,**k):
+            return [[next(answers),.99]], None
+        return factor_pages.factor_tokens(im,[token],engine,catalog)[0]
+    result=reread("力量","力量")
+    assert result["text"]=="力量" and result["source"]=="factor_label_recheck"
+    assert reread("力量","耐力")==token
+    assert reread("耐力","耐力")==token
+
+
+def test_clipped_edges_do_not_hide_a_full_row(d1):
+    import numpy as np
+    from core import factor_pages
+    image=np.full((1280,720,3),255,np.uint8)
+    image[223:881,701:707]=211
+    image[419:881,701:707]=127
+    centers=(231,310,389,468,547,626,705,784,863)
+    for y in centers:
+        image[y-8:y+9,549:566]=(20,191,251)
+    data=dict(rows=[dict(key='white:'+str(y),y=y,stars=1) for y in centers],unknown=[dict(y=878)])
+    factor_pages.mark_view(image,data,{})
+    assert data['coverage'] and data['rail']['start']==223
+    assert [item['y'] for item in data['rows']]==list(centers[1:]) and not data['unknown']
+    data['rows'].pop(3)
+    factor_pages.mark_view(image,data,{})
+    assert not data['coverage']
+
+
+def _monthly_sheet(stars, *, final=False):
+    sheet = result(stars, price=None if final else FREE)
+    sheet["factor_sheet_kind"] = "last_reroll" if final else "rerolled"
+    sheet["actions"].pop("confirm_factors")
+    sheet["actions"].update(controls("open_factor_choices"))
+    return sheet
+
+
+def _monthly_card(roll, stars):
+    sheet = result(stars)
+    sheet.update(factor_sheet_kind="picker", factor_card=roll)
+    sheet["actions"].update(controls("factor_card_older", "factor_card_newer"))
+    return sheet
+
+
+def _monthly_notice():
+    return {"page":"factor_result","factor_sheet_kind":"picker_notice",
+            "actions":controls("continue_factor_choices")}
+
+
+def test_monthly_all_results_use_best_roll_after_all_confirmations(playback):
+    p=playback
+    p.bind(plan(rolls=3,tp=0,jewel=0,target=None))
+    p.frames=[result(2,price=FREE),confirm(FREE),_monthly_sheet(1),confirm(FREE),
+              _monthly_sheet(3),confirm(FREE),_monthly_sheet(1,final=True),
+              _monthly_notice(),_monthly_card(3,1),_monthly_card(2,3),*TAIL]
+    out=p.call()
+    assert out["ok"],out.get("reason")
+    assert p.actions==["factor_reroll","confirm_factor_reroll"]*3+[
+        "open_factor_choices","continue_factor_choices","factor_card_older",
+        "confirm_factors","confirm_factor_choice"]
+    state=out["factor_selection"]
+    assert state["best_roll"]==2 and state["free_rolls"]==state["rolls"]==3
+    assert [item["score"] for item in state["history"]]==[60,30,90,30]
+    assert out["factor_summary"]["score"]==90
+    assert not state["tp_spent"] and not state["jewel_spent"]
+
+
+def test_monthly_tie_and_short_read_preserve_original_without_further_draws(playback):
+    p=playback
+    p.bind(plan(rolls=3,tp=0,jewel=0,target=None))
+    partial=_monthly_sheet(3)
+    partial["factor_observation"]["complete"]=False
+    p.frames=[result(2,price=FREE),confirm(FREE),_monthly_sheet(2),confirm(FREE),
+              partial,_monthly_notice(),_monthly_card(2,3),_monthly_card(1,2),
+              _monthly_card(0,2),*TAIL]
+    out=p.call()
+    assert out["ok"],out.get("reason")
+    assert p.actions.count("factor_reroll")==2
+    assert p.actions.count("factor_card_older")==2
+    assert out["factor_summary"]["score"]==60
+
+
+def test_monthly_wrong_card_content_and_unowned_picker_never_commit(playback):
+    p=playback
+    p.bind(plan(rolls=1,tp=0,jewel=0,target=None))
+    p.frames=[result(2,price=FREE),confirm(FREE),_monthly_sheet(3,final=True),
+              _monthly_notice(),_monthly_card(1,1),*TAIL]
+    out=p.call()
+    assert not out["ok"] and "confirm_factors" not in p.actions
+    assert "confirm_factor_choice" not in p.actions
+
+@pytest.mark.parametrize("balance,pending,free", [
+    ("1616",True,True), ("17>17",True,True), ("",True,True),
+    ("1616",False,False), ("30",True,False), ("30>0",True,False),
+    ("宝石30",True,False), ("消耗30",True,False),
+])
+def test_pass_modal_balance_is_not_a_price(d1, balance, pending, free):
+    import numpy as np
+    from core.factor_pages import free_reroll_balance
+    def token(text,x,y):
+        return dict(text=text,bbox=[x,y,x+112,y+25],confidence=.99)
+    tokens = [token("重新获得因子通行证生效中",230,460),token("还可重新获得3次！",402,781),
+              token("训练值",245,669)]
+    if balance:
+        tokens.append(token(balance,359,667))
+    im=np.full((1280,720,3),255,np.uint8)
+    assert free_reroll_balance(im,tokens,None,pending_free=pending) is free
+    assert not free_reroll_balance(im,tokens[1:],None,pending_free=True)
+
+
+def test_actual_tp_balance_region_overrides_pending_free_on_a_debit(d1):
+    import numpy as np
+    from core.factor_pages import free_reroll_balance
+    im=np.full((1280,720,3),255,np.uint8)
+    im[677:688,415:422]=100
+    tokens=[dict(text=t,bbox=bb,confidence=.99) for t,bb in [
+        ("重新获得因子通行证生效中",[257,462,464,482]),
+        ("还可重新获得3次！",[429,785,598,811]),
+        ("训练值",[245,669,314,697]), ("1616",[359,667,489,697])]]
+    def reader(left,right):
+        answers=iter((left,left,right,right))
+        return lambda *a,**kw:([[next(answers),.99]],None)
+    assert free_reroll_balance(im,tokens,reader("16","16"))
+    assert not free_reroll_balance(im,tokens,reader("46","16"),pending_free=True)
+    assert not free_reroll_balance(im,tokens+[dict(text="宝石",bbox=[250,640,300,665],confidence=.92)],
+                                   reader("16","16"),pending_free=True)
+
+
+def test_unowned_factor_picker_cannot_authorize_a_choice(d1):
+    from core.harvest_factors import next_factor_action
+    with pytest.raises(RuntimeError, match="unbound"):
+        next_factor_action(_monthly_card(1,2),{"harvest_preset":plan()})
+
+
+def test_white_only_pacer_keeps_lower_blue_with_better_whites(playback):
+    p=playback
+    chosen=plan(rolls=1,tp=0,jewel=0,target=None)
+    profile=chosen["factor_profile"]
+    profile["score_scope"]="white"
+    profile["weights"].append(dict(key="white:弯道能手",weight=20,min_stars=1))
+    p.bind(chosen)
+    first=result(3,price=FREE)
+    other=_monthly_sheet(1,final=True)
+    card=_monthly_card(1,1)
+    for frame in (other,card):
+        frame["factor_observation"]["rows"].append(row(2,"white:弯道能手"))
+    p.frames=[first,confirm(FREE),other,_monthly_notice(),card,*TAIL]
+    out=p.call()
+    assert out["ok"],out.get("reason")
+    assert out["factor_summary"]["score"]==40
+    assert out["factor_selection"]["best_roll"]==1
+    assert out["factor_selection"]["history"][0]["score"]==0

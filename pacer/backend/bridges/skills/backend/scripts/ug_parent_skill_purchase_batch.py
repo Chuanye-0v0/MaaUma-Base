@@ -16,11 +16,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from config.settings import ADB_ENDPOINT, ADB_PORT
+from core.image_io import read_image
 from core.skill_batch_purchase import build_skill_batch_plan, select_local_skill_action_ids, validate_skill_batch_plan, validate_skill_inventory_packet
 from core.skill_batch_purchase_executor import MAX_TOP_REWIND_SWIPES, SKILL_BATCH_PURCHASE_SAFETY_TOKEN, SkillBatchPurchaseExecutor
 from core.skill_planner.preferences import load_skill_preference_profile
 from core.skill_purchase_live_adapter import SkillPurchaseLiveCaptureSession
-from core.skill_scroll import MAX_SKILL_OVERLAP_SHIFT, MAX_SKILL_OVERLAP_TRAVEL_PX, SKILL_OVERLAP_SWIPE
+from core.skill_scroll import MAX_SKILL_OVERLAP_SHIFT, MAX_SKILL_OVERLAP_TRAVEL_PX, SKILL_OVERLAP_SWIPE, SKILL_OVERLAP_TRAVEL_PX
 from scripts.plan_fresh_skill_acquisition import _read_context, run_fresh_dry_run
 _ALLOWED_ADB_ENDPOINT = ADB_ENDPOINT
 
@@ -437,8 +438,12 @@ class _LiveBatchAdapter:
         self.adb.swipe(360, 900, 360, swipe_end_y, duration_ms=duration_ms, scaled=False)
         time.sleep(1.8)
 
+    # Saved 460/490px capture routes can contain shifts above the current
+    # forward limit. Only measured reverse alignment may consume those routes.
+    _verified_reverse_limit = max(MAX_SKILL_OVERLAP_SHIFT,450)
+
     def begin_reverse_selection(self, shifts: list[float], max_swipes: int) -> bool:
-        if self.swipe_profile != SKILL_OVERLAP_SWIPE['name'] or type(max_swipes) is not int or (not 1 <= max_swipes <= MAX_TOP_REWIND_SWIPES) or (not isinstance(shifts, list)) or any((type(shift) not in (int, float) or not 1 <= shift <= MAX_SKILL_OVERLAP_SHIFT for shift in shifts)):
+        if self.swipe_profile != SKILL_OVERLAP_SWIPE['name'] or type(max_swipes) is not int or (not 1 <= max_swipes <= MAX_TOP_REWIND_SWIPES) or (not isinstance(shifts, list)) or any((type(shift) not in (int, float) or not 1 <= shift <= self._verified_reverse_limit for shift in shifts)):
             return False
         self._reverse_shifts = list(shifts)
         self._reverse_page_index = len(shifts)
@@ -487,7 +492,7 @@ class _LiveBatchAdapter:
         except Exception:
             return None
         shift = result.get('shift')
-        return float(shift) if result.get('verified') is True and type(shift) in (int, float) and 1 <= shift <= MAX_SKILL_OVERLAP_SHIFT else None
+        return float(shift) if result.get('verified') is True and type(shift) in (int, float) and 1 <= shift <= _LiveBatchAdapter._verified_reverse_limit else None
 
     def _update_reverse_gain(self, travel, actual, *, initial=False):
         if type(actual) not in (int, float) or travel < 100 or actual < 60:
@@ -572,13 +577,12 @@ class _LiveBatchAdapter:
         expected_shift = self._reverse_shifts[self._reverse_page_index - 1]
         travel = self._reverse_target_travel(expected_shift)
         if self._reverse_first_step:
-            # Preserve the empirical bottom-step estimate used by legacy
-            # capture profiles, including slower devices. Do not substitute a
-            # universal gain before the first actual reverse measurement.
-            travel = MAX_SKILL_OVERLAP_TRAVEL_PX
-            if len(self._reverse_shifts) > 1:
+            # Mirror the active forward swipe. The legacy maximum remains
+            # available for later correction, after measuring actual gain.
+            travel = SKILL_OVERLAP_TRAVEL_PX
+            if len(self._reverse_shifts)>1:
                 nominal_shift = max(self._reverse_shifts[:-1])
-                travel = min(MAX_SKILL_OVERLAP_TRAVEL_PX, max(12, round(MAX_SKILL_OVERLAP_TRAVEL_PX * expected_shift / nominal_shift)))
+                travel = min(travel,max(12,round(travel*expected_shift/nominal_shift)))
         before_path = self.screenshot_dir / f'batch_{self.capture_index:03d}.png'
         before_points = self._last_skill_points
         before = self._reverse_anchor_image
@@ -591,16 +595,15 @@ class _LiveBatchAdapter:
             raise RuntimeError('adb_skill_reverse_swipe_failed')
         time.sleep(0.08)
         if self._reverse_first_step:
-            import cv2
             from core.skill_scroll import measure_skill_overlap
-            before = cv2.imread(str(before_path))
+            before = read_image(str(before_path))
             state = self.capture_page(())
-            after = cv2.imread(str(self.screenshot_dir / f'batch_{self.capture_index:03d}.png'))
+            after = read_image(str(self.screenshot_dir / f'batch_{self.capture_index:03d}.png'))
             overlap = measure_skill_overlap(after, before)
             if overlap.get('verified') is not True:
                 time.sleep(0.20)
                 state = self.capture_page(())
-                after = cv2.imread(str(self.screenshot_dir / f'batch_{self.capture_index:03d}.png'))
+                after = read_image(str(self.screenshot_dir / f'batch_{self.capture_index:03d}.png'))
                 overlap = measure_skill_overlap(after, before)
             initial_overlap = overlap
             alignment_measured = overlap.get('verified') is True
@@ -609,16 +612,22 @@ class _LiveBatchAdapter:
                     break
                 delta = overlap['shift'] - expected_shift
                 err = abs(round(overlap['shift']) - round(expected_shift))
-                if not 6 < err <= 35:
+                if not 6 < err <= 170:
                     break
-                correction = min(45, max(18, round(abs(delta) * 0.75) + 12))
-                if self.adb.swipe_skill_overlap(reverse=delta < 0, travel_px=correction) is not True:
+                if err>35 and callable(getattr(self.adb,'swipe_skill_nudge',None)):
+                    # A low-gain device may move less than the new 360 px first
+                    # stroke. Correct measured distance only, then reverify.
+                    ok=self.adb.swipe_skill_nudge(reverse=delta<0,travel_px=min(220,round(err/.86)))
+                else:
+                    correction = min(45, max(18, round(abs(delta) * 0.75) + 12))
+                    ok=self.adb.swipe_skill_overlap(reverse=delta < 0, travel_px=correction)
+                if ok is not True:
                     break
                 self.reverse_feedback_swipe_count += 1
                 self._invalidate_reverse_frame()
                 time.sleep(0.08)
                 state = self.capture_page(())
-                after = cv2.imread(str(self.screenshot_dir / f'batch_{self.capture_index:03d}.png'))
+                after = read_image(str(self.screenshot_dir / f'batch_{self.capture_index:03d}.png'))
                 new_overlap = measure_skill_overlap(after, before)
                 alignment_measured = new_overlap.get('verified') is True
                 if alignment_measured:
@@ -719,7 +728,7 @@ class _LiveBatchAdapter:
         self._invalidate_reverse_frame()
         if self.adb.tap(control['x'], control['y'], scaled=False) is not True:
             raise RuntimeError('adb_tap_failed')
-        time.sleep(1.0)
+        time.sleep(0.8)
 
     def persist_checkpoint(self, checkpoint: Mapping[str, Any]) -> None:
         _write_json(self.checkpoint, checkpoint)

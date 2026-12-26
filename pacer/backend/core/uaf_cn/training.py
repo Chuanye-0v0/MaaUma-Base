@@ -8,10 +8,22 @@ import numpy as np
 from ..uaf_perception.color_classifier import classify_color
 from ..uaf_capture.cn_probe import _CN_TRAINING
 from ..uaf.actions import decode_action
-from .device import Hold, Page
+from .device import Hold, Page, vivid
 from .opening import bright_green
-from .policy import assemble_board
+from .policy import assemble_board, pending_conversion
 from .vision import CLOCKS, SLOT_X, SLOTS, COLORS, norm
+
+
+def visible_uaf_home(p):
+    """The header ribbon fades in after the UAF action grid."""
+    if (not p.has('^训练$',955,1065,270,454) or not p.has('^技能$',955,1065,520,710)
+            or not p.has('比赛|出赛|赛事',1080,1210,510,710)
+            or p.has('取消|确定|关闭|大赛开始|可商量!|外出确认|选择训练|是否消耗')):
+        return False
+    return p.has('^养成$',0,54,0,140) or (
+        p.has('^商量$',1080,1210,356,514)
+        and p.has('^外出$|^医务室$|^保健室$',1080,1210,20,353)
+        and p.has('^休息$|^休养$|^外出$',955,1065,0,240))
 
 
 def expected_colors(before, source, target):
@@ -81,6 +93,36 @@ def tabs_match_grid(tabs, grid):
     return known >= 3
 
 
+def peer_level_evidence(eyes, im, tabs, current):
+    """On a selected tile, a sparkle can cover Lv. Read only other visible labels.
+
+    Linked tiles sit one step higher. Keep the original preview rows intact,
+    and let any conflicting read send us to the ordinary detail view.
+    """
+    selected=current.get('slot')
+    colors=current.get('colors') or []
+    if (len(tabs)!=5 or len(colors)!=5 or selected not in range(5)
+            or current.get('color') not in COLORS or not current.get('selected')
+            or sum(t.get('level') is not None for t in tabs)>=3):
+        return {}
+    slots=[]
+    boxes=[]
+    for j,x in enumerate(SLOT_X):
+        if (j==selected or tabs[j].get('level') is not None or colors[j] not in COLORS
+                or colors[j]!=tabs[j].get('color')):
+            continue
+        y=1018 if colors[j]==current['color'] else 1034
+        slots.append(j)
+        boxes.append((x-31,y-14,x+31,y+15))
+    readings={}
+    if boxes:
+        for j,value in zip(slots,eyes.read(im,boxes,.84)):
+            match=re.fullmatch(r'LV\.?([1-9][0-9]?|100)',value)
+            if match:
+                readings[j]=int(match[1])
+    return readings
+
+
 def predict_next_grid(grid, decision):
     """Predict post-action 3x5 discipline grid for deterministic next-turn verification."""
     if not grid or len(grid) != 3 or any(len(row) != 5 for row in grid):
@@ -106,6 +148,8 @@ class Training:
         for n in range(6):
             if n:
                 p=self.page(.25)
+                if not self.home_visible(p):
+                    return p,None  # The next observation belongs to the page router.
             hud = self.eyes.hud(p.im,expected=self.state['turn'])
             if hud['turn'] is not None and hud['vital'] is not None:
                 # The UAF rail slides in from the left after a tournament.
@@ -157,7 +201,7 @@ class Training:
             return im,tab
         raise Hold('没有取得稳定的训练预览或失败率，保留当前回合')
 
-    def gather(self, turn):
+    def gather(self, turn, *, peers=None):
         self.tap('train-menu',(357,999))
         tabs=[None]*5
         im,tab=self.wait_preview(wait=.44)
@@ -173,6 +217,8 @@ class Training:
             # This input must only change tabs; never issue it twice on timeout.
             self.tap('preview-'+SLOTS[nxt],(SLOT_X[nxt],1062))
             im,tab=self.wait_preview(nxt)
+        if peers is not None:
+            peers.update(peer_level_evidence(self.eyes,im,tabs,tab))
         return tabs,tab
 
     def refresh_detail_from_training(self, hud):
@@ -193,9 +239,14 @@ class Training:
         turn=hud['turn']
         cached=candidate_discipline_grid(self.state, hud)
         grid=cached if cached is not None else self.read_detail(hud)
-        tabs,current=self.gather(turn)
+        peers={}
+        tabs,current=self.gather(turn,peers=peers if cached is not None else None)
         if cached is not None and not tabs_match_grid(tabs, grid):
-            grid,current=self.refresh_detail_from_training(hud)
+            crosscheck=[dict(t,level=peers[j]) if j in peers else t for j,t in enumerate(tabs)]
+            if not tabs_match_grid(crosscheck,grid):
+                grid,current=self.refresh_detail_from_training(hud)
+            elif peers:
+                self.log.event('discipline-crosscheck',turn=turn,peer_slots=sorted(peers))
         board=assemble_board(self.plan,self.state,hud,tabs,grid)
         if 'uaf_fixed' in self.state:
             board['goal_turns']=list(self.state['uaf_fixed'])
@@ -230,28 +281,74 @@ class Training:
             raise Hold('转色后盘面不匹配')
         return tab
 
-    def change_once(self, turn, before, after, count, color, target):
+    def _same_consult_entry(self, page, turn, before, count):
+        """Retry only the navigation button on an unchanged training preview."""
+        if (self.state.get('turn')!=turn or self.state.get('pending') or pending_conversion(self.state, turn)
+                or not page.has('^训练$',0,59,0,160) or not page.has('^返回$',1165,1279,0,179)
+                or not page.has('失败率',880,1004)
+                or page.has('取消|关闭|帮助|确定|确认|进行商量|可商量次数|更换|变更')
+                or vivid(page.im,(22,687,139,725),9,35,val=158)<.27):
+            return False
+        slot=selected_slot(self.eyes,page.im)
+        if slot is None:
+            return False
+        tab=self.eyes.preview(page.im,slot,with_cards=False)
+        return bool(tab and tab['colors']==before and tab['consults']==count
+                    and self.eyes.hud(page.im,expected=turn)['turn']==turn)
+
+    def _open_consult(self, turn, before, count):
         self.tap('consult-open',(86,709))
-        p=self.page(.47)
-        if p.has('帮助',1120) and p.has('商量') and (pos:=p.point('关闭',1120,1270,245,478)):
-            self.tap('consult-tutorial',pos)
-            p=self.page(.54)
-        if not p.has('^商量$',0,129) or not p.has('更换|变更') or dialog_colors(p.im,370)!=before:
-            raise Hold('商量前的五色与训练预览不一致')
+        seen_dialog=False
+        tutorial_closed=False
+        previous_training=False
+        retried=False
+        for n in range(5):
+            page=self.page(.47 if not n else .26)
+            if page.has('商量内容确认|进行商量'):
+                raise Hold('已在商量确认页，未重复操作')
+            if (not tutorial_closed and page.has('帮助',1120) and page.has('商量')
+                    and (pos:=page.point('关闭',1120,1270,245,478))):
+                self.tap('consult-tutorial',pos)
+                tutorial_closed=True
+                previous_training=False
+                continue
+            if page.has('^商量$',0,129):
+                seen_dialog=True
+                if page.has('更换|变更') and dialog_colors(page.im,370)==before:
+                    return
+            # A tap during the rail entrance animation can be ignored. Never
+            # send another input once the menu or the confirmation was seen.
+            training=(not seen_dialog and not retried and n<4
+                      and self._same_consult_entry(page,turn,before,count))
+            if training and previous_training:
+                self.tap('consult-open-retry',(86,709),limit=1)
+                retried=True
+            previous_training=training
+        if seen_dialog:
+            raise Hold('商量页未读到与训练预览相符的五色，未确认转色')
+        raise Hold('商量菜单未打开，未消耗商量次数，请从训练页继续')
+
+    def change_once(self, turn, before, after, count, color, target):
+        self._open_consult(turn,before,count)
         col = COLORS.index(color)
         offset = -52 if [c for c in COLORS if c!=color].index(target)==0 else 52
         self.tap('convert-'+color,((133,360,587)[col]+offset,1020))
-        p=self.page(.28)
-        if not p.has('^商量$',0,129):
-            raise Hold('转色设置页发生变化')
-        if (not bright_green(p.im,518,1183) or not p.has('确定',1125)
-                or dialog_colors(p.im,612)!=after):
+        for n in range(3):
+            p=self.page(.28 if not n else .2)
+            if (p.has('^商量$',0,129) and not p.has('商量内容确认|进行商量')
+                    and bright_green(p.im,518,1183) and p.has('确定',1125)
+                    and dialog_colors(p.im,612)==after):
+                break
+        else:
             raise Hold('商量预览与目标不一致，未确认')
         self.log.shot(p.im,f'preview-change-{turn:02d}')
         self.tap('consult-review',(518,1183))
-        p=self.page(.34)
-        if (not p.has('商量内容确认') or not p.has('进行商量') or not bright_green(p.im,514,922)
-                or dialog_colors(p.im,475)!=before or dialog_colors(p.im,658)!=after):
+        for n in range(3):
+            p=self.page(.34 if not n else .2)
+            if (p.has('商量内容确认') and p.has('进行商量') and bright_green(p.im,514,922)
+                    and dialog_colors(p.im,475)==before and dialog_colors(p.im,658)==after):
+                break
+        else:
             raise Hold('商量确认页未通过颜色核对')
         self.log.shot(p.im,f'confirm-change-{turn:02d}')
         self.save(conversion=dict(turn=turn,before=before,after=after,count=count,cost=1))
@@ -289,7 +386,7 @@ class Training:
             raise Hold('当前动作不属于训练或休息')
         expected=[t['color'] for t in entry['tabs']]
         if action.consult:
-            if turn==self.state.get('converted_turn') or self.state.get('conversion'):
+            if turn==self.state.get('converted_turn') or pending_conversion(self.state, turn):
                 raise Hold('同一回合已有转色记录')
             current=self.conversion(entry,action.consult)
             expected=list(action.consult.project(expected))
@@ -309,10 +406,16 @@ class Training:
         self.log.wait(.53)
 
     def rest_or_out(self,p,turn,kind,*,next_grid=None):
-        if not p.has('养成',0,54) or not p.has('^训练$',955,1065,270,454):
-            raise Hold('尚未回到育成主页')
+        for retry in range(5):
+            if visible_uaf_home(p):
+                break
+            if p.has('确认|取消|使用道具|购买|外出列表|事件进度'):
+                raise Hold('切回育成主页时出现其他弹窗，未重复操作')
+            if retry==4:
+                raise Hold('尚未回到育成主页')
+            p=self.page(.32)
         if kind=='outing':
-            if not p.has('外出',1090,1210):
+            if not p.has('^外出$',1090,1210,185,365):
                 raise Hold('当前没有外出入口')
             self.save(outing_requested=turn)
             self.tap('outing-menu',(279,1122))

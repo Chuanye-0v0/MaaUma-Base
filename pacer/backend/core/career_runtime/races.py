@@ -77,7 +77,19 @@ class RaceControls:
         self.tap('open-race',point)
         self.log.wait(.35)
 
+    def _clock_category(self):
+        # Only scenario adapters with an identified race may use retry rules.
+        return None
+
     def race_screen(self,p):
+        race = self.state.get('race') or {}
+        if (race.get('phase') in ('submitted', 'result')
+                and ((getattr(self, 'plan', {}).get('race_retry') or {}).get('enabled')
+                     or p.has('闹钟'))):
+            from .retry import handle_retry
+            kind = self._clock_category()
+            if kind and handle_retry(self, p, kind):
+                return True
         if (p.has('^演出确认$') and p.has('前往演出') and
                 (skip:=p.point('^跳过$',746,1024,58,327))):
             self.tap('skip-performance',skip)

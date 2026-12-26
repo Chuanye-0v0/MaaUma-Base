@@ -52,6 +52,45 @@ class CaptureTests(unittest.TestCase):
             ('exec-out', 'screencap'), ('shell', 'input', 'tap'),
             ('exec-out', 'screencap'), ('exec-out', 'screencap', '-p'), ('shell', 'input', 'swipe')])
 
+    def test_native_menu_waits_for_render_never_repeats_input(self):
+        dev=self.dev
+        dev.size=(720,1280)
+        dev.capture_backend='mumu-ipc'
+        dev.foreground=Mock()
+        original=np.full((1280,720,3),100,np.uint8)
+        sparkle=original.copy()
+        sparkle[650:677,62:90]=255
+        changed=original.copy()
+        changed[180:990]=230
+        dev.last_frame=original
+        dev._grab_raw_frame=Mock(side_effect=[sparkle,original,changed,changed])
+        dev.tap('consult-open',86,709)
+        self.assertTrue(np.array_equal(dev.capture(),changed))
+        self.assertEqual(dev.log.wait.call_count,2)
+        self.assertEqual(dev.action_count,1)
+        dev._run.assert_called_once_with('shell','input','tap',86,709)
+        self.assertTrue(np.array_equal(dev.capture(),changed))
+        self.assertEqual(dev.log.wait.call_count,2)
+
+    def test_native_menu_bounded_wait_and_no_delay_for_confirm_or_fresh_view(self):
+        dev=self.dev
+        dev.size=(720,1280)
+        dev.capture_backend='mumu-ipc'
+        dev.foreground=Mock()
+        first=np.zeros((1280,720,3),np.uint8)
+        other=np.full_like(first,150)
+        dev.last_frame=first
+        dev._grab_raw_frame=Mock(side_effect=[first,first,first,first,other])
+        dev.tap('train-menu',360,1000)
+        self.assertIs(dev.capture(),first)
+        self.assertEqual(dev.log.wait.call_count,2)
+        dev.tap('consult-confirm',518,922)
+        self.assertIs(dev.capture(),first)
+        dev.tap('outing-menu',279,1122)
+        self.assertIs(dev.capture(),other)
+        self.assertEqual(dev.log.wait.call_count,2)
+        self.assertEqual(dev.action_count,3)
+
     def test_wrong_package_or_payment_blocks_input(self):
         self.dev.size = (720, 1280)
         self.dev.last_frame = object()

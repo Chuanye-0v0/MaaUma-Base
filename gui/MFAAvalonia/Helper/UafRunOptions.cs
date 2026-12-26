@@ -24,8 +24,12 @@ internal sealed class UafRunOptions
     }
     internal static string GoalLine(JObject options,bool parent)=>string.Join("  /  ",TargetValues(options,parent));
     internal static (string Id, string Label)[] StrategyChoices(bool parent) => parent
-        ? new[]{("uaf.r3.gauge_ue","R3 · GaugeUE（默认冲UE）"),("uaf.r3.gauge_safe","R3 · GaugeSafe（偏稳双色400）"),("uaf.r3.gauge","R3 · Gauge（均衡版）"),("uaf.w2.parent","W2-Parent · 基础基线")}
-        : new[]{("uaf.r3.reserve","R3 · Reserve（默认推荐）"),("uaf.r3.vote","R3 · Vote"),("uaf.w2.regular","W2 · 基础基线")};
+        ? new[]{("uaf.r3.gauge_ue","R3 · GaugeUE（默认冲UE）"),("uaf.r3.gauge_safe","R3 · GaugeSafe（偏稳双色400）"),("uaf.r3.gauge","R3 · Gauge（均衡版）"),("uaf.w2.parent","W2-Parent · 基础基线"),
+            ("uaf.r5.gauge_ue","R5 · 历战种马"),("uaf.r5.gauge_ue_1link","R5-L · 单链接种马（试验）")}
+        : new[]{("uaf.r3.reserve","R3 · Reserve（默认推荐）"),("uaf.r3.vote","R3 · Vote"),("uaf.w2.regular","W2 · 基础基线"),
+            ("uaf.r5.reserve","R5 · 战马")};
+    internal static int DefaultRisk(bool parent,string strategyId) =>
+        parent && strategyId=="uaf.w2.parent" ? 9 : 28;
     internal static string StrategyId(bool parent, JObject? options = null)
     {
         var choices = StrategyChoices(parent);
@@ -102,12 +106,12 @@ internal sealed class UafRunOptions
         trainee.SelectedIndex=Array.FindIndex(roster,x=>(string?)x["card_id"]==(string?)setup["character_id"]);
         list=config.SelectToken("shared_skill_lists.terminal") as JObject;
         int allowed=UmaPacerView.ReadNames(list).Count;
-        finish.ItemsSource=allowed>0?new[]{"仅自动收尾","学技前暂停",$"清单 · {list?["name"]}（{allowed} 项）"}:new[]{"仅自动收尾","学技前暂停"};
+        finish.ItemsSource=allowed>0?new[]{"仅自动收尾","学技前暂停",$"清单 · {list?["name"]}（{allowed} 项）"+((bool?)config.SelectToken("arc_policy.spend_down")!=false?" · 补学":" · 仅清单")}:new[]{"仅自动收尾","学技前暂停"};
         var arc=config["arc_policy"] as JObject;
         var learn=(bool?)arc?["enabled"]==true && (string?)arc?.SelectToken("stage_policy.terminal.mode")!="skip"
             && ((string?)arc?["mode"]=="tiered_ladder"||arc?["ladder_preset_id"]!=null);
         finish.SelectedIndex=(bool?)config["terminal_skills"]==false?1:learn?(allowed>0?2:1):0;
-        var defLimit=savedStrategy.StartsWith("uaf.r3.",StringComparison.Ordinal)?28:(parent?9:28);
+        var defLimit=DefaultRisk(parent,savedStrategy);
         var limit=Number(config,"failure_limit",defLimit);
         if(limit<0||limit>100)throw new InvalidDataException("请检查方案中的最高训练失败率");
         risk.Value=limit;
@@ -130,7 +134,18 @@ internal sealed class UafRunOptions
             strategyLabel.Text=$"{(parent?"历战种马":"常规育成")}  ·  {s.Label}     ({s.Id})";
         }
         RefreshStrategyLabel();
-        strategyPicker.SelectionChanged+=(_,_)=>RefreshStrategyLabel();
+        var useDefaultLimit=config["failure_limit"]==null;
+        var changingStrategy=false;
+        risk.ValueChanged+=(_,_)=>{ if(!changingStrategy)useDefaultLimit=false; };
+        strategyPicker.SelectionChanged+=(_,_)=>{
+            if(useDefaultLimit)
+            {
+                changingStrategy=true;
+                try {risk.Value=DefaultRisk(parent,SelectedStrategy.Id);}
+                finally {changingStrategy=false;}
+            }
+            RefreshStrategyLabel();
+        };
         var stratRow=new StackPanel{Spacing=5,Children={new TextBlock{Text="育成策略",FontWeight=FontWeight.SemiBold},strategyPicker}};
         Panel.Children.Add(stratRow);
         Panel.Children.Add(strategyLabel);
@@ -322,7 +337,10 @@ internal sealed class UafRunOptions
             ["skill_target"]=config.SelectToken("arc_policy.final_target")?.DeepClone()
         };
         if(proposedFanRace!=null&&selected.ContainsValue(proposedFanRace))request["fan_race"]=proposedFanRace;
-        if(finish.SelectedIndex==2)request["skill_list"]=list?.DeepClone();
+        if(finish.SelectedIndex==2){
+            request["skill_list"]=list?.DeepClone();
+            request["spend_down"]=(bool?)config.SelectToken("arc_policy.spend_down") ?? true;
+        }
         if(config["support_profile"] is JObject profile&&(bool?)profile["apply_owned_cards"]==true){
             if((string?)profile.SelectToken("source.kind")!="user_declared" || profile["cards"] is not JArray cards)
                 throw new InvalidDataException("按方案配卡需要手动指定五张自有卡");

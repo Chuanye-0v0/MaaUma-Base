@@ -136,11 +136,21 @@ internal sealed class FactorPlanPicker : StackPanel
             ? WithFreeBonus : Math.Min(count, RegularLimit);
     }
 
+    internal static bool WhiteOnly(JObject profile) => (string?)profile["score_scope"] == "white";
+
+    internal static IEnumerable<JObject> ScoredRows(JObject profile)
+    {
+        var rows = (profile["weights"] as JArray ?? new JArray()).OfType<JObject>();
+        if (!WhiteOnly(profile)) return rows;
+        return rows.Where(row => (string?)row["key"] is string key &&
+            (key.StartsWith("white:", StringComparison.Ordinal) || key.StartsWith("custom:", StringComparison.Ordinal)));
+    }
+
     private static bool HasRerollGoal(JObject profile)
     {
         if(profile["requirements"] is JObject {Count: > 0})return true;
         var scale=profile["star_weights"] as JArray;
-        foreach(var row in (profile["weights"] as JArray??new JArray()).OfType<JObject>())
+        foreach(var row in ScoredRows(profile))
         {
             var skip=Math.Max(0,((int?)row["min_stars"]??1)-1);
             if(row["scores"] is JArray scores)
@@ -298,10 +308,11 @@ internal sealed class FactorPlanPicker : StackPanel
         }
         if(req?["white"] is JObject white)
             sections.Add($"白因子 {white["min_groups"]} / {(white["groups"] as JArray)?.Count??0} 组");
-        var scores=(profile["weights"] as JArray)?.Count??0;
+        var scores=ScoredRows(profile).Count();
         var description=sections.Count==0
             ? (!HasRerollGoal(profile)?"未设达标条件或有效评分项，保留初次结果。":$"仅评分 · {scores} 项，保留最高分，同分保留原结果。")
             : string.Join("　",sections)+"。全部达标即停本局重抽。"+(scores>0?$"未达标按 {scores} 项评分。":"未达标同分保留原结果。");
+        if (WhiteOnly(profile)) description += " 只计白因子分。";
         if(profile["designated_factor"]?.ToString() is not {Length:>0} designated)return description;
         var red=designated.StartsWith("pink:",StringComparison.Ordinal);
         var name=designated[(designated.IndexOf(':')+1)..];

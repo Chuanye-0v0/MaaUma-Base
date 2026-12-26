@@ -91,7 +91,8 @@ class CandidatePasses:
                 detail["reason"] = "ladder_avoid"
                 continue
             # Filter before any promotion, bundle or fallback can nominate a row.
-            if self.list_only and sid not in self.explicit_assignment:
+            if self.list_only and sid not in self.explicit_assignment and not (
+                    self.spend_down and self.explicit_assignment):
                 detail["reason"] = "not_in_ladder"
                 continue
             if self.list_only and self.senior_pre:

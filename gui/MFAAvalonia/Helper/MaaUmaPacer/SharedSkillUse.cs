@@ -26,11 +26,26 @@ internal static class SharedSkillUse
         var data = ReadLocal();
         if (value == null) data.Remove(key);
         else data[key] = new JObject { ["id"] = value["id"]!.DeepClone(), ["through"] = value["through"]!.DeepClone() };
+        WriteLocal(data);
+        LocalChanged?.Invoke(key);
+    }
+
+    internal static bool SpendDown(string key) => (bool?)ReadLocal()[key+"_spend_down"] ?? true;
+
+    internal static void SaveSpendDown(string key, bool enabled)
+    {
+        var data=ReadLocal();
+        data[key+"_spend_down"]=enabled;
+        WriteLocal(data);
+        LocalChanged?.Invoke(key);
+    }
+
+    private static void WriteLocal(JObject data)
+    {
         Directory.CreateDirectory(Path.GetDirectoryName(PathName)!);
         var temp = PathName + "." + Guid.NewGuid().ToString("N") + ".tmp";
         File.WriteAllText(temp, data.ToString(Formatting.Indented));
         File.Move(temp, PathName, true);
-        LocalChanged?.Invoke(key);
     }
 
     internal static void Set(JObject options, string stage, JObject? chosen)
@@ -109,6 +124,9 @@ internal static class SharedSkillUse
         foreach (var policy in policies.Properties().Select(p=>p.Value).OfType<JObject>())
         foreach (var key in new[]{"career_options","cut_options"})
         {
+            if(key=="career_options" && policy[key]?["arc_policy"] is JObject terminal &&
+                terminal["spend_down"]==null)
+                terminal["spend_down"]=true; // Freeze the new default only for a new run.
             if(policy[key] is not JObject phase || phase[Hints] is not JObject hints
                 || (string?)hints["mode"] is not ("list" or "auto"))continue;
             var target=key=="cut_options" && phase["cut"] is JObject cut ? cut : phase;
@@ -145,6 +163,7 @@ internal static class SharedSkillUse
         var snapshot=new JObject { ["version"]=1, ["skill_list"]=list?.DeepClone(), ["factor_profile"]=factor?.DeepClone(),
             ["rerolls"]=(int?)selection?["rerolls"] ?? 0, ["tp_budget"]=(int?)selection?["tp_budget"] ?? 0,
             ["jewel_budget"]=(int?)selection?["jewel_budget"] ?? 0 };
+        if(list!=null)snapshot["spend_down"]=SpendDown(Daily);
         if(selection?["reroll_sources"] is JToken sources)snapshot["reroll_sources"]=sources.DeepClone();
         FactorPlanPicker.ClampSpend(snapshot);
         return snapshot;

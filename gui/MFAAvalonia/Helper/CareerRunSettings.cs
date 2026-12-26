@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 
 namespace MFAAvalonia.Helper;
@@ -7,6 +8,19 @@ namespace MFAAvalonia.Helper;
 /// <summary>Snapshot ordinary settings once, after committing the selected workflow.</summary>
 internal static class CareerRunSettings
 {
+    internal static string ClockSummary(JObject config,bool defaultEnabled=false)
+    {
+        if(config["race_retry"] is not JObject clock)
+            return defaultEnabled ? "沿用原重赛设置" : "关闭";
+        var rescue=(bool?)clock["rescue_maiden"]==true?" · 补跑零胜战":"";
+        if ((bool?)clock["enabled"]!=true)return "关闭"+rescue;
+        var limit=(int?)clock["max_clock_uses"]??3;
+        if(clock["rules"] is not JObject rules)return $"每局最多 {limit} 个"+rescue;
+        var items=rules.Properties().Count(p=>(string?)p.Value=="clock");
+        var free=rules.Properties().Count(p=>(string?)p.Value=="free");
+        return (items>0?$"{items} 类可用 · 每局最多 {limit} 个":free>0?$"{free} 类仅免费":"未选择赛事")+rescue;
+    }
+
     internal static JObject RefillSettings(JObject config)
     {
         var raw=config["tp_refill"] as JObject;
@@ -45,12 +59,14 @@ internal static class CareerRunSettings
         var monitor=(bool?)config.SelectToken("continuation.enabled")==true?"开启":"关闭";
         string factor=!parent?"保留初次":manual?"手动收尾，不重抽":UmaWorkflowLibraryView.RerollSummary(config);
         return $"本轮 {careers} 局    /    中途学技 {dates} 个日期    /    条件监控 {monitor}"+Environment.NewLine
-            +$"每局因子 · {factor}    /    每局开局最多 {tpLimit} TP · 整轮补给 {RefillSummary(config)}";
+            +$"每局因子 · {factor}    /    每局开局最多 {tpLimit} TP · 整轮补给 {RefillSummary(config)} · 重赛 {ClockSummary(config)}";
     }
 
     internal static void Apply(JObject config,JObject request,int careers)
     {
         request.Remove("factor_plan");
+        request.Remove("race_retry");
+        if(config["race_retry"] is JObject retry)request["race_retry"]=retry.DeepClone();
         if(config["tp_refill"] is JObject)request["tp_refill"]=RefillSettings(config);
         request["career_batch"]=new JObject{["max_careers"]=careers};
         if(config["mid_skill_learning"] is JObject mid){

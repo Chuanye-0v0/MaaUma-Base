@@ -251,3 +251,39 @@ def test_detached_worker_and_optimizer_stop_at_selected_tier(api, year, terminal
     worker.validate_target_plan(chosen, diagnostic)
     with pytest.raises(ValueError, match="outside_user_list"):
         worker.validate_target_plan(["cn:耳边风"], diagnostic)
+
+
+@pytest.mark.parametrize("enabled,terminal",[(True,True),(True,False),(False,True)])
+def test_terminal_spend_down_never_opens_mid_or_forbidden_skills(api,enabled,terminal):
+    from test_phase_a_outer_loop_and_tiered_skills import _base_profile,_inv_cand,_valid_binding
+    from test_senior_arc_skill_scope import _optimize
+    path=BACKEND/"data/skills/cn_larc_end/cn_skill_planner_catalog.json"
+    catalog=json.loads(path.read_text(encoding="utf-8-sig"))
+    rows={r["skill_id"]:r for r in catalog["skills"]}
+    items=[]
+    for sid in ("cn:弧线大师","cn:直线能手","cn:速度之星","cn:耳边风","cn:圆弧艺术家","cn:不屈之心"):
+        row=rows[sid]
+        item=_inv_cand(sid,row["base_cost"])
+        item["identity_binding"]=_valid_binding(str(row["external_truth"]["db_id"]))
+        items.append(item)
+    inventory={"current_skill_points":2800,"owned_skill_ids":[],"candidates":items}
+    worker=api.larc_d1_prerace_skill_worker._target_policy()
+    timing=build(api)["recipe"]
+    timing["arc_policy"]["spend_down"]=enabled
+    binding=timing["shared_skill_lists"]["terminal"]
+    binding["through"]=1
+    binding["avoid"]=["cn:耳边风","cn:不屈之心"]
+    result=worker.list_only_policy(worker.policy_from_timing(timing),year=3,terminal=terminal)
+    ctx=worker.target_context({"terminal_build":terminal,"planner_catalog":path,
+        "current_race_profile":{"style":"front","distance_type":"middle"},
+        "policy":{"max_purchase_count":10}},result)
+    profile,diag=worker.stage_skill_preference(_base_profile(),inventory,catalog,context=ctx,year=3)
+    selected={row.skill_id for row in _optimize((None,None,None,path),inventory,profile).purchases}
+    assert selected and selected.isdisjoint({"cn:耳边风","cn:不屈之心"})
+    worker.validate_target_plan(selected,diag)
+    if not enabled or not terminal:
+        assert not diag.get('spend_down') and selected<=set(diag["listed_skill_ids"])
+    else:
+        assert diag.get("spend_down")
+        assert selected-set(diag["listed_skill_ids"]), (selected,diag.get("spend_down_skill_ids"))
+        assert selected-set(diag["listed_skill_ids"])<=set(diag["spend_down_skill_ids"])

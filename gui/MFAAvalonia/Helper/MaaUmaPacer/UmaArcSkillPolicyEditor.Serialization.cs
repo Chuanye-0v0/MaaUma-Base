@@ -237,6 +237,7 @@ public sealed partial class UmaArcSkillPolicyEditor
         var senior = stage?["senior_arc"] as JObject;
         seniorModePicker.SelectedIndex = enabled && tiered
             ? FindChoiceIndex(SeniorStageModes, (string?)senior?["mode"], DefaultSeniorModeIndex) : 1;
+        terminalSpendDown.IsChecked=(bool?)obj?["spend_down"] ?? true;
         terminalModePicker.SelectedIndex = !terminalSkills ? 2
             : enabled && tiered && (string?)stage?["terminal"]?["mode"] != "skip" ? 1 : 0;
         var speedOnly = SeniorModeKey == "speed_only";
@@ -286,6 +287,7 @@ public sealed partial class UmaArcSkillPolicyEditor
         result["classic_allowlist"] = new JArray(legacyClassic);
         if (legacyClassic.Count > 0) result["classic_only"] = true;
         result["mode"] = "tiered_ladder";
+        result["spend_down"]=terminalSpendDown.IsChecked==true;
 
         var gwSourcesInt = ReadInt(gwMinSources, 1, 6, 3, validate, "磐石/地固最少触发源请填 1～6 的整数。");
         var staMinInt = ReadInt(staBoostMin, 0, 3000, 1150, validate, "最低耐力门槛请填 0～3000 的整数。");

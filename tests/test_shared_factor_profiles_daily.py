@@ -88,6 +88,39 @@ def cycle_config(api, selected, goals=(), count=2, **limits):
                              library=LIBRARY)
 
 
+def test_white_only_scope_keeps_color_goals_and_all_weights_but_ranks_white_only(api):
+    settings=profile({"blue":{"keys":[BLUE],"min_stars":1}}, weights=[
+        dict(key=BLUE, weight=100, min_stars=1), dict(key=W1, weight=40, min_stars=1),
+        dict(key=W2, weight=10, min_stars=2, scores=[3, 3, 3]),
+        dict(key="custom:额外白因子", weight=12, min_stars=1),
+    ])
+    blue=[factor(BLUE,3), factor(W1,1),factor(W2,1)]
+    white=[factor(BLUE,1),factor(W1,3),factor(W2,2),factor("custom:额外白因子",1)]
+    assert not api.factors.prefer_new(blue,white,settings)
+    scoped=dict(settings,score_scope="white")
+    config=cycle_config(api,scoped)
+    frozen=config["harvest"]["preset"]["factor_profile"]
+    assert frozen==scoped
+    assert api.factors.prefer_new(blue,white,frozen)
+    assert api.factors.score_factors(blue,frozen)["score"]==40
+    assert api.factors.score_factors(white,frozen)["score"]==135
+    assert api.goals.profile_targets_met(blue,frozen)
+    assert not api.goals.profile_targets_met([factor(W1,3)],frozen)
+    assert "score_scope" not in settings
+
+
+def test_white_only_scope_without_enabled_rules_does_not_roll_for_color(api):
+    configuration=profile(weights=[dict(key=POW, weight=60, min_stars=1)])
+    scoped=dict(configuration,score_scope="white")
+    ctx=context(scoped)
+    assert not api.goals.allows_factor_reroll(scoped)
+    assert api.choose(observation([factor(POW)],resource="free",amount=0),ctx)=="confirm_factors"
+    assert ctx["factor_selection"]["retained"]["score"]==0
+    assert api.goals.allows_factor_reroll(configuration)
+    with pytest.raises(ValueError, match="score_scope"):
+        api.presets.validate_snapshot(preset(dict(configuration,score_scope="wrong")),LIBRARY)
+
+
 @pytest.mark.parametrize("goals", [[], [need(BLUE, 3)]])
 @pytest.mark.parametrize("resource,amount", [("free", 0), ("tp", 10), ("jewel", 50)])
 def test_preserve_initial_does_not_spend_stale_budgets_even_with_old_targets(api, goals, resource, amount):
@@ -259,15 +292,54 @@ def test_interrupted_auto_generated_profile_can_only_cancel_its_old_modal(api):
     assert api.choose(observation([factor(BLUE)]), ctx) == "confirm_factors"
 
 
-def test_unreadable_first_result_is_kept_and_comparison_stops_without_a_choice(api):
+def test_unreadable_first_result_and_comparison_keep_current_without_more_spending(api):
     ctx = context(profile())
     partial = observation([], complete=False)
     assert api.choose(partial, ctx) == "confirm_factors"
     assert ctx["factor_selection"]["limit_reason"] == "factor_list_not_fully_recognized"
     ctx = context(profile())
     _perform(api, "factor_reroll", observation([factor(POW)], resource="free", amount=0), partial, ctx)
-    with pytest.raises(RuntimeError, match="factor_comparison_incomplete"):
-        api.choose(partial, ctx)
+    comparing=observation([],comparison=True,complete=False)
+    assert api.choose(comparing,ctx)=="select_original_factors"
+    assert ctx["factor_selection"]["comparison_decision"]["reason"]=="incomplete_new_list"
+    assert api.choose(partial,ctx)=="confirm_factors"
+    assert ctx["factor_selection"]["done"] and ctx["factor_selection"]["rolls"]==1
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_runner_keeps_original_without_formatting_an_unavailable_score(api, partial):
+    from core.autonomous_training.harvest import HarvestRunner, mark_harvest_dispatch
+
+    ctx = context(profile())
+    initial = observation([factor(W1, 2)], resource="free", amount=0)
+    comparing = observation([factor(W2, 1)], comparison=True, complete=not partial)
+    if not partial:
+        comparing["actions"].pop("select_new_factors")
+    _perform(api, "factor_reroll", initial, comparing, ctx)
+    def screen(page, *actions):
+        return dict(page=page, endpoint=ADDRESS, actions={key: {} for key in actions})
+    frames = [
+        comparing, initial, screen("factor_confirm", "confirm_factor_choice"),
+        screen("training_complete", "close_completed_training"), screen("home"),
+    ]
+    actions, progress = [], []
+
+    def step(action, stop):
+        shown = frames.pop(0)
+        mark_harvest_dispatch(action, shown, ctx, "test-only")
+        actions.append(action)
+        return dict(action_id=action, performed=True, observation=frames[0])
+
+    device = SimpleNamespace(context=ctx, endpoint=ADDRESS, capture=lambda: frames[0], step=step)
+    runner = HarvestRunner(device, progress.append, threading.Event())
+    report = runner.run(update_team=False, execute=True, learn_skills=False)
+    assert report["ok"], report["reason"]
+    assert actions == ["select_original_factors", "confirm_factors", "confirm_factor_choice",
+                       "close_completed_training"]
+    state = ctx["factor_selection"]
+    assert state["retained"]["score"] == 20 and state["comparison_decision"]["new_score"] is None
+    assert state["done"] and state["rolls"] == 1 and not state["tp_spent"] and not state["jewel_spent"]
+    assert any("保留原因子" in row["message"] for row in progress if row.get("phase") == "factors")
 
 
 def test_named_and_custom_requirements_use_observed_color_and_stars(api, monkeypatch):

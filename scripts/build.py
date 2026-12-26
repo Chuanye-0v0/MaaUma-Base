@@ -173,6 +173,44 @@ def run(command, log, env):
         raise RuntimeError('build_failed:' + str(log))
 
 
+def _missing_cn_skill(rows, *, desktop):
+    """The legacy icon bundle predates 抢占先机. Keep it distinct from 抢先."""
+    ref = 'cn-db:202801'
+    id_field = 'i' if desktop else 'id'
+    index = {row[id_field]: row for row in rows}
+    if ref in index or 'cn-db:202802' not in index:
+        return None
+    master = read(ROOT / 'backend/data/skills/cn-20260916/cn_skill_master.json')['skills']
+    skill = next(x for x in master if x['skill_id'] == ref)
+    if (skill['name_zh_cn'] != '抢占先机' or skill['relations']['lower'] != ['cn-db:202802']
+            or str(skill['icon_id']) != '20012' or skill['rarity'] != 'gold'):
+        raise ValueError('cn_skill_202801_catalog_mismatch')
+    name = skill['name_zh_cn']
+    distance, style = skill['conditions']['distance'], skill['conditions']['style']
+    if desktop:
+        return dict(i=ref, n=name, g=True, t=skill['type'], p=skill['base_cost'], d=distance,
+                    s=style, db=skill['db_id'], desc=skill['description'].replace('\n',''),
+                    a=[name], l=skill['relations']['lower'], icon=str(skill['icon_id']))
+    return dict(id=ref, name=name, db_id=skill['db_id'], description=skill['description'],
+                rarity=skill['rarity'], distances=distance, styles=style, supported=True,
+                factor_key=index['cn-db:202802']['factor_key'])
+
+
+def _update_harvest_skills(backend):
+    path = backend / 'data/harvest/catalog.json'
+    if not path.is_file():
+        return
+    data = read(path)
+    extra = _missing_cn_skill(data['skills'], desktop=False)
+    if extra:
+        planner = read(backend / 'data/skills/cn-20260916/cn_skill_planner_catalog.json')
+        row = next((x for x in planner['skills'] if x['skill_id']==extra['id']), None)
+        if not row or row.get('requires_manual_verification') is not False or row.get('name_zh_cn')!=extra['name']:
+            raise ValueError('cn_skill_202801_planner_mismatch')
+        data['skills'].append(extra)
+        write(path, data)
+
+
 def stage_gui_inputs(source, skill_assets=None, extract_dir=None):
     """Keep external artwork out of the public source, even when building offline."""
     for name in ('pacer/backend/core/auto_trainer/larc_open/catalog.json',
@@ -200,6 +238,9 @@ def stage_gui_inputs(source, skill_assets=None, extract_dir=None):
     rows = read(catalog)
     if not isinstance(rows, list) or not rows:
         raise ValueError('empty_skill_catalog')
+    extra = _missing_cn_skill(rows, desktop=True)
+    if extra:
+        rows.append(extra)
     icons = {row.get('icon') for row in rows if row.get('icon') is not None}
     if not all(isinstance(icon, str) and re.fullmatch('[0-9]+', icon) for icon in icons):
         raise ValueError('invalid_skill_icon_id')
@@ -207,6 +248,8 @@ def stage_gui_inputs(source, skill_assets=None, extract_dir=None):
     destination.mkdir(parents=True, exist_ok=True)
     for file in ['catalog.json', *(icon + '.png' for icon in sorted(icons))]:
         shutil.copy2(member(assets, file), destination / file)
+    if extra:
+        write(destination / 'catalog.json', rows)
 
 
 def build(work, dotnet, offline=False, skill_assets=None):
@@ -449,6 +492,31 @@ def _write_source_zip(source_zip_output):
             'size_bytes': source_zip_output.stat().st_size, 'files': len(files)}
 
 
+def uaf_release_metadata():
+    """List the same scenario defaults and selectable IDs as the desktop."""
+    source = ROOT / 'gui/MFAAvalonia/Helper/UafRunOptions.cs'
+    body = source.read_text(encoding='utf-8-sig').split('StrategyChoices(bool parent) => parent', 1)[1]
+    choices = re.split(r':\s*new\s*\[', body.split(';', 1)[0])
+    ids = {mode: re.findall(r'"(uaf\.[a-z0-9_.]+)"', section)
+           for mode, section in zip(('parent', 'regular'), choices)}
+    w2 = read(ROOT / 'pacer/backend/data/uaf/strategies.json')['strategies']
+    registry = {row['id']: mode for mode, row in w2.items()}
+    versions = {}
+    assets = ROOT / 'pacer/backend/core/uaf_cn/assets.py'
+    for node in ast.parse(assets.read_text(encoding='utf-8-sig')).body:
+        if (isinstance(node, ast.Assign) and
+                re.fullmatch(r'LOCAL_R\d+_STRATEGIES', getattr(node.targets[0], 'id', ''))):
+            for key, entry in ast.literal_eval(node.value).items():
+                registry[key] = entry['mode']
+                if 'version' in entry:
+                    versions[key] = entry['version']
+    if (len(ids) != 2 or not all(ids.values()) or sum(map(len, ids.values())) != len(registry)
+            or {key: mode for mode, keys in ids.items() for key in keys} != registry):
+        raise ValueError('uaf_strategy_inventory_mismatch')
+    return dict(uaf_strategy_ids={mode: keys[0] for mode, keys in ids.items()},
+                uaf_strategy_options=ids, uaf_strategy_versions=versions)
+
+
 def assemble_release(
     work,
     runtime_base,
@@ -518,6 +586,8 @@ def assemble_release(
     _overlay_tree(ROOT / 'backend', output / 'backend', exclude_dirs=('tests',))
     _overlay_tree(ROOT / 'pacer/backend', output / 'pacer/backend', exclude_dirs=('tests',))
     _overlay_tree(ROOT / 'knowledge-tools', output / 'knowledge-tools', exclude_dirs=('tests',))
+    for folder in ('backend', 'pacer/backend/bridges/skills/backend'):
+        _update_harvest_skills(output / folder)
     _overlay_tree(ROOT / 'resource', output / 'resource')
     _overlay_tree(ROOT / 'licenses', output / 'licenses')
     for rel in (
@@ -690,9 +760,7 @@ def assemble_release(
         files=all_files,
     )
     pub.setdefault('source_origins', {}).update(origin)
-    uaf_strategies = ROOT / 'pacer/backend/data/uaf/strategies.json'
-    if uaf_strategies.is_file():
-        pub['uaf_strategy_ids'] = {k: v['id'] for k, v in read(uaf_strategies)['strategies'].items()}
+    pub.update(uaf_release_metadata())
     write(output / 'public-package-manifest.json', pub)
 
     _scan_release_hygiene(output)

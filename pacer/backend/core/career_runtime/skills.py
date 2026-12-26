@@ -33,6 +33,17 @@ def terminal_identity(eyes, p, name):
     return dict(name=name,run_styles=grades)
 
 
+def _previous_pt_reading_only(report):
+    """The last verified batch is authoritative over earlier HUD readings."""
+    notes = report.get('diagnostics')
+    left = report.get('remaining_skill_points')
+    after = report.get('after')
+    return (isinstance(notes, list) and bool(notes)
+            and all(isinstance(item, dict) and set(item) == {'previous_points_reading'} for item in notes)
+            and type(left) is int and left >= 0 and isinstance(after, dict)
+            and after.get('current_skill_points') == left)
+
+
 class TerminalSkills:
     def run_terminal_session(self,p):
         from scripts.skill_learning_session import run_listed_terminal
@@ -50,6 +61,7 @@ class TerminalSkills:
             self.log.root/'learn',scenario=self.scenario,endpoint=self.dev.serial,turn=self.state['turn'],
             skill_list=snapshot,adb_path=self.dev.adb,target=target,observed_identity=identity,
             rules=self.plan.get('skill_rules'),on_batch=progress,
+            spend_down=self.plan.get('spend_down') is True,
             retry_unconfirmed=getattr(self,'retry_unconfirmed',False))
         if code or not report.get('ready_to_finish'):
             msg=report.get('stop_reason','未收到可确认回执')
@@ -57,8 +69,10 @@ class TerminalSkills:
             raise Hold('共用学技暂未完成，已保留现场和购买回执')
         if report.get('ready_reason')=='degraded_terminal_skill_selection_skipped':
             raise Hold('技能行定位未通过，已撤销本批勾选并保留 Pt，等待核对')
-        if report.get('degraded_reason') or report.get('diagnostics'):
+        if report.get('degraded_reason') or (report.get('diagnostics') and not _previous_pt_reading_only(report)):
             raise Hold('技能结算出现不一致，留在当前页面核对，不自动作废点数')
+        if report.get('diagnostics'):
+            self.log.event('terminal-balance-ocr', message='先前的 Pt 读数有差异，按本次已核实的学技余额继续')
         left=report.get('remaining_skill_points')
         self.save(skills_done=True,remaining_pt=left)
         self.log.event('skill-done',message='技能核对完成'+(f' · 剩余 {left} Pt' if left is not None else ''))

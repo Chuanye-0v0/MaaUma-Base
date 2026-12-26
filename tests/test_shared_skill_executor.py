@@ -94,8 +94,9 @@ def _build(skill_list, standalone=False):
                 policy=dict(harvest_only=True), single_skill_learning=standalone, harvest_skill_list=skill_list)
 
 
-def _plan(api, skill_list, prices, *, balance, owned=(), standalone=False):
+def _plan(api, skill_list, prices, *, balance, owned=(), standalone=False, spend_down=False):
     build = _build(skill_list, standalone)
+    build['policy']['spend_down']=spend_down
     build['harvest_planner_allowed_skill_ids'] = sorted(api.skills.harvest_eligible_skill_ids(api.catalog_path, build))
     candidates = [dict(skill_id=key, display_cost=pt, cost_basis='observed_final', recognition_confidence=.99,
                        identity_binding=dict(status='auto_confirmed', confidence=.99, margin=.9, evidence_dimensions=4),
@@ -335,3 +336,22 @@ assert len(imports) == 3, imports
                          input=json.dumps(_request(tmp_path)), capture_output=True, encoding='utf-8', timeout=20)
     assert raw.returncode == 0, (raw.stdout, raw.stderr)
     assert json.loads(raw.stdout)['reason'] == 'skill_once_page_required'
+
+
+@pytest.mark.parametrize('standalone',[False,True])
+def test_spend_down_only_after_list_and_no_banned_or_empty(api,standalone):
+    costs={WHITE:110,GOLD:210}
+    ordinary=selection([WHITE])
+    assert _plan(api,ordinary,costs,balance=330,standalone=standalone)[0]==[WHITE]
+    picked,_,remaining=_plan(api,ordinary,costs,balance=330,standalone=standalone,spend_down=True)
+    assert set(picked)=={WHITE,GOLD} and remaining==10
+    assert _plan(api,ordinary,costs,balance=210,standalone=standalone,spend_down=True)[0]==[WHITE]
+    assert _plan(api,selection([WHITE],avoid=[GOLD]),costs,balance=330,standalone=standalone,spend_down=True)[0]==[WHITE]
+    assert _plan(api,selection([WHITE],avoid=[LOWER]),costs,balance=330,standalone=standalone,spend_down=True)[0]==[WHITE]
+    assert api.presets.spend_down_targets(None,api.catalog)==[]
+    assert api.presets.spend_down_targets(selection([WHITE],avoid=[WHITE]),api.catalog)==[]
+    assert api.presets.listed_targets(dict(skill_ids=[WHITE]),api.catalog)==[WHITE]
+    for enabled in (True,False):
+        profile=dict(snapshot(ordinary),spend_down=enabled)
+        validated=api.mfa.validate_options('harvest',dict(learn_skills=True,preset=profile))
+        assert validated['preset']['spend_down'] is enabled

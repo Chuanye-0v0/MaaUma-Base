@@ -391,6 +391,19 @@ class Log:
             self._scratch_dir = None
 
 
+# These commands navigate to a different panel. A fast native capture can
+# still be the previous render. Never use this for training/purchase receipts.
+_PANEL_NAVIGATION=frozenset({
+    'train-menu','preview-return','leave-train','detail-back','discipline-details',
+    'consult-open','consult-open-retry','consult-review','consult-dismiss',
+    'outing-menu','select-ryoka','open-race','review-race','planned-consecutive',
+})
+
+
+def _panel_thumbnail(im):
+    return cv2.resize(im,(72,128),interpolation=cv2.INTER_AREA)
+
+
 class Device:
     """Only the chosen device. Never resend an input or reset a shared server."""
     def __init__(self, adb, serial, log):
@@ -408,6 +421,7 @@ class Device:
         self._native_probed = False
         self.capture_backend = 'adb'
         self._logged_native_backend = False
+        self._before_navigation = None
 
     def close(self):
         native = getattr(self, '_native', None)
@@ -575,12 +589,35 @@ class Device:
         self.log.shot(land, 'landscape-timeout')
         raise Hold('横屏演出未能自动返回竖屏，请手动跳过后点继续')
 
+    def _after_navigation(self):
+        previous=getattr(self,'_before_navigation',None)
+        self._before_navigation=None
+        frame=self._grab_raw_frame()
+        if previous is None:
+            return frame
+        purpose,old=previous
+        reads=0
+        for pause in (.12,.20):
+            if (getattr(self,'capture_backend','adb')=='adb'
+                    or frame.shape[1::-1]!=self.size):
+                break
+            # Ignore a small sparkle, breathing animation, or touch ripple.
+            change=cv2.absdiff(old,_panel_thumbnail(frame)).max(axis=2)
+            if np.mean(change>30)>.045:
+                break
+            self.log.wait(pause)
+            frame=self._grab_raw_frame()
+            reads+=1
+        if reads:
+            self.log.event('navigation-frame-recheck',purpose=purpose,reads=reads)
+        return frame
+
     def capture(self, delay=0.0):
         if delay:
             self.log.wait(delay)
         for attempt in range(3):
             try:
-                frame = self._grab_raw_frame()
+                frame = self._after_navigation()
                 wh = (frame.shape[1], frame.shape[0])
                 if (wh[0] > wh[1] and abs(wh[0]*720 - wh[1]*1280) <= 1280
                         and (self.size is None or wh == (self.size[1], self.size[0]))):
@@ -611,6 +648,10 @@ class Device:
             coords.extend([round(x*self.size[0]/720), round(y*self.size[1]/1280)])
         self.foreground()
         self.log.event('input', purpose=purpose, points=points)
+        self._before_navigation=None
+        if (duration is None and purpose in _PANEL_NAVIGATION
+                and getattr(self,'capture_backend','adb')!='adb'):
+            self._before_navigation=(purpose,_panel_thumbnail(self.last_frame))
         self.last_frame = None
         self.action_count += 1
         # A lost input response may mean it succeeded. Only screenshots may retry.

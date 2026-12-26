@@ -419,6 +419,18 @@ def _evaluate_cost_roi_pair(normalized, roi_pair, *, free, reader):
     return before_val, before_conf, after_val, after_conf
 
 
+def _read_clock_rank(image, layout, reader):
+    """Read just the stylised rank. The adjacent small numeral is a bib number."""
+    boxes = (((41, 389, 129, 449), (61, 391, 105, 444)) if layout == 'modal'
+             else ((60, 140, 106, 185), (54, 136, 112, 190)))
+    for box in boxes:
+        label, confidence = _line(image, box, reader)
+        match = re.fullmatch(r'(?:第)?([1-9][0-9]?)(?:名)?', _compact(label))
+        if match and _confident(confidence) and int(match[1]) <= 18:
+            return int(match[1])
+    return None
+
+
 def read_retry(image, text, *, reader=None):
     proof = retry_text(text)
     if proof is None:
@@ -435,15 +447,11 @@ def read_retry(image, text, *, reader=None):
         proof["layout"] = "full_page"
         legacy_rois = ((408, 863, 481, 918), (511, 863, 587, 918))
         shifted_rois = ((408, 874, 484, 910), (511, 874, 587, 910))
-        if proof["rank"] is None:
-            for roi in ((60, 140, 106, 185), (54, 136, 112, 190)):
-                rank, confidence = _line(normalized, roi, reader)
-                if re.fullmatch(r"[1-9][0-9]*", rank) and confidence >= .9:
-                    proof["rank"] = int(rank)
-                    break
     else:
         return None
-    if proof["rank"] is None or proof["rank"] <= 1:
+    if proof["rank"] is None:
+        proof["rank"] = _read_clock_rank(normalized, proof["layout"], reader)
+    if not _ordinary_nonwinner(proof["rank"]):
         return None
     banner_bottom = _detect_daily_free_banner_bottom(normalized, layout=proof["layout"])
     candidate_rois = []
@@ -472,6 +480,11 @@ def read_retry(image, text, *, reader=None):
     # inventory sampled before/after a submitted retry. A verified zero-cost
     # preview can establish no stock consumption without an exact free banner.
     proof['free_basis'] = 'daily_free_text' if proof['free'] else None
+    if proof['before'] != proof['after']:
+        # A daily banner may remain after the free attempts have been used.
+        # A one-item difference must never pass a free-only spending limit.
+        proof['free'] = False
+        proof['free_basis'] = None
     if proof['before'] == proof['after']:
         proof['free'] = True
         proof['free_basis'] = 'zero_stock_cost_preview'
@@ -517,11 +530,13 @@ def authorized_retry(policy, session, decision, text):
         and observed and all(proof.get(key) == value for key, value in observed.items()
             if value is not None and key != 'free')
         and (proof.get('free') == observed.get('free')
+             or (proof.get('free') is False and type(proof.get('before')) is int
+                 and proof.get('after') == proof['before'] - 1)
              or (proof.get('free') is True and proof.get('free_basis') == 'zero_stock_cost_preview'
                  and proof.get('before') == proof.get('after')))
         and type(proof.get("rank")) is int and proof["rank"] > 1
         and valid_cost(proof)
-        and (getattr(policy,"clock_retry_remaining",None) is None or proof.get("free") is True or policy.clock_retry_remaining > 0)
+        and (getattr(policy,"clock_retry_remaining",None) is None or proof["before"] == proof["after"] or policy.clock_retry_remaining > 0)
         and (session.last_clock_retry_remaining is None
              or proof["remaining"] < session.last_clock_retry_remaining)
     )

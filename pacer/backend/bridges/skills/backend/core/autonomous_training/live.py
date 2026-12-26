@@ -69,6 +69,20 @@ def _authorize_skill_scroll(action, observed, context):
             raise RuntimeError('skill_scroll_unknown_budget_exhausted')
 
 def transition_pending(action, before, after):
+    # Card navigation stays on the same logical page. A new number, not a
+    # fading old frame, proves that the all-results picker has moved.
+    if action in ('factor_card_older','factor_card_newer'):
+        return (after.get('factor_sheet_kind')!='picker' or after.get('factor_card') is None
+                or after.get('factor_card')==before.get('factor_card'))
+    if action=='open_factor_choices':
+        return after.get('factor_sheet_kind') not in ('picker_notice','picker')
+    if action=='continue_factor_choices':
+        return after.get('factor_sheet_kind')!='picker' or after.get('factor_card') is None
+    if action=='confirm_factor_reroll' and after.get('page')=='factor_result':
+        return not after.get('actions')
+
+    if action == 'use_designation' and after['page'] in ('finish_ready','finish_confirm','designation_offer','designation_pass'):
+        return True
     if action in ('delete_expired_training','close_expired_training'):
         return (after.get('page') in (before.get('page'),'loading','unknown')
                 or (after.get('page')=='maintenance_cleared' and not after.get('actions')))
@@ -343,10 +357,10 @@ class AutonomousDevice(SupportDevice):
                 from core.harvest_factors import observe_factor_controls
                 if not hasattr(self, '_harvest_factor_catalog'):
                     self._harvest_factor_catalog = catalog()
-                observe_factor_controls(image, tokens, observed, self.context, self._harvest_factor_catalog)
+                observe_factor_controls(image, tokens, observed, self.context, self._harvest_factor_catalog, ocr=self.ocr)
         from core.autonomous_training.harvest_direct_settlement import completion_is_bound
         completed = completion_is_bound(self.context, self.endpoint)
-        if completed:
+        if completed or self.context.get("finish_entry_verified"):
             from core import factor_designation
             factor_designation.observe(tokens, observed, self.context)
         settling = (completed and self.context.get('factor_choice_submitted') is True

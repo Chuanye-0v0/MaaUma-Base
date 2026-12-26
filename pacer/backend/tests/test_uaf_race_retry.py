@@ -1,0 +1,375 @@
+"""Per-race clock controls. Only synthetic screenshots, receipts and mock taps."""
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+import json
+import sys
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0,str(ROOT))
+from core.career_runtime.screen import Page, Hold
+from core.auto_trainer import race_clock_retry as clock
+from core.auto_trainer.race_retry_budget import ClockBudget, classify_race, larc_race_kind, normalize, retry_mode
+from core.uaf_cn.pilot import Pilot
+from core.career_runtime.services import freeze_services
+
+
+def config(mode="clock", count=1):
+    return normalize(dict(enabled=True,max_clock_uses=count,rules={"debut":mode,"maiden":"free"},
+                          rescue_maiden=True))
+
+
+def frame(*labels):
+    image=np.full((1280,720,3),244,np.uint8)
+    image[1145:1218,378:655]=(64,209,73)
+    return Page(image,dict(tokens=[dict(text=t,bbox=[x-14,y-10,x+14,y+10],confidence=.99)
+                                   for t,x,y in labels]))
+
+
+def result():
+    return frame(("第2名",200,330),("初级新人战",210,515),("人气第1",619,712),
+                 ("重新挑战",214,1182),("下一页",514,1182))
+
+
+def modal(*more, rank=2, remaining=5, banner=True):
+    page=frame((f"挑战结果 第{rank}名",218,165),("是否使用闹钟重新挑战？",310,345),
+               (f"重新挑战次数还剩{remaining}次",250,410),("取消",207,1182),("重新挑战",513,1182),
+               *((("每天3次免费机会！",312,854),) if banner else ()),*more)
+    # The ledger hashes screen bytes. Different remaining counts must be
+    # rendered on the synthetic frame too, not only changed in OCR labels.
+    page.im[407:415,216:224]=remaining
+    page.im[35:90,20:700]=(70,208,50)
+    page.im[845:935,180:267]=(170,70,230)
+    return page
+
+
+def host(tmp_path, mode="clock"):
+    h=Pilot.__new__(Pilot)
+    h.state=dict(turn=11,entered=True,actions=[],pending={"turn":11,"action":"race:goal"},
+                 race={"turn":11,"phase":"result","name":None,"goal":True})
+    h.plan=dict(goals=[11,28,73,75,77],schedule={},race_retry=config(mode))
+    h.log=Mock(root=tmp_path)
+    h.dev=SimpleNamespace(serial="127.0.0.1:65535")
+    h.eyes=SimpleNamespace(ocr=None)
+    h.save=lambda **values:h.state.update(values)
+    h.tap=Mock()
+    return h
+
+
+def names(h):
+    return [v.args[0] for v in h.tap.call_args_list]
+
+
+def enter(h):
+    proof=dict(rank=2,box=[66,1139,284,78],screen_size=[720,1280])
+    with patch.object(clock,'read_result_entry_and_candidate',return_value=(proof,None)):
+        assert h.race_screen(result())
+        assert names(h)==["open-race-retry"]
+        assert h.race_screen(result())
+        assert names(h)==["open-race-retry"]
+
+
+def stock(left,right):
+    def read(_image,roi,_reader=None):
+        return (str(left if roi[0]<490 else right),.99)
+    return patch.object(clock,"_line",side_effect=read)
+
+
+def ledger(h):
+    return ClockBudget(h.log.root,h.plan["race_retry"],portrait=(h.dev.serial,h.state["turn"]))
+
+
+def test_contract_preserves_old_plans_and_disables_unspecified_kinds():
+    assert normalize(None) is None
+    assert "race_retry" not in freeze_services({})
+    old={"enabled":True,"max_clock_uses":3}
+    assert normalize(old)==old and retry_mode(old,"g1")=="clock"
+    policy=config()
+    assert freeze_services({"race_retry":policy})["race_retry"]==policy
+    assert retry_mode(policy,"debut")=="clock" and retry_mode(policy,"maiden")=="free"
+    assert retry_mode(policy,"g1")=="off" and retry_mode(None,"debut")=="off"
+    assert retry_mode(dict(policy,enabled=False),"maiden")=="off"
+    for bad in (dict(rules={"x":"clock"}),dict(rules={"g1":"buy"}),dict(max_clock_uses=True),
+                dict(max_clock_uses=6),dict(rescue_maiden="yes")):
+        with pytest.raises(ValueError):
+            normalize(dict(policy,**bad))
+
+
+def test_same_race_categories_across_hosts():
+    assert classify_race(debut=True,goal=True)==larc_race_kind("初级新人战")=="debut"
+    assert classify_race(maiden=True)==larc_race_kind("零胜战")=="maiden"
+    assert classify_race(grade="G1",goal=True)=="goal"
+    assert classify_race(final=True,goal=True)==larc_race_kind("凯旋门奖")=="finals"
+    assert classify_race(grade="G1")==larc_race_kind("",custom={"grade":"G1"})=="g1"
+    assert classify_race(grade="G2")==larc_race_kind("",fan=True)=="other"
+
+
+@pytest.mark.parametrize("mode,before,after,used,action",[
+    ("clock",21,20,1,"confirm-race-retry"), ("clock",21,21,0,"confirm-race-retry"),
+    ("free",0,0,0,"confirm-race-retry"), ("free",21,20,0,"cancel-race-retry"),
+])
+def test_open_read_stock_modal_and_prevent_duplicate(tmp_path,mode,before,after,used,action):
+    h=host(tmp_path,mode)
+    enter(h)
+    with stock(before,after):
+        assert h.race_screen(modal())
+        assert h.race_screen(modal())
+    assert names(h)==["open-race-retry",action]
+    assert ledger(h).used==used
+    assert h.state["pending"]=={"turn":11,"action":"race:goal"}
+    if action=="confirm-race-retry":
+        assert h.race_screen(frame(("查看结果",257,1179),("前往赛事",362,845)))
+        assert names(h)[-1]=="view-race-result"
+    else:
+        assert h.race_screen(result()) and names(h)[-1]=="rank-next"
+
+
+def test_same_career_budget_survives_resume_confirmation_and_interruption(tmp_path):
+    h=host(tmp_path)
+    enter(h)
+    with stock(21,20):
+        h.race_screen(modal(banner=False))
+    assert ledger(h).remaining==0
+    resumed=host(tmp_path)
+    enter(resumed)
+    with stock(20,19):
+        resumed.race_screen(modal(banner=False))
+    assert names(resumed)[-1]=="cancel-race-retry" and ledger(resumed).used==1
+    free=host(tmp_path)
+    enter(free)
+    with stock(20,20):
+        free.race_screen(modal(remaining=3))
+    assert names(free)[-1]=="confirm-race-retry" and ledger(free).used==1
+    # A new career gets its own independent ledger.
+    other=host(tmp_path/"other")
+    assert ledger(other).remaining==1
+    # Leave budget available so the pending receipt, not the cap, prevents a second charge.
+    other.plan['race_retry'] = config(count=2)
+    enter(other)
+    other.tap.side_effect=OSError("lost input response")
+    with stock(10,9),pytest.raises(OSError):
+        other.race_screen(modal(banner=False))
+    assert ledger(other).retry_pending and ledger(other).used==1
+    resumed=host(tmp_path/"other")
+    resumed.plan["race_retry"] = config(count=2)
+    assert ledger(resumed).remaining == 1
+    with stock(10,9),pytest.raises(Hold,match="未确认"):
+        resumed.race_screen(modal(banner=False))
+    assert not names(resumed)
+
+
+def test_no_payment_no_unowned_prompt_no_retry_when_disabled(tmp_path):
+    h=host(tmp_path,"off")
+    assert h.race_screen(result()) and names(h)==["rank-next"]
+    h=host(tmp_path, "off")
+    assert h.race_screen(modal()) and names(h) == ["cancel-race-retry"]
+    h=host(tmp_path)
+    h.state['pending'] = None
+    with pytest.raises(Hold):
+        h.race_screen(modal())
+    assert not names(h)
+    h=host(tmp_path)
+    enter(h)
+    with pytest.raises(Hold,match="购买"):
+        h.race_screen(modal(("使用萝卜购买",523,630)))
+    assert names(h)==["open-race-retry"] and ledger(h).used==0
+    assert not clock.retry_text("第1名 是否使用闹钟重新挑战？ 重新挑战次数还剩2次")
+
+
+def test_maiden_correction_preserves_the_original_schedule_and_checks_suitability(tmp_path):
+    h=host(tmp_path)
+    h.state.update(turn=12,race=None,pending=None)
+    h.before_action=lambda *a:False
+    h.advance=lambda t:None
+    page=frame(("零胜战第1名",380,117),("零胜",93,790),("比赛",618,1121))
+    h.inspect_home=lambda p:(p,dict(turn=12,race_day=False))
+    assert h.home(page) and h.state['race']['name']=="零胜战"
+    assert h.plan["schedule"]=={}
+    assert h._clock_category()=="maiden"
+    menu=frame(("赛事一览",60,22),("零胜战第1名",419,120),("零胜战",501,352),
+               ("零胜",300,742),("参赛",358,1081))
+    with pytest.raises(Hold,match="适性"):
+        h.race_screen(menu)
+    assert names(h)==['open-race']
+    for y in (785,814):menu.im[y-8:y+8,582:597]=(32,185,242)
+    menu.im[1049:1110,240:470]=(64,209,73)
+    assert h.race_screen(menu) and names(h)[-1]=='review-race'
+    assert h.confirmed_race_title(frame(("初级零胜战",352,492)),h.state['race'])
+    assert not h.confirmed_race_title(frame(("朝日杯未来锦标赛",352,492)),h.state['race'])
+
+
+def test_first_win_moving_frame_waits_twice_before_next(tmp_path):
+    h = host(tmp_path)
+    with patch.object(clock, "read_result_entry_and_candidate", return_value=(None, None)), \
+            patch.object(clock, "read_result_entry", return_value=None):
+        assert h.race_screen(result()) and h.race_screen(result())
+        assert not names(h)
+        assert h.race_screen(result()) and names(h) == ["rank-next"]
+    h = host(tmp_path)
+    entry = dict(rank=2, box=[66, 1139, 284, 78], screen_size=[720, 1280])
+    with patch.object(clock, "read_result_entry_and_candidate",
+                      side_effect=[(None, None), (entry, None)]), \
+            patch.object(clock, "read_result_entry", return_value=None):
+        assert h.race_screen(result()) and h.race_screen(result())
+    assert names(h) == ["open-race-retry"]
+
+
+@pytest.mark.parametrize("phase", ["submitted", "result"])
+def test_resume_prompt_without_previous_click_uses_saved_budget(tmp_path, phase):
+    h = host(tmp_path)
+    h.state["race"]["phase"] = phase
+    h.prev = None
+    with stock(20, 19):
+        assert h.race_screen(modal(banner=False)) and ledger(h).used == 1
+        assert h.race_screen(modal(banner=False))
+    assert names(h) == ["confirm-race-retry"]
+    # A fresh process does not retain the previous click. A second loss
+    # shows one fewer opportunity, so it is safe to price it as a new retry.
+    resumed = host(tmp_path)
+    resumed.state = json.loads(json.dumps(h.state))
+    with stock(19, 18):
+        assert resumed.race_screen(modal(remaining=4, banner=False))
+    assert names(resumed) == ["cancel-race-retry"] and ledger(resumed).used == 1
+
+
+def test_unreadable_price_yields_only_cancel_when_identified(tmp_path):
+    h = host(tmp_path)
+    with stock(20, 18):
+        for _ in range(3):
+            assert h.race_screen(modal())
+    assert names(h) == ["cancel-race-retry"] and ledger(h).used == 0
+
+
+@pytest.mark.parametrize("title,custom,fan,kind,allowed,remaining", [
+    ("初级 出道前 参加初级新人战", None, None, "debut", True, 1),
+    ("零胜战第1名", None, None, "maiden", True, 0),
+    ("经典 目标赛", None, None, "goal", False, 0),
+    ("第2年 凯旋门奖", None, None, "finals", False, 0),
+    ("自选赛", {"grade":"G1"}, None, "g1", True, 0),
+    ("粉丝目标", None, {"count":500}, "other", False, 0),
+])
+def test_larc_race_policy_uses_same_categories_and_budget(tmp_path, title, custom, fan,
+                                                         kind, allowed, remaining):
+    from scripts.larc_race.policy import _configure_race_policy
+    rules = config()
+    rules["rules"]["g1"] = "free"
+    opt = SimpleNamespace(race_retry=rules, larc_policy=None)
+    root = tmp_path / "race"
+    root.mkdir()
+    (root / "progress.json").write_text(json.dumps(dict(
+        run_session_id=root.name, device="offline", next_turn=11)), encoding="utf8")
+    context = SimpleNamespace(goal=opt, fan_goal=fan, live_source=None, report={}, run_root=root,
+                              run_id=root.name, saved={}, preflight={}, custom_race=custom,
+                              debut_clock_retry=None, first_win_rescue=kind == "maiden",
+                              incomplete_first_arc_turn=None, clock_budget=ClockBudget(root, rules),
+                              steps=[{"result":{"frame_safety":{"visible_text":title}}}])
+    with patch("core.auto_trainer.larc_custom_race_catalog.resolve_configured_running_style",
+               return_value=("keep", "default")), \
+         patch("scripts.larc_race.policy._load_race_tactic_state", return_value={}):
+        _configure_race_policy(context)
+    assert context.report["retry_kind"] == kind
+    assert context.policy.allow_clock_retry is allowed
+    assert context.policy.allow_result_retry_entry is allowed
+    assert context.clock_budget.allowed_remaining == remaining
+
+
+def cn_dialog():
+    p = frame(("重新挑战",361,329), ("是否使用闹钟进行重新挑战?",356,504),
+              ("每天1次免费机会!",411,709), ("重新挑战次数还剩5次",360,845),
+              ("取消",201,919), ("重新挑战",519,919))
+    p.im[880:955,377:659] = (64,209,73)
+    return p
+
+
+@pytest.mark.parametrize("mode,rank,score,after,expected", [
+    ("free", "第4名", .99, 294, "confirm-race-retry"),
+    ("clock", "第4名", .99, 294, "confirm-race-retry"),
+    ("clock", "4", .99, 293, "confirm-race-retry"),
+    ("free", "4", .99, 293, "cancel-race-retry"),
+    ("clock", "4", .52, 293, "cancel-race-retry"),
+    ("clock", "第1名", .99, 293, "cancel-race-retry"),
+    ("clock", "84", .99, 293, "cancel-race-retry"),
+])
+def test_cn_clock_dialog_rank_missed_by_whole_screen_ocr(tmp_path,mode,rank,score,after,expected):
+    from core.auto_trainer.safe_advance import SafeAdvancePlanner
+    def line(_im, roi, _reader=None):
+        if roi[0] < 150 and 365 <= roi[1] <= 445:
+            return rank, score
+        if roi[0] > 390 and 710 <= roi[1] <= 765:
+            return str(294 if roi[0] < 490 else after), .99
+        return "", 0.
+    h = host(tmp_path, mode)
+    with patch.object(SafeAdvancePlanner, "_final_loss_recovery_decision",
+                      return_value={"reason":"cancel_clock_retry"}), patch.object(clock, "_line", side_effect=line):
+        for _ in range(3):
+            assert h.race_screen(cn_dialog())
+            if names(h):break
+    assert names(h) == [expected]
+    assert ledger(h).used == int(expected == "confirm-race-retry" and after < 294)
+
+
+@pytest.mark.parametrize("saved", [None, {"enabled":False,"max_clock_uses":2}])
+def test_disabled_auto_dialog_cancels_without_consuming(tmp_path,saved):
+    h = host(tmp_path)
+    h.plan["race_retry"] = saved
+    assert h.race_screen(modal())
+    assert h.race_screen(modal())
+    assert names(h) == ["cancel-race-retry"]
+    assert not (tmp_path/"session/race_clock_budget.json").exists()
+
+
+def interrupted(h):
+    enter(h)
+    h.tap.side_effect = OSError("input response lost")
+    with stock(21,20), pytest.raises(OSError):
+        h.race_screen(modal(banner=False))
+    assert ledger(h).used == 1 and ledger(h).retry_pending
+    h.tap.reset_mock(side_effect=True)
+
+
+def later_race(h):
+    h.plan["race_retry"]["rules"]["goal"] = "clock"
+    h.state.update(turn=28, race=dict(turn=28,goal=True,name=None,phase="result"),
+                   pending=dict(turn=28,action="race:goal"))
+
+
+def test_winner_is_not_blocked_by_prior_unconfirmed_clock(tmp_path):
+    h = host(tmp_path)
+    interrupted(h)
+    lineup = frame(("查看结果",253,1182),("前往赛事",367,891))
+    assert h.race_screen(lineup) and names(h)==["view-race-result"]
+    assert ledger(h).used == 1 and not ledger(h).retry_pending
+    later_race(h)
+    winner = frame(("第1名",205,326),("人气第2",597,780),("重新挑战",230,1184),("下一页",514,1183))
+    with patch.object(clock,"read_result_entry_and_candidate",return_value=(None,None)):
+        assert h.race_screen(winner)
+    assert names(h)==["view-race-result","rank-next"]
+    assert ledger(h).used==1
+
+
+@pytest.mark.parametrize("after,action",[(20,"confirm-race-retry"), (19,"cancel-race-retry")])
+def test_new_race_releases_lock_but_preserves_reserved_cost(tmp_path,after,action):
+    h = host(tmp_path)
+    interrupted(h)
+    later_race(h)
+    enter(h)
+    with stock(20,after):
+        assert h.race_screen(modal(remaining=4))
+    assert names(h)[-1]==action
+    assert ledger(h).used==1 and not ledger(h).retry_pending
+
+
+def test_lost_ack_does_not_replay_old_prompt_or_charge_twice(tmp_path):
+    h=host(tmp_path)
+    interrupted(h)
+    resumed=host(tmp_path)
+    resumed.state=json.loads(json.dumps(h.state))
+    with stock(21,20):
+        for _ in range(3):
+            assert resumed.race_screen(modal(banner=False))
+    assert names(resumed)==[]
+    assert ledger(resumed).used==1 and ledger(resumed).retry_pending
