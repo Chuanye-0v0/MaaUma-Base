@@ -117,17 +117,17 @@ public sealed partial class UmaCustomRaceCalendarEditor
         showTurnConflictsCheck.IsVisible = false;
         if (selectableRaces.Length == 0)
         {
-            activeTurnSubText.Text = "本回合无 G1 / G2 / G3 重赏赛事";
+            activeTurnSubText.Text = "本回合暂无可选赛事";
             activeTurnListPanel.Children.Add(BuildTurnNoticeCard(
-                "无重赏加赛",
-                "该半月在游戏内仅包含 OP / Pre-OP 赛事，重赏加赛表未收录。请点击上方 ‹ › 箭头浏览相邻有重赏的回合。"));
+                "暂无可选加赛",
+                "可用上方 ‹ › 切换到相邻有可选赛事的回合。"));
             return;
         }
 
         selectedByTurn.TryGetValue(activeOrdinal, out var currentPick);
         activeTurnSubText.Text = currentPick != null
             ? $"共 {selectableRaces.Length} 场可选 · 本回合已排「{currentPick.ShortNameZhCn}」"
-            : $"共 {selectableRaces.Length} 场可选重赏（同回合最多排 1 场）";
+            : $"共 {selectableRaces.Length} 场可选赛事（同回合最多排 1 场）";
 
         foreach (var entry in selectableRaces)
             activeTurnListPanel.Children.Add(BuildInGameRaceCard(entry, selectedSet, selectedByTurn, jumpCalendarOnPick: false));

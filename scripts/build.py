@@ -252,7 +252,29 @@ def stage_gui_inputs(source, skill_assets=None, extract_dir=None):
         write(destination / 'catalog.json', rows)
 
 
-def build(work, dotnet, offline=False, skill_assets=None):
+def stage_race_titles(source, archive, expected):
+    """Keep third-party artwork in the compiled GUI only, like the skill icons."""
+    if (archive.stat().st_size != expected['size_bytes']
+            or hashlib.sha256(archive.read_bytes()).hexdigest() != expected['sha256']):
+        raise ValueError('race_title_archive_hash_mismatch')
+    gui = source / 'gui/MFAAvalonia/Assets'
+    calendar = read(gui / 'cn_larc_custom_races_v1.json')
+    names = {row['apk_code'] + '.png' for row in calendar['races'] + calendar['uaf_preop_races']}
+    if not all(re.fullmatch(r'[0-9]{4}\.png', n) for n in names):
+        raise ValueError('invalid_race_title_id')
+    with zipfile.ZipFile(archive) as bundle:
+        if sorted(bundle.namelist()) != sorted(names) or len(names) != expected['members']:
+            raise ValueError('race_title_catalog_mismatch')
+        folder = gui / 'RaceTitles'
+        folder.mkdir(exist_ok=True)
+        for name in sorted(names):
+            data = bundle.read(name)
+            if not data.startswith(b'\x89PNG\r\n\x1a\n'):
+                raise ValueError('invalid_race_title_png')
+            (folder / name).write_bytes(data)
+
+
+def build(work, dotnet, offline=False, skill_assets=None, race_titles=None):
     check()
     work = work.resolve()
     if work.exists():
@@ -265,6 +287,13 @@ def build(work, dotnet, offline=False, skill_assets=None):
     for name in ('gui', 'tools'):
         shutil.copytree(ROOT / name, source / name, ignore=shutil.ignore_patterns(*SKIP))
     stage_gui_inputs(source, skill_assets, extract_dir=work / 'skill-assets')
+    # fetch_release_inputs stages the two pinned GUI archives together.
+    # A checkout with just a skill directory still supports text-only builds.
+    pins = read(ROOT / 'release/runtime-inputs.json')
+    if not race_titles and skill_assets and skill_assets.name == pins['skill_assets']['filename']:
+        race_titles = skill_assets.with_name(pins['race_titles']['filename'])
+    if race_titles:
+        stage_race_titles(source, race_titles, pins['race_titles'])
     shutil.copy2(ROOT / 'global.json', source / 'global.json')
     shutil.copy2(ROOT / 'NuGet.Config', source / 'NuGet.Config')
     icon = source / 'gui/MFAAvalonia/Assets/logo.ico'
@@ -823,6 +852,7 @@ def main():
     compiler = sub.add_parser('build')
     compiler.add_argument('--dotnet', default='dotnet')
     compiler.add_argument('--skill-assets', type=Path, help='Directory or zip with catalog.json and referenced skill icons.')
+    compiler.add_argument('--race-titles', type=Path, help='Pinned race title PNG archive next to the skill archive.')
     compiler.add_argument('--work', type=Path, default=ROOT/'.build')
     compiler.add_argument('--offline', action='store_true', help='Use only the existing NuGet cache.')
     app = sub.add_parser('assemble')
@@ -845,7 +875,7 @@ def main():
     if args.action == 'check':
         result = check()
     elif args.action == 'build':
-        result = build(args.work, args.dotnet, args.offline, args.skill_assets)
+        result = build(args.work, args.dotnet, args.offline, args.skill_assets, args.race_titles)
     elif args.action == 'assemble':
         result = assemble(args.work, args.runtime_base, args.output)
     else:

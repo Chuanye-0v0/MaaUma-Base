@@ -70,6 +70,7 @@ class PortraitCareer:
                 raise Hold('设备、方案或策略已变化，禁止沿用其他局记录')
         if self.state.get('done'):
             raise Hold('本局已完成')
+        self._align_resume = not fresh and self.state.get("entered") is True
         self.support=None
         self.prev = None
         self.repeats = 0
@@ -249,9 +250,8 @@ class PortraitCareer:
         return NEXT_HANDLER
 
     def in_career_screen(self, p):
-        return bool(self.home_visible(p) or race_home(p) or post_race_visible(p)
-                    or p.has(r'缩短事件设置|参加初级新人战|初级出道前|继承完毕|养成优俊少女事件|跳过确认|初级新人战|觉醒等级提升')
-                    or (p.has('^养成结束确认$', 0, 89) and p.has('养成结束', 954, 1165, 323, 697)))
+        from .takeover import portrait_scene
+        return portrait_scene(self,p)['owner'] != 'unknown'
 
     def adopt_active_career(self, p):
         self.save(entered=True, entry_pending=False)
@@ -303,6 +303,8 @@ class PortraitCareer:
         self.log.event('submitted',turn=turn,action=action)
 
     def advance(self,turn):
+        from .takeover import align_resume_day
+        align_resume_day(self, turn, getattr(self,'final_turn',77))
         self._settle_turn(turn)
         if (turn not in self.plan.get('pause_turns',()) or self.state.get('pending')
                 or turn in self.state.get('handoffs',())):

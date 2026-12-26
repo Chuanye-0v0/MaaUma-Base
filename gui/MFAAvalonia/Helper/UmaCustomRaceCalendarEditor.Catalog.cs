@@ -22,6 +22,8 @@ namespace MFAAvalonia.Helper;
 
 public sealed partial class UmaCustomRaceCalendarEditor
 {
+    private static UmaCustomRaceEntry[] uafOpenEntries = Array.Empty<UmaCustomRaceEntry>();
+
     public static UmaCustomRaceEntry[] LoadCatalog(string? baseDirectory = null)
     {
         EnsureLoaded(baseDirectory);
@@ -122,7 +124,8 @@ public sealed partial class UmaCustomRaceCalendarEditor
             }
             cachedPresets = prList.ToArray();
 
-            var rows = (root["races"] as JArray ?? new JArray()).OfType<JObject>();
+            var rows = (root["races"] as JArray ?? new JArray()).OfType<JObject>()
+                .Concat((root["uaf_preop_races"] as JArray ?? new JArray()).OfType<JObject>());
             var parsed = new List<UmaCustomRaceEntry>();
             foreach (var r in rows)
             {
@@ -181,7 +184,8 @@ public sealed partial class UmaCustomRaceCalendarEditor
                     direction, directionZh));
             }
 
-            cachedEntries = parsed
+            uafOpenEntries = parsed.Where(e => e.Grade == "Pre-OP").ToArray();
+            cachedEntries = parsed.Where(e => e.Grade != "Pre-OP")
                 .OrderBy(e => e.LarcOrdinal)
                 .ThenBy(e => GradeRank(e.Grade))
                 .ThenByDescending(e => e.FanRequirement)
@@ -263,6 +267,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
     {
         "G1" => 0,
         "G2" => 1,
-        _ => 2,
+        "G3" => 2,
+        _ => 3,
     };
 }

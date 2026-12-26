@@ -216,3 +216,68 @@ class TestUafInfirmaryAutoCure(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestLongGauge(unittest.TestCase):
+    def test_long_cap_needs_pixels_beyond_right_edge(self):
+        from core.uaf_cn.vision import vitality
+
+        for edge in (510, 546, 573, 580):
+            im = np.full((1280, 720, 3), 150, np.uint8)
+            width = edge - 228 - 4
+            im[162, 228:edge-4] = (230, 180, 30)
+            im[162, edge-4:edge] = 250
+            im[162, edge:edge+2] = 60
+            im[162, edge+2:edge+5] = 246
+            cap = round(width*100/278)
+            self.assertEqual(vitality(im), (cap, cap, 0))
+            im[162, 228+width//2:edge-4] = 110
+            self.assertEqual(vitality(im), (round((width//2)*cap/width),cap,0))
+
+    def test_missing_border_does_not_guess_the_cap(self):
+        from core.uaf_cn.vision import vitality
+
+        im = np.full((1280, 720, 3), 250, np.uint8)
+        self.assertEqual(vitality(im), (None, None, None))
+
+
+class TestSummerClinic(unittest.TestCase):
+    def test_light_background_is_not_a_summer_infirmary(self):
+        from core.uaf_cn.vision import clinic_available
+        im = np.zeros((1280,720,3),np.uint8)
+        im[1089:1137,57:96] = 245
+        for turn in [36,37,38,39,60,61,62,63]:
+            self.assertFalse(clinic_available(im,turn))
+        for turn in [35,40,59,64]:
+            self.assertTrue(clinic_available(im,turn))
+        im[1089:1137,139:212] = 245
+        self.assertTrue(clinic_available(im,36))
+
+    def test_enabled_summer_infirmary_uses_shifted_button(self):
+        hud = dict(turn=36,date="经典级7月上半月",vital=98,clinic_bright=True,
+                   mood=3,race_day=False,friend_badge=False)
+        host,_=_make_host({"turn":36},hud)
+        self.assertTrue(pilot_mod.Pilot.home(host,_make_home_page(False)))
+        host.tap.assert_called_once_with("infirmary",(175,1122))
+
+    def test_recover_old_ignored_infirmary_only_when_resuming_that_day(self):
+        for turn,action,restored,bright,expect in [
+            (36,"infirmary",36,False,True), (61,"infirmary",61,False,True),
+            (36,"rest",36,False,False), (36,"infirmary",35,False,False),
+            (36,"infirmary",None,False,False), (35,"infirmary",35,False,False),
+            (36,"infirmary",36,True,False),
+        ]:
+            hud=dict(turn=turn,date="合宿",vital=98,clinic_bright=bright,
+                     mood=5,race_day=False,friend_badge=False)
+            state=dict(turn=turn,pending=dict(turn=turn,action=action),bad_skin=True,
+                       pending_grid=[[9]*5]*3,tracked_grid=[[8]*5]*3,actions=[])
+            h,page=_make_host(state,hud)
+            page.labels=[("医务室",175,1156), ("休息&",116,1004), ("外出",133,1027),
+                         ("商量",358,1154), ("训练",360,1017), ("养成",47,22)]
+            h._resumed_infirmary=restored
+            self.assertEqual(pilot_mod.Pilot.home(h,page),expect)
+            self.assertEqual(h.observe.called,expect)
+            self.assertEqual(not bool(h.state.get('pending')),expect)
+            self.assertEqual(h.state['actions'],[])
+            self.assertEqual(h.state['tracked_grid'],[[8]*5]*3)
+            h.tap.assert_not_called()
+            h.mark_action.assert_not_called()

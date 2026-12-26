@@ -135,6 +135,9 @@ def normalize_custom_races(value: Any, *, scenario="larc") -> list[str]:
     if not isinstance(value, list):
         raise ValueError("自定义加赛列表格式不正确。")
     by_id = _raw_catalog()["by_id"]
+    if scenario == "uaf":
+        extra = _raw_catalog()["catalog"].get("uaf_preop_races", ())
+        by_id = {**by_id, **{r["race_id"]:r for r in extra}}
     seen_ids: set[str] = set()
     by_ordinal: dict[int, str] = {}
     selected_rows: list[dict[str, Any]] = []

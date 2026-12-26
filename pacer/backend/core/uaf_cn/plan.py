@@ -31,7 +31,8 @@ def number(value,lo,hi,label):
 
 def race_map():
     result={}
-    for row in read(CATALOG)['races']:
+    data = read(CATALOG)
+    for row in [*data['races'], *data.get('uaf_preop_races', ())]:
         turn=(row['year_index']-1)*24+2*(row['month']-1)+int(row['half']=='second')
         if 12<=turn<72:
             result[row['race_id']]=(turn,row)

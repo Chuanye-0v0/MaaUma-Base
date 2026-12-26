@@ -373,3 +373,45 @@ def test_lost_ack_does_not_replay_old_prompt_or_charge_twice(tmp_path):
             assert resumed.race_screen(modal(banner=False))
     assert names(resumed)==[]
     assert ledger(resumed).used==1 and ledger(resumed).retry_pending
+
+
+@pytest.mark.parametrize("cid",["104601","104602"])
+def test_junior_dirt_preop_both_falcon_costumes(tmp_path,cid):
+    from core.uaf_cn.plan import race_map, calendar
+    from core.uaf_cn.races import races_for_plan
+    from core.auto_trainer.larc_custom_race_catalog import normalize_custom_races
+    a="race.4505.junior.10.first"
+    b="race.4514.junior.11.second"
+    alternate="race.4511.junior.11.second"
+    events = [dict(type="debut",turn=11),dict(type="condition",turn=24,condition_type=2,count=2)]
+    roster=[dict(card_id=int(cid),name="醒目飞鹰",outfit="测试")]
+    for key,items in (("roster",roster),("goals",[dict(card_id=int(cid),goals=events)]),("supports",[])):
+        (tmp_path/(key+".json")).write_text(json.dumps(dict(entries=items)),encoding="utf8")
+    schedule=[a,b]
+    assert normalize_custom_races([b,a],scenario="uaf")==schedule
+    with pytest.raises(ValueError):
+        normalize_custom_races([a])
+    with pytest.raises(ValueError):
+        normalize_custom_races([b,alternate],scenario="uaf")
+    with pytest.raises(Hold,match="同一日期"):
+        calendar(events,[b,alternate])
+    with pytest.raises(Hold,match="冲突"):
+        calendar([*events,dict(type="race",turn=18)],[a])
+    from core.uaf_cn.plan import compile_request
+    plan=compile_request(dict(schema="maauma.uaf.request.v1",mode="parent",strategy_id="uaf.r3.gauge_ue",
+                              character_id=cid,races=schedule,finish="skip"),reference=tmp_path)
+    assert plan["schedule"]=={"18":a,"21":b}
+    assert len([v for v in race_map().values() if v[1]["grade"]=="Pre-OP" and v[1]["surface"]=="dirt"])==6
+    by_turn=races_for_plan(plan)
+    assert set(by_turn)=={18,21}
+    h=host(tmp_path)
+    h.plan=plan
+    h.state.update(turn=21, race=dict(turn=21,goal=False,phase="ready",name=by_turn[21]))
+    assert h._clock_category()=="other"
+    assert h.selected_race_visible(frame(("卡特兰赏",496,348)),by_turn[21])
+    assert not h.selected_race_visible(frame(("喙冬青奖",502,347)),by_turn[21])
+    assert h.find_race_in_list(frame(("PRE-OP",293,734),("东京泥地1600米",461,733)),by_turn[21])
+    assert h.find_race_in_list(frame(("PRE-OP",293,734),("京都泥地1800米",461,733)),by_turn[21]) is None
+    assert h.find_race_in_list(frame(("G1",293,734),("东京泥地1600米",461,733)),by_turn[21]) is None
+    assert h.confirmed_race_title(frame(("嘉德丽雅兰赏",351,541)),h.state["race"])
+    assert not h.confirmed_race_title(frame(("京都泥地1800米",230,680),("OP",70,414)),h.state["race"])

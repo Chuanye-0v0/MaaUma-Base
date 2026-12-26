@@ -664,3 +664,62 @@ void CheckRaceSettings()
     }
 }
 CheckRaceSettings();
+
+void CheckUafRaceCards()
+{
+    var catalogPath=Path.Combine(app,"pacer","backend","data","cn_uaf_end");
+    Directory.CreateDirectory(catalogPath);
+    File.WriteAllText(Path.Combine(catalogPath,"goals.json"),
+        new JObject { ["schema"]=1, ["entries"]=new JArray(new JObject {
+            ["card_id"]=104601,["goals"]=new JArray(new JObject{ ["turn"]=24,["type"]="condition",["count"]=2 })
+        })}.ToString());
+    var typ=typeof(UmaCustomRaceCalendarEditor);
+    var flags=BindingFlags.NonPublic|BindingFlags.Instance;
+    var panel=new UmaCustomRaceCalendarEditor(new JObject {
+        ["setup"]=new JObject{["character_id"]="104601"},
+        ["custom_races"]=new JArray("race.1007.classic.05.first")
+    },"career","Smoke",()=>{},uaf:true);
+    T Find<T>(string suffix) where T:Control=>panel.GetLogicalDescendants().OfType<T>().Single(
+        x=>x.Name=="Smoke"+suffix);
+    var entries=(UmaCustomRaceEntry[])typ.GetField("catalog",flags)!.GetValue(panel)!;
+    var dirt=entries.Where(x=>x.Grade=="Pre-OP").ToArray();
+    Check(dirt.Length==6 && dirt.All(x=>x.Surface=="dirt" && x.YearIndex==1),"six UAF junior dirt options");
+    Check(UmaCustomRaceCalendarEditor.LoadCatalog().All(x=>x.Grade!="Pre-OP"),"LArc roster unchanged");
+    var preset=Find<ComboBox>("PresetScheduleCombo");
+    preset.SelectedIndex=Array.FindIndex(preset.Items.Cast<object>().Select(o=>o!.ToString()!).ToArray(),
+        s=>s.Contains("初级泥地两场"));
+    Check(preset.SelectedIndex>=0 && ((ComboBox)typ.GetField("gradeFilter",flags)!.GetValue(panel)!).Items.Count==5,"junior two-race shortcut and Pre-OP filter");
+    Find<Button>("ApplyPresetScheduleBtn").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    Check(panel.SelectedRaceIds.Contains("race.4505.junior.10.first") &&
+          panel.SelectedRaceIds.Contains("race.4514.junior.11.second") &&
+          panel.SelectedRaceIds.Contains("race.1007.classic.05.first"),"dirt shortcut preserves schedule");
+    var names=typ.GetMethod("BannerLines", BindingFlags.NonPublic|BindingFlags.Static)!;
+    var title=(string[])names.Invoke(null,["广播协会英里杯"])!;
+    Check(title.SequenceEqual(new[]{"广播协会","英里杯"}),"no orphan title suffix");
+    var cards=new WrapPanel{Width=528,Margin=new Thickness(10)};
+    var plate=typ.GetNestedType("RaceTitlePlate",BindingFlags.NonPublic)!;
+    var load=plate.GetMethod("LoadTitle",BindingFlags.NonPublic|BindingFlags.Static)!;
+    var resources=typ.Assembly.GetManifestResourceNames().Where(n=>n.StartsWith("MaaUma.RaceTitles.")).ToArray();
+    if(resources.Length>0)
+    {
+        Check(entries.All(r=>load.Invoke(null,[r.RaceId]) is Avalonia.Media.Imaging.Bitmap),
+            "all race calendar rows resolve to a Simplified Chinese title image");
+        Check(ReferenceEquals(load.Invoke(null,["race.1110.classic.10.first"]),
+            load.Invoke(null,["race.1110.senior.10.first"])),"share image across years");
+    }
+    Check(load.Invoke(null,["race.9999.junior.10.first"])==null,"unknown race falls back to a text title");
+    foreach(var row in new[]{"1007","1110","4505","4514","4506","4525","3041","2032"}
+        .Select(id=>entries.First(x=>x.RaceId.StartsWith("race."+id+"."))))
+    {
+        var visual=(Control)Activator.CreateInstance(plate,row)!;
+        visual.Margin=new Thickness(8);
+        cards.Children.Add(visual);
+    }
+    var host=new Window{Content=cards,Width=548,Height=174,RequestedThemeVariant=ThemeVariant.Light};
+    host.Show();
+    for(int i=0;i<4;i++){Dispatcher.UIThread.RunJobs();host.UpdateLayout();AvaloniaHeadlessPlatform.ForceRenderTimerTick(2);
+        using var warm=host.CaptureRenderedFrame();}
+    using(var image=host.CaptureRenderedFrame())image?.Save(Path.Combine(output,"race-cards.png"));
+    host.Close();
+}
+CheckUafRaceCards();

@@ -67,6 +67,13 @@ public sealed partial class UmaCustomRaceCalendarEditor
                 uafPresets.Add(new UmaRaceSchedulePreset("uaf_213_23g1", "2+1+3 通用 23G1 种马赛程", "R3", "高级秋季 T68 留空断连战；锁高级宝冢时自动去重 T35。", "草/泥中长种马", p23));
             if (p22.Length > 0)
                 uafPresets.Add(new UmaRaceSchedulePreset("uaf_213_22g1", "2+1+3 夏合宿/宝藏赛 22G1", "R3", "腾出 T36 夏合宿首日泥地德比，冲 UE 或置换专属赛。", "通用冲 UE 种马", p22));
+            var pair = catalog.Where(r=>r.Grade=="Pre-OP" && r.Surface=="dirt" && r.DistanceM==1600
+                    && r.YearIndex==1 && r.LarcSelectable)
+                .OrderBy(r=>r.LarcOrdinal).Select(r=>r.RaceId).ToArray();
+            if (pair.Length==2)
+                uafPresets.Add(new UmaRaceSchedulePreset("uaf_junior_dirt_mile", "初级泥地两场 · 东京英里", "Pre-OP",
+                    "补入初级年 10 月上半和 11 月下半两场东京泥地 1600 米，保留已排赛事。需各自赢下才计入两胜。",
+                    "醒目飞鹰等泥地英里适性角色", pair));
             if (uafPresets.Count > 0)
                 presets = uafPresets.Concat(presets).ToArray();
         }
@@ -179,7 +186,14 @@ public sealed partial class UmaCustomRaceCalendarEditor
 
         styleCard.Child = styleWrap;
         styleCard.IsVisible=!uaf;
-        if(uaf)Children.Add(new TextBlock{Text="按马娘的个人目标排赛。分支目标按游戏实际安排执行，跑法沿用游戏内设置。",TextWrapping=TextWrapping.Wrap});
+        if(uaf)
+        {
+            var falcon=options.SelectToken("setup.character_id")?.ToString() is "104601" or "104602";
+            Children.Add(new TextBlock{Text=falcon
+                ? "醒目飞鹰的第二项目标需要两胜。可套用「初级泥地两场」，或在初级年 10 月至 12 月选择 Pre-OP。"
+                : "个人目标按游戏实际安排执行。初级年泥地加赛可在级别中筛选 Pre-OP。",
+                TextWrapping=TextWrapping.Wrap});
+        }
 
         statusNote = Note("");
         statusNote.Name = prefix + "RaceEditorStatus";
@@ -563,7 +577,9 @@ public sealed partial class UmaCustomRaceCalendarEditor
 
         var filterWrap = new WrapPanel { Margin = new Thickness(0) };
         yearFilter = FilterCombo(prefix + "YearFilter", new[] { "全部年份", "初级", "经典级", "高级" }, 92);
-        gradeFilter = FilterCombo(prefix + "GradeFilter", new[] { "全部级别", "G1", "G2", "G3" }, 88);
+        gradeFilter = FilterCombo(prefix + "GradeFilter", uaf
+            ? new[] { "全部级别", "G1", "G2", "G3", "Pre-OP" }
+            : new[] { "全部级别", "G1", "G2", "G3" }, 103);
         surfaceFilter = FilterCombo(prefix + "SurfaceFilter", new[] { "全部场地", "草地", "泥地" }, 88);
         distanceFilter = FilterCombo(prefix + "DistanceFilter", new[] { "全部距离", "短距离", "英里", "中距离", "长距离" }, 96);
         showConflictsCheck = new CheckBox

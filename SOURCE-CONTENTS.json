@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.21",
+  "based_on_version": "0.8.22",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2381,6 +2381,7 @@
     "pacer/backend/core/career_runtime/services.py",
     "pacer/backend/core/career_runtime/skills.py",
     "pacer/backend/core/career_runtime/support.py",
+    "pacer/backend/core/career_runtime/takeover.py",
     "pacer/backend/core/career_runtime/tp.py",
     "pacer/backend/core/career_training_luck.py",
     "pacer/backend/core/career_workflow.py",
@@ -6653,8 +6654,8 @@
   "latest_ordinary_source_revision": "main",
   "edition": "community",
   "local_preparation_only": false,
-  "based_on_tag": "v0.8.19",
-  "source_tag": "v0.8.21",
+  "based_on_tag": "v0.8.21",
+  "source_tag": "v0.8.22",
   "source_repository": "https://github.com/Chuanye-0v0/MaaUma-Base",
-  "parent_source_commit": "761aa414b3118cc8f0b6c2add06f5c21efb67b46"
+  "parent_source_commit": "02c43c1c1be3c6d130ff2a716a0060ce3bdd945f"
 }

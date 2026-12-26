@@ -176,33 +176,9 @@ def scene_from_decisions(safe, race):
     if (race.get('reason') == 'larc_adaptation_warning:confirmation_not_allowed'
             and race.get('evidence', {}).get('larc_adaptation_warning', {}).get('verified') is True):
         return {'owner':'race', 'state':'race_scene', 'entered':True}
-    if (safe.get('route_state') == 'main_menu'
-            and safe.get('reason') in {'ready_main_menu', 'enable_bottom_skip_toggle'}):
-        # Verified current home controls outrank a generic portrait race-scene
-        # match. This does not turn an unknown page or race preview into home.
-        return {'owner':'common', 'state':'main_menu', 'entered':False}
-    reason = race.get('reason', '')
-    state = race.get('route_state', '')
-    text = str(race.get('evidence', {}).get('screen_text', {}).get('normalized_text', ''))
-    narration = '实况' in text and '人气' in text
-    if (reason in {'view_race_result', 'go_to_race_from_detail', 'race_preview:view_result_locked',
-                   'race_scene_running', 'race_result_continue',
-                   'landscape_race_skip_enabled', 'landscape_race_result'}
-            or state in {'race_scene','race_result','race_detail_view_result'}
-            or reason == 'race_list:no_goal_race_candidate' and narration):
-        return {'owner':'race', 'state':'race_scene', 'entered':True}
-    reason = safe.get('reason', '')
-    if race.get('route_state') == 'race_detail_confirm':
-        return {'owner':'race', 'state':'modal', 'entered':False}
-    if reason == 'race_day_main_menu':
-        return {'owner':'common', 'state':'main_menu', 'entered':False}
-    if reason == 'race_list':
-        return {'owner':'race', 'state':'race_list', 'entered':False}
+    from core.career_runtime.takeover import scene_from_facts
     from core.auto_trainer.safe_advance_transition import observed_route_state
-    state = observed_route_state(safe)
-    if state in {'main_menu','training_menu','dialogue','event_choice','loading','modal','skill_acquisition'}:
-        return {'owner':'common', 'state':state, 'entered':False}
-    return {'owner':'unknown', 'state':None, 'entered':False}
+    return scene_from_facts(safe, race, fallback=observed_route_state)
 
 
 def _capture_error(ctx, device, error, *, stage='capture'):

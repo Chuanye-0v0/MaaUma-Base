@@ -38,3 +38,7 @@ Official license downloads and checksums are recorded in [licenses/ORIGINS.json]
 ### Outfit illustrations
 
 The Windows package displays outfit illustrations from the Uma Musume BWIKI (https://wiki.biligame.com/umamusume/). The illustrations are game assets and remain the property of their respective rights holders. They are excluded from this source archive and its code license. See the public package manifest for the per-outfit source pages.
+
+### Race calendar
+
+The Windows GUI uses Simplified Chinese game race-title images from a local reference collection, indexed by event number. The corresponding [BWIKI race calendar](https://wiki.biligame.com/umamusume/简中比赛) also lists the event titles. This artwork belongs to the respective rights holders and is excluded from the source archive and its code license. The separate build input is identified in release/runtime-inputs.json.

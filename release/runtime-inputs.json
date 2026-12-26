@@ -16,5 +16,11 @@
     "size_bytes": 1811482,
     "members": 56,
     "icons": 55
+  },
+  "race_titles": {
+    "filename": "maauma-race-titles-cn-v1.zip",
+    "sha256": "6eaf20e69756c13fd5d3dc9b1b22b1d591db2311ce403d4bc3d4a63bfde805ac",
+    "size_bytes": 1168140,
+    "members": 157
   }
 }

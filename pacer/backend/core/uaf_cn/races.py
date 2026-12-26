@@ -1,6 +1,4 @@
 """CN race-day and UAF meet routes. Clock handling belongs to the common race host."""
-import json
-from pathlib import Path
 import re
 
 import cv2
@@ -43,12 +41,33 @@ def meet_skip_button(image, *, center_x=655, tolerance=5):
     return None
 
 
+def _open_grade(text):
+    return re.fullmatch(r'(?:PRE[-·.]?)?OP|(?:准|预)?公开赛', text.upper()) is not None
+
+
+def _badge_grade(label):
+    if _open_grade(label):
+        return 'Pre-OP'
+    return {'GI':'G1','G1':'G1','GII':'G2','G2':'G2','GIII':'G3','G3':'G3'}.get(label)
+
+
+def _blue_grade_badge(image):
+    if image is None or image.shape[:2] != (1280,720):
+        return False
+    h,s,v = cv2.split(cv2.cvtColor(image[372:406, 16:120], cv2.COLOR_BGR2HSV))
+    return float(((h>=96)&(h<=121)&(s>=78)&(v>=135)).mean()) > .47
+
+
+def _same_open_course(text, row):
+    return all(k in text for k in (row['venue_zh'], row['surface_zh'], str(row['distance_m'])+'米'))
+
+
 def races_for_plan(plan):
     goals = {int(t) for t in plan['goals']}
     raw = plan.get('schedule') or {}
     schedule={}
-    catalog=Path(__file__).resolve().parents[1]/'auto_trainer/assets/cn_larc_custom_races_v1.json'
-    by_id={d['race_id']:d for d in json.loads(catalog.read_bytes())['races']}
+    from .plan import race_map
+    by_id = {rid: row for rid, (_, row) in race_map().items()}
     for k,v in raw.items():
         turn=int(k)
         if turn in goals:
@@ -135,9 +154,11 @@ class Races(RaceControls):
         if not rid:
             return None
         rid = str(rid).removeprefix('race:')
-        catalog = Path(__file__).resolve().parents[1] / 'auto_trainer/assets/cn_larc_custom_races_v1.json'
-        return next((v for v in json.loads(catalog.read_bytes())['races']
-                     if v['race_id'] == rid and v['name_zh_cn'] == name), None)
+        from .plan import race_map
+        day, row = race_map().get(rid, (None, None))
+        if day == self.state.get('turn') and row and row['name_zh_cn'] == name:
+            return row
+        return None
 
     def selected_race_visible(self, p, name):
         if name=='零胜战':
@@ -150,6 +171,8 @@ class Races(RaceControls):
         if super().selected_race_visible(p, name):
             return True
         row = self._planned_race_row(name)
+        if row and row['grade'] == 'Pre-OP':
+            return any(target_visible(p, alias, 210, 493) for alias in row['ocr_names'])
         if row and row.get('apk_code') == '1110':
             return bool(p.has('英里冠军', 240, 430, 380, 640))
         return False
@@ -159,6 +182,18 @@ class Races(RaceControls):
         if pos is not None:
             return pos
         row = self._planned_race_row(name)
+        if row and row['grade'] == 'Pre-OP':
+            for alias in row['ocr_names']:
+                pos = title_cluster(p, alias, 687, 1016, 141)
+                if pos is not None:
+                    return pos
+            # These six courses are unique by date, venue, surface and distance.
+            for label, x, y in p.labels:
+                if 670 <= y <= 991 and 245 <= x <= 358 and _open_grade(label):
+                    details = ''.join(t for t, xx, yy in p.labels if xx >= 320 and abs(yy-y) <= 18)
+                    if _same_open_course(details, row):
+                        return (144, min(992, y+28))
+            return None
         if not row or row.get('grade') != 'G1':
             return None
         venue = {'oi': '大井'}.get(row['venue_zh'], row['venue_zh'])
@@ -182,45 +217,38 @@ class Races(RaceControls):
         if race.get('name')=='零胜战':
             return (race.get('phase')=='ready' and race.get('turn')==self.state.get('turn')
                     and p.has('零胜战',340,665,100,640))
-        if super().confirmed_race_title(p,race):
-            return True
-        # A stylised title can read differently at full screen resolution.
-        # Retry on the plaque only after the menu and course have matched.
-        if race['phase']!='ready' or race['turn']!=self.state.get('turn'):
+        if race.get('phase')!='ready' or race.get('turn')!=self.state.get('turn'):
             return False
-        row=self._planned_race_row(race['name'])
-        if not row or row['grade']!='G1' or not p.has('^G[I1]$',340,472,0,140):
+        row = self._planned_race_row(race['name'])
+        exact = super().confirmed_race_title(p,race)
+        if not row:
+            return exact
+        # A confirmed selection and a unique course identify the event even
+        # when its ornamental lettering is unreadable or has a stray stroke.
+        course = ''.join(s for s,x,y in p.labels if 638 <= y <= 731 and x < 495)
+        distances = {int(n) for n in re.findall(r'([0-9]{3,4})米', course)}
+        if distances and distances != {row['distance_m']}:
             return False
-        course=''.join(s for s,x,y in p.labels if 650<=y<=718 and x<470)
-        venue={'oi':'大井'}.get(row['venue_zh'],row['venue_zh'])
-        if any(v not in course for v in (venue,row['surface_zh'],str(row['distance_m'])+'米')):
+        surfaces = {s for s in ('泥地', '草地') if s in course}
+        if surfaces and surfaces != {row['surface_zh']}:
             return False
-        variants=self.eyes.read(p.im,[(107,490,600,615),(117,491,604,612),
-                                      (98,493,616,614),(72,478,640,628)],.89)
-        if any(_race_title(race['name'])==_race_title(value) for value in variants):
+        badges = {label for label,x,y in p.labels if 340 <= y <= 494 and x < 151}
+        grades = {_badge_grade(label) for label in badges} - {None}
+        if grades and grades != {row['grade']}:
+            return False
+        if exact or any(target_visible(p, alias) for alias in row.get('ocr_names', ())):
             return True
-        # A single-line logo below a separate G1 shield is positioned higher.
-        band=[(111,483,615,583),(95,483,636,583),(105,480,622,575),(111,491,615,569)]
-        gray=cv2.cvtColor(cv2.cvtColor(p.im,cv2.COLOR_BGR2GRAY),cv2.COLOR_GRAY2BGR)
-        hits=self.eyes.read(p.im,band,.90)+self.eyes.read(gray,band,.90)
-        if sum(_race_title(race['name'])==_race_title(value) for value in hits)>=2:
-            return True
-        # Violet outlined two-line logo. Do not add a global OCR alias:
-        # both complete segments must independently reconstruct the title.
-        if row['apk_code']=='1110' and p.has('^英里冠军$',452,517,286,429):
-            hsv=cv2.cvtColor(p.im,cv2.COLOR_BGR2HSV)
-            # Edge antialiasing varies across frames. Require the exact
-            # suffix in two different masks, not one exact mask pair.
-            tail=[(195,517,535,642),(196,517,530,655),(211,521,520,625)]
-            matches=0
-            for threshold in (70,113,85,130):
-                ink=cv2.inRange(hsv,(125,threshold,10),(168,255,255))
-                suffix=self.eyes.read(cv2.cvtColor(255-ink,cv2.COLOR_GRAY2BGR),tail,.90)
-                if any('英里冠军'+s==race['name'] for s in suffix):
-                    matches+=1
-                    if matches>=2:
-                        return True
-        return False
+        venue = {'oi':'大井'}.get(row['venue_zh'], row['venue_zh'])
+        if not (venue in course and distances and surfaces):
+            return False
+        if not grades and not (row['grade']=='G1' and _blue_grade_badge(p.im)):
+            return False
+        from .plan import race_map
+        matches = [item for day, item in race_map().values()
+                   if day==race['turn'] and item['grade']==row['grade']
+                   and item['venue']==row['venue'] and item['surface']==row['surface']
+                   and item['distance_m']==row['distance_m']]
+        return len(matches)==1 and matches[0]['race_id']==row['race_id']
 
     def race_day(self,p):
         date=''.join(s for s,x,y in p.labels if 25 < y < 132)

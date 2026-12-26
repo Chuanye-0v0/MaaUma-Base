@@ -49,7 +49,8 @@ public sealed partial class UmaCustomRaceCalendarEditor
     }
 
     private static UmaCustomRaceEntry[] UafCatalog(Dictionary<int,LarcFixedGoal> dates)
-        => LoadCatalog(AppContext.BaseDirectory).Where(r=>r.LarcOrdinal is >=12 and <72)
+        => LoadCatalog(AppContext.BaseDirectory).Concat(uafOpenEntries)
+            .Where(r=>r.LarcOrdinal is >=12 and <72).OrderBy(r=>r.LarcOrdinal).ThenBy(r=>GradeRank(r.Grade))
             .Select(r=>r with { LarcSelectable=!dates.ContainsKey(r.LarcOrdinal),
                 LarcConflictReason=dates.TryGetValue(r.LarcOrdinal,out var target)?"个人目标 · "+target.Title:null }).ToArray();
 

@@ -107,7 +107,9 @@ internal sealed class UafRunOptions
         roster=UmaUafPreviewCatalog.Entries(directory,"roster.json").OrderBy(d=>(string?)d["name"]).ToArray();
         goals=UmaUafPreviewCatalog.Entries(directory,"goals.json").ToDictionary(d=>d["card_id"]!.ToString(),d=>(JArray)d["goals"]!);
         var path=Path.Combine(directory,"pacer","backend","core","auto_trainer","assets","cn_larc_custom_races_v1.json");
-        races=((JArray)JObject.Parse(File.ReadAllText(path))["races"]!).OfType<JObject>()
+        var raceCatalog=JObject.Parse(File.ReadAllText(path));
+        races=((JArray)raceCatalog["races"]!).OfType<JObject>()
+            .Concat((raceCatalog["uaf_preop_races"] as JArray ?? new JArray()).OfType<JObject>())
             .Where(x=>Turn(x) is >=12 and <72).OrderBy(Turn).ToArray();
         trainee.ItemsSource=roster.Select(x=>$"{x["name"]} · {x["outfit"]}").ToArray();
         trainee.SelectedIndex=Array.FindIndex(roster,x=>(string?)x["card_id"]==(string?)setup["character_id"]);

@@ -7,7 +7,7 @@ from .device import Hold, vivid
 from .opening import auto_plan_dismiss_action, bright_green, final_trainee_matches, normal_tab_action, setup_action, ready_to_spend
 from .policy import Policy, pending_conversion
 from .presets import ExistingDeck, deck_page
-from .vision import Vision
+from .vision import Vision, clinic_point, in_summer_camp
 from .training import Training,visible_uaf_home
 from .turn_hooks import TurnHooks
 from .events import Events
@@ -80,10 +80,14 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             initial['owned_support_plan']=_owned(plan)
         vision=Vision([],Path(assets)/'cardDB.json')
         self.bind(plan,assets,log,device,policy,vision,fresh=fresh,initial=initial)
+        pending = self.state.get('pending') or {}
+        self._resumed_infirmary = (pending.get('turn') if not fresh and pending.get('action') == 'infirmary'
+                                   else None)
         if self.state.get('locked_deck'):
             self.bind_team(self.state['locked_deck'])
         elif self.state.get('entered') or self.state.get('entry_pending'):
-            raise Hold('无法恢复本局卡组，请核对原记录')
+            self.plan = dict(self.plan, deck=[])
+            self.save(observed_only=True)
 
     def run_label(self):
         return 'UAF · '+self.plan['name']+' · '+self.policy.version+' · '+self.policy.strategy_id
@@ -181,6 +185,9 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         return None, None
 
     def adopt_active_career(self, p):
+        from ..career_runtime.takeover import portrait_scene
+        if portrait_scene(self,p)['state'] == 'finish':
+            self.save(turn=self.final_turn, adopted_terminal=True)
         if self.state.get('locked_deck'):
             self.bind_team(self.state['locked_deck'])
             self.save(entered=True, entry_pending=False, verified_variant=self.plan['uma_id'])
@@ -209,9 +216,12 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                       entered=True, entry_pending=False)
             self.log.event('entered', message='已沿用本机最近核对的六张支援卡，本局进度独立记录')
             return True
-        raise Hold('已在育成局内，缺少本局六张支援卡。若有开局记录，请用原记录点「继续原局」或「继续本轮」。'
-                   '手动开局时请按实际阵容填好卡组编号、五张自有卡和好友借卡，开启「按方案配卡」并保存。'
-                   '下局也可从编成确认前交给脚本读取。')
+        # Current preview gains already contain the real deck bonuses.
+        # Do not invent card identities, break levels or friendship values.
+        self.plan = dict(self.plan, deck=[])
+        self.save(entered=True, entry_pending=False, observed_only=True)
+        self.log.event('entered', message='已从局内接管，未读取六张支援卡，按当前训练预览和失败率继续')
+        return True
 
     def movie_skip(self, p):
         if p.has('跳过确认'):
@@ -390,6 +400,16 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             self.save(stats=list(hud['stats'][:5]))
         turn=hud['turn']
         self.advance(turn)
+        # Older clients clicked outside the summer button. A grey clinic on
+        # the original camp home cannot have consumed the pending action.
+        pending = self.state.get('pending') or {}
+        if (getattr(self, '_resumed_infirmary', None) == turn and in_summer_camp(turn)
+                and pending.get('turn') == turn and pending.get('action') == 'infirmary'
+                and hud.get('clinic_bright') is False and not hud.get('race_day')
+                and p.has('医务室|保健室', 1100, 1200, 120, 237)):
+            self.save(pending=None, pending_grid=None, bad_skin=False)
+            self._resumed_infirmary = None
+            self.log.event('clinic-recovered', turn=turn, message='合宿医务室不可用，已从原回合恢复，未消耗回合')
         if self.state.get('pending'):
             self.log.wait(.7)
             return False
@@ -436,7 +456,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             self.open_race(p,turn,race)
             return True
         if hud.get('clinic_bright'):
-            in_camp = 36 <= turn <= 39 or 60 <= turn <= 63
+            in_camp = in_summer_camp(turn)
             if (self.state.get('outings', 0) == 2 and hud.get('friend_badge')
                     and not in_camp and p.has('外出', 1090, 1210)):
                 self.log.event('decision', turn=turn, raw='ryoka_outing', chosen='ryoka_outing',
@@ -450,7 +470,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                                message=f"第 {turn+1} 回合 · {hud['date']} · 体力 {hud['vital']} · infirmary")
                 self.save(bad_skin=True)
                 self.mark_action(turn, 'infirmary', next_grid=self.state.get('tracked_grid'))
-                self.tap('infirmary', (115, 1122))
+                self.tap('infirmary', clinic_point(turn))
                 return True
         elif self.state.get('bad_skin'):
             self.save(bad_skin=False)
@@ -515,10 +535,12 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 number = fields.get('凉花可选节点')
                 if type(count) is not int or not 0 <= count < 5 or number != count + 1:
                     raise Hold('外出列表箭头和已完成次数不一致')
-                if count != self.state.get('outings', 0):
-                    self.save(outings=count)
                 if not p.has('都留岐[凉涼]花',365,498):
                     raise Hold('外出首行不是都留岐凉花')
+                if count != self.state.get('outings', 0):
+                    self.save(outings=count)
+                    self.log.event('outing-resync', turn=self.state['turn'], completed=count,
+                                   message=f'外出进度已按本局列表同步，已完成 {count} 次')
                 self.log.shot(p.im,f'ryoka-{number}')
                 self._outing_waits=0
                 self.state['outing_next']=number

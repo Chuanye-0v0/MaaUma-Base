@@ -373,7 +373,7 @@ class Finish(Skills,FreeFinish):
     final_turn = 77
 
     def can_finish(self):
-        return self.state['turn']==self.final_turn and bool(self.state.get('pending'))
+        return self.state['turn']==self.final_turn and bool(self.state.get('pending') or self.state.get('adopted_terminal'))
 
     def evolve(self,p):
         if p.has('^(?:觉醒)?技能进化选择$',0,115):

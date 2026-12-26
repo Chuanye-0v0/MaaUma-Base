@@ -64,7 +64,9 @@ def numeric_stats(frame):
 
 def vitality(frame):
     """Fractional measure of the gauge, 278 pixels of fill at the 100 cap."""
-    line = frame[162, 228:577]
+    # At 123 max vitality the border sits at x=573. Keep its white
+    # outer rim in the search, without entering the mood badge.
+    line = frame[162, 228:590]
     gray = np.ptp(line, axis=1) < 14
     lum = line.mean(axis=1)
     edges = [int(i) for i in np.flatnonzero(gray & (lum > 30) & (lum < 122))
@@ -98,6 +100,20 @@ def _pink_badge(blobs, home):
 def _readable_flag(frame, x, y, width=87, height=48):
     roi = frame[y:y+height, x:x+width]
     return float(np.mean(roi.min(axis=2) >= 218)) > .14
+
+
+def in_summer_camp(turn):
+    return turn in (36, 37, 38, 39, 60, 61, 62, 63)
+
+
+def clinic_point(turn):
+    # Summer combines rest and outing. Three bottom controls replace four.
+    return (175 if in_summer_camp(turn) else 115, 1122)
+
+
+def clinic_available(frame, turn):
+    x = 132 if in_summer_camp(turn) else 57
+    return _readable_flag(frame, x, 1089)
 
 
 def _avatars(frame, matcher, slot):
@@ -200,7 +216,7 @@ class Vision:
                     stats=numeric_stats(im), mood=mood, countdown=count, goal=goal,
                     race_day='比赛日' in race, consultation_remaining=consults, totals=total,
                     heat_remaining=heat, friend_badge=friend, train_button=train_button,
-                    race_button=race_button, clinic_bright=_readable_flag(im, 57, 1089))
+                    race_button=race_button, clinic_bright=clinic_available(im, turn))
 
     def detail(self, im, totals=None):
         boxes = [(181,39,531,91)]
@@ -275,7 +291,7 @@ class Vision:
         ceilings = self.read(im,[(77+113*j,882,134+113*j,904) for j in range(5)],.86)
         caps = [int_token(v,2500,r'/?',low=1200) for v in ceilings]
         hp, cap, cost = vitality(im)
-        portraits = _avatars(im, self.matcher, slot) if with_cards else []
+        portraits = _avatars(im, self.matcher, slot) if with_cards and self.matcher is not None else []
         return dict(slot=slot, name=name, color=colors[slot], colors=colors,
                     risk=fail, gain=_row_values(raw), level_gain=inc, level=level,
                     hp=hp, cap=cap, hp_delta=cost, cards=portraits, stat_caps=caps,

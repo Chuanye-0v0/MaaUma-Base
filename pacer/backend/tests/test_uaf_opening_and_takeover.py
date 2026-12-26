@@ -860,7 +860,7 @@ def test_consult_level_sparkle_uses_verified_peer_labels_only():
     assert peer_level_evidence(eyes,None,tabs,dict(current,selected=False))=={}
 
 
-def test_mile_south_cup_review_checks_course_and_two_exact_suffix_reads(tmp_path):
+def test_mile_south_cup_review_checks_grade_and_unique_course(tmp_path):
     pilot=_make_pilot(tmp_path)
     pilot.state.update(turn=66,entered=True)
     race=dict(turn=66,phase='ready',name='英里冠军南部杯')
@@ -878,7 +878,9 @@ def test_mile_south_cup_review_checks_course_and_two_exact_suffix_reads(tmp_path
     pilot.eyes.read=readings(["南部杯","南都杯","南部杯"])
     assert pilot.confirmed_race_title(screen,race)
     pilot.eyes.read=readings(["南部杯","南都杯","","南都杯"])
-    assert not pilot.confirmed_race_title(screen,race)
+    assert pilot.confirmed_race_title(screen,race)
+    ambiguous=_opening_screen(*logo,("盛冈泥地1600米",180,686),("中山草地1600米",188,702))
+    assert not pilot.confirmed_race_title(ambiguous,race)
     pilot.eyes.read=readings([])
     for wrong in ("盛冈草地1600米","盛冈泥地1800米","中山泥地1600米"):
         assert not pilot.confirmed_race_title(_opening_screen(*logo,(wrong,180,686)),race)
@@ -1014,11 +1016,70 @@ def test_tutorial_cannot_select_unrelated_dialog_or_text(tmp_path):
         assert tutorial_navigation(_opening_screen(*labels)) is None
 
 
-def test_missing_cards_distinguishes_a_new_record_from_a_resume(tmp_path,monkeypatch):
+def test_missing_cards_can_continue_from_home_without_start_or_tp(tmp_path,monkeypatch):
     pilot=_make_pilot(tmp_path)
-    monkeypatch.setattr(pilot,"_recover_sibling_deck",lambda:(None,None))
-    with pytest.raises(Hold) as err:
-        pilot.adopt_active_career(_opening_screen(("初级出道前",267,55)))
-    msg=str(err.value)
-    assert "继续原局" in msg and "五张" in msg and "借卡" in msg
-    assert "编成" in msg and not pilot.taps
+    pilot.allow_start=True
+    monkeypatch.setattr(pilot, "_recover_sibling_deck",lambda:(None,None))
+    page=_opening_screen(("养成",51,27),("经典级",221,53),("7月上半月",292,53),
+                         ("训练",352,1014),("技能",601,1017),("比赛",574,1154))
+    assert pilot._opening(page) is NEXT_HANDLER
+    assert pilot.state["entered"] and not pilot.state["entry_pending"]
+    assert pilot.state["observed_only"] and pilot.plan["deck"]==[]
+    assert not pilot.state.get("locked_deck") and not pilot.taps
+    pilot._settle_turn(36)
+    assert pilot.state["turn"]==36 and not pilot.state["actions"]
+
+
+def test_adopt_final_confirmation_keeps_manual_end(tmp_path,monkeypatch):
+    pilot=_make_pilot(tmp_path)
+    pilot.allow_start=True
+    pilot.plan["finish"]="manual"
+    monkeypatch.setattr(pilot, "_recover_sibling_deck",lambda:(None,None))
+    page=_opening_screen(("养成结束确认",320,48),("养成结束",505,1050))
+    assert pilot._opening(page) is NEXT_HANDLER
+    assert pilot.state["turn"]==77 and pilot.can_finish()
+    with pytest.raises(Hold,match="手动学技"):
+        pilot.terminal(page)
+    assert not pilot.taps and not pilot.state.get("pending")
+
+
+def test_real_south_cup_title_stroke_and_course_match(tmp_path):
+    pilot=_make_pilot(tmp_path)
+    pilot.state.update(turn=66,entered=True)
+    race=dict(turn=66,phase="ready",name="英里冠军南部杯")
+    pilot.plan.update(schedule={"66":"race.1110.senior.10.first"})
+    pilot.eyes.read=lambda im,crops,threshold:[""]*len(crops)
+    for label in ("一南部杯","图案不清"):
+        q=_opening_screen(("GI",70,387),("英里冠军",364,491),(label,348,565),("盛冈泥地1600米(英里)逆",188,682))
+        assert pilot.confirmed_race_title(q,race)
+    badge=_opening_screen(("盛冈泥地1600米",188,682))
+    assert not pilot.confirmed_race_title(badge,race)
+    badge.im[368:415,8:133]=(219,123,57)
+    assert pilot.confirmed_race_title(badge,race)
+    badge.labels.append(("GII",70,387))
+    assert not pilot.confirmed_race_title(badge,race)
+    wrong=_opening_screen(("GI",70,387),("英里冠军",364,491),("一南部杯",348,565),("京都泥地1600米(英里)逆",188,682))
+    assert not pilot.confirmed_race_title(wrong,race)
+
+
+def test_resumed_advanced_day_does_not_invent_settlements(tmp_path):
+    from core.career_runtime.takeover import align_resume_day
+    h=_make_pilot(tmp_path)
+    h.state.update(turn=14,entered=True,actions=[{"turn":13,"action":"rest"}],tracked_grid=[[5]*5]*3,
+                   pending={"turn":14,"action":"train:4"})
+    h._align_resume=True
+    align_resume_day(h,17,77)
+    assert h.state["turn"]==17 and not h.state.get("pending")
+    assert len(h.state["actions"])==1 and not h.state.get("tracked_grid")
+    assert h.state["manual_intervals"][0]["previous_pending"]["turn"]==14
+    align_resume_day(h,18,77)
+    assert h.state["turn"]==17 and not h.taps
+
+
+def test_resumed_single_step_confirmation_uses_regular_receipt(tmp_path):
+    from core.career_runtime.takeover import align_resume_day
+    h=_make_pilot(tmp_path)
+    h.state.update(turn=14,entered=True,pending={"turn":14,"action":"rest"})
+    h._align_resume=True
+    align_resume_day(h,15,77)
+    assert h.state["turn"]==14 and h.state.get("pending") and not h.taps

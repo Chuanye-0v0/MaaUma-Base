@@ -58,7 +58,9 @@ def assemble_board(plan, state, hud, tabs, grid):
     if type(risk_limit) is not int or not 0 <= risk_limit <= 100:
         raise ValueError('最大失败率须在 0 到 100 之间')
     trainings, safe = [], []
-    cards = deepcopy(plan['deck'])
+    cards = deepcopy(plan.get('deck') or [])
+    if state.get('observed_only') and not cards:
+        estimates['support'] = '未取得卡组，使用当前训练收益；支援卡分布和羁绊未知'
     for idx, card in enumerate(cards):
         card.update(trainings=[], shining_trainings=[], hint=False)
         cached = state.get('bonds', {}).get(str(card['card_id']))

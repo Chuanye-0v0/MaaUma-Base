@@ -22,6 +22,80 @@ namespace MFAAvalonia.Helper;
 
 public sealed partial class UmaCustomRaceCalendarEditor
 {
+    // Keep the full title as one or two balanced lines instead of leaving
+    // a suffix such as 杯 or 赛 alone. Race identity remains the catalog ID.
+    internal static string[] BannerLines(string name)
+    {
+        if(name.Length<=5)return new[]{name};
+        if(name=="广播协会英里杯")return new[]{"广播协会","英里杯"};
+        if(name=="英里冠军南部杯")return new[]{"英里冠军","南部杯"};
+        var split=(name.Length+1)/2;
+        foreach(var word in new[]{"锦标赛","大赛","纪念","优俊","冠军","英里","德比","杯赛"})
+        {
+            var at=name.IndexOf(word,StringComparison.Ordinal);
+            if(at>=2 && name.Length-at>=2 && Math.Abs(at*2-name.Length)<=2)
+            {
+                split=at;
+                break;
+            }
+        }
+        return new[]{name[..split],name[split..]};
+    }
+
+    // One title can occur in more than one year. Only share its image.
+    // Schedule selection, conflicts and running style still use the full race ID.
+    private sealed class RaceTitlePlate : Control
+    {
+        private static readonly Dictionary<string, Avalonia.Media.Imaging.Bitmap?> Titles = new();
+        private static readonly Typeface Face = new("Microsoft YaHei UI", FontStyle.Normal, FontWeight.Bold);
+        private readonly Avalonia.Media.Imaging.Bitmap? title;
+        private readonly string name;
+        private readonly IBrush background;
+
+        internal static Avalonia.Media.Imaging.Bitmap? LoadTitle(string id)
+        {
+            var parts = id.Split('.');
+            if (parts.Length < 2 || parts[0] != "race" || parts[1].Length != 4 ||
+                !parts[1].All(char.IsAsciiDigit)) return null;
+            var code = parts[1];
+            if (Titles.TryGetValue(code, out var cached)) return cached;
+            using var stream = typeof(RaceTitlePlate).Assembly
+                .GetManifestResourceStream($"MaaUma.RaceTitles.{code}.png");
+            return Titles[code] = stream == null ? null : new Avalonia.Media.Imaging.Bitmap(stream);
+        }
+
+        public RaceTitlePlate(UmaCustomRaceEntry race)
+        {
+            Width = 108;
+            Height = 54;
+            name = race.NameZhCn;
+            background = GradePillBrush(race.Grade);
+            title = LoadTitle(race.RaceId);
+            Avalonia.Automation.AutomationProperties.SetName(this, name);
+        }
+
+        public override void Render(DrawingContext dc)
+        {
+            base.Render(dc);
+            var bounds = new Rect(Bounds.Size);
+            if (title != null)
+            {
+                dc.DrawImage(title, bounds);
+                return;
+            }
+            // Unbundled source builds and newly added races stay readable.
+            dc.DrawRectangle(background, null, bounds, 6, 6);
+            var lines = BannerLines(name);
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var text = new FormattedText(lines[i], System.Globalization.CultureInfo.CurrentCulture,
+                    FlowDirection.LeftToRight, Face, Math.Min(15, 98.0 / Math.Max(1, lines[i].Length)), Brushes.White);
+                dc.DrawText(text, new Point((bounds.Width - text.Width) / 2,
+                    (bounds.Height - text.Height) / 2 + (i - (lines.Length - 1) / 2.0) * 20));
+            }
+        }
+    }
+
     private void RefreshRaceList()
     {
         if (raceListPanel == null || filterSummaryText == null)
@@ -49,6 +123,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
             if (gradeIdx == 1 && e.Grade != "G1") return false;
             if (gradeIdx == 2 && e.Grade != "G2") return false;
             if (gradeIdx == 3 && e.Grade != "G3") return false;
+            if (gradeIdx == 4 && e.Grade != "Pre-OP") return false;
             if (surfaceIdx == 1 && e.Surface != "turf") return false;
             if (surfaceIdx == 2 && e.Surface != "dirt") return false;
             if (distIdx == 1 && e.DistanceCategory != "sprint") return false;
@@ -69,7 +144,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
         var selectableMatchCount = matches.Count(m => m.LarcSelectable);
         filterSummaryText.Text = includeConflicts
             ? $"共 {matches.Length} 场（其中 {selectableMatchCount} 场可安排加赛）"
-            : $"共 {matches.Length} 场可选重赏（点击「+ 排入」同步定位左侧日历）";
+            : $"共 {matches.Length} 场可选赛事（点击「+ 排入」同步定位左侧日历）";
 
         raceListPanel.Children.Clear();
         if (matches.Length == 0)
@@ -101,35 +176,13 @@ public sealed partial class UmaCustomRaceCalendarEditor
             ColumnSpacing = 9,
         };
 
-        // 1. Left Race Banner (matching Screenshot 4: Grade gradient card + crisp race name)
-        var bannerBg = entry.Grade switch
+        var banner = new RaceTitlePlate(entry)
         {
-            "G1" => G1BannerBrush,
-            "G2" => G2BannerBrush,
-            _ => G3BannerBrush,
+            Opacity = entry.LarcSelectable ? 1.0 : 0.6,
+            VerticalAlignment = VerticalAlignment.Center
         };
-        var leftBanner = new Border
-        {
-            Width = 86,
-            MinHeight = 48,
-            CornerRadius = new CornerRadius(6),
-            Background = bannerBg,
-            Opacity = entry.LarcSelectable ? 1.0 : 0.55,
-            Padding = new Thickness(5, 4),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock
-            {
-                Text = entry.ShortNameZhCn,
-                FontSize = entry.ShortNameZhCn.Length >= 8 ? 10.5 : 11.5,
-                FontWeight = FontWeight.Bold,
-                Foreground = Brushes.White,
-                TextWrapping = TextWrapping.Wrap,
-                TextAlignment = TextAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-            },
-        };
-        rowGrid.Children.Add(leftBanner);
+        ToolTip.SetTip(banner, entry.NameZhCn);
+        rowGrid.Children.Add(banner);
 
         // 2. Middle Info (Grade Pill + Track/Dist/Direction + Fans + Surface/Dist Pills)
         var infoStack = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };

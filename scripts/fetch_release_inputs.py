@@ -1,4 +1,4 @@
-"""Fetch and SHA-256-verify pinned runtime-base, skill-assets, and previous release zip."""
+"""Fetch and SHA-256-verify pinned runtime, skill and race artwork, and previous release zip."""
 from __future__ import annotations
 
 import argparse
@@ -61,20 +61,26 @@ def main() -> None:
 
     rb = ri['runtime_base']
     sa = ri['skill_assets']
+    race = ri['race_titles']
     ri_tag = ri['release_tag']
 
     rb_path = out_dir / rb['filename']
     sa_path = out_dir / sa['filename']
+    race_path = out_dir / race['filename']
 
     if args.local_inputs_dir:
         shutil.copy2(args.local_inputs_dir / rb['filename'], rb_path)
         shutil.copy2(args.local_inputs_dir / sa['filename'], sa_path)
+        shutil.copy2(args.local_inputs_dir / race['filename'], race_path)
     else:
         _download_asset(ri_tag, rb['filename'], out_dir, args.repo)
         _download_asset(ri_tag, sa['filename'], out_dir, args.repo)
+        _download_asset(ri_tag, race['filename'], out_dir, args.repo)
 
     _verify(rb_path, rb['sha256'], rb.get('size_bytes'), 'runtime_base')
     _verify(sa_path, sa['sha256'], sa.get('size_bytes'), 'skill_assets')
+
+    _verify(race_path, race['sha256'], race['size_bytes'], 'race_titles')
 
     older = [v for v in bl['versions'] if _version_key(v) < _version_key(args.target_version)]
     if not older:
@@ -95,6 +101,7 @@ def main() -> None:
         'ok': True,
         'runtime_base': str(rb_path),
         'skill_assets': str(sa_path),
+        'race_titles': str(race_path),
         'previous_version': prev_ver,
         'previous_zip': str(prev_path),
     }, ensure_ascii=False, indent=2))

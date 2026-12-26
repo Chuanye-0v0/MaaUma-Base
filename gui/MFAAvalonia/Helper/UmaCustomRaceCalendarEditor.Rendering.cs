@@ -296,10 +296,10 @@ public sealed partial class UmaCustomRaceCalendarEditor
         else if (selectableCount == 0)
         {
             boxBg = SlotMutedBg;
-            tooltip = $"{dateLabel} 无重赏（G1/G2/G3）赛事";
+            tooltip = $"{dateLabel} 暂无可选赛事";
             boxInner = new TextBlock
             {
-                Text = "无重赏",
+                Text = "暂无赛事",
                 FontSize = 11,
                 Opacity = 0.48,
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -309,7 +309,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
         else
         {
             boxBg = SlotEmptyBg;
-            tooltip = $"{YearTabName(YearFromOrdinal(ordinal))} {dateLabel}：共 {selectableCount} 场重赏可选，点击前往右侧「参赛设定」选赛";
+            tooltip = $"{YearTabName(YearFromOrdinal(ordinal))} {dateLabel}：共 {selectableCount} 场赛事可选，点击前往右侧「参赛设定」选赛";
             var emptyGrid = new Grid();
             var hasDirt=dirt is {Count:>0};
             if(hasDirt)tooltip+="\n泥地 · "+string.Join("、",dirt!.Select(r=>r.ShortNameZhCn));
@@ -512,6 +512,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
     {
         "G1" => G1PillBrush,
         "G2" => G2PillBrush,
+        "Pre-OP" => new SolidColorBrush(Color.Parse("#755295")),
         _ => G3PillBrush,
     };
 
@@ -520,6 +521,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
         "G1" => "GI",
         "G2" => "GII",
         "G3" => "GIII",
+        "Pre-OP" => "Pre-OP",
         _ => grade,
     };
 

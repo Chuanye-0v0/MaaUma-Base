@@ -162,6 +162,7 @@
         <EmbeddedResource Include="Assets\pacer-trainee-display.json" LogicalName="pacer-trainee-display.json" />
         <EmbeddedResource Include="../../pacer/backend/core/auto_trainer/larc_open/catalog.json" LogicalName="larc-open-catalog.json" />
         <EmbeddedResource Include="Assets\cn_larc_custom_races_v1.json" LogicalName="cn_larc_custom_races_v1.json" />
+        <EmbeddedResource Include="Assets\RaceTitles\*.png" LogicalName="MaaUma.RaceTitles.%(Filename).png" />
         <EmbeddedResource Update="Assets\Localization\Strings*.resx">
             <Generator>PublicResXFileCodeGenerator</Generator>
             <LastGenOutput>Strings.Designer.cs</LastGenOutput>

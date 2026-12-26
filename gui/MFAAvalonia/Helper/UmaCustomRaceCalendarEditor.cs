@@ -358,6 +358,29 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
 
     private void ApplySchedulePreset(UmaRaceSchedulePreset preset)
     {
+        if (uaf && preset.PresetId == "uaf_junior_dirt_mile")
+        {
+            var additions=preset.RaceIds.Where(rid=>!selectedRaceIds.Contains(rid)).ToArray();
+            var occupied=selectedRaceIds.Where(byId.ContainsKey).Select(rid=>byId[rid].LarcOrdinal).ToHashSet();
+            if (additions.Any(rid=>!byId.TryGetValue(rid,out var e) || !e.LarcSelectable || occupied.Contains(e.LarcOrdinal)))
+            {
+                SetStatus("初级年 10 月上半或 11 月下半已有其他赛事。请手动调整，原赛程已保留。");
+                return;
+            }
+            if(selectedRaceIds.Count+additions.Length>MaxCustomRaces)
+            {
+                SetStatus($"加赛最多 {MaxCustomRaces} 场，请先腾出 {selectedRaceIds.Count+additions.Length-MaxCustomRaces} 个位置。");
+                return;
+            }
+            selectedRaceIds.AddRange(additions);
+            WriteStateToOptions();
+            activeOrdinal = byId[preset.RaceIds[0]].LarcOrdinal;
+            activeYear = 1;
+            SetStatus("已安排初级年两场东京泥地 1600 米。其他赛程保持不变。");
+            RefreshAll();
+            if(additions.Length>0)onChanged();
+            return;
+        }
         selectedRaceIds.Clear();
         foreach (var rid in preset.RaceIds)
         {
