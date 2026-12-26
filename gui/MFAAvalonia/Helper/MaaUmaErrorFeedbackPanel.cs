@@ -23,8 +23,6 @@ public sealed class MaaUmaErrorFeedbackPanel : StackPanel
     private JObject? current;
     private string? reportId, previewText;
     private bool busy;
-    private bool taskFailure;
-    private string? prepareCode;
 
     public MaaUmaErrorFeedbackPanel() : this(AppContext.BaseDirectory) { }
     public MaaUmaErrorFeedbackPanel(string packageRoot, Func<JObject, Task<JObject>>? service=null)
@@ -47,7 +45,6 @@ public sealed class MaaUmaErrorFeedbackPanel : StackPanel
     public void SetReport(string? message,string? details,string? exceptionType=null,string? reportContext=null)
     {
         if(busy)return;
-        taskFailure=false;
         current=new JObject { ["action"]="prepare", ["app_version"]=AppVersion(),
             ["exception_type"]=Limited(exceptionType,256), ["message"]=Limited(message,8000),
             ["stack_trace"]=Limited(details,24000), ["recent_actions"]=new JArray() };
@@ -56,18 +53,6 @@ public sealed class MaaUmaErrorFeedbackPanel : StackPanel
         submit.IsVisible=true;
         submit.Content="查看脱敏报告";
         status.Text="本机查看脱敏异常，不含配置或截图。";
-        Buttons();
-    }
-
-    public void SetLatestTaskFailure()
-    {
-        if(busy)return;
-        taskFailure=true;
-        current=new JObject { ["action"]="prepare_task_failure", ["app_version"]=AppVersion() };
-        reportId=previewText=prepareCode=null;
-        submit.IsVisible=true;
-        submit.Content="查看脱敏报告";
-        status.Text="本机查看最近失败任务的脱敏摘要，不含配置或截图。";
         Buttons();
     }
 
@@ -85,7 +70,6 @@ public sealed class MaaUmaErrorFeedbackPanel : StackPanel
         if(reportId!=null && previewText!=null)return true;
         if(current==null)return false;
         var value=await request((JObject)current.DeepClone());
-        prepareCode=(string?)value["code"];
         if((bool?)value["ok"]!=true || !Guid.TryParseExact((string?)value["report_id"],"D",out var id)
             || value["preview_text"]?.Type!=JTokenType.String)return false;
         var preview=(string?)value["preview_text"];
@@ -106,8 +90,7 @@ public sealed class MaaUmaErrorFeedbackPanel : StackPanel
         }
         catch
         {
-            status.Text = taskFailure && prepareCode=="error_feedback_no_task_failure"
-                ? "尚无可查看的失败记录。" : "未能读取脱敏报告，请稍后重试。";
+            status.Text="未能读取脱敏报告，请稍后重试。";
         }
         finally { busy=false;Buttons(); }
     }
@@ -124,7 +107,7 @@ public sealed class MaaUmaErrorFeedbackPanel : StackPanel
         finally{busy=false;Buttons();}
     }
 
-    private sealed class ReportClient(string root)
+    internal sealed class ReportClient(string root)
     {
         public async Task<JObject> Request(JObject input)
         {
@@ -157,7 +140,7 @@ public sealed class MaaUmaErrorFeedbackPanel : StackPanel
                 throw new IOException();
             }
             var text=await output;_=await error;
-            if(text.Length>131072)throw new IOException();
+            if(text.Length>850000)throw new IOException();
             return JObject.Parse(text);
         }
     }

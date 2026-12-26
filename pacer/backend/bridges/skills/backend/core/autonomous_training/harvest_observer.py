@@ -1,4 +1,6 @@
 """Pure offline perception for the autonomous-training settlement route."""
+from __future__ import annotations
+
 import hashlib
 import re
 from pathlib import Path
@@ -83,10 +85,10 @@ def _finish_dialog(good,exact,contains,within,normalized,image):
         value=normalized(t)
         if value=='剩余技能点数':
             seen=True
-        amount=re.fullmatch(r'(剩余技能点数)?([0-9]{1,5})(?:pt)?',value,re.I)
+        amount=re.fullmatch(r'(剩余技能点数)?([0-9Oo]{1,5})(?:pt)?',value,re.I)
         if amount and (amount[1] or t['bbox'][0]>=350):
             seen=seen or bool(amount[1])
-            pts.append(int(amount[2]))
+            pts.append(int(re.sub(r'[Oo]','0',amount[2])))
     if not seen or len(set(pts))!=1:
         return answer
     answer['current_skill_points']=pts[0]
@@ -130,12 +132,13 @@ def _observe_scenario_skill_evolution(
     default_want = True
     overrides_norm: dict[str, str] = {}
     if isinstance(evolution_policy, dict):
+        master_disabled = evolution_policy.get("enabled") is False
         if (
-            evolution_policy.get("enabled") is False
+            master_disabled
             or str(evolution_policy.get("default_branch", "")).strip() in {"skip", "none", "no_evolve"}
         ):
             default_want = False
-        overrides_norm = {
+        overrides_norm = {} if master_disabled else {
             _norm_evo_text(k): str(v).strip()
             for k, v in (evolution_policy.get("overrides") or {}).items()
             if _norm_evo_text(k) and isinstance(v, str) and v.strip()
@@ -423,6 +426,24 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
         result["page"] = "skill_tutorial"
         # The fourth and final tutorial advances with Close, not Continue.
         add_action("continue_skill_tutorial", "关闭", (220, 1140, 500, 1260))
+    elif exact("技能进化确认", (180, 20, 540, 480)) and (
+        contains("是否确定进化技能", (100, 420, 620, 1140))
+        or contains("进化后将覆盖", (100, 420, 620, 1140))
+        or contains("进化技能", (100, 420, 620, 1140))
+        or contains("未选择", (100, 420, 620, 1140))
+    ):
+        result["page"] = "skill_evolution_confirm"
+        add_action("confirm_skill_evolution", "确定", (360, 740, 660, 1240))
+        if "confirm_skill_evolution" not in result["actions"] and exact("取消", (70, 1120, 320, 1240)) is not None:
+            patch = image[1140:1228, 390:640]
+            if patch.size > 0:
+                hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+                green_ratio = float(
+                    ((hsv[:, :, 0] >= 32) & (hsv[:, :, 0] <= 85)
+                     & (hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 110)).mean()
+                )
+                if green_ratio >= 0.45:
+                    result["actions"]["confirm_skill_evolution"] = {"point": [515, 1184], "visual_fallback": True}
     elif exact("剧本技能进化选择", (180, 10, 540, 120)) and contains("请选择进化技能", (150, 960, 570, 1140)):
         result.update(
             _observe_scenario_skill_evolution(
@@ -457,6 +478,11 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
             result["actions"]["confirm_training_rating"] = {
                 "point": [(left + right) // 2, (top + bottom) // 2],
             }
+    # The same unlock notice is also shown during setup. Only a verified
+    # post-factor navigation pass may interpret it as a settlement step.
+    elif allow_navigation and exact("考试解锁", (180, 340, 540, 480)) and contains("已解锁新的考试项目", (100, 680, 620, 810)):
+        result["page"] = "settlement_navigation"
+        add_action("advance_settlement", "关闭", (200, 760, 520, 920))
     elif exact("完成养成", (180, 300, 540, 480)) and contains("是否跳转至活动首页", (80, 480, 640, 790)):
         result["page"] = "exam_complete_notice"
         add_action("cancel_exam_complete_notice", "取消", (50, 580, 360, 910))

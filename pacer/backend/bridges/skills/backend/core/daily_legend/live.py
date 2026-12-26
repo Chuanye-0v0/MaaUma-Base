@@ -25,6 +25,17 @@ def display_template(name):
     except (OSError, cv2.error):
         return None
 
+
+def _rank_suffix_score(gray):
+    template = display_template('rank-suffix')
+    if template is None:
+        return 0.0
+    h, w = template.shape
+    region = gray[740:min(gray.shape[0], 756 + h), 405:min(gray.shape[1], 480 + w)]
+    if region.shape[0] < h or region.shape[1] < w:
+        return 0.0
+    return float(cv2.minMaxLoc(cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED))[1])
+
 def fast_display(raw, image, ocr, event=None, pending=False):
     """Recognize static display anchors; no full-screen OCR or consuming actions."""
     if image.shape[:2] != (1280, 720):
@@ -121,15 +132,39 @@ def daily_observation(raw, image, tokens, number, event=None, listing=None):
                 result['actions']['back_to_opponents'] = dict(point=[(x0 + x1) // 2, (y0 + y1) // 2])
     if result['page'] == 'unknown':
 
-        def glyph(text, left, right):
-            return any((t['confidence'] >= 0.95 and t['text'] == text and (left <= t['bbox'][0] < t['bbox'][2] <= right) and (710 <= t['bbox'][1] < t['bbox'][3] <= 910) for t in tokens))
-        gray = cv2.cvtColor(image[740:875, 310:410], cv2.COLOR_BGR2GRAY)
-        visible_rank = float(gray.std()) > 30 and (gray > 210).mean() > 0.15
-        rank_number = any((t['confidence'] >= 0.95 and re.fullmatch('[1-9]|1[0-8]', t['text']) and (270 <= t['bbox'][0] < t['bbox'][2] <= 465) and (710 <= t['bbox'][1] < t['bbox'][3] <= 910) for t in tokens))
-        rank_suffix = any((t['confidence'] >= 0.9 and t['text'] == '名' and (380 <= t['bbox'][0] < t['bbox'][2] <= 560) and (710 <= t['bbox'][1] < t['bbox'][3] <= 910) for t in tokens))
-        merged_rank = any((t['confidence'] >= 0.95 and re.fullmatch('(?:[1-9]|1[0-8])名', t['text']) and (260 <= t['bbox'][0] < t['bbox'][2] <= 560) and (710 <= t['bbox'][1] < t['bbox'][3] <= 910) for t in tokens))
-        click_hint = any((t['confidence'] >= 0.95 and t['text'] == '点击' and (290 <= t['bbox'][0] < t['bbox'][2] <= 430) and (1000 <= t['bbox'][1] < t['bbox'][3] <= 1100) for t in tokens))
-        if visible_rank and (glyph('第', 180, 335) and (glyph('名', 380, 560) or merged_rank) or ((rank_number and rank_suffix or merged_rank) and click_hint)):
+        def glyph(text, left, right, min_conf=.85):
+            return any(t['confidence'] >= min_conf and t['text'] == text
+                       and left <= t['bbox'][0] < t['bbox'][2] <= right
+                       and 700 <= t['bbox'][1] < t['bbox'][3] <= 915 for t in tokens)
+        full_gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        gray = full_gray[740:875, 310:410]
+        visible_rank = float(gray.std()) > 30 and (gray > 210).mean() > .15
+        suffix_matched = _rank_suffix_score(full_gray) >= .75
+        rank_number = any(t['confidence'] >= .85 and re.fullmatch(r'[1-9]|1[0-8]', t['text'].replace(' ', ''))
+                          and 270 <= t['bbox'][0] < t['bbox'][2] <= 465
+                          and 700 <= t['bbox'][1] < t['bbox'][3] <= 915 for t in tokens)
+        rank_suffix = any(t['confidence'] >= .85 and t['text'].replace(' ', '') == '名'
+                          and 380 <= t['bbox'][0] < t['bbox'][2] <= 560
+                          and 700 <= t['bbox'][1] < t['bbox'][3] <= 915 for t in tokens)
+        merged_rank = any(t['confidence'] >= .50 and re.fullmatch(r'(?:[1-9]|1[0-8])名', t['text'].replace(' ', ''))
+                          and 260 <= t['bbox'][0] < t['bbox'][2] <= 560
+                          and 700 <= t['bbox'][1] < t['bbox'][3] <= 915 for t in tokens)
+        whole_rank_label = any(t['confidence'] >= .50 and (
+                               (t['text'].replace(' ', '').startswith('第') and t['text'].replace(' ', '').endswith('名') and len(t['text'].replace(' ', '')) >= 3)
+                               or bool(re.fullmatch(r'第(?:[1-9]|1[0-8])名?', t['text'].replace(' ', ''))))
+                               and 180 <= t['bbox'][0] < t['bbox'][2] <= 560
+                               and 700 <= t['bbox'][1] < t['bbox'][3] <= 915 for t in tokens)
+        click_hint = any(t['confidence'] >= .80 and t['text'].replace(' ', '') == '点击'
+                         and 290 <= t['bbox'][0] < t['bbox'][2] <= 430
+                         and 1000 <= t['bbox'][1] < t['bbox'][3] <= 1100 for t in tokens)
+        no_chrome_ui = not any(t['confidence'] >= .90 and (t['bbox'][1] <= 80 or t['bbox'][1] >= 1120) for t in tokens)
+        rank_band_token = any(t['confidence'] >= .50
+                              and 180 <= t['bbox'][0] < t['bbox'][2] <= 560
+                              and 700 <= t['bbox'][1] < t['bbox'][3] <= 915 for t in tokens)
+        if visible_rank and (
+                (glyph('第', 180, 350) and (glyph('名', 380, 560) or merged_rank or suffix_matched))
+                or ((glyph('第', 180, 350) or (rank_number and rank_suffix) or merged_rank or whole_rank_label or suffix_matched) and click_hint)
+                or (suffix_matched and no_chrome_ui and (rank_band_token or not tokens))):
             result.update(page='rank_overlay', actions={'dismiss_rank': dict(point=[360, 820])})
             return result
         from core.daily_tasks.observer import observe as observe_daily

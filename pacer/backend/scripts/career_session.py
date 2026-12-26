@@ -98,6 +98,8 @@ def main(argv=None):
                         (other/'discarded.flag').write_text('superseded',encoding='utf-8')
             owner=PortraitSeries(log,args.serial,plan,play,resume=args.resume)
             report,code=drive_series(owner)
+            if code==0:
+                log.cleanup_scratch()
             log.event('return',count=device.action_count,batch_count=report['career_batch']['completed'])
             return code
     except Exception as exc:

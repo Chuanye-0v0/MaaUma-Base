@@ -32,6 +32,15 @@ public sealed class MaaUmaRecognitionFeedbackSettingsView : UserControl
         this.applicationRoot=applicationRoot;
         this.installed=installed??(()=>Directory.Exists(Path.Combine(applicationRoot,"pacer")));
         Name="MaaUmaRecognitionFeedbackSettings";
+        if (UsesManualReports(applicationRoot))
+        {
+            Content=new TextBlock {
+                Name="MaaUmaManualStopReportHint",TextWrapping=TextWrapping.Wrap,
+                Text="停机报告需手动提交。日活在日志旁点「查看并提交失败报告」，Pacer 在运行总览点「查看并提交停止报告」。默认只发脱敏文字，勾选后才附带预览中的游戏截图。"
+            };
+            RefreshAvailability();
+            return;
+        }
         Content=new StackPanel {Spacing=8,Children={
             enabled,
             new TextBlock {
@@ -51,6 +60,22 @@ public sealed class MaaUmaRecognitionFeedbackSettingsView : UserControl
         };
         Loaded+=(_,_)=>RefreshAvailability();
         RefreshAvailability();
+    }
+
+    private static bool UsesManualReports(string root)
+    {
+        if (StrategyPackCatalog.IsSessionLaunch) return true;
+        foreach (var name in new[] {"maauma-suite.json","maauma-edition.json","product-package-manifest.json"})
+        {
+            try
+            {
+                var path=Path.Combine(root,name);
+                if (File.Exists(path) && (string?)JObject.Parse(File.ReadAllText(path))["edition"]=="community")
+                    return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Newtonsoft.Json.JsonException) { }
+        }
+        return false;
     }
 
     public void RefreshAvailability()

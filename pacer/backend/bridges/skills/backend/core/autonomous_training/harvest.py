@@ -958,12 +958,12 @@ class HarvestRunner:
                     report['carrot_reward'] = observed.get('carrot_reward') or report['carrot_reward']
                 if formation_is_verified(observed, context):
                     context.update(formation_verified=True, formation_saved_score=observed.get('team_score_after'))
-                if (observed['page'] in {'team_rank_update', 'team_rank_reward', 'history_summary', 'training_rating', 'factor_confirm'} or (observed['page'] in {'unknown', 'loading'} and context.get('formation_save_confirmed') is True)) and (not observed['actions']):
+                if (observed['page'] in {'team_rank_update', 'team_rank_reward', 'history_summary', 'training_rating', 'factor_confirm', 'skill_evolution_select', 'skill_evolution_confirm'} or (observed['page'] in {'unknown', 'loading'} and context.get('formation_save_confirmed') is True)) and (not observed['actions']):
                     for _ in range(12):
                         if self.stop.wait(0.5):
                             raise RuntimeError('operator_stop')
                         observed = self.device.capture()
-                        if observed['actions'] or (observed['page'] not in {'team_rank_update', 'team_rank_reward', 'history_summary', 'training_rating', 'factor_confirm'} and (not (observed['page'] in {'unknown', 'loading'} and context.get('formation_save_confirmed') is True))):
+                        if observed['actions'] or (observed['page'] not in {'team_rank_update', 'team_rank_reward', 'history_summary', 'training_rating', 'factor_confirm', 'skill_evolution_select', 'skill_evolution_confirm'} and (not (observed['page'] in {'unknown', 'loading'} and context.get('formation_save_confirmed') is True))):
                             break
                 if observed.get('page') in ('maintenance_expired','maintenance_cleared'):
                     if observed.get('endpoint')!=self.device.endpoint:

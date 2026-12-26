@@ -43,6 +43,27 @@ def training_visible(p):
             and (p.has('失败率',880,1004) or p.has('决定|连携',1090,1190)))
 
 
+def _needs_last_day_meet_rescue(route, state, turn, hud):
+    meet = next((m for m in (23, 35, 47, 59, 71) if m >= turn), None)
+    if meet is None:
+        return False
+    busy = set(route.get('goals') or ()) | {
+        int(k) for k in (route.get('schedule') or {}) if type(k) is int or str(k).isdecimal()
+    }
+    free_days = sum(d not in busy for d in range(turn, meet + 1))
+    if free_days != 1:
+        return False
+    cut = (meet // 12) * 10
+    grid = state.get('tracked_grid')
+    if (isinstance(grid, list) and len(grid) == 3
+            and all(isinstance(r, list) and len(r) == 5 and None not in r for r in grid)):
+        return sum(int(v) >= cut for r in grid for v in r) < 12
+    totals = hud.get('totals')
+    if isinstance(totals, list) and len(totals) == 3 and all(type(v) is int for v in totals):
+        return sum(totals) < 15 * cut
+    return False
+
+
 class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
     scenario = 'uaf'
     home_visible = staticmethod(home_visible)
@@ -75,6 +96,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                     or (p.has('^竞技项目详情$', 0, 120) and p.has('关闭', 1120))
                     or (p.has('^商量$', 0, 112) and p.has('可商量次数'))
                     or (p.has('可商量|次商量') and p.point('^关闭$', 775, 1010, 246, 480) is not None)
+                    or p.has('医务室确认|保健室确认|是否前往医务室|是否去医务室')
                     or p.has('选项效果|^选项$'))
 
     def _recover_sibling_deck(self):
@@ -162,7 +184,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                     and st.get('verified_variant') == self.plan['uma_id']):
                 for field in ('wins', 'wins_by_color', 'outings', 'unlocked',
                               'ryoka_contacted', 'bonds', 'stat_caps', 'race_streak',
-                              'tracked_grid'):
+                              'tracked_grid', 'stats'):
                     if field in st and not self.state.get(field):
                         updates[field] = st[field]
             self.save(**updates)
@@ -200,8 +222,10 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 if not hasattr(self,'selector'):
                     bridge=Path(__file__).resolve().parents[2]/'bridges/skills/backend'
                     self.selector=OrdinaryTraineeSelection(str(self.plan['uma_id']),bridge)
-                filename=self.log.shot(p.im,'trainee-candidate')
-                result=self.selector.analyze(self.log.shots/filename,p.im,p.info.get('tokens',[]))
+                candidate_path = (self.log.stage_trainee_candidate(p.im)
+                                  if hasattr(self.log, 'stage_trainee_candidate')
+                                  else (self.log.shots / self.log.shot(p.im, 'trainee-candidate')))
+                result = self.selector.analyze(candidate_path, p.im, p.info.get('tokens', []))
                 if not result or result['state']=='unknown':
                     raise Hold('当前列表未核实指定马娘和衣装，未继续开局')
                 kind=result['state']
@@ -226,7 +250,12 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
 
     def before_settlement(self,state,action,observed_turn):
         if action['action']=='ryoka_outing':
-            state['outings']=state.pop('outing_next')
+            nxt=state.pop('outing_next')
+            state['outings']=nxt
+            if nxt==3:
+                state['bad_skin']=False
+        elif action['action']=='infirmary':
+            state['bad_skin']=False
 
     def story(self,p):
         if self.movie_skip(p):
@@ -260,7 +289,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             return False
         if p.has('继承完毕|觉醒等级提升|技能点数提升|友情槽|体力回复|干劲|牵绊|提升了|降低了|减少了|触发了|消除状态|启发等级|外出后|体力恢复|训练员|优俊少女|热情高涨|友情训练|训练效果|本局目标|引发|获得了|共创') or p.has('^养成$|^训练$|U.A.F',0,100):
             if (p.has('跳过|缩短版|记录',1190) and not p.has('^返回$|^确定$|^决定$|^取消$|^参赛$|^结束$|^比赛$|^训练$',920)
-                    and not p.has('商量内容确认|休息确认|外出确认|调查|因子选择|养成结束确认')):
+                    and not p.has('商量内容确认|休息确认|外出确认|医务室确认|保健室确认|调查|因子选择|养成结束确认')):
                 # Upgrade single/off 跳过 to double-arrow (▶▶), and never tap (234,1247) while already ▶▶!
                 skip_state = skip_button_state(p.im)
                 if skip_state == 'single' or (skip_state == 'off' and p.has('跳过', 1190, 1279, 165, 355)):
@@ -285,6 +314,9 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
 
     def home(self,p):
         p,hud=self.inspect_home(p)
+        if (isinstance(hud.get('stats'), list) and len(hud['stats']) >= 5
+                and all(type(x) is int for x in hud['stats'][:5])):
+            self.save(stats=list(hud['stats'][:5]))
         turn=hud['turn']
         self.advance(turn)
         if self.state.get('pending'):
@@ -319,6 +351,25 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         if race:
             self.open_race(p,turn,race)
             return True
+        if hud.get('clinic_bright'):
+            in_camp = 36 <= turn <= 39 or 60 <= turn <= 63
+            if (self.state.get('outings', 0) == 2 and hud.get('friend_badge')
+                    and not in_camp and p.has('外出', 1090, 1210)):
+                self.log.event('decision', turn=turn, raw='ryoka_outing', chosen='ryoka_outing',
+                               message=f"第 {turn+1} 回合 · {hud['date']} · 体力 {hud['vital']} · ryoka_outing（负面状态优先凉花第 3 次外出治疗）")
+                self.save(bad_skin=True, outing_requested=turn)
+                self.tap('outing-menu', (279, 1122))
+                return True
+            mood_now = hud.get('mood') or self.state.get('mood') or 5
+            if (turn < 66 or mood_now <= 2) and not _needs_last_day_meet_rescue(route, self.state, turn, hud):
+                self.log.event('decision', turn=turn, raw='infirmary', chosen='infirmary',
+                               message=f"第 {turn+1} 回合 · {hud['date']} · 体力 {hud['vital']} · infirmary")
+                self.save(bad_skin=True)
+                self.mark_action(turn, 'infirmary', next_grid=self.state.get('tracked_grid'))
+                self.tap('infirmary', (115, 1122))
+                return True
+        elif self.state.get('bad_skin'):
+            self.save(bad_skin=False)
         entry,current=self.observe(hud)
         self.execute_choice(entry,current)
         return True
@@ -367,6 +418,14 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         if p.has('^竞技项目详情$',0,120) and p.has('关闭',1120):
             self.tap('detail-return',(361,1184))
             return True
+        if (self.state.get('pending') or {}).get('action')=='infirmary' and p.has('医务室确认|保健室确认|是否前往医务室|是否去医务室'):
+            confirm_pos = (518, 835) if bright_green(p.im, 518, 835) else (
+                pos if (pos := p.point('^确定$', 760, 990, 360, 680)) and bright_green(p.im, pos[0], pos[1]) else None
+            )
+            if confirm_pos is not None:
+                self.save(bad_skin=False)
+                self.tap('infirmary-confirm', confirm_pos, limit=1)
+                return True
         if self.state.get('pending',{} ) and self.state['pending']['action']=='rest' and p.has('休息确认|是否休息') and bright_green(p.im,518,835):
             self.tap('rest-confirm',(518,835))
             return True

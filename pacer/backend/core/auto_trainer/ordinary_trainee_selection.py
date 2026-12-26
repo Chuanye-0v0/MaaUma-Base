@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 from core.auto_trainer.cut_restart_route import button_boxes, visible_control
 from scripts.ug_parent_one_turn_pipeline import _atomic_write_json
@@ -55,9 +56,21 @@ class OrdinaryTraineeSelection:
         self.inspected.clear()
 
     def observe(self, source, tokens):
-        token_file=Path(source).with_suffix('.trainee-tokens.json')
-        _atomic_write_json(token_file,tokens)
         worker=Path(__file__).resolve().parents[2]/'scripts/larc_d1_trainee_observer.py'
+        token_file=Path(source).with_suffix('.trainee-tokens.json')
+        try:
+            _atomic_write_json(token_file,tokens)
+        except OSError:
+            with tempfile.TemporaryDirectory(prefix='uma-trainee-obs-') as tmp:
+                tmp_tokens=Path(tmp)/'tokens.json'
+                _atomic_write_json(tmp_tokens,tokens)
+                result=subprocess.run([sys.executable,str(worker),'--d1-root',str(self.d1_root),
+                    '--image',str(source),'--tokens',str(tmp_tokens),'--variant',self.variant],
+                    stdin=subprocess.DEVNULL,capture_output=True,text=True,encoding='utf-8',timeout=30,
+                    creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                if result.returncode:
+                    raise ValueError('ordinary_trainee_observer_failed')
+                return json.loads(result.stdout)
         result=subprocess.run([sys.executable,str(worker),'--d1-root',str(self.d1_root),
             '--image',str(source),'--tokens',str(token_file),'--variant',self.variant],
             stdin=subprocess.DEVNULL,capture_output=True,text=True,encoding='utf-8',timeout=30,

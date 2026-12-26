@@ -17,6 +17,7 @@ public sealed partial class UmaPacerView
 {
     private Process? uafProcess;
     private string? uafActiveRun;
+    private (string Run,int Round,string Stamp)? uafReportTarget;
     private string uafLiveLine = "";
     private bool uafPauseRequested;
     private bool uafStopRequested;
@@ -450,12 +451,16 @@ public sealed partial class UmaPacerView
         var tailLines = string.IsNullOrEmpty(tracePath) ? [] : ReadTailLinesShared(tracePath, 35);
         var formatted = new List<string>();
         string? latestMsg = null;
+        uafReportTarget = null;
         foreach (var raw in tailLines)
         {
             try
             {
                 var ev = JObject.Parse(raw);
                 var at = ((string?)ev["at"] ?? "");
+                if (!running && !done && !discarded && dir!=null && raw==tailLines[^1]
+                    && (string?)ev["kind"]=="pause" && at.Length==19)
+                    uafReportTarget=(Path.GetFileName(dir),index,at);
                 if (at.Length >= 19) at = at[11..19];
                 var msg = (string?)ev["message"];
                 if (!string.IsNullOrWhiteSpace(msg))
@@ -467,6 +472,8 @@ public sealed partial class UmaPacerView
             catch (Newtonsoft.Json.JsonException) { }
         }
 
+        stopReportAvailable=uafReportTarget.HasValue;
+        submitStopReport.IsEnabled=stopReportAvailable&&!stopReportBusy;
         if (stateObj?.Value<bool>("skills_started") == true && stateObj?.Value<bool>("skills_done") != true && !string.IsNullOrEmpty(roundDir))
             action.Text = SkillProgress(roundDir);
         else if (running && !string.IsNullOrWhiteSpace(uafLiveLine))

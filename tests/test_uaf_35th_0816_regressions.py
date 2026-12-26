@@ -10,6 +10,7 @@ import types
 
 import cv2
 import numpy as np
+import pytest
 
 os.environ.setdefault('UMA_PUBLIC_ENDPOINT', '127.0.0.1:19999')
 ROOT = Path(__file__).resolve().parents[1]
@@ -221,6 +222,8 @@ def test_exam_complete_notice_and_exam_tutorial_sparkle_fallback(monkeypatch):
             return False
 
     monkeypatch.setattr(harvest_observer, 'PageIdentity', _DummyPageIdentity)
+    from core import page_identity
+    monkeypatch.setattr(page_identity, '_manifest', lambda: [])
     monkeypatch.setattr(observer, 'PageIdentity', _DummyPageIdentity)
     img = np.full((1280, 720, 3), 240, dtype=np.uint8)
     raw = _blank_png_bytes(img)
@@ -275,6 +278,8 @@ def test_scenario_skill_evolution_checkbox_policies(monkeypatch):
             return False
 
     monkeypatch.setattr(harvest_observer, 'PageIdentity', _DummyPageIdentity)
+    from core import page_identity
+    monkeypatch.setattr(page_identity, '_manifest', lambda: [])
     img = np.full((1280, 720, 3), 240, dtype=np.uint8)
     # Draw a pink evolution card header in card_roi (y=120..1010, x=100..690)
     # and green confirm button at bottom right.
@@ -378,3 +383,298 @@ def test_daily_optimizations_interface_backend_seed_cycle_and_harvest():
     assert '免费招募' in receipts.receipt_text({'type': 'finished', 'message': {'kind': 'free_gacha', 'ok': True, 'total_drawn': 10, 'pulls_completed': 1}})
     assert '已自动跳过' in receipts.receipt_text({'type': 'finished', 'message': {'kind': 'limited_legend', 'ok': True, 'skipped': True, 'skip_reason': 'event_unavailable'}})
     assert '活动未开放已跳过' in receipts.receipt_text({'type': 'finished', 'message': {'kind': 'strongest_team', 'ok': True, 'skip_verified': True}})
+
+
+def test_0818_d1_hotfixes_portable_synthetic(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from core.daily_legend.live import daily_observation, display_template
+
+    class _DummyPageIdentity:
+        def __init__(self, _image):
+            pass
+
+        def find(self, *_args, **_kwargs):
+            return None
+
+    monkeypatch.setattr(harvest_observer, 'PageIdentity', _DummyPageIdentity)
+    from core import page_identity
+    monkeypatch.setattr(page_identity, '_manifest', lambda: [])
+
+    # 1. skill_list_frames_match tolerates small right-side 40%OFF sparkle, rejects left-side change
+    a = np.full((1280, 720, 3), 240, dtype=np.uint8)
+    b = a.copy()
+    b[600:612, 600:612] = 20  # 144px / (486*660=320760) << 1%, right side x_rel > 450
+    assert skill_list_frames_match(a, b) is True
+    c = a.copy()
+    c[600:612, 120:132] = 20  # left icon/text region
+    assert skill_list_frames_match(a, c) is False
+
+    # 2. harvest_observer: skill_evolution_confirm green-button visual fallback
+    evo_img = np.full((1280, 720, 3), 245, dtype=np.uint8)
+    evo_img[1140:1228, 390:640] = (50, 210, 80)  # bright green BGR
+    evo_toks = [
+        {'text': '技能进化确认', 'confidence': 0.99, 'bbox': [240, 200, 480, 240]},
+        {'text': '是否确定进化技能', 'confidence': 0.99, 'bbox': [180, 600, 540, 640]},
+        {'text': '取消', 'confidence': 0.99, 'bbox': [150, 1160, 240, 1200]},
+    ]
+    obs_evo = harvest_observer.observe_harvest(_blank_png_bytes(evo_img), evo_toks)
+    assert obs_evo is not None and obs_evo['page'] == 'skill_evolution_confirm'
+    assert obs_evo['actions']['confirm_skill_evolution'] == {'point': [515, 1184], 'visual_fallback': True}
+
+    # 3. harvest_observer: 考试解锁 -> settlement_navigation -> advance_settlement
+    unlock_toks = [
+        {'text': '考试解锁', 'confidence': 0.99, 'bbox': [250, 380, 470, 430]},
+        {'text': '已解锁新的考试项目', 'confidence': 0.99, 'bbox': [180, 720, 540, 760]},
+        {'text': '关闭', 'confidence': 0.99, 'bbox': [310, 810, 410, 860]},
+    ]
+    unlock_img = np.full((1280, 720, 3), 245, dtype=np.uint8)
+    unlock_img[800:870, 280:440] = (248, 248, 248)
+    obs_unlock = harvest_observer.observe_harvest(_blank_png_bytes(unlock_img), unlock_toks, allow_navigation=True)
+    assert obs_unlock is not None and obs_unlock['page'] == 'settlement_navigation'
+    assert 'advance_settlement' in obs_unlock['actions']
+
+    # 4. harvest_observer: 0pt misread as 'Opt' -> current_skill_points == 0
+    fin_img = np.full((1280, 720, 3), 245, dtype=np.uint8)
+    fin_toks = [
+        {'text': '养成结束确认', 'confidence': 0.99, 'bbox': [240, 290, 480, 340]},
+        {'text': '确定要结束养成吗', 'confidence': 0.99, 'bbox': [200, 410, 520, 450]},
+        {'text': '剩余技能点数', 'confidence': 0.99, 'bbox': [140, 480, 320, 520]},
+        {'text': 'Opt', 'confidence': 0.989, 'bbox': [470, 480, 560, 520]},
+        {'text': '完成', 'confidence': 0.99, 'bbox': [480, 760, 580, 800]},
+    ]
+    obs_fin = harvest_observer.observe_harvest(_blank_png_bytes(fin_img), fin_toks)
+    assert obs_fin is not None and obs_fin['page'] == 'finish_confirm'
+    assert obs_fin['current_skill_points'] == 0
+    assert 'complete_training' in obs_fin['actions']
+
+    # 5. harvest_observer: scenario evolution enabled=False overrides stale overrides
+    scen_img = np.full((1280, 720, 3), 245, dtype=np.uint8)
+    scen_img[332:492, 118:672] = (205, 165, 252)
+    cv2.rectangle(scen_img, (42, 310), (88, 356), (120, 120, 120), 2)
+    scen_img[1148:1214, 400:638] = (35, 215, 110)
+    scen_toks = [
+        {'text': '剧本技能进化选择', 'bbox': [235, 50, 488, 82], 'confidence': 0.99},
+        {'text': '全神贯注', 'bbox': [247, 146, 344, 174], 'confidence': 0.99},
+        {'text': '尽我所能！', 'bbox': [246, 352, 358, 381], 'confidence': 0.99},
+        {'text': '还可选择1个', 'bbox': [210, 1052, 372, 1078], 'confidence': 0.99},
+        {'text': '请选择进化技能', 'bbox': [276, 1097, 446, 1123], 'confidence': 0.99},
+        {'text': '确定', 'bbox': [477, 1163, 559, 1201], 'confidence': 1.0},
+    ]
+    obs_scen = harvest_observer.observe_harvest(
+        _blank_png_bytes(scen_img), scen_toks,
+        evolution_policy={'enabled': False, 'overrides': {'全神贯注': 'scenario'}},
+    )
+    assert obs_scen is not None and 'select_skill_evolution' not in obs_scen['actions']
+    assert 'confirm_skill_evolution_selection' in obs_scen['actions']
+
+    # 6. live.authorize_action: low-Pt fast skip + 自由课程 unlimited re-farm
+    h1, h2, h3 = '1' * 64, '2' * 64, '3' * 64
+    intent_path = tmp_path / 'finish_intent.json'
+    intent = {
+        'schema_version': 'uma.autonomous_finish_entry_intent.v1',
+        'status': 'dispatch_intent',
+        'action_id': 'finish_training',
+        'skip_skills': True,
+        'discard_remaining_skill_points_accepted': True,
+        'finish_chain_kind': 'skip_skills',
+        'skip_skills_observation_sha256': h1,
+        'finish_ready_observation_sha256': h2,
+        'finish_ready_frame_sha256': h3,
+        'accepted_remaining_skill_points': 45,
+        'plan_id': 'p',
+        'session_id': 's',
+    }
+    intent_path.write_text(json.dumps(intent), encoding='utf-8')
+    sub = {**intent, 'intent_path': str(intent_path), 'intent_sha256': hashlib.sha256(intent_path.read_bytes()).hexdigest()}
+    live.authorize_action(
+        'finish_training',
+        {'page': 'finish_ready', 'endpoint': os.environ['UMA_PUBLIC_ENDPOINT'], 'current_skill_points': 45, 'actions': {'finish_training': {'point': [500, 1100]}}},
+        {'mode': 'harvest', 'harvest_active': True, 'harvest_learn_skills': True, 'harvest_low_pt_fast_skip': True, 'finish_submission': sub},
+    )
+    live.authorize_action(
+        'course_7',
+        {'page': 'exam_list', 'all_courses_seen': True, 'course_rows': [{'course_id': '7', 'course_name': '自由课程', 'status': None, 'locked': False, 'action_id': 'course_7'}], 'actions': {'course_7': {'point': [600, 900]}}},
+        {'mode': 'start', 'plant_options': plant_plan.validate({})},
+    )
+    live.authorize_action(
+        'close_exam_detail',
+        {'page': 'exam_detail', 'course_name': '自由课程', 'selected_course_status': None, 'exam_selection_applied': True, 'actions': {'close_exam_detail': {'point': [360, 1180]}}},
+        {'mode': 'start', 'plant_options': plant_plan.validate({})},
+    )
+
+    # 7. daily_legend: rank_overlay recognized even when 点击 blinks out & 1名 conf=0.59
+    from core.daily_legend import live as daily_live
+
+    tpl = display_template('rank-suffix')
+    if tpl is None:
+        tpl = np.full((126, 89), 90, dtype=np.uint8)
+        cv2.rectangle(tpl, (18, 20), (72, 106), 245, 8)
+        cv2.line(tpl, (18, 56), (72, 20), 245, 6)
+        monkeypatch.setattr(daily_live, 'display_template', lambda name: tpl if name == 'rank-suffix' else None)
+    rank_img = np.full((1280, 720, 3), 40, dtype=np.uint8)
+    rank_img[740:875, 310:410] = 240
+    rank_img[740:875, 355:365] = 20  # high std > 30 and bright mean > 0.15
+    th, tw = tpl.shape
+    rank_img[746:746 + th, 435:435 + tw] = cv2.cvtColor(tpl, cv2.COLOR_GRAY2BGR)
+    # No 第 / 点击 OCR shortcut. The same image must fail if the suffix is unavailable.
+    rank_toks = [{'text': '1名', 'confidence': 0.59, 'bbox': [271, 716, 529, 900]}]
+    assert daily_live._rank_suffix_score(cv2.cvtColor(rank_img, cv2.COLOR_BGR2GRAY)) >= 0.75
+    with monkeypatch.context() as no_template:
+        no_template.setattr(daily_live, '_rank_suffix_score', lambda _: 0.0)
+        assert daily_observation(_blank_png_bytes(rank_img), rank_img, rank_toks, 1)['page'] != 'rank_overlay'
+    obs_rank = daily_observation(_blank_png_bytes(rank_img), rank_img, rank_toks, 1)
+    assert obs_rank['page'] == 'rank_overlay'
+    assert 'dismiss_rank' in obs_rank['actions']
+
+    plain_img = np.full((1280, 720, 3), 240, dtype=np.uint8)
+    obs_plain = daily_observation(_blank_png_bytes(plain_img), plain_img, [], 1)
+    assert obs_plain['page'] != 'rank_overlay'
+
+
+def _exam_page(page, action, **fields):
+    return dict(page=page, endpoint=os.environ['UMA_PUBLIC_ENDPOINT'],
+                actions={action: {'point': [360, 835]}}, **fields)
+
+
+def _exam_trace(pages, requested=''):
+    """Run real action choice, transition checks and fresh authorization without a device."""
+    import threading
+
+    class Replay:
+        def __init__(self):
+            self.context = {'mode': 'start', 'verified_scenario': 'uaf',
+                            'plant_options': plant_plan.validate({'scenario': 'uaf', 'exam_course': requested})}
+            self.actions = []
+
+        def capture(self):
+            return pages[len(self.actions)]
+
+        def step(self, action, _stop):
+            live.authorize_action(action, self.capture(), self.context)
+            self.actions.append(action)
+            if len(self.actions) == len(pages):
+                raise RuntimeError('offline_end')
+            return dict(action_id=action, performed=True, execution_status='executed', observation=self.capture())
+
+    dev = Replay()
+    result = runner.AutonomousRunner(dev, lambda _event: None, threading.Event()).run('start')
+    return dev.actions, result['reason'], dev.context
+
+
+@pytest.mark.parametrize('y', [775, 810])
+def test_exam_unlock_is_bound_to_current_route(tmp_path, monkeypatch, y):
+    from core import page_identity
+    monkeypatch.setattr(page_identity, '_manifest', lambda: [])
+    img = np.full((1280, 720, 3), 245, dtype=np.uint8)
+    tokens = [
+        {'text': '考试解锁', 'confidence': .99, 'bbox': [250, 380, 470, 430]},
+        {'text': '已解锁新的考试项目', 'confidence': .99, 'bbox': [180, 690, 540, 733]},
+        {'text': '关闭', 'confidence': .99, 'bbox': [310, y, 410, y + 40]},
+    ]
+    dev = live.AutonomousDevice.__new__(live.AutonomousDevice)
+    dev.output_dir = tmp_path
+    dev.endpoint = os.environ['UMA_PUBLIC_ENDPOINT']
+    dev.ocr = None
+    png = _blank_png_bytes(img)
+    dev.command = lambda *_args: png
+    monkeypatch.setattr(observer, 'read_tokens', lambda *_args: tokens)
+    dev.context = {'mode': 'start'}
+    notice = dev.capture()
+    assert notice['page'] == 'exam_unlock_notice'
+    assert notice['actions'] == {'continue_exam_unlock': {'point': [360, y + 20]}}
+    for page, prior in [('exam_tutorial', 'continue_exam_tutorial'), ('exam_event_notice', 'open_exam_event_home')]:
+        actions, reason, _ = _exam_trace([_exam_page(page, prior), notice])
+        assert (actions, reason) == ([prior, 'continue_exam_unlock'], 'offline_end')
+    dev.context = {'mode': 'harvest', 'harvest_active': True, 'completion_submitted': True,
+                   'factor_choice_submitted': True}
+    settled = dev.capture()
+    assert settled['page'] == 'settlement_navigation'
+    assert settled['actions'] == {'advance_settlement': {'point': [360, y + 20]}}
+    assert settled['page'] in harvest.NEXT_PAGES['confirm_factor_choice']
+    action = harvest.choose_harvest_action(settled, dev.context)
+    assert action == 'advance_settlement'
+    live.authorize_action(action, settled, dev.context)
+    for key, value in [('completion_submitted', False), ('factor_choice_submitted', False),
+                       ('formation_requested', True)]:
+        with pytest.raises(RuntimeError):
+            live.authorize_action(action, settled, {**dev.context, key: value})
+
+
+@pytest.mark.parametrize('actual,status', [('自由课程', None), ('自由课程', '优'), ('英里课程', '未挑战'),
+                                            ('短距离课程', '无成绩'), ('', '未挑战')])
+def test_explicit_exam_cannot_be_replaced_after_list_tap(actual, status):
+    row = dict(course_id='3', course_name='中距离课程', locked=False, status='未挑战', action_id='course_3')
+    listing = _exam_page('exam_list', 'course_3', course_rows=[row])
+    applied = _exam_page('exam_detail', 'close_exam_detail', course_name=actual,
+                         exam_selection_applied=True, selected_course_status=status)
+    pending = _exam_page('exam_detail', 'confirm_exam', course_name=actual, exam_selection_applied=False)
+    mode = _exam_page('exam_mode', 'confirm_mode', course_name=actual)
+    for detail in (applied, pending):
+        actions, reason, ctx = _exam_trace([listing, detail, _exam_page('exam_list', 'close_exams'), mode], '中距离')
+        assert actions == ['course_3']
+        assert reason == 'selected_course_mismatch'
+        assert not ctx.get('exam_selected')
+        with pytest.raises(RuntimeError):
+            live.authorize_action(next(iter(detail['actions'])), detail, ctx)
+    # Revalidation after OCR/animation changes, even if a stale selection was cached.
+    with pytest.raises(RuntimeError):
+        live.authorize_action('course_3', {**listing, 'course_rows': [{**row, 'course_name': actual,
+                              'status': status}], 'all_courses_seen': True}, ctx)
+    stale = {**ctx, 'exam_selected': True, 'selected_course_name': actual}
+    with pytest.raises(RuntimeError):
+        live.authorize_action('confirm_mode', mode, stale)
+    with pytest.raises(RuntimeError):
+        runner.choose_action('start', mode, stale)
+
+
+@pytest.mark.parametrize('target,actual,status', [('自由', '自由课程', None), ('中距离', '中距离课程', '优'),
+                                                   ('', '自由课程', None), ('', '中距离课程', '无成绩')])
+def test_allowed_course_retains_name_through_confirmation(target, actual, status):
+    number = '7' if actual == '自由课程' else '3'
+    action = 'course_' + number
+    row = dict(course_id=number, course_name=actual, action_id=action, locked=False, status=status)
+    listing = _exam_page('exam_list', action, course_rows=[row], all_courses_seen=True)
+    details = _exam_page('exam_detail', 'close_exam_detail', course_name=actual,
+                         exam_selection_applied=True, selected_course_status=status)
+    mode = _exam_page('exam_mode', 'confirm_mode', course_name=actual)
+    actions, reason, ctx = _exam_trace([listing, details, _exam_page('exam_list', 'close_exams'), mode], target)
+    assert (actions, reason) == ([action, 'close_exam_detail', 'close_exams', 'confirm_mode'], 'offline_end')
+    assert ctx['selected_course_name'] == actual
+
+
+def test_auto_free_course_does_not_win_over_unfinished_or_unknown_course():
+    auto = {'mode': 'start', 'plant_options': plant_plan.validate({})}
+    free = dict(course_id='7', course_name='自由课程', status='未挑战', locked=False, action_id='course_7')
+    other = dict(course_id='3', course_name='中距离课程', status='未挑战', locked=False, action_id='course_3')
+    listing = _exam_page('exam_list', 'course_7', all_courses_seen=True, course_rows=[free, other])
+    listing['actions']['course_3'] = {'point': [460, 600]}
+    assert runner.choose_action('start', listing, auto) == 'course_3'
+    for status in ('未挑战', '无成绩', None):
+        other['status'] = status
+        with pytest.raises(RuntimeError):
+            live.authorize_action('course_7', listing, auto)
+    other['status'] = '良'
+    with pytest.raises(RuntimeError):
+        live.authorize_action('course_7', {**listing, 'all_courses_seen': False}, auto)
+    live.authorize_action('course_7', listing, auto)
+
+
+@pytest.mark.parametrize('action', ['confirm_exam', 'confirm_mode'])
+def test_automatic_free_course_must_have_been_selected_from_list(action):
+    page = 'exam_mode' if action == 'confirm_mode' else 'exam_detail'
+    obs = _exam_page(page, action, course_name='自由课程', exam_selection_applied=False)
+    ctx = {'mode': 'start', 'plant_options': plant_plan.validate({}), 'exam_selected': action == 'confirm_mode'}
+    with pytest.raises(RuntimeError, match='free_course_not_verified'):
+        live.authorize_action(action, obs, ctx)
+    live.authorize_action(action, obs, {**ctx, 'pending_exam_course': '自由课程'})
+    live.authorize_action(action, obs, {**ctx, 'plant_options': plant_plan.validate({'exam_course': '自由'})})
+
+
+def test_exam_clicked_course_must_match_automatic_detail_even_if_badge_is_acceptable():
+    row = dict(course_id='3', course_name='中距离课程', action_id='course_3', locked=False, status='未挑战')
+    listing = _exam_page('exam_list', 'course_3', course_rows=[row])
+    pending = _exam_page('exam_detail', 'confirm_exam', course_name='英里课程', exam_selection_applied=False)
+    actions, reason, context = _exam_trace([listing, pending])
+    assert (actions, reason) == (['course_3'], 'selected_course_mismatch')
+    assert not context.get('exam_selected')

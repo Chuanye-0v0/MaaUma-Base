@@ -459,7 +459,14 @@ def install_capture_retention(device):
 
     @wraps(command)
     def dispatched(*args, **kwargs):
+        from core import task_failure_frame
+        if args[-3:] == ('exec-out', 'screencap', '-p'):
+            task_failure_frame.forget()
+            raw = command(*args, **kwargs)
+            task_failure_frame.observed(raw)
+            return raw
         if 'shell' in args and ('input' in args or 'am' in args):
+            task_failure_frame.forget()
             if latest_capture is not None:
                 selected, path = latest_capture
                 if not selected.archive:

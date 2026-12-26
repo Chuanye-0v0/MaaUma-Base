@@ -415,7 +415,7 @@ def observe(raw, tokens, required_variant=None, *, image=None, evolution_policy=
         action('open_exam_event_home', find('活动首页', (360, 750, 680, 900)))
     elif has('已解锁') and has('考试'):
         result['page'] = 'exam_unlock_notice'
-        action('continue_exam_unlock', find('确定', (200, 800, 520, 1100)) or find('关闭', (200, 800, 520, 1100)))
+        action('continue_exam_unlock', find('确定', (200, 760, 520, 1100)) or find('关闭', (200, 760, 520, 1100)))
     elif has('挑战训练员技能考试') and (has('通常养成') or has('考试模式')):
         result['page'] = 'exam_mode_choice'
         action('confirm_exam_challenge', find('训练员技能考试', (100, 400, 620, 900)) or find('确定', (350, 900, 700, 1220)))

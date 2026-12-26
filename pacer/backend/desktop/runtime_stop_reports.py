@@ -40,9 +40,6 @@ def _text_helper(root):
 def _resolve(host,request):
     from desktop.native_stop_diagnostics import resolve_registered_run
     return resolve_registered_run(host,{key:request[key]for key in ('action','mode','run_id','endpoint','request_id')if key in request})
-def _enabled(root):
-    try:return feedback._enabled(root)
-    except Exception:return False
 def _public(evidence):
     if evidence.get('status')!='available':return None
     raw=evidence['image_bytes'];meta=evidence['metadata']
@@ -128,7 +125,7 @@ def evidence_for_host(host,request):
         _logger.debug("Saved stop evidence unavailable for preview (%s)", type(diagnostic_error).__name__)
     return {'ok':True,'status':evidence['status'],'context':evidence.get('context'),'image':_public(evidence),
         'image_unavailable_reason':None if evidence['status']=='available'else _image_reason(evidence),
-        'include_screenshot_default':_enabled(root)and (evidence.get('context')or {}).get('frame_relation')in {'at_stop','last_observed'},
+        'include_screenshot_default':False,
         'read_only':True,'device_actions':0,'network_requests':0}
 
 def _historical(root,run,context):
@@ -184,6 +181,29 @@ def _historical(root,run,context):
             'metadata':{'width':w,'height':h,'size_bytes':len(raw)}}
     except Exception:return None
 
+def _receipt_path(root,context):
+    # The text and image drafts are different bodies. A confirmed receipt for
+    # either belongs to this one stop, even when the report window is reopened.
+    if not isinstance(context,dict) or not context.get('run_id') or not context.get('stop_recorded_at'):
+        return None
+    identity=[context.get(k) for k in ('run_id','segment_id','stop_recorded_at','stop_reason')]
+    key=hashlib.sha256(json.dumps(identity,ensure_ascii=False).encode('utf8')).hexdigest()
+    path=root/FOLDER/'receipts'/(key+'.json')
+    if not path.resolve().is_relative_to(root):raise ValueError('runtime_stop_report_path_invalid')
+    return path
+
+
+def _receipt(root,context):
+    path=_receipt_path(root,context)
+    if path is None or not path.is_file():return None
+    data=_read(path,4096)
+    if not feedback._FEEDBACK_ID.fullmatch(str(data.get('feedback_id',''))) or data.get('screenshot_count') not in (0,1):
+        return None
+    return {'ok':True,'feedback_id':data['feedback_id'],'status':'open','idempotent':True,
+            'screenshot_count':data['screenshot_count'],'submission_confirmed':True,
+            'attachment_status':'submitted_with_image' if data['screenshot_count'] else 'text_only'}
+
+
 def prepare_for_host(host,request):
     root=_root(host);include=request.get('include_screenshot')is True;expected=request.get('context')
     evidence={'status':'no_saved_stop_frame'};run=None;outer={}
@@ -201,6 +221,8 @@ def prepare_for_host(host,request):
     if context is None:
         identifier=request.get('run_id');context={'run_id':identifier if isinstance(identifier,str)and _ID.fullmatch(identifier)else None,
             'segment_id':None,'segment_status':'not_recorded','context_status':'not_revalidated'}
+    if include and (status!='available' or context.get('frame_relation') not in {'at_stop','last_observed'}):
+        return {'ok':False,'code':'error_feedback_stop_changed','screenshot_count':0,'network_requests':0,'device_actions':0}
     helper=_text_helper(root);identifier=str(uuid.uuid4())
     message=request.get('message');stack=request.get('stack_trace');version=request.get('app_version')
     if any(not isinstance(value,str)for value in (message,stack,version))or len(message)>8000 or len(stack)>24000 or len(version)>100:
@@ -215,22 +237,41 @@ def prepare_for_host(host,request):
     if context.get('frame_relation')in {'historical_context','legacy_unverified'}:
         detail+='图片仅作历史上下文；无法确认与停止步骤相同，不能作为停机现场。\n'
     detail+=json.dumps(context,ensure_ascii=False,sort_keys=True)+'\n外层控制与上一育成段（分开记录）：\n'+json.dumps(outer,ensure_ascii=False,sort_keys=True)+'\n界面附加信息（可能含上一育成段）：\n'+stack
+    current=outer.get('current_stop_context') if outer.get('selection_scope')=='current_attempt' else None
+    if not isinstance(current,dict):current={}
+    actions=[]
+    pending=current.get('pending_action') or {}
+    for label,action in (('当前步骤',current.get('step')),('待确认动作',pending.get('action_id') if isinstance(pending,dict) else None)):
+        if helper._diagnostic_id(action):actions.append(label+' · '+action)
+    reason=helper._diagnostic_id(context.get('stop_reason')) or helper._diagnostic_id(current.get('reason'))
+    if reason:message='停止原因：'+reason+'\n'+message
     payload=helper._payload({'app_version':version,'exception_type':'RuntimeStop','message':message,
-        'stack_trace':detail,'recent_actions':[],'report_context':'training'},identifier)
+        'stack_trace':detail,'recent_actions':actions,'report_context':'training'},identifier)
+    payload['area']='Pacer 停机报告'
     if status=='available':
         payload['attachment']={'name':'runtime-stop.jpg','media_type':'image/jpeg',
             'data_base64':base64.b64encode(evidence['image_bytes']).decode('ascii')}
+    # A re-open of the exact same stop and consent choice should recover the same receipt.
+    # Do not derive an id from a generic unbound error message.
+    if context.get('run_id') and context.get('stop_recorded_at'):
+        seed=json.dumps({k:v for k,v in payload.items() if k!='submission_id'},ensure_ascii=False,sort_keys=True)
+        identifier=str(uuid.uuid5(uuid.NAMESPACE_URL,'maauma:pacer:'+hashlib.sha256(seed.encode('utf8')).hexdigest()))
+        payload['submission_id']=identifier
     body=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode('utf8')
-    preview='MaaUma 停止报告\n版本：'+payload['app_version']+'\n'+payload['actual']+'\n'+(
-        ('附上历史游戏画面作上下文，不能作为停机现场。'if context.get('frame_relation')in {'historical_context','legacy_unverified'}
-            else '附上停止前已观察的游戏画面；采集与停止时间已记录。')if status=='available'
-        else '本次未附截图；可继续提交文字报告。')
+    digest=hashlib.sha256(body).hexdigest()
+    draft={'schema_version':SCHEMA,'report_id':identifier,'context':context,'attachment_status':status,
+           'payload':payload,'outer_context':outer,'body_sha256':digest}
+    preview=helper._preview(draft)
     path=root/FOLDER/identifier/'report.json'
     if not path.resolve().is_relative_to(root):raise ValueError('runtime_stop_report_path_invalid')
-    _write(path,{'schema_version':SCHEMA,'report_id':identifier,'context':context,'attachment_status':status,
-        'payload':payload,'outer_context':outer,'body_sha256':hashlib.sha256(body).hexdigest()})
+    if path.is_file():
+        old=_read(path,None)
+        if old.get('body_sha256')!=digest or old.get('payload')!=payload:raise ValueError('runtime_stop_report_changed')
+    else:_write(path,draft)
     return {'ok':True,'report_id':identifier,'preview_text':preview,'screenshot_count':1 if status=='available'else 0,
         'attachment_status':status,'attachment_requested':include,'image_status':evidence['status'],
+        'screenshot_sha256':context.get('frame_sha256') if include else None,
+        'acknowledgement':_receipt(root,context),
         'image_unavailable_reason':None if evidence['status']=='available'else _image_reason(evidence),
         'context':context,'network_requests':0,'device_actions':0}
 
@@ -257,6 +298,8 @@ def submit_for_host(host,request,*,endpoint=feedback.DEFAULT_ENDPOINT):
             raise ValueError('runtime_stop_report_changed')
     body=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode('utf8')
     if hashlib.sha256(body).hexdigest()!=report.get('body_sha256'):raise ValueError('runtime_stop_report_changed')
+    receipt=_receipt(root,report.get('context'))
+    if receipt:return receipt
     ack=report.get('ack')
     submitted={'screenshot_count':1 if attachment is not None else 0,
         'attachment_status':'submitted_with_image'if attachment is not None else 'text_only',
@@ -267,8 +310,15 @@ def submit_for_host(host,request,*,endpoint=feedback.DEFAULT_ENDPOINT):
     def progress(done,total):
         print(json.dumps({'schema_version':'maauma.feedback_upload_progress.v1','stage':'upload','completed_parts':done,'total_parts':total}),file=sys.stderr,flush=True)
     feedback_id=feedback._send(body,feedback._endpoint(endpoint),state_path=path.with_name('upload-state.json'),progress=progress)
-    report['ack']=feedback_id;_write(path,report)
-    path.with_name('upload-state.json').unlink(missing_ok=True)
+    report['ack']=feedback_id
+    try:
+        _write(path,report)
+        receipt_path=_receipt_path(root,report.get('context'))
+        if receipt_path is not None:_write(receipt_path,dict(feedback_id=feedback_id,screenshot_count=submitted['screenshot_count']))
+        path.with_name('upload-state.json').unlink(missing_ok=True)
+    except OSError:
+        # A confirmed remote receipt is still useful even when the disk is full.
+        _logger.warning("Unable to save the local stop report receipt")
     return {'ok':True,'feedback_id':feedback_id,'status':'open','idempotent':False,**submitted}
 
 def dispatch_for_host(host,request):

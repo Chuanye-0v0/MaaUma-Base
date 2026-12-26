@@ -91,10 +91,11 @@ class TestUafEventEnergyAndGoldSkill(unittest.TestCase):
             kw = host.log.event.call_args.kwargs
             self.assertEqual(kw["chosen"], 2)
             self.assertGreater(kw["scores"][1], kw["scores"][0])
-            self.assertEqual(kw["scores"], [35.25, 45.81])
+            self.assertEqual(kw["scores"], [31.25, 41.81])
 
-            # 2) Pre-camp (turn=35 / turn=59) & pre-race (turn=42 with 43 scheduled) add +0.30 urgency bonus.
-            for turn, sched in ((35, {}), (59, {}), (42, {"43": "race.1015"})):
+            # 2) Pre-camp (turn=35 / turn=59) & pre-race (turn=42 with 43 scheduled) add +0.30 urgency bonus
+            #    while bond coefficient decays by turn (32..47 -> 0.65, >=48 -> 0.15).
+            for turn, sched, expected_opt2 in ((35, {}, 43.69), (59, {}, 41.19), (42, {"43": "race.1015"}, 43.69)):
                 host_u = _make_host(
                     {"uma_id": 103202, "mode": "parent", "conserve_energy": True, "deck": [{"card_id": 30161}]},
                     {"mood": 5, "hp": 68, "turn": turn, "uaf_fixed": [], "uaf_schedule": sched},
@@ -103,7 +104,7 @@ class TestUafEventEnergyAndGoldSkill(unittest.TestCase):
                     self.assertTrue(ev.Events.handle_options(host_u, page))
                 kw_u = host_u.log.event.call_args.kwargs
                 self.assertEqual(kw_u["chosen"], 2)
-                self.assertEqual(kw_u["scores"][1], 47.69)
+                self.assertEqual(kw_u["scores"][1], expected_opt2)
 
             # 3) Regular mode, near-full hp=111/113 -> Option 1 wins by net stat gain.
             for target in ({}, {"style": "front", "distance_type": "middle"}):

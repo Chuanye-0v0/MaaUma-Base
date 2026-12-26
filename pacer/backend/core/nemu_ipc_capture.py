@@ -11,6 +11,20 @@ DEFAULT_GAME_PACKAGES: tuple[str, ...] = ("com.bilibili.umamusu",)
 _VALID_SIZES = frozenset({(720, 1280), (1280, 720)})
 
 
+def _is_supported_size(size: tuple[int, int]) -> bool:
+    if size in _VALID_SIZES:
+        return True
+    w, h = size
+    if not (isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0):
+        return False
+    if min(w, h) < 360 or w * h > 2160 * 3840:
+        return False
+    return (
+        abs(w * 1280 - h * 720) <= 2 * max(w, h)
+        or abs(w * 720 - h * 1280) <= 2 * max(w, h)
+    )
+
+
 def _configure_lib_signatures(lib) -> None:
     """Configure explicit ctypes prototypes for external_renderer_ipc.dll."""
     cdll_type = ctypes.CDLL
@@ -56,6 +70,7 @@ class NemuIpcCapture:
         self._width = ctypes.pointer(ctypes.c_int(0))
         self._height = ctypes.pointer(ctypes.c_int(0))
         self._pixels = None
+        self._pixel_capacity = 0
         self._lease_key = None
 
     def _candidate_display_ids(self) -> list[tuple[int, str]]:
@@ -89,7 +104,7 @@ class NemuIpcCapture:
             )
             size = (self._width.contents.value, self._height.contents.value)
             last_did, last_result, last_size = display_id, result, size
-            if result == 0 and size in _VALID_SIZES:
+            if result == 0 and _is_supported_size(size):
                 self._display_id = display_id
                 self.dimensions = {
                     "display_id": display_id,
@@ -125,8 +140,10 @@ class NemuIpcCapture:
             self._lease_key = (str(dll_path.resolve()).lower(), self.instance_id, connection_id)
             self._leases[self._lease_key] = self._leases.get(self._lease_key, 0) + 1
         try:
-            self._probe_display_and_size()
-            self._pixels = ctypes.pointer((ctypes.c_ubyte * (720 * 1280 * 4))())
+            _, size = self._probe_display_and_size()
+            needed = size[0] * size[1] * 4
+            self._pixels = ctypes.pointer((ctypes.c_ubyte * needed)())
+            self._pixel_capacity = needed
             return self
         except BaseException:
             self.close()
@@ -144,11 +161,15 @@ class NemuIpcCapture:
         if self._lib is None or self._connection_id <= 0 or self._pixels is None:
             raise RuntimeError("mumu_ipc_not_connected")
         # Race scenes can rotate and background keep-alive tabs can move display IDs.
-        display_id, _ = self._probe_display_and_size()
+        display_id, size = self._probe_display_and_size()
+        needed = size[0] * size[1] * 4
+        if needed > self._pixel_capacity:
+            self._pixels = ctypes.pointer((ctypes.c_ubyte * needed)())
+            self._pixel_capacity = needed
         result = self._lib.nemu_capture_display(
             self._connection_id,
             display_id,
-            720 * 1280 * 4,
+            self._pixel_capacity,
             self._width,
             self._height,
             self._pixels,
@@ -157,7 +178,7 @@ class NemuIpcCapture:
             raise RuntimeError(f"mumu_ipc_capture_failed:display={display_id}:result={result}")
         # This installed MuMu build returns upside-down RGBA, not BGRA.
         width, height = self._width.contents.value, self._height.contents.value
-        if (width, height) not in _VALID_SIZES:
+        if not _is_supported_size((width, height)):
             raise RuntimeError(f"mumu_ipc_resolution_failed:size={(width, height)}")
         self.dimensions["width"] = width
         self.dimensions["height"] = height
@@ -191,3 +212,4 @@ class NemuIpcCapture:
             self._connection_id = 0
         self._display_id = 0
         self._pixels = None
+        self._pixel_capacity = 0

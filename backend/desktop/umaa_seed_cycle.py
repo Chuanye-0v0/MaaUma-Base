@@ -706,6 +706,8 @@ class SeedCycle:
                             raise RuntimeError('operator_stop')
                     if self.clock() > current['wait_deadline'] and not recheck_expired:
                         raise RuntimeError('seed_training_wait_timeout')
+                from core.task_failure_frame import forget
+                forget()  # No frame from the previous phase/round in a new failure.
                 attempt = current.get('attempt')
                 if attempt:
                     source = Path(attempt['output']).resolve()
@@ -1073,7 +1075,9 @@ class SeedCycle:
         complete = state['status'] == 'completed'
         cycle = state['config']['cycle']
         single_adopted = complete and cycle['integrated'] and cycle['max_cycles'] == 1 and state['current'].get('adopted_existing') is True
-        return dict(kind='seed_cycle', ok=complete, game_task_complete=complete, stop_queue=state.get('reason') != 'single_plant_complete' and not single_adopted, reason=state.get('reason'), reason_text=REASONS.get(state.get('reason'), state.get('reason')), completed_cycles=state['completed_cycles'], target_met=state.get('target_met', False), tp_spent=state['tp_spent'], jewel_spent=state['jewel_spent'], output_dir=str(directory), history=state['history'])
+        return dict(kind='seed_cycle', ok=complete, game_task_complete=complete,
+                    seed_phase=state['current'].get('phase'), seed_round=state['current'].get('number'),
+                    seed_total=cycle['max_cycles'], stop_queue=state.get('reason') != 'single_plant_complete' and not single_adopted, reason=state.get('reason'), reason_text=REASONS.get(state.get('reason'), state.get('reason')), completed_cycles=state['completed_cycles'], target_met=state.get('target_met', False), tp_spent=state['tp_spent'], jewel_spent=state['jewel_spent'], output_dir=str(directory), history=state['history'])
 
 def main():
     try:

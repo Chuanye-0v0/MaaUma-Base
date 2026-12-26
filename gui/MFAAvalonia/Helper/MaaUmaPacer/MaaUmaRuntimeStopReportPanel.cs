@@ -2,10 +2,8 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using System.Threading;
-using Avalonia.Threading;
+using Avalonia.Platform.Storage;
 using UmaCutPanel;
 using Avalonia;
 using Avalonia.Controls;
@@ -17,70 +15,126 @@ using Newtonsoft.Json.Linq;
 
 namespace MFAAvalonia.Helper;
 
-/// <summary>One user-opened RuntimeStop draft; previews only backend-bound saved game pixels.</summary>
+/// <summary>Shared local preview and explicit opt-in submission for daily and Pacer stops.</summary>
 public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
 {
     private readonly string packageRoot;
-    private readonly Func<JObject,Task<JObject>> request;
-    private readonly TextBlock status=Text("正在读取本次停止的本地留档…");
-    private readonly TextBlock imageNotice=Text("没有读取当前画面或桌面。");
-    private readonly Image image=new() {Name="PacerStopSavedImage",Height=320,MaxWidth=520,
-        Stretch=Stretch.Uniform,HorizontalAlignment=HorizontalAlignment.Center,IsVisible=false};
-    private readonly Button zoom=new() {Name="PacerStopEnlargeScreenshot",Content=Text("放大留档图"),IsEnabled=false};
-    private readonly TextBox preview=new() {Name="PacerStopReportPreviewText",IsReadOnly=true,
-        AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,MinHeight=100,MaxHeight=180,
-        Text="正在准备脱敏停止摘要……"};
-    private readonly Button copy=new() {Name="PacerCopyStopReport",Content=Text("复制脱敏报告")};
-    private JObject? context;
-    private string mode="career",runId="",message="",details="";
-    private string? reportId,previewText;
+    private readonly Func<JObject, Task<JObject>> request;
+    private readonly Func<JObject, Task<JObject>> upload;
+    private readonly TextBlock status = Text("正在读取本次停止的记录…");
+    private readonly TextBlock imageNotice = Text("只读取这次任务已保存的游戏画面。");
+    private readonly Image image = new() { Name="PacerStopSavedImage", Height=285, MaxWidth=540,
+        Stretch=Stretch.Uniform, HorizontalAlignment=HorizontalAlignment.Center, IsVisible=false };
+    private readonly Button zoom = new() { Name="PacerStopEnlargeScreenshot", Content="放大截图" };
+    private readonly Button save = new() { Name="StopSaveScreenshot", Content="保存截图" };
+    private readonly TextBox preview = new() { Name="PacerStopReportPreviewText", IsReadOnly=true,
+        AcceptsReturn=true, TextWrapping=TextWrapping.Wrap, VerticalContentAlignment=VerticalAlignment.Top,
+        MinHeight=116, MaxHeight=210,
+        Text="正在准备脱敏文字…" };
+    private readonly Button copy = new() { Name="PacerCopyStopReport", Content="复制文字" };
+    private readonly Button submit = new() { Name="StopReportSubmit", Content="一键提交报告" };
+    private readonly CheckBox attach = new() { Name="StopIncludeScreenshot", Content="附带这张停机截图", IsChecked=false };
+    private readonly Button copyId = new() { Name="StopCopyFeedbackId", Content="复制单号", IsVisible=false };
+    private readonly TextBox receipt = new() { Name="StopFeedbackId", IsReadOnly=true, IsVisible=false };
+    private readonly StackPanel picture = new() { Spacing=8 };
+    private readonly Grid comparison = new() { RowSpacing=12, ColumnSpacing=12 };
+    private readonly TextBlock privacy = Text("点击提交后，维护者可在奇宝子工单中查看报告。");
+    private bool? sideBySide;
+    private JObject? context, localRequest;
+    private string mode="career", runId="", message="", details="";
+    private string? reportId, previewText, previewSha, imageSha, frozenImageReport;
+    private byte[]? jpeg;
     private Bitmap? bitmap;
     private Window? zoomWindow;
-    private bool busy,imageAvailable,disposed;
+    private bool busy, disposed, sent;
 
-    public MaaUmaRuntimeStopReportPanel(string packageRoot,Func<JObject,Task<JObject>> request)
+    public MaaUmaRuntimeStopReportPanel(string packageRoot, Func<JObject,Task<JObject>> request,
+        Func<JObject,Task<JObject>>? upload=null)
     {
         this.packageRoot=Path.GetFullPath(packageRoot);
         this.request=request;
-        Name="PacerRuntimeStopReportPanel";Spacing=12;
+        this.upload=upload ?? request;
+        Name="PacerRuntimeStopReportPanel";
+        Spacing=12;
         PacerPolishTheme.Install(this);
         PacerPolishTheme.Bind(this,BackgroundProperty,PacerPolishTheme.Bg);
-        status.Name="PacerStopReportStatus";imageNotice.Name="PacerStopScreenshotNotice";
+        status.Name="PacerStopReportStatus";
+        imageNotice.Name="PacerStopScreenshotNotice";
         status.FontWeight=FontWeight.SemiBold;
         imageNotice.FontSize=PacerPolishTheme.HintSize;
         PacerPolishTheme.Bind(imageNotice,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
-        PacerPolishTheme.Secondary(zoom);
-        PacerPolishTheme.Secondary(copy);
+        PacerPolishTheme.Primary(submit);
+        foreach(var b in new[]{copy,zoom,save,copyId})PacerPolishTheme.Secondary(b);
         preview.FontSize=PacerPolishTheme.BodySize;
         PacerPolishTheme.Bind(preview,TextBox.BackgroundProperty,PacerPolishTheme.Panel2);
         PacerPolishTheme.Bind(preview,TextBox.ForegroundProperty,PacerPolishTheme.Text);
         PacerPolishTheme.Bind(preview,TextBox.BorderBrushProperty,PacerPolishTheme.Line);
-        Children.Add(PacerPolishTheme.Card(status));
-        var imageHeading=PacerPolishTheme.TextBlock("留档游戏画面",PacerPolishTheme.SectionSize);
-        imageHeading.FontWeight=FontWeight.SemiBold;
-        Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=10,Children={imageHeading,imageNotice,image,zoom}}));
-        var textPreview=new Expander {Header=Text("脱敏文字预览"),Content=PacerPolishTheme.Card(preview,12),IsExpanded=true,
-            FontSize=PacerPolishTheme.BodySize,HorizontalContentAlignment=HorizontalAlignment.Stretch};
-        PacerPolishTheme.Bind(textPreview,Expander.ForegroundProperty,PacerPolishTheme.Text);
-        PacerPolishTheme.Bind(textPreview,Expander.BackgroundProperty,PacerPolishTheme.Panel);
-        PacerPolishTheme.Bind(textPreview,Expander.BorderBrushProperty,PacerPolishTheme.Line);
-        Children.Add(textPreview);
-        if(!StrategyPackCatalog.IsSessionLaunch)Children.Add(copy);
-        copy.Click+=async(_,_)=> {
+        var actions=new StackPanel {Spacing=9,Children={status}};
+        if(!StrategyPackCatalog.IsSessionLaunch)
+        {
+            privacy.FontSize=PacerPolishTheme.HintSize;
+            actions.Children.Add(privacy);
+            actions.Children.Add(attach);
+            actions.Children.Add(new WrapPanel {Children={submit,copy,copyId}});
+            actions.Children.Add(receipt);
+            foreach(var b in new[]{submit,copy,copyId})b.Margin=new Thickness(0,0,8,4);
+        }
+        Children.Add(PacerPolishTheme.Card(actions,12));
+        comparison.Children.Add(PacerPolishTheme.Card(new StackPanel {Spacing=8,Children={
+            PacerPolishTheme.TextBlock("脱敏文字预览",PacerPolishTheme.SectionSize),preview}},12));
+        picture.Children.Add(imageNotice);
+        picture.Children.Add(image);
+        var imageTools=new StackPanel {Spacing=8,Orientation=Orientation.Horizontal,
+            HorizontalAlignment=HorizontalAlignment.Center,Children={zoom}};
+        if(!StrategyPackCatalog.IsSessionLaunch)imageTools.Children.Add(save);
+        picture.Children.Add(imageTools);
+        comparison.Children.Add(PacerPolishTheme.Card(picture,12));
+        Children.Add(comparison);
+        comparison.SizeChanged+=(_,_)=>ArrangePreview();
+        ArrangePreview();
+        attach.IsCheckedChanged+=(_,_)=>{
+            if(!sent&&!busy&&jpeg!=null)
+                status.Text=attach.IsChecked==true?"将提交脱敏文字和 1 张截图":"将只提交脱敏文字";
+        };
+        copy.Click+=async(_,_)=>{
             if(TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)await CopyCurrentAsync(clipboard.SetTextAsync);
         };
-        zoom.Click+=(_,_)=> {
+        submit.Click+=async(_,_)=>await SubmitCurrentAsync();
+        copyId.Click+=async(_,_)=>{
+            if(!sent || receipt.Text==null)return;
+            try {
+                var clipboard=TopLevel.GetTopLevel(this)?.Clipboard ?? throw new IOException();
+                await clipboard.SetTextAsync(receipt.Text);
+                status.Text="已复制反馈单号，可在群里发给奇宝子查询。";
+            } catch {status.Text="复制失败，可直接选中下方单号复制。";}
+        };
+        save.Click+=async(_,_)=>await SaveImageAsync();
+        zoom.Click+=(_,_)=>{
             if(bitmap==null)return;
             zoomWindow?.Close();
-            zoomWindow=new Window {Title="本次停止的留档游戏画面",Width=500,Height=850,
+            zoomWindow=new Window {Title="本次停机截图",Width=500,Height=800,
                 WindowStartupLocation=WindowStartupLocation.CenterOwner,
                 Content=new Image {Source=bitmap,Stretch=Stretch.Uniform}};
             PacerPolishTheme.Install(zoomWindow);
-            PacerPolishTheme.Bind(zoomWindow,TemplatedControl.BackgroundProperty,PacerPolishTheme.Bg);
-            PacerPolishTheme.Bind(zoomWindow,TemplatedControl.ForegroundProperty,PacerPolishTheme.Text);
             if(TopLevel.GetTopLevel(this) is Window owner&&owner.IsVisible)zoomWindow.Show(owner);else zoomWindow.Show();
         };
         Buttons();
+    }
+
+    public static MaaUmaRuntimeStopReportPanel Local(string root)
+        =>new(root,new MaaUmaErrorFeedbackPanel.ReportClient(root).Request);
+
+    public Window CreateWindow(string title)
+    {
+        var window=new Window {Title=title,Width=856,Height=696,MinWidth=480,MinHeight=420,
+            WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        PacerPolishTheme.Install(window);
+        PacerPolishTheme.Bind(window,TemplatedControl.BackgroundProperty,PacerPolishTheme.Bg);
+        PacerPolishTheme.Bind(window,TemplatedControl.ForegroundProperty,PacerPolishTheme.Text);
+        window.Content=new ScrollViewer {Content=this,Padding=new Thickness(16,16,24,16),
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
+        window.Closed+=(_,_)=>Dispose();
+        return window;
     }
 
     private static TextBlock Text(string value)=>PacerPolishTheme.TextBlock(value);
@@ -108,108 +162,248 @@ public sealed class MaaUmaRuntimeStopReportPanel : StackPanel, IDisposable
     private static string Time(JToken? value)=>DateTimeOffset.TryParse(value?.Type==JTokenType.Date
         ? value.ToString(Newtonsoft.Json.Formatting.None).Trim('"') : S(value),out var date)
         ? date.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : "未记录";
+    private void ArrangePreview()
+    {
+        var split=jpeg!=null&&comparison.Bounds.Width>=660;
+        if(sideBySide==split)return;
+        sideBySide=split;
+        comparison.ColumnDefinitions=new(split?"*,292":"*");
+        comparison.RowDefinitions=new(split?"Auto":"Auto,Auto");
+        Grid.SetColumn(comparison.Children[1],split?1:0);
+        Grid.SetRow(comparison.Children[1],split?0:1);
+        preview.MaxHeight=split?363:210;
+        preview.Height=split?363:double.NaN;
+        image.Height=split?304:285;
+    }
+
     private void Buttons()
     {
-        copy.IsEnabled=!busy&&!disposed;
-        zoom.IsEnabled=imageAvailable&&!disposed;
+        var ready=!busy&&!disposed&&!StrategyPackCatalog.IsSessionLaunch&&reportId!=null;
+        copy.IsEnabled=ready;
+        submit.IsEnabled=ready&&!sent;
+        submit.Content=sent?"已提交":"一键提交报告";
+        attach.IsVisible=jpeg!=null&&!sent;
+        attach.IsEnabled=ready&&!sent&&jpeg!=null;
+        privacy.IsVisible=!sent;
+        privacy.Text=jpeg==null?"只有点击提交，维护者才会在奇宝子工单中看到下方文字。":
+            "报告仅供维护者排查。截图不会自动打码，勾选前请核对昵称和账号信息。";
+        ArrangePreview();
+        save.IsVisible=zoom.IsVisible=jpeg!=null;
+        save.IsEnabled=zoom.IsEnabled=jpeg!=null&&!disposed&&!busy;
+        copyId.IsVisible=receipt.IsVisible=sent;
     }
+
     public void SetReport(string mode,string? runId,string? message,string? details)
     {
-        if(busy)return;
+        if(busy||disposed)return;
         this.mode=mode;this.runId=runId??"";this.message=Limited(message,8000);this.details=Limited(details,24000);
-        reportId=previewText=null;context=null;
-        imageAvailable=false;image.IsVisible=false;image.Source=null;bitmap?.Dispose();bitmap=null;
+        localRequest=context=null;
+        previewSha=reportId=previewText=frozenImageReport=imageSha=null;
+        sent=false;attach.IsChecked=false;receipt.Text=null;
+        zoomWindow?.Close();zoomWindow=null;
+        jpeg=null;image.IsVisible=false;image.Source=null;bitmap?.Dispose();bitmap=null;
         Buttons();
     }
+
+    public void SetDailyFailure()
+    {
+        if(busy||disposed)return;
+        SetReport("daily",null,null,null);
+        localRequest=new JObject {["action"]="prepare_task_failure",["app_version"]=AppVersion()};
+    }
+
+    public void SetUafFailure(string run,int round,string stamp)
+    {
+        if(busy||disposed)return;
+        SetReport("uaf",run,null,null);
+        localRequest=new JObject {["action"]="prepare_uaf_failure",["app_version"]=AppVersion(),
+            ["run_id"]=run,["round"]=round,["paused_at"]=stamp};
+    }
+
     private string AppVersion()
     {
         try {
             var value=S(JObject.Parse(File.ReadAllText(Path.Combine(packageRoot,"interface.json"),Encoding.UTF8))["version"],64);
-            return Regex.IsMatch(value,@"\A[0-9A-Za-z.+_-]{1,64}\z")?value:"unknown";
+            return System.Text.RegularExpressions.Regex.IsMatch(value,@"\A[0-9A-Za-z.+_-]{1,64}\z")?value:"unknown";
         }catch{return "unknown";}
+    }
+
+    private void ShowImage(JObject result)
+    {
+        if(result["image"] is not JObject saved)
+        {
+            imageNotice.Text=MissingImage(result);
+            return;
+        }
+        if(localRequest==null && S(context?["frame_relation"]) is not ("at_stop" or "last_observed"))
+        {
+            imageNotice.Text="留档图来自更早的操作，无法对应本次停机。此处只提供文字报告。";
+            return;
+        }
+        var data=Convert.FromBase64String((string?)saved["data_base64"]??"");
+        var hash=Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+        if(S(saved["media_type"])!="image/jpeg" || data.Length is < 4 or > 8388608
+           || data[0]!=0xff || data[1]!=0xd8 || data[2]!=0xff || data[^2]!=0xff || data[^1]!=0xd9
+           || hash!=S(saved["sha256"]) || localRequest==null&&hash!=S(context?["frame_sha256"]))
+            throw new IOException();
+        using var stream=new MemoryStream(data,false);
+        var candidate=new Bitmap(stream);
+        if(candidate.PixelSize.Width!=(int?)saved["width"] || candidate.PixelSize.Height!=(int?)saved["height"]
+           || candidate.PixelSize.Width is <1 or >1600 || candidate.PixelSize.Height is <1 or >1600)
+        {candidate.Dispose();throw new IOException();}
+        bitmap=candidate;image.Source=bitmap;image.IsVisible=true;
+        jpeg=data;imageSha=hash;
+        imageNotice.Text=mode=="uaf"?"本局暂停时留存的最后一张游戏画面，实际停机页面可能已变化。":
+            mode=="daily"?"停止前的游戏画面\n"+Time(saved["captured_at"]):
+            (S(context?["frame_relation"])=="at_stop"?"停机时保存的游戏画面":"停止前最后观察到的游戏画面，页面可能已变化")+
+            "\n停止时间 "+Time(context?["stop_recorded_at"])+" · 截图时间 "+Time(context?["captured_at"]);
+    }
+
+    private JObject PacerDraft(bool include)=>new() {["action"]="prepare_runtime_stop_report",["mode"]=mode,["run_id"]=runId,
+        ["context"]=context?.DeepClone(),["include_screenshot"]=include,["app_version"]=AppVersion(),
+        ["message"]=message,["stack_trace"]=details};
+
+    private static string ReportKey(JObject response)
+    {
+        if((bool?)response["ok"]!=true||!Guid.TryParseExact(S(response["report_id"]),"D",out var id))throw new IOException();
+        return id.ToString("D");
     }
 
     public async Task LoadEvidenceAsync()
     {
-        if(busy||disposed)return;
+        if(busy||disposed||reportId!=null)return;
         busy=true;Buttons();
-        try {
-            var result=await request(new JObject {["action"]="runtime_stop_evidence",["mode"]=mode,["run_id"]=runId});
-            if(disposed)return;
-            context=(result["context"] as JObject)?.DeepClone() as JObject;
-            if((bool?)result["ok"]==true && S(result["status"])=="available" && result["image"] is JObject saved) {
-                var encoded=saved["data_base64"]?.Type==JTokenType.String?saved["data_base64"]!.Value<string>()??"":"";
-                var data=Convert.FromBase64String(encoded);
-                if(S(saved["media_type"])!="image/jpeg" || data.Length<=0
-                    || data.Length<3 || data[0]!=0xff || data[1]!=0xd8 || data[2]!=0xff
-                    || !string.Equals(Convert.ToHexString(SHA256.HashData(data)),S(saved["sha256"],64),StringComparison.OrdinalIgnoreCase))
-                    throw new IOException();
-                using var stream=new MemoryStream(data,false);
-                var candidate=new Bitmap(stream);
-                if(candidate.PixelSize.Width!=(int?)saved["width"] || candidate.PixelSize.Height!=(int?)saved["height"]
-                    || candidate.PixelSize.Width<=0 || candidate.PixelSize.Height<=0) {candidate.Dispose();throw new IOException();}
-                bitmap=candidate;image.Source=bitmap;image.IsVisible=true;imageAvailable=true;
-                var cached=S(context?["frame_scope"]).Contains("before",StringComparison.OrdinalIgnoreCase);
-                var relation=S(context?["frame_relation"]);
-                var historical=relation is "historical_context" or "legacy_unverified";
-                var age=(double?)context?["frame_age_seconds"];
-                var warning=S(context?["frame_warning"]) switch {
-                    "turn_changed_since_frame"=>"画面采集后脚本回合序号已变化，无法对应停止步骤。",
-                    "earlier_observation"=>"这是停止前已观察的画面，不能据此确认停止瞬间页面。",
-                    "capture_binding_not_recorded"=>"旧留档没有连续观察来源，无法确认停止步骤。",
-                    "owner_turn_not_recorded"=>"画面对应的脚本回合序号未记录。",
-                    _=>""
-                };
-                imageNotice.Text=(historical?"历史游戏画面，仅作上下文；不是停机现场。":
-                    cached?"停止前最近已观察的游戏画面（非实时；页面可能已变化）。":"当时保存的游戏画面。")+
-                    "\n停止记录："+Time(context?["stop_recorded_at"])+"；画面采集："+Time(context?["captured_at"])+
-                    (age.HasValue?"\n画面早于停止记录 "+age.Value.ToString("0.###")+" 秒。":"")+
-                    (warning.Length>0?"\n"+warning:"")+
-                    "\n局号："+S(context?["run_id"],160)+"；停止原因："+S(context?["stop_reason"],160)+
-                    "\n此图来自已存的游戏画面，不会截取当前游戏或桌面。";
-            } else {
-                imageNotice.Text=MissingImage(result);
+        try
+        {
+            JObject evidence,draft;
+            if(localRequest!=null)
+            {
+                evidence=draft=await request((JObject)localRequest.DeepClone());
             }
-        }catch {
-            imageAvailable=false;image.Source=null;image.IsVisible=false;bitmap?.Dispose();bitmap=null;
-            imageNotice.Text="留档图暂未读取或未能核对，不会采现在的画面替代。";
+            else
+            {
+                try { evidence=await request(new JObject {["action"]="runtime_stop_evidence",["mode"]=mode,["run_id"]=runId}); }
+                catch {evidence=new JObject();}
+                if(disposed)return;
+                context=(evidence["context"] as JObject)?.DeepClone() as JObject;
+                draft=await request(PacerDraft(false));
+            }
+            if(disposed)return;
+            if((bool?)draft["ok"]!=true)
+            {
+                status.Text=S(draft["code"]) switch {
+                    "error_feedback_no_task_failure"=>"尚无可查看的失败记录。",
+                    "error_feedback_stop_changed"=>"本次停机记录已变化，请返回总览重新打开。",
+                    _=>"未能读取本地报告，请关闭后重试。"};
+                preview.Text="未提交任何内容。";imageNotice.Text="没有读取当前屏幕。";return;
+            }
+            var id=ReportKey(draft);
+            var text=S(draft["preview_text"],65537);
+            if(string.IsNullOrWhiteSpace(text)||text.Length>65536||localRequest==null&&(int?)draft["screenshot_count"]!=0)
+                throw new IOException();
+            previewSha=S(draft["preview_sha256"],64);
+            preview.Text=previewText=text;
+            reportId=id;
+            try {ShowImage(evidence);}
+            catch {imageNotice.Text="截图未能核对，只可提交文字。不会补截当前画面。";}
+            status.Text=jpeg!=null?"本地预览 · 默认只提交文字":"本地预览 · 本次仅有文字";
+            if(draft["acknowledgement"] is JObject ack)ShowReceipt(ack);
         }
-        try {await PrepareAsync();}
-        catch {status.Text="脱敏摘要暂未准备好，可稍后重试复制。";}
+        catch {status.Text="脱敏摘要暂时不可用，请重新打开报告。";preview.Text="未提交任何内容。";}
         finally {busy=false;Buttons();}
     }
 
-    private async Task<bool> PrepareAsync()
+    private void ShowReceipt(JObject result)
     {
-        if(reportId!=null&&previewText!=null)return true;
-        const bool wanted=false;
-        var response=await request(new JObject {["action"]="prepare_runtime_stop_report",["mode"]=mode,["run_id"]=runId,
-            ["context"]=context?.DeepClone(),["include_screenshot"]=wanted,["app_version"]=AppVersion(),
-            ["message"]=message,["stack_trace"]=details});
-        var count=(int?)response["screenshot_count"];
-        if((bool?)response["ok"]!=true || !Guid.TryParseExact(S(response["report_id"]),"D",out var id)
-            || response["preview_text"]?.Type!=JTokenType.String || count is not (0 or 1)
-            || !wanted&&count==1)throw new IOException();
-        var text=S(response["preview_text"],65537);
-        if(string.IsNullOrWhiteSpace(text)||text.Length>65536)throw new IOException();
-        reportId=id.ToString("D");previewText=text;preview.Text=text;
-        status.Text="已准备本地脱敏摘要，不会上传。";
-        return true;
+        var key=S(result["feedback_id"]);
+        if((bool?)result["submission_confirmed"]!=true || key.Length!=39||!key.StartsWith("BF-",StringComparison.Ordinal)
+           ||!Guid.TryParseExact(key[3..],"D",out _)||(int?)result["screenshot_count"] is not (0 or 1))
+            throw new IOException();
+        sent=true;
+        receipt.Text=key;
+        var included=(int?)result["screenshot_count"]==1;
+        attach.IsChecked=included&&jpeg!=null;
+        status.Text=(included?"报告已收到，含 1 张截图。":"文字报告已收到，未附截图。")+"请保留单号，奇宝子会按单号同步工单。";
+    }
+
+    public async Task SubmitCurrentAsync()
+    {
+        if(StrategyPackCatalog.IsSessionLaunch||busy||disposed||sent||reportId==null)return;
+        var include=attach.IsChecked==true;
+        if(include&&(jpeg==null||imageSha==null))return;
+        busy=true;Buttons();submit.Content="正在提交…";
+        try
+        {
+            JObject input;
+            if(localRequest!=null)
+            {
+                input=new JObject {["action"]="submit",["report_id"]=reportId,
+                    ["preview_sha256"]=previewSha,["include_screenshot"]=include};
+                if(include)input["screenshot_sha256"]=imageSha;
+            }
+            else
+            {
+                if(include&&frozenImageReport==null)
+                {
+                    var draft=await request(PacerDraft(true));
+                    if(disposed)return;
+                    if((bool?)draft["ok"]!=true||(int?)draft["screenshot_count"]!=1
+                       || S(draft["screenshot_sha256"])!=imageSha||S(draft["preview_text"],65537)!=previewText)
+                    {
+                        status.Text="停机记录或图片已变化，未提交。请重新打开核对，或取消勾选后只提交已预览的文字。";
+                        return;
+                    }
+                    frozenImageReport=ReportKey(draft);
+                }
+                input=new JObject {["action"]="submit_runtime_stop_report",["report_id"]=include?frozenImageReport:reportId};
+            }
+            status.Text=include?"正在提交文字和 1 张截图…":"正在提交文字…";
+            var result=await upload(input);
+            if(disposed)return;
+            if((bool?)result["ok"]!=true)
+            {
+                status.Text=S(result["code"]) switch {
+                    "error_feedback_stop_changed"=>"记录或截图已变化，未提交。请重新打开核对，或取消勾选后只发文字。",
+                    "runtime_stop_report_rate_limited" or "error_feedback_rate_limited"=>"提交过于频繁，稍后可重试。",
+                    "error_feedback_rejected" or "bug_feedback_too_large"=>"服务未接受这份报告，可复制文字反馈。",
+                    _=>"尚未收到有效回执。可重试同一份报告，或复制文字反馈。"};
+                return;
+            }
+            ShowReceipt(result);
+        }
+        catch {status.Text="暂未确认提交成功。可重试同一份报告，或复制文字反馈。";}
+        finally {busy=false;Buttons();}
+    }
+
+    private async Task SaveImageAsync()
+    {
+        if(StrategyPackCatalog.IsSessionLaunch||busy||disposed||jpeg==null)return;
+        try
+        {
+            var storage=TopLevel.GetTopLevel(this)?.StorageProvider??throw new IOException();
+            var file=await storage.SaveFilePickerAsync(new FilePickerSaveOptions {
+                Title="保存停机截图",SuggestedFileName="MaaUma-停机截图.jpg",DefaultExtension="jpg",
+                FileTypeChoices=[new FilePickerFileType("JPEG 图片"){Patterns=["*.jpg"]}]});
+            if(file==null||disposed)return;
+            await using var stream=await file.OpenWriteAsync();
+            if(stream.CanSeek)stream.SetLength(0);
+            await stream.WriteAsync(jpeg);
+            status.Text="已保存预览中的截图。";
+        }
+        catch {status.Text="截图保存失败，请换个位置重试。";}
     }
 
     public async Task CopyCurrentAsync(Func<string,Task> copyText)
     {
-        if(StrategyPackCatalog.IsSessionLaunch||busy||disposed)return;
-        busy=true;Buttons();
-        try {
-            await PrepareAsync();await copyText(previewText!);
-            status.Text="已复制脱敏文字报告。";
-        }catch {status.Text="脱敏报告暂未准备好，可稍后重试复制。";}
-        finally {busy=false;Buttons();}
+        if(StrategyPackCatalog.IsSessionLaunch||busy||disposed||previewText==null)return;
+        try {await copyText(previewText);status.Text="已复制脱敏文字。";}
+        catch {status.Text="复制失败，可直接选中预览中的文字复制。";}
     }
+
     public void Dispose()
     {
-        if(disposed)return;disposed=true;zoomWindow?.Close();zoomWindow=null;
-        image.Source=null;bitmap?.Dispose();bitmap=null;Buttons();
+        if(disposed)return;
+        disposed=true;zoomWindow?.Close();zoomWindow=null;
+        image.Source=null;bitmap?.Dispose();bitmap=null;jpeg=null;Buttons();
     }
 }

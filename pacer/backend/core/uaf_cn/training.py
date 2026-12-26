@@ -205,8 +205,8 @@ class Training:
         self.log.event('decision',turn=turn,raw=choice['raw_action'],chosen=choice['action'],
                        message=f"第 {turn+1} 回合 · {hud['date']} · 体力 {hud['vital']} · {choice['action']}")
         bonds={str(row['card_id']):row['bond'] for row in board['cards'] if row.get('bond') is not None}
-        self.save(mood=board['mood'],hp=board['vital'],unlocked=board['ryoka_unlocked'],bonds=bonds,
-                  wins_by_color=board['wins_by_color'],stat_caps=board['stat_caps'],tracked_grid=grid)
+        self.save(mood=board['mood'],hp=board['vital'],bad_skin=board['bad_skin'],unlocked=board['ryoka_unlocked'],bonds=bonds,
+                  stats=list(board['stats']),wins_by_color=board['wins_by_color'],stat_caps=board['stat_caps'],tracked_grid=grid)
         return entry,current
 
     def conversion(self, entry, mode):

@@ -101,7 +101,7 @@ def assemble_board(plan, state, hud, tabs, grid):
     board = dict(turn=turn, uma_id=plan['uma_id'], goal_turns=sorted(plan['goals']),
                  stats=stats[:5], skill_pt=stats[5], vital=hud['vital'], max_vital=hud['max_vital'],
                  mood=mood, race_streak=state.get('race_streak', 0),
-                 bad_skin=bool(state.get('bad_skin')), ryoka_unlocked=unlocked,
+                 bad_skin=bool(state.get('bad_skin') or hud.get('clinic_bright')), ryoka_unlocked=unlocked,
                  ryoka_outings_completed=uses, consultation_remaining=consult,
                  uaf_target_level=10*(1+sum(turn >= t for t in CLOCKS)),
                  discipline_levels=grid, heat_remaining=heat, trainings=trainings, cards=cards,

@@ -1,7 +1,8 @@
-"""Small opt-in private error reports; no screenshots, config dump or log scan."""
+"""Preview first. Only the explicit submit action may send a bound game frame."""
 from __future__ import annotations
 
 from datetime import datetime,timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -23,7 +24,7 @@ TASK_LAUNCH_FAILURE_POINTER='logs/task-failures/latest-launch.json'
 TASK_NAMES={'plant':'开种','harvest':'收菜','jjc':'JJC','activities':'日常赛事',
     'daily_legend':'日常传奇赛事','limited_legend':'限时传奇赛','story_event':'活动领奖／转盘',
     'daily_rewards':'每日任务领奖／礼物箱','champions_registration':'大赛报名',
-    'champions_race':'大赛','cleanup':'收尾','seed_cycle':'连续育成',
+    'champions_race':'大赛','cleanup':'收尾','seed_cycle':'连续育成','free_gacha':'免费招募',
     'racing_carnival':'竞速嘉年华','strongest_team':'最强队伍','loh':'英雄谭','guild_daily':'社团日常'}
 JOB_ID=re.compile(r'job-[A-Za-z0-9_-]{1,128}')
 DIAGNOSTIC_ID=re.compile(r'[A-Za-z][A-Za-z0-9_.:-]{0,119}')
@@ -31,14 +32,14 @@ MAX_REQUEST=256*1024
 MAX_REPORT=64*1024
 FEEDBACK_ID=re.compile(r'BF-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}',re.I)
 PAYLOAD_FIELDS={'submission_id','app_version','area','title','steps','expected','actual','contact'}
-NOTICE='仅提交版本、当前异常和最近操作的脱敏文字；不附截图、配置或历史日志。'
+NOTICE='文字已脱敏，不含配置和历史日志。截图需另行勾选。'
 
 _CREDENTIAL_KEY=re.compile(
     r'''(?ix)(["']?(?:activation[_ -]?code|invite[_ -]?code|access[_ -]?token|refresh[_ -]?token|
         authorization|password|passwd|api[_ -]?key|secret(?:[_ -]?(?:key|id))?|
         pushplus[_ -]?token|token|encrypted|device[_ -]?id|binding[_ -]?id|client[_ -]?id|public[_ -]?key|
-        user[_ -]?name|account[_ -]?name|
-        激活码|邀请码|密码|令牌|密钥|用户名)["']?\s*[:=]\s*)
+        user[_ -]?name|account[_ -]?name|(?:mirrorchyan[_ -]?)?cdk|user[_ -]?id|account[_ -]?id|uid|
+        激活码|邀请码|密码|令牌|密钥|用户名|昵称|账号|训练员ID)["']?\s*[:=]\s*)
         (?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)''')
 _TOKENS=re.compile(r'''(?ix)
     \bMI-[a-f0-9]{20,}\b|\b(?:md_|mc_)[A-Za-z0-9._~\-]{8,}|
@@ -218,7 +219,12 @@ def _recent_task_actions(result,events):
         message=event.get('message')
         transition=(re.search(r'\b([A-Za-z][A-Za-z0-9_]{0,79})\s*→\s*([A-Za-z][A-Za-z0-9_]{0,79})(?:[；;\s]|$)',message)
                     if isinstance(message,str) else None)
-        if transition:action=transition[1]+' → '+transition[2]
+        # Keep only exact, known phase labels and bounded counters. No account names or OCR.
+        seed=(re.fullmatch(r'种马 ([0-9]{1,5})/([0-9]{1,5})：(?:开种|检查成熟育成／收菜与因子|检测到已有育成已进入结算页，直接转入收菜与因子阶段)',message)
+              if phase=='seed_cycle' and isinstance(message,str) else None)
+        if seed:action=f'第 {seed[1]}/{seed[2]} 轮 · '+('开种' if message.endswith('开种') else '收菜与因子')
+        elif message=='当前页面不属于本任务，先按已识别路径返回主页':action='识别任务入口并尝试返回主页'
+        elif transition:action=transition[1]+' → '+transition[2]
         elif action and phase:action=phase+' → '+action
         if action and (not actions or actions[-1]!=action):actions.append(action)
     return actions[-8:]
@@ -307,6 +313,15 @@ def _task_failure(root,value):
            or (_diagnostic_id(outcome.get('observed_page')) if isinstance(outcome,dict) else ''))
     details=['任务：'+TASK_NAMES[task]+' ('+task+')','失败时间：'+(failed_at or '未记录'),
              '任务记录：'+job_id]
+    actions=_recent_task_actions(result,events)
+    if task=='seed_cycle':
+        phase={'plant':'开种','wait':'等待育成完成','harvest':'收菜与因子'}.get(_diagnostic_id(result.get('seed_phase')))
+        number,total=result.get('seed_round'),result.get('seed_total')
+        if phase and type(number) is int and type(total) is int and 1<=number<=total<=99999:
+            stage=f'第 {number}/{total} 轮 · {phase}'
+            if not actions:actions.append(stage)
+        elif stage=='seed_cycle':
+            stage=next((a for a in reversed(actions) if a.startswith('第 ')),stage)
     if stage:details.append('最后阶段：'+stage)
     for key,label,limit in (('reason','原因',800),('error_type','异常类型',140),
                             ('error','异常信息',1200),('traceback','调用栈',2400)):
@@ -317,8 +332,11 @@ def _task_failure(root,value):
             ('action_id','execution_status','source_page','observed_page','decision')
             if (text:=_diagnostic_id(outcome.get(key))))
         if boundary:details.append('最近动作状态：'+boundary)
+    info=result.get('failure_frame')
+    sha=info.get('sha256') if isinstance(info,dict) and info.get('job_id')==job_id else None
     return {'task':task,'job_id':job_id,'failed_at':failed_at,
-            'details':'\n'.join(details),'recent_actions':_recent_task_actions(result,events)}
+            'frame_sha256':sha if isinstance(sha,str) and re.fullmatch('[a-f0-9]{64}',sha) else None,
+            'details':'\n'.join(details),'recent_actions':actions}
 
 
 def prepare_task_failure(root,value):
@@ -326,34 +344,86 @@ def prepare_task_failure(root,value):
     if value.get('report_id') is not None:
         report_id=_report_id(value['report_id']);report=_load(root,report_id)
     else:
-        failure=_task_failure(root,value);report_id=str(uuid.uuid4())
+        failure=_task_failure(root,value)
+        # Opening the same stop twice must not create two tickets.
+        key=failure['job_id'] or failure['details']
+        report_id=str(uuid.uuid5(uuid.NAMESPACE_URL,'maauma:daily:'+key))
         task=failure['task']
         payload={'submission_id':report_id,
             'app_version':_text(value.get('app_version'),100) or 'unknown',
-            'area':'任务失败','title':_excerpt('任务启动失败：运行目录不可写' if task=='preflight' and failure['job_id'] is None else '任务失败：'+TASK_NAMES[task],160),
+            'area':'日活停机报告','title':_excerpt('任务启动失败：运行目录不可写' if task=='preflight' and failure['job_id'] is None else '任务失败：'+TASK_NAMES[task],160),
             'steps':'\n'.join(_text(action,300) for action in failure['recent_actions']),
             'expected':'当前任务正常执行并返回完成结果。',
             'actual':_excerpt(failure['details'],4000),'contact':''}
         report={'schema_version':SCHEMA,'report_id':report_id,
             'created_at':datetime.now(timezone.utc).isoformat(),'payload':payload,
-            'task_failure':{key:failure[key] for key in ('task','job_id','failed_at')}}
-        write_json(_path(root,report_id),report)
-    metadata=report.get('task_failure')
-    return {'ok':True,'report_id':report_id,'preview_text':_preview(report),'notice':NOTICE,
-            **(metadata if isinstance(metadata,dict) else {})}
+            'task_failure':{key:failure.get(key) for key in ('task','job_id','failed_at','frame_sha256')}}
+        report=_save_stop(root,report)
+    if not isinstance(report.get('task_failure'),dict):raise FeedbackError('error_feedback_invalid')
+    return _stop_preview(root,report)
+
+
+def _save_stop(root,report):
+    path=_path(root,report['report_id'])
+    if not path.exists():write_json(path,report)
+    return _load(root,report['report_id'])
+
+
+def _stop_preview(root,report):
+    from desktop.stop_evidence import image_for
+    image=image_for(root,report)
+    preview=_preview(report)
+    result={'ok':True,'report_id':report['report_id'],'preview_text':preview,'notice':NOTICE,
+            'preview_sha256':hashlib.sha256(preview.encode('utf8')).hexdigest(),
+            'include_screenshot_default':False,'image':image,'network_requests':0}
+    if 'task_failure' in report:
+        result.update({key:report['task_failure'].get(key) for key in ('task','job_id','failed_at')})
+    previous=report.get('acknowledgement')
+    if isinstance(previous,dict) and FEEDBACK_ID.fullmatch(str(previous.get('feedback_id',''))):
+        result['acknowledgement']=previous
+    return result
+
+
+def prepare_uaf_failure(root,value):
+    from desktop.stop_evidence import uaf_failure
+    try:
+        info,reason,actions=uaf_failure(Path(root).resolve(strict=True),value.get('run_id'),value.get('round'),value.get('paused_at'))
+    except (OSError,TypeError,ValueError,UpdateError,KeyError):
+        raise FeedbackError('error_feedback_stop_changed') from None
+    report_id=str(uuid.uuid5(uuid.NAMESPACE_URL,'maauma:uaf:'+info['run']+':'+info['trace_sha256']))
+    payload=_payload({'app_version':value.get('app_version','unknown'),'exception_type':'UAF 育成暂停',
+        'report_context':'training','recent_actions':actions,
+        'message':f"第 {info['round']} 局 · {info['at']}\n停止原因："+(_text(reason,600) or '未记录')},report_id)
+    payload['area']='Pacer 停机报告'
+    report=_save_stop(root,{'schema_version':SCHEMA,'report_id':report_id,
+        'created_at':datetime.now(timezone.utc).isoformat(),'payload':payload,'uaf_failure':info})
+    return _stop_preview(root,report)
 
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):raise FeedbackError('error_feedback_unavailable')
 
 
-def submit(root,report_id,*,endpoint=DEFAULT_ENDPOINT,timeout=20):
+def submit(root,report_id,*,endpoint=DEFAULT_ENDPOINT,timeout=20,include_screenshot=False,
+           screenshot_sha256=None,preview_sha256=None):
     report_id=_report_id(report_id);report=_load(root,report_id)
+    if type(include_screenshot) is not bool or (not include_screenshot and screenshot_sha256 is not None):
+        raise FeedbackError('error_feedback_invalid')
+    if preview_sha256 is not None and preview_sha256!=hashlib.sha256(_preview(report).encode('utf8')).hexdigest():
+        raise FeedbackError('error_feedback_stop_changed')
     previous=report.get('acknowledgement')
     if (isinstance(previous,dict) and FEEDBACK_ID.fullmatch(str(previous.get('feedback_id','')))
             and previous.get('status') in {'open','triaged','fixed','closed'}):
-        return {'ok':True,'feedback_id':previous['feedback_id'],'status':previous.get('status','open'),'idempotent':True}
-    data=json.dumps(report['payload'],ensure_ascii=False,separators=(',',':')).encode('utf8')
+        return {'ok':True,'feedback_id':previous['feedback_id'],'status':previous.get('status','open'),'idempotent':True,
+                'submission_confirmed':True,'screenshot_count':int(previous.get('screenshot_count')==1)}
+    payload=dict(report['payload'])
+    if include_screenshot:
+        from desktop.stop_evidence import image_for
+        image=image_for(root,report)
+        if not image or not preview_sha256 or image['sha256']!=screenshot_sha256:
+            raise FeedbackError('error_feedback_stop_changed')
+        payload['attachment']={'name':'runtime-stop.jpg','media_type':'image/jpeg','data_base64':image['data_base64']}
+    data=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode('utf8')
     targets=((DEFAULT_ENDPOINT,True),(LEGACY_ENDPOINT,False)) if endpoint==DEFAULT_ENDPOINT else ((endpoint,False),)
     answer=None
     for index,(target,direct) in enumerate(targets):
@@ -384,7 +454,10 @@ def submit(root,report_id,*,endpoint=DEFAULT_ENDPOINT,timeout=20):
         if last:
             raise FeedbackError('error_feedback_unavailable')
     ack={key:answer[key] for key in ('feedback_id','status')}
-    report['acknowledgement']=ack;write_json(_path(root,report_id),report)
+    ack.update(submission_confirmed=True,screenshot_count=int(include_screenshot))
+    report['acknowledgement']=ack
+    try:write_json(_path(root,report_id),report)
+    except OSError:pass  # Keep the verified receipt visible even if the local disk is full.
     return {'ok':True,**ack,'idempotent':answer.get('idempotent') is True}
 
 
@@ -392,5 +465,10 @@ def dispatch(root,value):
     if not isinstance(value,dict):raise FeedbackError('error_feedback_invalid')
     if value.get('action')=='prepare':return prepare(root,value)
     if value.get('action')=='prepare_task_failure':return prepare_task_failure(root,value)
-    if value.get('action')=='submit':return submit(root,value.get('report_id'))
+    if value.get('action')=='prepare_uaf_failure':return prepare_uaf_failure(root,value)
+    if value.get('action')=='submit':
+        if set(value)-{'action','report_id','include_screenshot','screenshot_sha256','preview_sha256'}:
+            raise FeedbackError('error_feedback_invalid')
+        return submit(root,value.get('report_id'),include_screenshot=value.get('include_screenshot',False),
+                      screenshot_sha256=value.get('screenshot_sha256'),preview_sha256=value.get('preview_sha256'))
     raise FeedbackError('error_feedback_invalid')

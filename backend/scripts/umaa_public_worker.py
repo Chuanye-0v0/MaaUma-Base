@@ -25,6 +25,9 @@ def main():
     from scripts.mfa_worker import FileStop
     stop = FileStop(request_path.parent / 'stop', request.get('parent_pid'))
 
+    from core import task_failure_frame
+    token = task_failure_frame.begin(request.get('execute') is True)
+
     def emit(event):
         with (request_path.parent / 'events.jsonl').open('a', encoding='utf8') as stream:
             stream.write(json.dumps(event, ensure_ascii=False) + '\n')
@@ -61,6 +64,11 @@ def main():
             pass
     finally:
         stop.close()
+    try:
+        task_failure_frame.finish(token, request_path.parent, result)
+    except Exception:
+        # Evidence is optional. Never change the outcome or rerun a game action.
+        pass
     (request_path.parent / 'result.json').write_text(json.dumps(result, ensure_ascii=False), encoding='utf8')
     try:
         from desktop.umaa_screenshot_retention import worker_maintenance

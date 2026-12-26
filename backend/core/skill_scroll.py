@@ -31,7 +31,10 @@ def skill_list_frames_match(source, current):
     """
     if source is None or current is None or source.shape != (1280, 720, 3) or (current.shape != source.shape):
         return False
-    return bool(cv2.absdiff(source[470:SKILL_LIST_VISIBLE_BOTTOM, 30:690], current[470:SKILL_LIST_VISIBLE_BOTTOM, 30:690]).max() <= 10)
+    diff = cv2.absdiff(source[470:SKILL_LIST_VISIBLE_BOTTOM, 30:690], current[470:SKILL_LIST_VISIBLE_BOTTOM, 30:690])
+    if diff.max() <= 10:
+        return True
+    return bool(diff[:, :450].max() <= 10 and float((diff.max(axis=2) > 10).mean()) <= 0.01)
 
 def skill_overlap_shell(*, reverse=False, travel_px=SKILL_OVERLAP_TRAVEL_PX):
     """Keep the touch down at the endpoint before releasing, in one ADB call."""

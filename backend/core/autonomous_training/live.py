@@ -12,7 +12,10 @@ from core.skill_scroll import MAX_SKILL_OVERLAP_TRAVEL_PX, skill_overlap_profile
 from core.support_library.live import SupportDevice
 from core.observation_timing import observation_age, observation_is_stale
 from core.action_recovery import ReobserveRequired, action_boundary, await_candidate
-from core.autonomous_training.runner import EVENT_BOOST_FINAL_PAGES, event_boost_change_required
+from core.autonomous_training.runner import (
+    EVENT_BOOST_FINAL_PAGES, event_boost_change_required, auto_free_course_available,
+    checked_exam_course, eligible_exam_status, exam_course_name,
+)
 from core.autonomous_training.finish import finish_control_visible
 from core.autonomous_training.harvest import HARVEST_ACTION_PAGES, REPEATABLE_RESULT_ACTIONS, authorize_harvest_action, mark_harvest_dispatch, NEXT_PAGES, RESULT_ACTIONS
 ACTION_PAGES = {'leave_empty_scenario': 'scenario', 'open_training': 'home', 'close_notice': 'new_scenario', 'forward_harvest': 'training_status', 'cancel_training_status': 'training_status', 'confirm_history': 'history', 'open_skills': 'finish_ready', 'finish_training': 'finish_ready', 'scroll_skill_list': 'skills', 'scroll_skill_reveal_bottom': 'skills', 'scroll_skill_up': 'skills', 'scroll_skill_overlap': 'skills', 'reset_skill_selection': 'skills', 'open_skill_confirmation': 'skills', 'cancel_skill_confirmation': 'skill_confirmation', 'scroll_skill_confirmation': 'skill_confirmation', 'rewind_skill_confirmation': 'skill_confirmation', 'return_harvest_skills': 'skills', 'continue_scenario': 'scenario', 'scenario_next': 'scenario', 'confirm_exam_challenge': 'exam_mode_choice', 'open_exam_event_home': 'exam_event_notice', 'continue_exam_tutorial': 'exam_tutorial', 'continue_exam_unlock': 'exam_unlock_notice', 'exam_list_home': 'exam_list', 'change_exam': 'exam_mode', 'confirm_mode': 'exam_mode', 'scroll_exams': 'exam_list', 'scroll_exams_up': 'exam_list', 'close_exam_detail': 'exam_detail', 'close_exams': 'exam_list', 'confirm_exam': 'exam_detail', 'continue_trainee': 'trainee', 'select_bakushin': 'trainee', 'select_scarlet': 'trainee', 'scroll_trainees': 'trainee', 'select_gold_ship': 'trainee', 'select_vodka': 'trainee', 'select_urara': 'trainee', 'scroll_trainees_up': 'trainee', 'auto_inheritance': 'inheritance', 'continue_inheritance': 'inheritance', 'toggle_borrow': 'inherit_confirm', 'confirm_inheritance': 'inherit_confirm', 'auto_support': 'support_deck', 'continue_support': 'support_deck', 'confirm_auto_support': 'auto_support_confirm', 'select_autonomous': 'final_confirm', 'toggle_event_boost': EVENT_BOOST_FINAL_PAGES, 'continue_autonomous_tutorial': 'autonomous_tutorial', 'start_autonomous': 'final_autonomous', 'open_training_menu': 'autonomous_running', 'confirm_autonomous_start': 'autonomous_start_notice', 'cancel_autonomous_start': 'autonomous_start_notice', 'return_home': 'training_menu', 'return_title_after_disconnect': 'connection_interrupted'}
@@ -232,12 +235,16 @@ def authorize_action(action, observed, context):
         raise RuntimeError('inheritance_not_full')
     if action == 'continue_support' and observed.get('support_full') is not True:
         raise RuntimeError('support_not_full')
-    if action == 'close_exam_detail' and (not (observed.get('exam_selection_applied') is True and observed.get('selected_course_status') == '未挑战')):
-        raise RuntimeError('selected_exam_not_verified')
+    if action in ('confirm_exam', 'close_exam_detail', 'confirm_mode'):
+        course = checked_exam_course(observed, context)
+        if action == 'close_exam_detail' and (
+                observed.get('exam_selection_applied') is not True or not course
+                or not eligible_exam_status(course, observed.get('selected_course_status'), context.get('plant_options') or {})):
+            raise RuntimeError('selected_exam_not_verified')
+        if action == 'confirm_mode' and not context.get('exam_selected'):
+            raise RuntimeError('selected_course_mismatch')
     if action == 'close_exams' and (not context.get('exam_selected')):
         raise RuntimeError('exam_close_not_bound')
-    if action == 'confirm_mode' and (not context.get('exam_selected') or (context.get('selected_course_name') and observed.get('course_name') != context['selected_course_name'])):
-        raise RuntimeError('selected_course_mismatch')
     if action == 'start_autonomous':
         from core.factor_goals import check_training_tp
         check_training_tp(observed.get('tp_cost'))
@@ -284,13 +291,19 @@ def authorize_action(action, observed, context):
             intent_sha = hashlib.sha256(intent_path.read_bytes()).hexdigest() if intent_path is not None else None
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             intent, intent_sha = (None, None)
-        if context.get('finish_submitted') or len(values) != 3 or chain_kind not in (None, 'purchase', 'no_purchase', 'skip_skills') or (chain_kind == 'skip_skills' and (context.get('harvest_active') is not True or context.get('harvest_learn_skills') is not False or observed.get('endpoint') != _public_endpoint() or (observed.get('current_skill_points') != submission.get('accepted_remaining_skill_points')))) or (chain_kind == 'no_purchase' and (context.get('harvest_active') is not True or no_purchase_return.get('submitted') is not True or no_purchase_return.get('evidence_sha256') != submission.get('no_purchase_evidence_sha256') or (observed.get('current_skill_points') != submission.get('accepted_remaining_skill_points')))) or (not isinstance(submission.get('intent_path'), str)) or (not submission['intent_path']) or (submission.get('intent_sha256') != intent_sha) or (not isinstance(intent, dict)) or (intent.get('schema_version') != 'uma.autonomous_finish_entry_intent.v1') or (intent.get('status') != 'dispatch_intent') or (intent.get('action_id') != 'finish_training') or (intent.get('skip_skills') is not True if chain_kind == 'skip_skills' else intent.get('recommended_skills_complete') is not True) or (intent.get('discard_remaining_skill_points_accepted') is not True) or any((intent.get(key) != submission.get(key) for key in (*chain_keys, 'finish_chain_kind', 'finish_ready_observation_sha256', 'finish_ready_frame_sha256', 'accepted_remaining_skill_points', 'plan_id', 'session_id'))) or any((not isinstance(value, str) or len(value) != 64 or any((char not in '0123456789abcdef' for char in value)) for value in values)) or (type(submission.get('accepted_remaining_skill_points')) is not int) or (not finish_control_visible(observed)):
+        if context.get('finish_submitted') or len(values) != 3 or chain_kind not in (None, 'purchase', 'no_purchase', 'skip_skills') or (chain_kind == 'skip_skills' and (context.get('harvest_active') is not True or not (context.get('harvest_learn_skills') is False or (context.get('harvest_low_pt_fast_skip') is True and (observed.get('skill_available_badge') is False or (type(observed.get('current_skill_points')) is int and 0 <= observed['current_skill_points'] < 60)))) or observed.get('endpoint') != _public_endpoint() or (observed.get('current_skill_points') != submission.get('accepted_remaining_skill_points')))) or (chain_kind == 'no_purchase' and (context.get('harvest_active') is not True or no_purchase_return.get('submitted') is not True or no_purchase_return.get('evidence_sha256') != submission.get('no_purchase_evidence_sha256') or (observed.get('current_skill_points') != submission.get('accepted_remaining_skill_points')))) or (not isinstance(submission.get('intent_path'), str)) or (not submission['intent_path']) or (submission.get('intent_sha256') != intent_sha) or (not isinstance(intent, dict)) or (intent.get('schema_version') != 'uma.autonomous_finish_entry_intent.v1') or (intent.get('status') != 'dispatch_intent') or (intent.get('action_id') != 'finish_training') or (intent.get('skip_skills') is not True if chain_kind == 'skip_skills' else intent.get('recommended_skills_complete') is not True) or (intent.get('discard_remaining_skill_points_accepted') is not True) or any((intent.get(key) != submission.get(key) for key in (*chain_keys, 'finish_chain_kind', 'finish_ready_observation_sha256', 'finish_ready_frame_sha256', 'accepted_remaining_skill_points', 'plan_id', 'session_id'))) or any((not isinstance(value, str) or len(value) != 64 or any((char not in '0123456789abcdef' for char in value)) for value in values)) or (type(submission.get('accepted_remaining_skill_points')) is not int) or (not finish_control_visible(observed)):
             raise RuntimeError('finish_submission_not_bound')
     if action.startswith('course_'):
         rows = [r for r in observed.get('course_rows', []) if r.get('action_id') == action]
-        free_statuses_known = all((r.get('locked') is True or r.get('course_name') == '自由课程' or r.get('status') in ('未挑战', '可', '良', '优') for r in observed.get('course_rows', [])))
-        if len(rows) != 1 or rows[0].get('locked') is not False or (not (rows[0].get('status') == '未挑战' or (rows[0].get('course_name') == '自由课程' and observed.get('all_courses_seen') is True and free_statuses_known))):
+        plant_opts = context.get('plant_options') or {}
+        if len(rows) != 1 or rows[0].get('locked') is not False:
             raise RuntimeError('course_not_eligible')
+        course = exam_course_name(rows[0].get('course_name'))
+        if not eligible_exam_status(course, rows[0].get('status'), plant_opts):
+            raise RuntimeError('course_not_eligible')
+        if course == '自由课程' and not plant_opts.get('exam_course') and not auto_free_course_available(observed, plant_opts):
+            raise RuntimeError('course_not_eligible')
+
 
 class AutonomousDevice(SupportDevice):
 
@@ -336,9 +349,12 @@ class AutonomousDevice(SupportDevice):
         if completed:
             from core import factor_designation
             factor_designation.observe(tokens, observed, self.context)
-        if observed['page'] == 'score_record' and completed and (self.context.get('factor_choice_submitted') is True) and (not self.context.get('formation_requested')) and (set(observed['actions']) == {'continue_score_record'}):
+        settling = (completed and self.context.get('factor_choice_submitted') is True
+                    and not self.context.get('formation_requested'))
+        if settling and observed['page'] == 'score_record' and set(observed['actions']) == {'continue_score_record'}:
             observed.update(page='settlement_navigation', actions={'advance_settlement': observed['actions']['continue_score_record']})
-        if observed['page'] == 'unknown' and completed and (self.context.get('factor_choice_submitted') is True) and (not self.context.get('formation_requested')):
+        unlock_at_finish = observed['page'] == 'exam_unlock_notice' and self.context.get('mode') == 'harvest'
+        if settling and (observed['page'] == 'unknown' or unlock_at_finish):
             from core.autonomous_training.harvest_observer import observe_harvest
             navigation = observe_harvest(raw, tokens, allow_navigation=True, evolution_policy=getattr(self, "context", {}).get("evolution_policy"))
             if navigation is not None:

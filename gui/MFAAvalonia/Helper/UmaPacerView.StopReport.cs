@@ -2,12 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
-using Avalonia.Layout;
-using Avalonia.Markup.Xaml.MarkupExtensions;
-using Avalonia.Media;
 using Newtonsoft.Json.Linq;
 using UmaCutPanel;
 
@@ -105,35 +100,36 @@ public sealed partial class UmaPacerView
         return string.Join("\n",details);
     }
 
+    private MaaUmaRuntimeStopReportPanel NewReportPanel()
+    {
+        var root=AppContext.BaseDirectory;
+        if(IsUafScenario)return MaaUmaRuntimeStopReportPanel.Local(root);
+        var uploader=new CutServiceClient(System.IO.Path.Combine(root,"pacer"));
+        return new MaaUmaRuntimeStopReportPanel(root, request=>bridge.Request(request), input=>uploader.Feedback(input));
+    }
+
     public Window CreateStopReportWindow(MaaUmaRuntimeStopReportPanel? feedbackPanel=null)
     {
-        var panel=feedbackPanel??new MaaUmaRuntimeStopReportPanel(AppContext.BaseDirectory,
-            request=>bridge.Request(request));
-        var target=MaaUmaNativeStopDiagnosticsButton.Target(snapshot,currentRecord,Mode,string.Empty);
-        panel.SetReport(Mode,(string?)target["run_id"],"育成中心停止",BuildStopReportDetails());
-        var window=new Window {Title="育成中心停止报告",Width=800,Height=780,MinWidth=560,MinHeight=460,
-            WindowStartupLocation=WindowStartupLocation.CenterOwner};
-        window.Bind(TemplatedControl.BackgroundProperty,new DynamicResourceExtension("SukiStrongBackground"));
-        window.Bind(TemplatedControl.ForegroundProperty,new DynamicResourceExtension("SukiText"));
-        var close=new Button {Content="关闭",Name="PacerCloseStopReport",HorizontalAlignment=HorizontalAlignment.Right};
-        close.Click+=(_,_)=>window.Close();
-        window.Closed+=(_,_)=>panel.Dispose();
-        var body=new DockPanel {Margin=new Thickness(20)};
-        DockPanel.SetDock(close,Dock.Bottom);body.Children.Add(close);
-        body.Children.Add(new ScrollViewer {Content=new StackPanel {Spacing=14,Children={
-            new TextBlock {Text="仅在本机查看已留档的游戏画面和脱敏摘要。如需反馈，可在“更新与反馈”中打开问题反馈页。",
-                TextWrapping=TextWrapping.Wrap},panel}}});
-        window.Content=body;
-        return window;
+        var panel=feedbackPanel??NewReportPanel();
+        if(IsUafScenario)
+        {
+            var stop=uafReportTarget??throw new InvalidOperationException("尚无本次 UAF 停机记录。");
+            panel.SetUafFailure(stop.Run,stop.Round,stop.Stamp);
+        }
+        else
+        {
+            var target=MaaUmaNativeStopDiagnosticsButton.Target(snapshot,currentRecord,Mode,string.Empty);
+            panel.SetReport(Mode,(string?)target["run_id"],"育成中心停止",BuildStopReportDetails());
+        }
+        return panel.CreateWindow("Pacer · 育成停止报告");
     }
 
     public async Task<Window?> SubmitStopReportAsync(MaaUmaRuntimeStopReportPanel? feedbackPanel=null)
     {
-        if(stopReportBusy || !stopReportAvailable || snapshot==null)return null;
+        if(stopReportBusy || !stopReportAvailable || (!IsUafScenario && snapshot==null))return null;
         stopReportBusy=true;submitStopReport.IsEnabled=false;
         try {
-            var panel=feedbackPanel??new MaaUmaRuntimeStopReportPanel(AppContext.BaseDirectory,
-                request=>bridge.Request(request));
+            var panel=feedbackPanel??NewReportPanel();
             var window=CreateStopReportWindow(panel);
             if(TopLevel.GetTopLevel(this) is Window owner && owner.IsVisible)window.Show(owner);
             else window.Show();

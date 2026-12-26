@@ -6,6 +6,7 @@ against its own data before touching a device. No commands come from a plan.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from .assets import REFERENCE, resolve_strategy_spec
 from .device import Hold
@@ -60,13 +61,45 @@ def calendar(records,requested):
 
 
 def profile_for(mode,request):
-    target,floor,weights=DEFAULTS[mode]
+    base_target=list(DEFAULTS[mode][0])
     data=request.get('target')
     if data is not None:
         if not isinstance(data,list) or len(data)!=5:
             raise Hold('五维目标不完整')
         target=[number(v,0,3000,'目标值') for v in data]
-        floor=[min(v,minimum) for v,minimum in zip(target,floor)]
+    else:
+        target=base_target
+    if mode=='regular':
+        sta=target[1]
+        if sta<=880:
+            weights=[1.15,0.30,1.35,0.95 if target[3]>=1250 else 0.85,1.05]
+            floor=[max(0,t-b) for t,b in zip(target,(80,70,130,140,80))]
+        elif sta<=1280:
+            weights=[1.10,1.15,1.25,0.85,1.00]
+            floor=[max(0,t-b) for t,b in zip(target,(100,100,120,120,100))]
+        else:
+            weights=[1.05,1.55,1.20,0.75,1.00]
+            floor=[max(0,t-b) for t,b in zip(target,(100,100,100,100,100))]
+    else:
+        weights=[1.0]*5
+        floor=[min(v,600) for v in target]
+    raw_floor=request.get('floor')
+    if raw_floor is not None:
+        if not isinstance(raw_floor,list) or len(raw_floor)!=5:
+            raise Hold('五维底线不完整')
+        parsed_floor=[number(v,0,3000,'底线值') for v in raw_floor]
+        if any(f>t for f,t in zip(parsed_floor,target)):
+            raise Hold('五维底线不能高于目标值')
+        floor=parsed_floor
+    raw_weights=request.get('weights')
+    if raw_weights is not None:
+        if not isinstance(raw_weights,list) or len(raw_weights)!=5:
+            raise Hold('五维权重不完整')
+        weights=[]
+        for w in raw_weights:
+            if type(w) not in (int,float) or not math.isfinite(float(w)) or not 0.0<float(w)<=20.0:
+                raise Hold('五维权重应为正数')
+            weights.append(float(w))
     return dict(target=target,floor=floor,weights=weights)
 
 

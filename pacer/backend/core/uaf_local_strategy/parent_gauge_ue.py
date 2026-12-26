@@ -187,7 +187,7 @@ def _wash_stat_adjustment(
                 wash_adj += scale_pull * room_gate * eff_pts
             if x < 1200 and pv < wt:
                 pre1200_pts = min(g, max(0, 1200 - x))
-                wash_adj += 0.42 * room_gate * pre1200_pts
+                wash_adj += 0.1270 * room_gate * pre1200_pts
             near_cap = max(0.0, vis_after - max(vis_before, cap - 25.0))
             over_wt = min(ordinary, max(0.0, pv - wt)) if pv > wt else 0.0
             hard_over = max(0.0, (x + g) - cap)
@@ -196,9 +196,9 @@ def _wash_stat_adjustment(
         start_vis = IP.visible(before + drift)
         end_vis = IP.visible(after + drift)
         if end_vis > cap - 60.0:
-            soft_over = max(0.0, min(end_vis, cap - 30.0) - max(start_vis, cap - 60.0))
-            hard_over_end = max(0.0, end_vis - max(start_vis, cap - 30.0))
-            wash_adj -= 1.20 * soft_over + 1.95 * hard_over_end
+            soft_over = max(0.0, min(end_vis, cap - 36.8443) - max(start_vis, cap - 73.6886))
+            hard_over_end = max(0.0, end_vis - max(start_vis, cap - 36.8443))
+            wash_adj -= 1.2154 * soft_over + 1.9750 * hard_over_end
     return rat_gain, wash_adj
 
 
@@ -378,7 +378,7 @@ class GaugeHarvest(IP.Harvest):
 
         heat = 0.99 * p["heat"]
         r = 0.01 * z["fail"]
-        charge = self.tax[cost] * 1.40
+        charge = self.tax[cost] * (1.6378 if self.mode == 'GaugeUE' or isinstance(self, GaugeUEHarvest) else 1.40)
         if cost:
             n = self.budget(self.hp + z["hp"] + 4 * bool(friend), cost).window
             ratio = sat((n + 0.27) / max(0.5, self.stock - cost + 0.5))
@@ -432,7 +432,7 @@ class GaugeUEHarvest(GaugeHarvest):
         floor = ut["floor"]
         focus_secure = ut["focus_secure"]
         focus_near_secure = ut.get("focus_near_secure", focus_secure)
-        floor_scale = 0.28 + 0.72 * sat((self.t - 54.0) / 14.0)
+        floor_scale = 0.4103 + (1.0 - 0.4103) * sat((self.t - 51.7753) / 14.0)
 
         v = 0.0
         for j, b in enumerate(g):
@@ -449,17 +449,17 @@ class GaugeUEHarvest(GaugeHarvest):
                 v += (4.2 * floor_scale) * (min(fl, after) - before)
             start_vis = IP.visible(before + n * self.grow[j])
             end_vis = IP.visible(after + n * self.grow[j])
-            if end_vis > cap - 30.0:
-                v -= 1.10 * max(0.0, end_vis - max(start_vis, cap - 30.0))
+            if end_vis > cap - 36.8443:
+                v -= 1.1141 * max(0.0, end_vis - max(start_vis, cap - 36.8443))
             if before < 1100:
                 if j in focus_1100:
                     w11 = 1.0
                 elif target[j] < 1100:
                     w11 = 0.0
                 elif focus_secure:
-                    w11 = 0.15
+                    w11 = 0.1984
                 elif focus_near_secure:
-                    w11 = 0.25
+                    w11 = 0.2984
                 else:
                     w11 = 1.0
                 if ut["proj_int"][j] >= 1135 and (
@@ -475,14 +475,14 @@ class GaugeUEHarvest(GaugeHarvest):
 
         room_gate = 0.45 + 0.55 * sat((self.room + 15.0) / 45.0)
         rat_gain, wash_adj = _wash_stat_adjustment(
-            ut, self.o["stats"], self.o["caps"], self.passive, g, scale_pull=0.95, room_gate=room_gate
+            ut, self.o["stats"], self.o["caps"], self.passive, g, scale_pull=1.1393, room_gate=room_gate
         )
-        extra_rat = max(0.0, 0.26 * rat_gain - 0.85 * sum(g))
+        extra_rat = max(0.0, 0.3157 * rat_gain - 0.85 * sum(g))
         n11_proj = 3 if focus_secure else sum(p >= 1105 for p in ut["proj_int"])
         ue_ready = (
             sat((self.t - 20.0) / 22.0)
             * (0.35 + 0.65 * sat((self.room + 10.0) / 45.0))
-            * (1.20 if n11_proj >= 3 else 0.55)
+            * (1.1676 if n11_proj >= 3 else 0.55)
         )
         return v + ue_ready * extra_rat + sat((self.t - 16.0) / 20.0) * wash_adj
 
@@ -492,7 +492,7 @@ class GaugeUEHarvest(GaugeHarvest):
         friend = self.f and self.f["at"] == z["slot"]
         if friend and self.f["stage"] and not (self.f["stage"] == 1 and self.f.get("bond", 0) < 60):
             # Reduce double-counted friend-slot HP credit once green bond is met / unlocked.
-            delta_hp = (1.4 - 4.35) * (2.05 if self.t < 48 else 1.5) * 2.0
+            delta_hp = (1.9016 - 4.35) * (2.05 if self.t < 48 else 1.5) * 2.0
             if detail:
                 res["hp"] += delta_hp
                 res["score"] += delta_hp
@@ -505,7 +505,7 @@ class GaugeUEHarvest(GaugeHarvest):
                 for j in range(5)
                 if ut["wash_target"][j] >= 1250 and ut["proj_vis"][j] < ut["wash_target"][j]
             )
-            bonus = min(9.0, 0.18 * wash_early) * (1.0 - 0.01 * z["fail"])
+            bonus = min(11.815, 0.2363 * wash_early) * (1.0 - 0.01 * z["fail"])
             if detail:
                 res["attr"] += bonus
                 res["score"] += bonus
@@ -527,7 +527,7 @@ class GaugeCompare(RP.Compare):
         self.rest = 51 if o["mask"][51] else 50
         self.high_hp_suppress_penalty = 0.0
         if use_ue and o["mask"][51]:
-            hi_vital = (self.hp >= 56 and o["mood"] >= 4) or (self.hp >= 68 and o["mood"] >= 3)
+            hi_vital = (self.hp >= 58.0 and o["mood"] >= 4) or (self.hp >= 70.0 and o["mood"] >= 3)
             has_rainbow = any(z["fail"] <= 5 and z["rainbow"] >= 1 for z in o["options"].values())
             has_high_out = hi_vital and (
                 has_rainbow
@@ -548,7 +548,7 @@ class GaugeCompare(RP.Compare):
                         )
                         rescue_12 = not train_can_12
                 if not rescue_12:
-                    self.high_hp_suppress_penalty = 125.0 if has_rainbow else 105.0
+                    self.high_hp_suppress_penalty = 165.7214 if has_rainbow else 139.2060
         self.high_hp_suppress = self.high_hp_suppress_penalty > 0.0
 
     def decide(self):
@@ -630,7 +630,7 @@ class GaugeCompare(RP.Compare):
         )
         if i == 51:
             fee = (
-                max(0, waste - 2) * 5.2 + self.high_hp_suppress_penalty
+                max(0, waste - 2) * 7.6686 + self.high_hp_suppress_penalty
                 if self.use_ue
                 else max(0, waste - 6) * 3.9
             )
@@ -751,7 +751,7 @@ def _decide_priority(p: RP.Priority, use_ue: bool = False) -> int:
     def ue_merit_pts(opt: dict) -> float:
         if ut is not None:
             rat_g, wash_adj = _wash_stat_adjustment(
-                ut, e.o["stats"], e.o["caps"], e.passive, opt["gain"], scale_pull=0.95, room_gate=1.0
+                ut, e.o["stats"], e.o["caps"], e.passive, opt["gain"], scale_pull=1.1393, room_gate=1.0
             )
             return rat_g + 2.3 * opt["pt"] + 3.2 * wash_adj
         return marginal_stat_rating(e.o["stats"], e.o["caps"], e.passive, opt["gain"]) + 2.3 * opt["pt"]
@@ -891,11 +891,13 @@ class HomeUE(IP.Home):
             o["caps"],
             self.passive,
             g,
-            scale_pull=(0.78 if suppress_extra_1100 else 0.28) if blue2_safe else 0.0,
+            scale_pull=(0.9342 if suppress_extra_1100 else 0.3418) if blue2_safe else 0.0,
             room_gate=1.0,
         )
-        rat_term = (0.26 if blue2_safe else 0.14) * (rat_g + 2.3 * pt) + wash_adj
+        rat_term = (0.3567 if blue2_safe else 0.14) * (rat_g + 2.3 * pt) + wash_adj
         v = rat_term + future + heat - 315 * r
+        if z and self.o["turn"] in (72, 74) and self.o["vital"] <= 45 and z["fail"] >= 15 and sum(z["gain"]) < 85:
+            v -= 180.0 + 55.0 * cost
 
         # Strong floor (e.g. all600) rescue on URA T72/T74 without overpowering blue2 (+720..1110).
         for idx in range(5):
@@ -1001,10 +1003,13 @@ def _choose_t76_closer(o: dict, base_pick: int, use_ue: bool = False) -> int:
         )
         pt = (z["pt"] if z else 0) + (40 if sum(cols) >= 1200 > sum(o["colors"]) else 0)
         if use_ue:
-            exact_rat_3 = (
-                sum(stat_rating(IP.internal(v)) for v in end3) + 2.3 * pt - 15.0 * fail
-            )
-            n400_key = n400 if n400 <= 2 else (3 if exact_rat_3 >= 28850 else 2)
+            stat_r3 = sum(stat_rating(IP.internal(v)) for v in end3)
+            exact_rat_3 = stat_r3 + 2.3 * pt - 15.0 * fail
+            if o.get("unique") is not None and o.get("skill_pt") is not None:
+                tot_cn = stat_r3 + o["unique"] + 2.08 * (o["skill_pt"] + pt) - 15.0 * fail
+                n400_key = n400 if n400 <= 2 else (3 if tot_cn >= 29400 else 2)
+            else:
+                n400_key = n400 if n400 <= 2 else (3 if exact_rat_3 >= 28850 else 2)
             return (joint_0, b2, joint_3, a600_key, focus_spec_key, n400_key, exact_rat_3)
         tie = sum(end3) + 0.56 * pt - 8.0 * fail + (2.5 if i == base_pick else 0.0)
         return (

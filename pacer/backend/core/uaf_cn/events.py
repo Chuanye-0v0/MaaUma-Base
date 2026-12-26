@@ -12,7 +12,7 @@ from ..auto_trainer.larc_additional_training_event import resolve_additional_tra
 from ..auto_trainer.larc_scenario_events import (
     NEEDLE_REFUSE, NEEDLE_PROCEED, acupuncture_title, acupuncture_followup_options)
 from .device import Hold, norm
-from .vision import vitality
+from .vision import numeric_stats, vitality
 
 
 @lru_cache(maxsize=2)
@@ -286,7 +286,85 @@ def _skill_preference_bonuses(known, plan, count):
     return bonuses
 
 
-def rank_effect(text, mood, hp, weights, cap=100, conserve=True, *, turn=None, race_turns=()):
+# Exact 50-internal-stat block deltas of `stat_score_lut_internal` (len=56, covers 0..2800 internal).
+_STAT_BLOCK_50 = (
+    25, 41, 50, 65, 80, 91, 105, 120, 130, 140, 146, 150, 155, 165, 170, 175,
+    196, 205, 210, 216, 260, 276, 330, 340, 200, 208, 215, 224, 232, 240, 249,
+    256, 265, 273, 281, 289, 298, 306, 314, 322, 330, 338, 347, 355, 363, 371,
+    379, 388, 396, 404, 412, 420, 429, 437, 445, 453,
+)
+_STAT_PREFIX = [0]
+for _d in _STAT_BLOCK_50:
+    _STAT_PREFIX.append(_STAT_PREFIX[-1] + _d)
+_STAT_PREFIX = tuple(_STAT_PREFIX)
+
+
+def _internal_stat(s: float) -> float:
+    return s + max(0.0, s - 1200.0)
+
+
+def _stat_rating(internal_x: float) -> int:
+    x = int(internal_x)
+    if x <= 0:
+        return 0
+    if x >= 2800:
+        return _STAT_PREFIX[56]
+    b = x // 50
+    return _STAT_PREFIX[b] + (_STAT_BLOCK_50[b] * (x % 50)) // 50
+
+
+def parent_event_stat_weights(stats, caps=None, base_weights=None) -> list[float]:
+    """Compute normalized 5-stat event weights from `stat_score_lut` marginal slopes."""
+    if not isinstance(stats, (list, tuple)) or len(stats) < 5 or any(type(v) not in (int, float) for v in stats[:5]):
+        return [float(w) for w in base_weights] if (isinstance(base_weights, (list, tuple)) and len(base_weights) == 5) else [1.0] * 5
+    eff_caps = (
+        [int(c) for c in caps[:5]]
+        if isinstance(caps, (list, tuple)) and len(caps) >= 5 and all(type(c) in (int, float) and c > 0 for c in caps[:5])
+        else [1700, 1500, 1500, 1500, 1350]
+    )
+    use_base = isinstance(base_weights, (list, tuple)) and len(base_weights) == 5
+    raw = []
+    for j in range(5):
+        lim = max(1200, eff_caps[j])
+        cur = max(0, int(stats[j]))
+        s0 = min(lim, cur)
+        s1 = min(lim, cur + 20)
+        if s1 <= s0:
+            slope = 0.35
+        else:
+            slope = max(0.35, (_stat_rating(_internal_stat(s1)) - _stat_rating(_internal_stat(s0))) / float(s1 - s0))
+        if use_base:
+            slope *= float(base_weights[j])
+        raw.append(slope)
+    total_w = sum(raw)
+    if total_w <= 0:
+        return [1.0] * 5
+    return [round(w * 5.0 / total_w, 4) for w in raw]
+
+
+def _bond_coeff(turn) -> float:
+    if type(turn) is not int or turn < 32:
+        return 1.45
+    if turn < 48:
+        return 0.65
+    return 0.15
+
+
+def choose_additional_training_option(hp, cap=100, *, turn=None, race_turns=(), race_streak=0) -> tuple[int, str]:
+    """Choose top (autonomous training) at high HP ratio, else bottom (preserve energy)."""
+    eff_cap = max(100, int(cap or 100))
+    hp_ratio = hp / eff_cap
+    adj_consec_races = type(turn) is int and (
+        ((turn + 1) in race_turns and (turn + 2) in race_turns)
+        or (turn in race_turns and (turn + 1) in race_turns)
+        or (int(race_streak or 0) >= 1 and (turn + 1) in race_turns)
+    )
+    if hp_ratio >= 0.72 and not (adj_consec_races and hp_ratio < 0.86):
+        return 0, '追加的自主训练 · 自主训练'
+    return 1, '追加的自主训练 · 保留体力'
+
+
+def rank_effect(text, mood, hp, weights, cap=100, conserve=True, *, turn=None, race_turns=(), distance_type='any'):
     """Score local effect descriptions and visible OCR with the same weights."""
     if re.search('一起外出|可以.*外出|开启外出|外出变得可', text):
         return 500.
@@ -295,13 +373,13 @@ def rank_effect(text, mood, hp, weights, cap=100, conserve=True, *, turn=None, r
     eff_cap = max(100, int(cap or 100))
     outcomes = [v.strip() for v in re.split(r'分[歧岐支]\s*[1-9]',text) if v.strip()]
     if len(outcomes)>1:
-        values=[rank_effect(v,mood,hp,weights,eff_cap,conserve,turn=turn,race_turns=race_turns) for v in outcomes]
+        values=[rank_effect(v,mood,hp,weights,eff_cap,conserve,turn=turn,race_turns=race_turns,distance_type=distance_type) for v in outcomes]
         return round(.5*min(values)+.5*sum(values)/len(values),2)
     total=0.
     coeff = dict(zip(('速度','耐力','力量','毅力','智力'), weights))
     coeff.update({'体力':_energy_coeff(hp, eff_cap, conserve, turn=turn, race_turns=race_turns),
                   '体力最大值':2., '干劲':22. if mood<5 else 0.,
-                  '友情槽':1.45, '技能点数':.54, '启发等级':4.5})
+                  '友情槽':_bond_coeff(turn), '技能点数':.54, '启发等级':4.5})
     for word,sign,value in re.findall(r'(体力最大值|体力|速度|耐力|力量|毅力|智力|技能点数|干劲|友情槽|启发等级)([+\-])(\d{1,3})',text):
         number = min(int(value),100)
         if word=='体力' and sign=='+':
@@ -316,15 +394,15 @@ def rank_effect(text, mood, hp, weights, cap=100, conserve=True, *, turn=None, r
         total += (1 if sign=='+' else -1)*min(int(value),10)*15.0
     for sign,value,cnt in re.findall(r'随机属性([+\-])(\d{1,3})×([1-5])',text):
         total += (1 if sign=='+' else -1)*min(int(value),100)*(sum(weights)/5.0)*int(cnt)
-    if '长距离' in text:
+    if '长距离' in text and distance_type == 'long':
         total+=6
     if re.search('长胖|皮肤异常|不擅长训练|懒惰|夜不能寐|中断|事件结束|事件终止|失败时',text):
         total-=66
     return round(total,2)
 
 
-def select_effects(opts, mood, hp, weights, cap=100, conserve=True, *, turn=None, race_turns=(), bonuses=None):
-    scores=[rank_effect(t,mood,hp,weights,cap,conserve,turn=turn,race_turns=race_turns) for t in opts]
+def select_effects(opts, mood, hp, weights, cap=100, conserve=True, *, turn=None, race_turns=(), bonuses=None, distance_type='any'):
+    scores=[rank_effect(t,mood,hp,weights,cap,conserve,turn=turn,race_turns=race_turns,distance_type=distance_type) for t in opts]
     if bonuses and len(bonuses)==len(scores):
         scores=[round(s+b,2) for s,b in zip(scores,bonuses)]
     allowed=list(range(len(scores)))
@@ -334,6 +412,21 @@ def select_effects(opts, mood, hp, weights, cap=100, conserve=True, *, turn=None
         if safe:
             allowed=safe
     return max(allowed,key=scores.__getitem__),scores
+
+
+_GENERIC_TITLES = {'事件', '协助卡事件', '养成优俊少女事件', '育成优俊少女事件', '剧情事件'}
+
+
+def _event_title(labels, known):
+    for text, x, y in labels:
+        if 239 <= y <= 282 and 74 <= x < 542 and text.strip():
+            return text
+    for text, x, y in labels:
+        if 185 <= y <= 310 and 74 <= x < 560:
+            key = _key(text)
+            if key and key not in _GENERIC_TITLES:
+                return text
+    return str((known or {}).get('name') or '')
 
 
 class Events:
@@ -354,7 +447,7 @@ class Events:
         if not p.has('选项效果',790,1185) and p.has('确定|取消|关闭|是否|商量次数|购物|支付',820,1208):
             return False
         known = lookup(self.assets,p,self.plan,len(points))
-        title = next((s for s,x,y in p.labels if 239<=y<=282 and 74<=x<542), '')
+        title = _event_title(p.labels, known)
         extra=resolve_additional_training(title,len(points),{})
         names = [''.join(s for s,_,yy in p.labels if abs(yy-y)<39) for x,y in points]
         source='仅一个可选项'
@@ -439,7 +532,14 @@ class Events:
         if forced:
             idx,source=forced-1,'针灸 · 默认拒绝' if forced==5 and acupuncture_title([title]) else '方案指定'
         elif extra:
-            idx,source=1,'追加的自主训练 · 保留体力'
+            hp,cap,_=vitality(p.im)
+            fixed_turns = self.state.get('uaf_fixed', self.plan.get('goals') or ())
+            sched_turns = self.state.get('uaf_schedule', self.plan.get('schedule') or {})
+            race_turns = frozenset(int(x) for x in fixed_turns) | frozenset(int(k) for k in sched_turns)
+            eff_hp = self.state.get('hp', 70) if hp is None else hp
+            idx,source=choose_additional_training_option(
+                eff_hp, cap or 100, turn=self.state.get('turn'),
+                race_turns=race_turns, race_streak=self.state.get('race_streak', 0))
         elif any('攻击BOSS' in s for s in names):
             idx=next(i for i,s in enumerate(names) if '攻击BOSS' in s)
             source='解锁凉花外出'
@@ -449,10 +549,28 @@ class Events:
             sched_turns = self.state.get('uaf_schedule', self.plan.get('schedule') or {})
             race_turns = frozenset(int(x) for x in fixed_turns) | frozenset(int(k) for k in sched_turns)
             bonuses = _skill_preference_bonuses(known, self.plan, len(opts))
+            base_weights = self.policy.profile.get('weights', [1., 1.25, 1., .85, 1.])
+            if self.plan.get('mode') == 'parent':
+                cur_stats = None
+                if p.im is not None:
+                    try:
+                        ns = numeric_stats(p.im)[:5]
+                        if len(ns) == 5 and all(type(v) is int for v in ns):
+                            cur_stats = ns
+                    except Exception:
+                        cur_stats = None
+                if cur_stats is None:
+                    cur_stats = self.state.get('stats')
+                eff_weights = parent_event_stat_weights(cur_stats, self.state.get('stat_caps'), base_weights)
+                distance_type = 'any'
+            else:
+                eff_weights = base_weights
+                distance_type = ((self.plan.get('skill_target') or {}).get('distance_type') or 'any')
             idx,scores=select_effects(opts,self.state.get('mood',3),self.state.get('hp',70) if hp is None else hp,
-                                      self.policy.profile.get('weights',[1.,1.25,1.,.85,1.]),cap or 100,
+                                      eff_weights,cap or 100,
                                       self.plan.get('conserve_energy',True),
-                                      turn=self.state.get('turn'),race_turns=race_turns,bonuses=bonuses)
+                                      turn=self.state.get('turn'),race_turns=race_turns,
+                                      bonuses=bonuses,distance_type=distance_type)
             source=resolved_source or '游戏内选项效果'
         elif len(points)>1:
             raise Hold('选项和收益没有逐项对应，已停止跳过')

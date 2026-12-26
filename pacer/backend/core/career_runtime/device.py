@@ -1,11 +1,14 @@
 """Single-device transport and resumable per-career evidence for portrait scenarios."""
 from __future__ import annotations
 
+from collections import deque
 from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import tempfile
 from tempfile import NamedTemporaryFile
 import re
 import subprocess
@@ -165,15 +168,123 @@ def landscape_skip_action(frame, tokens=()):
     return (None, None)
 
 
+def _owner_path(runs_root, serial):
+    key = hashlib.sha256(serial.encode()).hexdigest()[:16]
+    return runs_root / ('.owner-' + key)
+
+
+def _owner_busy(run, state):
+    port, _, _ = run.name.partition('-')
+    serial = state.get('endpoint') or ('127.0.0.1:' + port if port.isdigit() else '')
+    if not isinstance(serial, str) or not serial:
+        return False
+    # Device.owner leaves the file in place. Only a live byte lock is busy.
+    path = _owner_path(run.parent, serial)
+    try:
+        with path.open('r+b') as fp:
+            if os.name != 'nt':
+                return True
+            import msvcrt
+            msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
+            msvcrt.locking(fp.fileno(), msvcrt.LK_UNLCK, 1)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return False
+
+
+def prune_old_run_frames(runs_root, *, keep_recent=8, keep_unfinished=3, current_dir=None):
+    """Best-effort cleanup of top-level UAF frame caches only."""
+    try:
+        root = Path(runs_root).absolute()
+        current = Path(current_dir).resolve() if current_dir is not None else None
+        cutoff = time.time() - 120
+        runs = []
+        for run in root.iterdir():
+            try:
+                if run == current or not run.is_dir() or run.resolve() != run:
+                    continue
+                frames = run / 'frames'
+                if not frames.is_dir() or frames.resolve() != frames:
+                    continue
+                state_file = run / 'state.json'
+                if state_file.is_symlink() or not state_file.is_file():
+                    continue
+                runs.append((run.stat().st_mtime, run))
+            except (OSError, ValueError, RuntimeError):
+                continue
+    except (OSError, ValueError, RuntimeError):
+        return
+
+    for modified, run in sorted(runs, reverse=True)[keep_recent:]:
+        try:
+            if modified >= cutoff:
+                continue
+            state = json.loads((run / 'state.json').read_bytes())
+            if not isinstance(state, dict) or _owner_busy(run, state):
+                continue
+            if state.get('done') is not True and keep_unfinished > 0:
+                keep_unfinished -= 1
+                continue
+            frames = run / 'frames'
+            for image in frames.glob('*.jpg'):
+                if not image.is_symlink() and image.is_file():
+                    image.unlink()
+            if not any(frames.iterdir()):
+                frames.rmdir()
+        except (OSError, ValueError, RecursionError):
+            continue
+
+
+_ERROR_SHOT_TOKENS = ('hold', 'halt', 'error', 'unknown', 'timeout', 'fail', 'mismatch')
+
+
+def _is_error_shot_tag(tag: str) -> bool:
+    low = str(tag).lower()
+    return any(tok in low for tok in _ERROR_SHOT_TOKENS)
+
+
+def _valid_native_frame(frame, locked_size=None) -> bool:
+    if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8
+            or frame.ndim != 3 or frame.shape[2] != 3 or not frame.size):
+        return False
+    h, w = int(frame.shape[0]), int(frame.shape[1])
+    wh = (w, h)
+    portrait_ok = (w >= 720 and abs(w * 1280 - h * 720) <= 1280
+                   and (locked_size is None or wh == locked_size))
+    landscape_ok = (w >= 1280 and h >= 720 and abs(w * 720 - h * 1280) <= 1280
+                    and (locked_size is None or wh == (locked_size[1], locked_size[0])))
+    return bool(portrait_ok or landscape_ok)
+
+
 class Log:
-    def __init__(self, path):
+    def __init__(self, path, *, save_routine_frames=None):
         self.root = Path(path).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
         self.shots = self.root/'frames'
-        self.shots.mkdir(parents=True, exist_ok=True)
+        self._scratch_dir = None
+        if save_routine_frames is None:
+            save_routine_frames = (os.environ.get('UMA_SAVE_ALL_FRAMES') == '1')
+        self.save_routine_frames = bool(save_routine_frames)
+        if self.save_routine_frames:
+            try:
+                self.shots.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
         self.request = self.root/'pause.flag'
-        self.sequence = max([int(p.name[:6]) for p in self.shots.glob('??????-*.jpg')
-                             if p.name[:6].isdigit()] or [0])
+        self.sequence = 0
+        try:
+            if self.shots.is_dir():
+                self.sequence = max((int(p.name[:6]) for p in self.shots.glob('??????-*.jpg')
+                                     if p.name[:6].isdecimal()), default=0)
+        except OSError:
+            # The frame cache is optional. _write_jpg also checks each name before writing.
+            pass
+        self._recent_frames = deque(maxlen=2)
         self.started = time.monotonic()
+        if self.root.parent.name == 'uaf-cn':
+            prune_old_run_frames(self.root.parent, current_dir=self.root)
 
     def check(self):
         if self.request.exists():
@@ -201,17 +312,83 @@ class Log:
     def load(self, name):
         return json.loads((self.root/name).read_bytes())
 
-    def shot(self, image, tag):
-        self.sequence += 1
-        tag = re.sub('[^0-9a-zA-Z_-]', '_', tag)
-        path = self.shots / f'{self.sequence:06d}-{tag}.jpg'
-        if path.exists():
-            raise Hold('留帧序号冲突')
-        ok, buf = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 91])
+    def _write_jpg(self, image, clean_tag, quality):
+        if image is None or not getattr(image, 'size', 0):
+            return None
+        try:
+            self.shots.mkdir(parents=True, exist_ok=True)
+            self.sequence += 1
+            path = self.shots / f'{self.sequence:06d}-{clean_tag}.jpg'
+            while path.exists():
+                self.sequence += 1
+                path = self.shots / f'{self.sequence:06d}-{clean_tag}.jpg'
+            ok, buf = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, quality])
+            if not ok:
+                return None
+            atomic_write(path, buf.tobytes())
+            return path.name
+        except (OSError, cv2.error, ValueError, TypeError):
+            return None
+
+    def _ensure_writable_scratch_dir(self) -> Path:
+        if self._scratch_dir is None or not self._scratch_dir.is_dir():
+            self._scratch_dir = Path(tempfile.mkdtemp(prefix='uma-trainee-'))
+        return self._scratch_dir
+
+    def stage_trainee_candidate(self, image, *, quality=85) -> Path:
+        ok, buf = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, quality])
         if not ok:
-            raise Hold('留帧失败')
-        atomic_write(path,buf.tobytes())
-        return path.name
+            raise Hold('选人画面编码失败')
+        payload = buf.tobytes()
+        try:
+            self.shots.mkdir(parents=True, exist_ok=True)
+            target = self.shots / '_trainee_candidate.jpg'
+            atomic_write(target, payload)
+            if image is not None:
+                self._recent_frames.append(('trainee-candidate', image))
+            return target
+        except OSError:
+            scratch_dir = self._ensure_writable_scratch_dir()
+            target = scratch_dir / '_trainee_candidate.jpg'
+            atomic_write(target, payload)
+            if image is not None:
+                self._recent_frames.append(('trainee-candidate', image))
+            return target
+
+    def shot(self, image, tag, *, quality=None, force=False):
+        clean_tag = re.sub('[^0-9a-zA-Z_-]', '_', str(tag))
+        eff_quality = (78 if clean_tag.startswith(('train-', 'home-')) else 91) if quality is None else quality
+        is_err = bool(force or _is_error_shot_tag(clean_tag))
+        if not self.save_routine_frames and not is_err:
+            if clean_tag == 'trainee-candidate':
+                target = self.stage_trainee_candidate(image, quality=85 if quality is None else quality)
+                return '_trainee_candidate.jpg' if target.parent == self.shots else str(target)
+            if image is not None:
+                self._recent_frames.append((clean_tag, image))
+            return None
+        if not self.save_routine_frames and is_err and self._recent_frames:
+            try:
+                while self._recent_frames:
+                    prev_tag, prev_im = self._recent_frames.popleft()
+                    if prev_im is not None and prev_im is not image:
+                        self._write_jpg(prev_im, f'ctx-{prev_tag}', 85)
+            except Exception:
+                pass
+        return self._write_jpg(image, clean_tag, eff_quality)
+
+    def cleanup_scratch(self):
+        try:
+            for name in ('_trainee_candidate.jpg', '_trainee_candidate.trainee-tokens.json'):
+                p = self.shots / name
+                if p.is_file() and not p.is_symlink():
+                    p.unlink()
+            if self.shots.is_dir() and not any(self.shots.iterdir()):
+                self.shots.rmdir()
+        except OSError:
+            pass
+        if self._scratch_dir is not None:
+            shutil.rmtree(self._scratch_dir, ignore_errors=True)
+            self._scratch_dir = None
 
 
 class Device:
@@ -227,13 +404,25 @@ class Device:
         self.size = None
         self.last_frame = None
         self.action_count = 0
+        self._native = None
+        self._native_probed = False
+        self.capture_backend = 'adb'
+        self._logged_native_backend = False
+
+    def close(self):
+        native = getattr(self, '_native', None)
+        self._native = None
+        if native is not None:
+            try:
+                native.close()
+            except Exception:
+                pass
 
     @contextmanager
     def owner(self):
         import msvcrt
         # Advisory single writer lock for this pilot, released on process exit.
-        key = hashlib.sha256(self.serial.encode()).hexdigest()[:16]
-        f = self.log.root.parent / ('.owner-'+key)
+        f = _owner_path(self.log.root.parent, self.serial)
         with f.open('a+b') as fp:
             fp.seek(0)
             try:
@@ -243,6 +432,7 @@ class Device:
             try:
                 yield
             finally:
+                self.close()
                 fp.seek(0)
                 msvcrt.locking(fp.fileno(), msvcrt.LK_UNLCK, 1)
 
@@ -280,8 +470,53 @@ class Device:
         if self._run('get-state',timeout=3).strip()!=b'device':
             raise Hold('原模拟器未连接，请检查游戏和 ADB 端口')
 
+    def _read_native_frame(self):
+        adb = getattr(self, 'adb', None)
+        serial = getattr(self, 'serial', None)
+        if not adb or not serial or os.environ.get('UMA_CAPTURE_TRANSPORT') == 'adb':
+            return None
+        match = re.fullmatch(r'127\.0\.0\.1:(\d{4,5})', str(serial))
+        if not match:
+            return None
+        if not getattr(self, '_native_probed', False):
+            self._native_probed = True
+            try:
+                from ..portable_capture import PortableNativeCapture
+                self._native = PortableNativeCapture(adb, int(match[1]), (720, 1280))
+            except Exception:
+                self._native = None
+        native = getattr(self, '_native', None)
+        if native is None:
+            return None
+        try:
+            frame = native.read_image()
+        except Exception:
+            self.close()
+            return None
+        if frame is None:
+            return None
+        if not _valid_native_frame(frame, getattr(self, 'size', None)):
+            self.close()
+            return None
+        self.capture_backend = native.backend
+        if not getattr(self, '_logged_native_backend', False) and getattr(self, 'log', None) is not None:
+            self._logged_native_backend = True
+            if hasattr(self.log, 'event'):
+                try:
+                    self.log.event(
+                        'capture-backend',
+                        backend=native.backend,
+                        message=f'截图通道 · 已启用原生内存直读 ({native.backend})',
+                    )
+                except Exception:
+                    pass
+        return frame
+
     def _grab_raw_frame(self):
-        self.foreground()
+        frame = self._read_native_frame()
+        if frame is not None:
+            return frame
+        self.capture_backend = 'adb'
         if self.raw:
             try:
                 frame = parse_adb_raw_screencap(self._run('exec-out','screencap'))[0]

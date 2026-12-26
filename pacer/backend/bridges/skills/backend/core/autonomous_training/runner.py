@@ -75,6 +75,50 @@ def event_boost_change_required(observed, context):
     """Compare an observed optional checkbox, never infer its value from intent."""
     return not context.get('start_submitted') and (not context.get('start_confirmed')) and (observed.get('page') in EVENT_BOOST_FINAL_PAGES) and (observed.get('event_boost_available') is True) and (type(observed.get('event_boost_enabled')) is bool) and (observed['event_boost_enabled'] is not (context.get('event_boost') is True))
 
+def exam_course_name(value):
+    """Match a single known course label, including OCR with a leading ordinal."""
+    from core.autonomous_training.plant_plan import EXAM_COURSE_ALIASES, normalize_exam_course
+    text = normalize_exam_course(value)
+    matches = {name for name in EXAM_COURSE_ALIASES.values() if name in text}
+    return next(iter(matches)) if len(matches) == 1 else ''
+
+
+def checked_exam_course(observed, context):
+    """Recheck the visible course at both selection and the final confirmation."""
+    actual = exam_course_name(observed.get('course_name'))
+    preferred = (context.get('plant_options') or {}).get('exam_course')
+    pending = context.get('pending_exam_course')
+    for expected in (preferred, pending, context.get('selected_course_name')):
+        if expected and (not actual or actual != exam_course_name(expected)):
+            raise RuntimeError('selected_course_mismatch')
+    # Closing an already applied detail is harmless. Selecting a free course or
+    # confirming the mode still needs the automatic list check, or an explicit choice.
+    closing = observed.get('page') == 'exam_detail' and observed.get('exam_selection_applied') is True
+    if actual == '自由课程' and not preferred and pending != actual and not closing:
+        raise RuntimeError('free_course_not_verified')
+    return actual
+
+
+def eligible_exam_status(course, status, options):
+    preferred = options.get('exam_course')
+    if preferred and (not course or course != exam_course_name(preferred)):
+        return False
+    if course == '自由课程' or status == '未挑战':
+        return True
+    if preferred:
+        return status in ('无成绩', '可', '良', '优')
+    return status == '无成绩' and options.get('allow_ungraded_exam', True) is not False
+
+
+def auto_free_course_available(observed, options):
+    # A missing badge on the free course says nothing about other courses.
+    finished = ('可', '良', '优') if options.get('allow_ungraded_exam', True) is not False else ('无成绩', '可', '良', '优')
+    return observed.get('all_courses_seen') is True and all(
+        row.get('locked') is True or exam_course_name(row.get('course_name')) == '自由课程'
+        or row.get('status') in finished for row in observed.get('course_rows', ())
+    )
+
+
 def choose_action(mode, observed, context):
     page, actions = (observed['page'], observed['actions'])
     if mode == 'start':
@@ -121,12 +165,12 @@ def choose_action(mode, observed, context):
     elif page == 'scenario':
         action = 'continue_scenario' if 'continue_scenario' in actions else 'scenario_next'
     elif page == 'exam_mode':
-        target_course = (context.get('plant_options') or {}).get('exam_course') or ''
-        if target_course and observed.get('course_name') == target_course and 'confirm_mode' in actions:
-            context.update(exam_selected=True, selected_course_name=target_course)
+        target_course = exam_course_name((context.get('plant_options') or {}).get('exam_course'))
+        if target_course and exam_course_name(observed.get('course_name')) == target_course and 'confirm_mode' in actions:
+            context.update(exam_selected=True, selected_course_name=checked_exam_course(observed, context))
             return 'confirm_mode'
-        if context.get('exam_selected') and context.get('selected_course_name') and (observed.get('course_name') != context['selected_course_name']):
-            raise RuntimeError('selected_course_mismatch')
+        if context.get('exam_selected'):
+            checked_exam_course(observed, context)
         action = 'confirm_mode' if context.get('exam_selected') else 'change_exam'
     elif page == 'exam_list':
         if context.get('exam_selected'):
@@ -147,15 +191,15 @@ def choose_action(mode, observed, context):
         if '1' in seen_exam_ids or not observed.get('all_courses_seen') or context.get('exam_scrolled_up'):
             context['exam_top_seen'] = True
         plant_opts = context.get('plant_options') or {}
-        preferred = plant_opts.get('exam_course') or ''
+        preferred = exam_course_name(plant_opts.get('exam_course'))
         allow_ungraded = plant_opts.get('allow_ungraded_exam', True) is not False
         if preferred:
-            target_rows = [r for r in rows if preferred in r.get('course_name', '')
+            target_rows = [r for r in rows if exam_course_name(r.get('course_name')) == preferred
                            and r.get('locked') is False and r.get('action_id') in actions]
             if target_rows:
                 chosen = target_rows[0]
                 if chosen.get('selected') and 'close_exams' in actions:
-                    context.update(exam_selected=True, selected_course_name=chosen['course_name'])
+                    context.update(exam_selected=True, selected_course_name=preferred)
                     return 'close_exams'
                 return chosen['action_id']
             if 'scroll_exams' in actions and not observed.get('all_courses_seen') and not context.get('exam_scrolled_down'):
@@ -165,13 +209,14 @@ def choose_action(mode, observed, context):
                 context['exam_scrolled_up'] = True
                 return 'scroll_exams_up'
             raise RuntimeError('requested_exam_course_not_available')
-        eligible = [r for r in rows if r.get('status') == '未挑战' and r.get('locked') is False and (r.get('action_id') in actions)]
+        eligible = [r for r in rows if r.get('status') == '未挑战' and r.get('locked') is False
+                    and exam_course_name(r.get('course_name')) != '自由课程' and r.get('action_id') in actions]
         if not eligible and observed.get('all_courses_seen') is True:
-            if any((r.get('locked') is not True and r.get('course_name') != '自由课程' and (r.get('status') not in ('未挑战', '无成绩', '可', '良', '优')) for r in rows)):
+            if any((r.get('locked') is not True and exam_course_name(r.get('course_name')) != '自由课程' and (r.get('status') not in ('未挑战', '无成绩', '可', '良', '优')) for r in rows)):
                 raise RuntimeError('course_status_unknown')
             if allow_ungraded:
                 ungraded = [r for r in rows if r.get('status') == '无成绩'
-                            and r.get('course_name') != '自由课程'
+                            and exam_course_name(r.get('course_name')) != '自由课程'
                             and r.get('locked') is False and r.get('action_id') in actions]
                 if ungraded:
                     eligible = ungraded
@@ -181,18 +226,19 @@ def choose_action(mode, observed, context):
             if not eligible and rows and not context.get('exam_top_seen') and 'scroll_exams_up' in actions and not context.get('exam_scrolled_up'):
                 context['exam_scrolled_up'] = True
                 return 'scroll_exams_up'
-            if not eligible:
-                free = [r for r in rows if r.get('course_name') == '自由课程' and r.get('locked') is False and (r.get('action_id') in actions)]
+            if not eligible and auto_free_course_available(observed, plant_opts):
+                free = [r for r in rows if exam_course_name(r.get('course_name')) == '自由课程'
+                        and r.get('locked') is False and r.get('action_id') in actions]
                 if free:
                     eligible = free
         elif not eligible and allow_ungraded and any(
-                r.get('status') == '无成绩' and r.get('course_name') != '自由课程'
+                r.get('status') == '无成绩' and exam_course_name(r.get('course_name')) != '自由课程'
                 and r.get('locked') is False for r in rows):
             if not observed.get('all_courses_seen'):
                 context['exam_saw_ungraded_top'] = True
             else:
                 eligible = [r for r in rows if r.get('status') == '无成绩'
-                            and r.get('course_name') != '自由课程'
+                            and exam_course_name(r.get('course_name')) != '自由课程'
                             and r.get('locked') is False and r.get('action_id') in actions]
         if eligible:
             action = eligible[0]['action_id']
@@ -204,6 +250,7 @@ def choose_action(mode, observed, context):
         else:
             raise RuntimeError('no_unchallenged_or_unlocked_free_course')
     elif page == 'exam_detail':
+        checked_exam_course(observed, context)
         action = 'close_exam_detail' if observed.get('exam_selection_applied') is True else 'confirm_exam'
     elif page == 'inheritance':
         from core.autonomous_training.plant_inheritance import choose as choose_inheritance
@@ -334,9 +381,11 @@ class AutonomousRunner:
                     if page not in allowed:
                         raise RuntimeError('unexpected_transition:' + previous + '->' + page)
                 if mode == 'start' and page == 'exam_detail' and (observed.get('exam_selection_applied') is True):
-                    if not observed.get('course_name') or observed.get('selected_course_status') != '未挑战':
+                    course_name = checked_exam_course(observed, context)
+                    if not course_name or not eligible_exam_status(
+                            course_name, observed.get('selected_course_status'), context.get('plant_options') or {}):
                         raise RuntimeError('selected_course_not_unchallenged')
-                    context.update(exam_selected=True, selected_course_name=observed['course_name'])
+                    context.update(exam_selected=True, selected_course_name=course_name)
                 if context.get('start_submitted'):
                     if page == 'training_status' and (observed.get('remaining_seconds') or 0) > 0:
                         active_verified = True
@@ -457,8 +506,13 @@ class AutonomousRunner:
                             raise RuntimeError('requested_trainee_not_found')
                 if action == 'scroll_trainees_up':
                     context['trainee_rewind_count'] = context.get('trainee_rewind_count', 0) + 1
+                if action.startswith('course_'):
+                    selected = [r for r in observed['course_rows'] if r.get('action_id') == action]
+                    if len(selected) != 1:
+                        raise RuntimeError('course_not_eligible')
+                    context['pending_exam_course'] = exam_course_name(selected[0].get('course_name'))
                 if action == 'confirm_exam':
-                    context['exam_selected'] = True
+                    context.update(exam_selected=True, selected_course_name=checked_exam_course(observed, context))
                 if action == 'continue_trainee' and context.get('required_trainee'):
                     context['verified_trainee'] = observed.get('selected_trainee_name')
                     if context.get('required_variant'):

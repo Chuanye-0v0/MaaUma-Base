@@ -146,7 +146,7 @@ public sealed partial class UmaPacerView : UserControl
     private readonly TextBlock lastSegmentText=new() {Name="PacerLastSegmentResult",TextWrapping=TextWrapping.Wrap,FontSize=12,IsVisible=false};
 
     // MaaUma Pacer entry help and stop report v1
-    private readonly Button submitStopReport = new() { Name="PacerSubmitStopReport", Content="查看停止报告", IsEnabled=false };
+    private readonly Button submitStopReport = new() { Name="PacerSubmitStopReport", Content="查看并提交停止报告", IsEnabled=false };
     private readonly MaaUmaNativeStopDiagnosticsButton exportStopDiagnostics = new();
     private readonly Button openGettingStarted = new() { Name="PacerOpenGettingStarted", Content="查看新手指南" };
 #pragma warning disable CS0067 // Preserved for existing subscribers.
