@@ -51,8 +51,12 @@ public sealed partial class UmaWorkflowLibraryView
         purityBadge.IsVisible=!IsUaf&&!compactSelector;
         uafStrategyBadge.IsVisible=IsUaf&&!compactSelector;
         if(IsUaf){
-            uafStrategyBadge.Text=UafRunOptions.StrategyTitle(modeId==ParentPlan,optObj);
-            ToolTip.SetTip(uafStrategyBadge,UafRunOptions.StrategyId(modeId==ParentPlan,optObj));
+            var activeId=UafRunOptions.StrategyId(modeId==ParentPlan,optObj);
+            var update=UafRunOptions.StrategyUpdateHint(modeId==ParentPlan,activeId);
+            uafStrategyBadge.Text=UafRunOptions.StrategyTitle(modeId==ParentPlan,optObj)
+                +(update.Length==0?"":"  ·  可试 R5");
+            ToolTip.SetTip(uafStrategyBadge,update.Length==0?activeId:
+                activeId+Environment.NewLine+"育成配置 → 目标与策略 → 基础策略");
         }
         PurityReportsChanged?.Invoke(reports);
         multiStepBar.Children.Clear();

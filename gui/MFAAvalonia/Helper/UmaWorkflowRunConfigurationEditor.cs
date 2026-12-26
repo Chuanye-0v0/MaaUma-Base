@@ -239,9 +239,14 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                     MinHeight=34
                 };
                 var strategyNote=Note((parent?"历战种马":"常规育成")+"   ·   "+currentId+"   ·   随方案类型切换");
+                var updateNote=Note(UafRunOptions.StrategyUpdateHint(parent,currentId));
+                updateNote.Name=prefix+"UafNewStrategyNote";
+                updateNote.IsVisible=!string.IsNullOrEmpty(updateNote.Text);
                 strategyCombo.SelectionChanged+=(_,_)=>{
                     if(strategyCombo.SelectedIndex<0||strategyCombo.SelectedIndex>=choices.Length)return;
                     var picked=choices[strategyCombo.SelectedIndex];
+                    updateNote.Text=UafRunOptions.StrategyUpdateHint(parent,picked.Id);
+                    updateNote.IsVisible=!string.IsNullOrEmpty(updateNote.Text);
                     options["uaf_strategy_id"]=picked.Id;
                     strategyNote.Text=(parent?"历战种马":"常规育成")+"   ·   "+picked.Id+"   ·   保存后下次开局生效";
                     Emit();
@@ -251,6 +256,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                 Children.Add(SettingsCard(prefix+"StrategyCard",new StackPanel{Spacing=8,Children={
                     Heading("基础策略"),
                     strategyCombo,
+                    updateNote,
                     strategyNote
                 }}));
                 return;

@@ -386,8 +386,11 @@ def test_adopt_active_career_recovers_sibling_deck(tmp_path):
             "done": False,
             "verified_variant": 103202,
             "locked_deck": LOCKED_DECK,
-            "wins": [15, 14],
-            "outings": 2,
+            "turn": 77, "manual_handoff": True, "finishing": True,
+            "wins": [15, 14, 14, 13, 13], "wins_by_color": [[5, 5, 5]],
+            "outings": 5, "unlocked": True, "ryoka_contacted": True,
+            "bonds": {"30188":100}, "stats": [1200]*5, "stat_caps":[1700]*5,
+            "tracked_grid": [[90]*5 for _ in range(3)], "race_streak": 6,
         }),
         encoding="utf-8",
     )
@@ -398,8 +401,19 @@ def test_adopt_active_career_recovers_sibling_deck(tmp_path):
     assert pilot.adopt_active_career(_synth_page([])) is True
     assert pilot.state["entered"] is True
     assert pilot.state["locked_deck"] == LOCKED_DECK
-    assert pilot.state["wins"] == [15, 14]
-    assert pilot.state["outings"] == 2
+    assert not pilot.state.get("wins") and not pilot.state.get("outings")
+    for key in ("unlocked","ryoka_contacted","wins_by_color","bonds","stat_caps","tracked_grid","stats","race_streak"):
+        assert not pilot.state.get(key)
+
+
+def test_current_resume_preserves_only_current_observations(tmp_path):
+    pilot=_make_pilot(tmp_path)
+    pilot.state.update(locked_deck=LOCKED_DECK, turn=40, entered=False,
+                       wins=[15,13], outings=2, unlocked=True, bonds={"30188":59})
+    assert pilot.adopt_active_career(_synth_page([]))
+    assert pilot.state["wins"]==[15,13] and pilot.state["outings"]==2
+    assert pilot.state["bonds"]=={"30188":59} and pilot.state["turn"]==40
+    assert not pilot.taps
 
 
 def test_ryoka_outing_and_consecutive_race_sync_from_game(tmp_path):

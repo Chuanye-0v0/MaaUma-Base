@@ -200,21 +200,14 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                       entered=True, entry_pending=False)
             self.log.event('entered', message='已按方案配卡接管当前 UAF 局内进度')
             return True
-        st, deck = self._recover_sibling_deck()
+        # A sibling can identify the six cards, never the current career.
+        # A real resume already owns state.json and takes the locked_deck path.
+        _, deck = self._recover_sibling_deck()
         if deck is not None:
             self.bind_team(deck)
-            updates = dict(locked_deck=deck, checked_deck=True,
-                           verified_variant=self.plan['uma_id'],
-                           entered=True, entry_pending=False)
-            if (st.get('entered') is True and not st.get('done')
-                    and st.get('verified_variant') == self.plan['uma_id']):
-                for field in ('wins', 'wins_by_color', 'outings', 'unlocked',
-                              'ryoka_contacted', 'bonds', 'stat_caps', 'race_streak',
-                              'tracked_grid', 'stats'):
-                    if field in st and not self.state.get(field):
-                        updates[field] = st[field]
-            self.save(**updates)
-            self.log.event('entered', message='已复用最近本机卡组记录，直接接管当前 UAF 局内进度')
+            self.save(locked_deck=deck, checked_deck=True, verified_variant=self.plan['uma_id'],
+                      entered=True, entry_pending=False)
+            self.log.event('entered', message='已沿用本机最近核对的六张支援卡，本局进度独立记录')
             return True
         raise Hold('已在育成局内，缺少本局六张支援卡。若有开局记录，请用原记录点「继续原局」或「继续本轮」。'
                    '手动开局时请按实际阵容填好卡组编号、五张自有卡和好友借卡，开启「按方案配卡」并保存。'

@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.20",
+  "based_on_version": "0.8.21",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -6654,7 +6654,7 @@
   "edition": "community",
   "local_preparation_only": false,
   "based_on_tag": "v0.8.19",
-  "source_tag": "v0.8.20",
+  "source_tag": "v0.8.21",
   "source_repository": "https://github.com/Chuanye-0v0/MaaUma-Base",
-  "parent_source_commit": "64dec6cd18fb85672339f3bf792ac879ebeaa32a"
+  "parent_source_commit": "761aa414b3118cc8f0b6c2add06f5c21efb67b46"
 }

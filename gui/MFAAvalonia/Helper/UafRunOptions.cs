@@ -28,6 +28,13 @@ internal sealed class UafRunOptions
             ("uaf.r5.gauge_ue","R5 · 历战种马"),("uaf.r5.gauge_ue_1link","R5-L · 单链接种马（试验）")}
         : new[]{("uaf.r3.reserve","R3 · Reserve（默认推荐）"),("uaf.r3.vote","R3 · Vote"),("uaf.w2.regular","W2 · 基础基线"),
             ("uaf.r5.reserve","R5 · 战马")};
+    internal static string StrategyUpdateHint(bool parent,string id)
+    {
+        if(id.StartsWith("uaf.r5.",StringComparison.Ordinal))return "";
+        return parent
+            ? "新策略可试 · R5 历战种马。仅带一张剧本链接卡时，也可试用 R5-L。当前方案保持原选择。"
+            : "新策略可试 · R5 战马。可在上方选择，当前方案保持原选择。";
+    }
     internal static int DefaultRisk(bool parent,string strategyId) =>
         parent && strategyId=="uaf.w2.parent" ? 9 : 28;
     internal static string StrategyId(bool parent, JObject? options = null)
@@ -129,8 +136,12 @@ internal sealed class UafRunOptions
         var own=(bool?)config.SelectToken("support_profile.apply_owned_cards")==true;
         var friend=borrow==0?"沿用游戏借卡":UmaUafPreviewCatalog.Entries(directory,"supports.json")
             .FirstOrDefault(x=>x["card_id"]?.ToString()==borrow.ToString())?["name"]?.ToString()??$"借卡 {borrow}";
+        var updateHint=Text("");
+        updateHint.Name="UafNewStrategyNote";
         void RefreshStrategyLabel(){
             var s=SelectedStrategy;
+            updateHint.Text=StrategyUpdateHint(parent,s.Id);
+            updateHint.IsVisible=!string.IsNullOrEmpty(updateHint.Text);
             strategyLabel.Text=$"{(parent?"历战种马":"常规育成")}  ·  {s.Label}     ({s.Id})";
         }
         RefreshStrategyLabel();
@@ -149,6 +160,7 @@ internal sealed class UafRunOptions
         var stratRow=new StackPanel{Spacing=5,Children={new TextBlock{Text="育成策略",FontWeight=FontWeight.SemiBold},strategyPicker}};
         Panel.Children.Add(stratRow);
         Panel.Children.Add(strategyLabel);
+        Panel.Children.Add(updateHint);
         Panel.Children.Add(Text("目标属性    "+GoalLine(config,parent)));
         if(config.SelectToken("manual_handoff.dates") is JArray stops){
             var times=stops.OfType<JObject>().Where(d=>(bool?)d["enabled"]!=false)

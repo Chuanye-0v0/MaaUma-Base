@@ -618,6 +618,16 @@ void CheckRaceSettings()
         if(scenario=="uaf")
         {
             Check((string?)restored["uaf_strategy_id"]=="uaf.r5.gauge_ue_1link","R5-L save/reopen");
+            var copy=(JObject)back.DeepClone();
+            var copyOpts=(JObject)copy.SelectToken(opts)!;
+            copyOpts["uaf_strategy_id"]="uaf.r3.gauge_ue";
+            var targetView=new UmaWorkflowRunConfigurationEditor(copy,value=>copy=value,section:"strategy_targets");
+            var hint=targetView.GetLogicalDescendants().OfType<TextBlock>().Single(z=>z.Name?.EndsWith("UafNewStrategyNote",StringComparison.Ordinal)==true);
+            var picker=targetView.GetLogicalDescendants().OfType<ComboBox>().Single(z=>z.Name?.EndsWith("UafStrategyCombo",StringComparison.Ordinal)==true);
+            Check(hint.IsVisible && hint.Text!.Contains("R5-L") && picker.SelectedIndex==0 &&
+                (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r3.gauge_ue","R5 hint preserves current plan");
+            picker.SelectedIndex=4;
+            Check(!hint.IsVisible && (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r5.gauge_ue","R5 hint hides after explicit selection");
             var request=new JObject { ["mode"]="parent", ["finish"]="manual" };
             send.Invoke(null,[restored,request,2]);
             Check(JToken.DeepEquals(request["race_retry"],selected) &&
