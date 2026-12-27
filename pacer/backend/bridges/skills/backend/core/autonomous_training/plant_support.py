@@ -160,6 +160,39 @@ def deck_index(image):
     return _deck_index_evidence(image)[0]
 
 
+SUPPORT_SLOT_BOXES = tuple((x, y, x + 196, y + 260)
+                           for y in (260, 535) for x in (50, 265, 478))
+
+
+def occupied_slots(image):
+    """Occupancy only. An illustration may be almost monochrome."""
+    import cv2
+    import numpy as np
+
+    def occupied(box):
+        x, y, right, bottom = box
+        center = image[y + 55:bottom - 50, x + 30:right - 30]
+        if cv2.cvtColor(center, cv2.COLOR_BGR2HSV)[:, :, 1].mean() > 45:
+            return True
+        # Same distributed artwork test as Pacer's cut_setup_observation.
+        # A plus or label alone cannot fill six of the nine regions.
+        art = image[y + 35:bottom - 35, x + 8:right - 8]
+        gray = cv2.cvtColor(art, cv2.COLOR_BGR2GRAY)
+        detailed = 0
+        for row in np.array_split(gray, 3):
+            for cell in np.array_split(row, 3, axis=1):
+                low, high = np.quantile(cell, (.1, .9))
+                if high - low < 15:
+                    continue
+                edges = cv2.magnitude(cv2.Sobel(cell, cv2.CV_32F, 1, 0),
+                                      cv2.Sobel(cell, cv2.CV_32F, 0, 1))
+                if (edges > 25).mean() >= .08:
+                    detailed += 1
+        return detailed >= 6
+
+    return tuple(occupied(box) for box in SUPPORT_SLOT_BOXES)
+
+
 def _required_deck(options, context):
     # validate() omits the option when the user chooses to keep the current group.
     explicit = options.get('support_deck')
@@ -316,7 +349,8 @@ def enrich(observed, image, tokens, context, ocr=None):
             bright = float((cv2.cvtColor(background, cv2.COLOR_BGR2GRAY) > 225).mean()) > 0.75
             card.update(box=list(box), selectable=not warning and bright)
             observed['support_rows'].append(card)
-            if card['selectable'] and matches(card, options) and ('support_select_friend' not in observed['actions']):
+            if (card['selectable'] and 'support_select_friend' not in observed['actions']
+                    and (not options.get('borrow_card_id') or matches(card, options))):
                 observed['actions']['support_select_friend'] = dict(point=[(box[0] + box[2]) // 2, (box[1] + box[3]) // 2], card=card)
         # The empty-list notice can be split over two OCR rows. An unloaded
         # blank list by itself is not evidence that a refresh is available.
@@ -372,15 +406,17 @@ def enrich(observed, image, tokens, context, ocr=None):
         if index is not None:
             observed['support_deck_title_matches'] = titles[0] == index
     observed['actions'].pop('auto_support', None)
-    boxes = [(x, y, x + 196, y + 260) for y in (260, 535) for x in (50, 265, 478)]
-    observed['owned_support_full'] = all((float(cv2.cvtColor(image[y + 55:b - 50, x + 30:r - 30], cv2.COLOR_BGR2HSV)[:, :, 1].mean()) > 45 for x, y, r, b in boxes[:5]))
+    boxes = SUPPORT_SLOT_BOXES
+    if 'owned_support_full' not in observed:
+        observed['owned_support_full'] = all(occupied_slots(image)[:5])
     if index is not None:
         for name, x in [('support_prev', 32), ('support_next', 690)]:
             patch = cv2.cvtColor(image[530:608, max(0, x - 24):min(720, x + 24)], cv2.COLOR_BGR2HSV)
             if float(((patch[:, :, 0] >= 30) & (patch[:, :, 0] <= 85) & (patch[:, :, 1] > 90)).mean()) > 0.025:
                 observed['actions'][name] = dict(point=[x, 570], from_deck=index)
     desired = _required_deck(options, context)
-    if options.get('borrow_card_id') and (desired is None or index == desired) and observed['owned_support_full']:
+    need_friend = options.get('borrow_card_id') or observed.get('support_full') is False
+    if need_friend and (desired is None or index == desired) and observed['owned_support_full']:
         observed['borrowed_support'] = card_details(image, boxes[5], tokens, ocr, friend_slot=True)
         slot_basis = _friend_slot_basis(image, boxes[5], good, observed['borrowed_support'], observed.get('support_full'))
         if slot_basis is None and index is not None:
@@ -446,7 +482,7 @@ def choose(observed, context):
                 return f'support_filter_{i}'
         return 'support_filter_apply'
     if page == 'support_friend':
-        if not context.get('support_filters_applied'):
+        if options.get('borrow_card_id') and not context.get('support_filters_applied'):
             return 'support_settings'
         if 'support_select_friend' in actions:
             return 'support_select_friend'
@@ -481,7 +517,8 @@ def authorize(action, observed, context):
             raise RuntimeError('support_action_not_current')
         if action == 'support_select_friend':
             candidate = observed['actions'][action]['card']
-            if candidate.get('selectable') is not True or not matches(candidate, options):
+            if (candidate.get('selectable') is not True
+                    or (options.get('borrow_card_id') and not matches(candidate, options))):
                 raise RuntimeError('borrow_candidate_unverified')
     if action == 'continue_support':
         desired = _required_deck(options, context)

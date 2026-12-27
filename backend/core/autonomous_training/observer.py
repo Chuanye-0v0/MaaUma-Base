@@ -253,15 +253,6 @@ def observe(raw, tokens, required_variant=None, *, image=None, evolution_policy=
             return (False, None)
         return (True, next_btn)
 
-    def green_fraction(box):
-        x0, y0, x1, y1 = box
-        hsv = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
-        return float(((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 85) & (hsv[:, :, 1] >= 100) & (hsv[:, :, 2] >= 110)).mean())
-
-    def cards_full():
-        slots = ((50, 255, 220, 525), (270, 255, 450, 525), (490, 255, 670, 525), (50, 545, 220, 795), (270, 545, 450, 795), (490, 545, 670, 795))
-        return all((green_fraction(slot) > 0.03 or cv2.cvtColor(image[slot[1]:slot[3], slot[0]:slot[2]], cv2.COLOR_BGR2HSV)[:, :, 1].mean() > 45 for slot in slots))
-
     def inheritance_full():
         slots = ((45, 610, 350, 920), (370, 610, 675, 920))
         if any((find('请选择', slot) for slot in slots)):
@@ -474,7 +465,9 @@ def observe(raw, tokens, required_variant=None, *, image=None, evolution_policy=
         if result['inheritance_full'] is True:
             action('continue_inheritance', find('继续', (180, 950, 550, 1160)))
     elif has('协助卡编成'):
-        result.update(page='support_deck', support_full=cards_full())
+        from core.autonomous_training.plant_support import occupied_slots
+        filled = occupied_slots(image)
+        result.update(page='support_deck', support_full=all(filled), owned_support_full=all(filled[:5]))
         action('auto_support', find('自动编成', (200, 750, 700, 1000)))
         if result['support_full']:
             next_step = find('继续', (180, 900, 700, 1160))

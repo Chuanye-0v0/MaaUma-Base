@@ -6,7 +6,8 @@ import numpy as np
 
 from ..career_runtime.races import (RaceControls, race_home, target_visible, title_cluster, _race_title,
                                     fan_warning_button, fan_list_visible, fan_gap, fan_candidates,
-                                    fan_scroll_available)
+                                    fan_scroll_available, placement_warning, placement_gap,
+                                    matches_placement)
 from .device import Hold
 from .opening import bright_green
 from .vision import parse_turn, CLOCKS
@@ -128,6 +129,42 @@ def adapt_goal_day(plan,state,turn):
     return sorted(fixed),schedule
 
 
+def placement_requirement_for_turn(plan, turn, need):
+    """The CN client calls the floor of a graded quota '三级赛事'.
+
+    Example: program 300 is a graded placing, not exclusively G3.
+    Use the current objective only; a later identical quota is independent.
+    """
+    if not need or need['grade'] != 'G3' or not plan.get('uma_id'):
+        return need
+    from .assets import REFERENCE
+    from .plan import read
+    data = read(REFERENCE / 'goals.json')
+    goals = next((row['goals'] for row in data['entries']
+                  if str(row['card_id']) == str(plan['uma_id'])), ())
+    current = next((goal for goal in goals if goal['turn'] >= turn), None)
+    if (current and current['type'] == 'condition' and current.get('condition_type') == 2
+            and current.get('program_id') == 300
+            and current.get('condition_value') == need['rank']
+            and current.get('count',0) >= need['count']):
+        return dict(need, grade='graded')
+    return need
+
+
+def _match_placement_grade(card, turn, need):
+    if card['grade'] == 'other' and not card.get('open_grade'):
+        # A small grade badge can be missing in the OCR. Only use a unique
+        # match for this date and course, never a similarly named future race.
+        from .plan import race_map
+        grades = {row['grade'] for day,row in race_map().values()
+                  if day == turn and row.get('surface_zh') == card['surface']
+                  and row.get('distance_m') == card['meters']
+                  and _race_title(row['name_zh_cn']) == _race_title(card['name'])}
+        if len(grades) == 1:
+            card['grade'] = grades.pop()
+    return matches_placement(card, need)
+
+
 class Races(RaceControls):
     def _clock_category(self):
         from ..auto_trainer.race_retry_budget import classify_race
@@ -145,25 +182,36 @@ class Races(RaceControls):
                    or self._meet_overview_button(p, require_green=True) is not None
                    or (not self.state.get('entry_pending')
                        and self._meet_broadcast_skip(p, playing=False) is not None))
-        return bool(fan_warning_button(p) or (fan_list_visible(p) and fan_gap(p)) or in_meet)
+        search = self.state.get('fan_search') or {}
+        return bool(fan_warning_button(p) or placement_warning(p) or in_meet
+                    or (fan_list_visible(p) and (fan_gap(p) or placement_gap(p) or search.get('placement'))))
 
     def _fan_race(self,p):
         """Resume on the free warning or directly on the list after manual navigation."""
         st = self.state
         search = st.get('fan_search')
-        if point := fan_warning_button(p):
+        warning = placement_warning(p)
+        point = warning[0] if warning else fan_warning_button(p)
+        if point:
             # Briefly allow the dialog to fade. A failed navigation may be
             # tried again on resume, but never spin for the whole session.
             if not getattr(self,'_fan_menu_sent',False):
                 self._fan_menu_sent=True
                 self._fan_waits=0
-                self.save(fan_search={'opened':True})
-                self.tap('fan-race-menu',point,limit=1)
-                self.log.event('fan-warning',message='目标粉丝数不足，查看可补足的赛事')
+                if warning:
+                    need = warning[1]
+                    self.save(fan_search=dict(opened=True,placement=need))
+                    self.tap('placement-race-menu',point,limit=1)
+                    self.log.event('placement-warning',**need,
+                                   message=f"目标还差 {need['count']} 次前 {need['rank']}，查看符合级别的赛事")
+                else:
+                    self.save(fan_search={'opened':True})
+                    self.tap('fan-race-menu',point,limit=1)
+                    self.log.event('fan-warning',message='目标粉丝数不足，查看可补足的赛事')
             else:
                 self._fan_waits+=1
                 if self._fan_waits>10:
-                    raise Hold('粉丝补赛列表尚未打开，请在提示或赛事一览页继续')
+                    raise Hold('补赛列表尚未打开，请在提示或赛事一览页继续')
                 self.log.wait(.3)
             return True
         if not fan_list_visible(p):
@@ -175,8 +223,14 @@ class Races(RaceControls):
         if displayed is not None and displayed != turn:
             return False
         gap = fan_gap(p,from_warning=bool(search))
-        if not gap or turn is None:
+        placement = placement_gap(p) or (search or {}).get('placement')
+        if placement and p.has('达成条件已达成|目标已达成|目标达成！',60,141,135,711):
+            if search:
+                self.save(fan_search=None)
             return None
+        if not (gap or placement) or turn is None:
+            return None
+        placement = placement_requirement_for_turn(self.plan, turn, placement)
         existing = st.get('race') or {}
         if existing and not search and (existing.get('turn')==turn or not st.get('pending')):
             return None  # User-planned and already selected races own their menus.
@@ -187,22 +241,28 @@ class Races(RaceControls):
         self.advance(turn)
         if self.state.get('pending') or self.state.get('race'):
             return None
+        if placement and (search or {}).get('placement') != placement:
+            search = dict(placement=placement)
         search = dict(search or {},turn=turn)
-        candidates = list(fan_candidates(p))
-        if not candidates and not (search.get('recommended') or search.get('backup')):
+        rows = list(fan_candidates(p, placement=bool(placement)))
+        candidates = [c for c in rows if _match_placement_grade(c,turn,placement)] if placement else rows
+        if not rows and not (search.get('recommended') or search.get('backup')):
             return False
         def priority(card):
-            return (card['recommended'],card['reward'])
-        suitable = [card for card in candidates if card['suitable'] and card['reward']>=gap]
+            if placement:
+                return (bool(self._planned_race_row(card['name'])),card['recommended'],
+                        card['grade'] == 'G3',card['grade'] == 'G2')
+            return (card['recommended'],card.get('reward') or 0)
+        suitable = [card for card in candidates if card['suitable'] and (placement or card['reward']>=gap)]
         selected = max(suitable,key=priority) if suitable else None
         if not selected:
             for card in candidates:
                 if card['recommended']:
                     search['recommended']=card
-                if card['suitable'] and card['reward']>search.get('backup',{}).get('reward',0):
+                if not placement and card['suitable'] and card['reward']>search.get('backup',{}).get('reward',0):
                     search['backup']=card
-            page_key = [c['name'] for c in candidates]
-            if (candidates and fan_scroll_available(p) and search.get('scrolls',0)<8
+            page_key = [c['name'] for c in rows]
+            if (rows and fan_scroll_available(p) and search.get('scrolls',0)<8
                     and page_key!=search.get('last_page')):
                 search.update(scrolls=search.get('scrolls',0)+1,last_page=page_key)
                 self.save(fan_search=search)
@@ -218,10 +278,14 @@ class Races(RaceControls):
         visible = next((c for c in candidates if c['name']==name),None)
         race=dict(name=name,turn=turn,phase='menu',goal=False,fan_card=selected,
                   scroll=0 if visible else 6)
-        self.save(race=race,fan_search=None,fan_check_after=turn)
-        why='单场可补足且适性合适' if suitable else '游戏推荐' if selected['recommended'] else '适性合适'
-        self.log.event('fan-race',turn=turn,gap=gap,reward=selected['reward'],name=name,
-                       message=f"粉丝还差 {gap} 人，选择{name}（{why}，标示 +{selected['reward']} 人）")
+        self.save(race=race,fan_search=None,fan_check_after=None if placement else turn)
+        if placement:
+            self.log.event('placement-race',turn=turn,name=name,**placement,
+                           message=f"按目标战绩补赛，选择{selected['grade']} {name}，赛后按游戏实际进度继续")
+        else:
+            why='单场可补足且适性合适' if suitable else '游戏推荐' if selected['recommended'] else '适性合适'
+            self.log.event('fan-race',turn=turn,gap=gap,reward=selected['reward'],name=name,
+                           message=f"粉丝还差 {gap} 人，选择{name}（{why}，标示 +{selected['reward']} 人）")
         if visible and not self.selected_race_visible(p,name):
             self.tap('select-planned',(144,visible['y']),limit=3)
             self.log.wait(.38)

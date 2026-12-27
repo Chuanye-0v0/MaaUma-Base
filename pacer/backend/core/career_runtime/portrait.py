@@ -213,6 +213,7 @@ class PortraitCareer:
     def run(self, *, allow_start=False, until_home=False, max_steps=1850):
         self.log.event('run', message=self.run_label())
         self.idle=0
+        self._transition_budget=None
         self.allow_start=allow_start
         self.until_home=until_home
         def handler(fn):
@@ -226,7 +227,7 @@ class PortraitCareer:
             handlers=(cls._loading, cls._opening, cls._mid_visit, cls._finish,
                       cls._active_turn, handler(cls.route),
                       handler(cls.handle_options),handler(cls.story)),
-            on_unknown=lambda ctx,p:ctx._wait('未识别到可安全推进的界面',7,.4),
+            on_unknown=cls._unrecognized,
             on_limit=cls._limit,
         ).run(self)
 
@@ -240,7 +241,28 @@ class PortraitCareer:
         self.log.wait(seconds)
         return REOBSERVE
 
+    def _unrecognized(self, p):
+        """Wait on transitions without guessing a target on an unknown page."""
+        from ..auto_trainer.transition_wait import TransitionBudget, classify_gentle_transition_frame
+        budget = getattr(self, '_transition_budget', None)
+        if budget is None:
+            budget = self._transition_budget = TransitionBudget(total_seconds=25)
+        kind = classify_gentle_transition_frame(p.im, visible_text=p.text)
+        phase = ('connection' if kind == 'connecting_overlay' else
+                 'loading' if kind and 'loading' in kind else
+                 'transition' if kind else 'unknown')
+        # TransitionBudget compares the controls around the edges, not the
+        # animated character. Transitions cannot extend the absolute deadline.
+        changed = budget.observe(image=p.im, phase=phase)
+        if budget.expired:
+            raise Hold('过场长时间没有结束，已保留当前进度')
+        if kind or changed:
+            self.idle = 0
+        return self._wait('未识别到可安全推进的界面', 7, .4)
+
     def _acted(self):
+        if getattr(self, '_transition_budget', None) is not None:
+            self._transition_budget.reset()
         self.idle=0
         return None if self.state.get('done') else REOBSERVE
 

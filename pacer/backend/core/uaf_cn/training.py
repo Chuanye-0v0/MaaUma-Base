@@ -185,13 +185,26 @@ class Training:
         raise Hold('关闭竞技详情后未回到训练主页')
 
     def wait_preview(self, slot=None, *, wait=.28, proof=None):
-        for attempt in range(4):
-            im=self.dev.capture(wait if not attempt else .18)
+        # The first tap only opens the training menu. If a post-event
+        # home animation swallowed it, re-enter once from the visible button.
+        # A tab tap on the training screen could commit a turn: never replay it.
+        for attempt in range(9):
+            if attempt == 4 and slot is None and proof is None and not self.state.get('pending'):
+                page = self.page(.20)
+                if visible_uaf_home(page) and not page.has('^决定$|失败率|^返回$', 860, 1280):
+                    point = page.point('^训练$', 955, 1065, 270, 454)
+                    self.log.event('train-menu-retry', turn=self.state['turn'],
+                                   message='仍在育成主页，重新打开训练预览')
+                    self.tap('train-menu-retry', point, limit=1)
+                    continue
+                im = page.im
+            else:
+                im = self.dev.capture(wait if not attempt else .18)
             current = slot if slot is not None else selected_slot(self.eyes,im)
             if current is None:
                 continue
             tab = self.eyes.preview(im,current)
-            if not tab:
+            if not tab or tab.get('risk') is None:
                 continue
             if proof is not None and (tab['color']!=proof[current] or
                     any(c is not None and c!=expected for c,expected in zip(tab['colors'],proof))):
@@ -199,7 +212,7 @@ class Training:
             if not attempt and (None in tab['gain'] or tab['level_gain'] is None):
                 continue
             return im,tab
-        raise Hold('没有取得稳定的训练预览或失败率，保留当前回合')
+        raise Hold('训练预览尚未打开或失败率未读清，已保留当前回合，可从育成主页继续')
 
     def gather(self, turn, *, peers=None):
         self.tap('train-menu',(357,999))

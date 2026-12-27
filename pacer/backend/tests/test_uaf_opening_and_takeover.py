@@ -1138,3 +1138,56 @@ def test_uaf_takeover_from_free_factor_carousel_is_picker_only(tmp_path,monkeypa
     assert pilot.terminal(p)
     assert len(records)==1 and records[0]["picker_only"] and records[0]["finishing"]
     assert not pilot.taps and not records[0].get("rating_seen") and not records[0].get("exit_training")
+
+def _delayed_preview_host(monkeypatch, page, sequence, *, failed_reads=0):
+    from unittest.mock import Mock
+    from core.uaf_cn import training
+    host=Pilot.__new__(Pilot)
+    host.state=dict(turn=49,pending=None)
+    host.tap=Mock()
+    host.log=Mock()
+    host.page=Mock(return_value=page)
+    host.dev=SimpleNamespace(capture=Mock(return_value=page.im))
+    ready=dict(slot=1,risk=0,gain=[20,0,0,0,0],level_gain=3)
+    host.eyes=SimpleNamespace(preview=Mock(side_effect=[None]*failed_reads+[ready]*12))
+    monkeypatch.setattr(training,"selected_slot",Mock(side_effect=sequence))
+    return host
+
+
+def _preview_home(*extra):
+    labels=[("养成",48,24),("训练",359,1016),("技能",602,1016),("比赛",605,1158),
+            ("休息",119,1017),("外出",275,1154),("商量",443,1156),*extra]
+    return Page(np.zeros((1280,720,3),np.uint8),dict(tokens=[
+        dict(text=t,bbox=[x-12,y-9,x+12,y+9],confidence=.99) for t,x,y in labels]))
+
+
+def test_preview_retry_only_reopens_unchanged_uaf_home(monkeypatch):
+    h=_delayed_preview_host(monkeypatch,_preview_home(),[None]*4+[1]*6)
+    _,tab=h.wait_preview(wait=.44)
+    assert tab['risk']==0
+    assert h.tap.call_count==1 and h.tap.call_args.args==('train-menu-retry',(359,1016))
+    assert not h.state['pending']
+
+
+def test_preview_retry_waits_on_transition_without_tapping(monkeypatch):
+    h=_delayed_preview_host(monkeypatch,_preview_home(('取消',206,918)),[None]*5+[1]*4)
+    assert h.wait_preview()[1]['slot']==1 and not h.tap.called
+    h=_delayed_preview_host(monkeypatch,_preview_home(),[None]*14)
+    with pytest.raises(Hold):
+        h.wait_preview()
+    assert h.tap.call_count==1
+    h=_delayed_preview_host(monkeypatch,_preview_home(),[None]*14)
+    h.state['pending']=dict(turn=49,action='train:1')
+    with pytest.raises(Hold):
+        h.wait_preview()
+    assert not h.tap.called
+
+
+def test_preview_retry_never_repeats_slot_or_submits_missing_risk(monkeypatch):
+    h=_delayed_preview_host(monkeypatch,_preview_home(),[],failed_reads=5)
+    assert h.wait_preview(1)[1]['risk']==0
+    assert not h.tap.called and not h.page.called
+    h=_delayed_preview_host(monkeypatch,_preview_home(),[],failed_reads=20)
+    with pytest.raises(Hold):
+        h.wait_preview(1)
+    assert not h.tap.called and not h.page.called

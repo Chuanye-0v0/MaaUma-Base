@@ -183,3 +183,50 @@ def test_single_green_object_without_a_pager_is_not_a_deck(support):
     image[970:998,275:448]=(69,95,192)
     cv2.circle(image,(320,984),4,(29,220,158),-1)
     assert support.deck_index(image) is None
+
+@pytest.mark.parametrize('slot', range(6))
+def test_greyscale_illustration_is_not_an_empty_slot(support,slot):
+    image=frame(index=3)
+    x,y=(50,265,478)[slot%3],(260,535)[slot//3]
+    # A neutral illustration across the card, no hue, no OCR level.
+    cells=np.indices((260,196)).sum(axis=0)
+    image[y:y+260,x:x+196]=np.where((cells//9)%2,180,85)[:,:,None]
+    assert support.occupied_slots(image)[slot]
+    if slot < 5:
+        obs=observation()
+        ctx=borrowed_context(3)
+        support.enrich(obs,image,[],ctx)
+        assert obs['owned_support_full'] and support.choose(obs,ctx)=='support_open_friend'
+        support.authorize('support_open_friend',obs,ctx)
+    # The plus, edge, and bottom label are not card artwork.
+    image[y:y+260,x:x+196]=248
+    cv2.rectangle(image,(x,y),(x+195,y+259),(120,80,215),5)
+    cv2.drawMarker(image,(x+98,y+125),(10,220,150),cv2.MARKER_CROSS,40,10)
+    cv2.rectangle(image,(x,y+230),(x+195,y+259),(0,90,230),-1)
+    assert not support.occupied_slots(image)[slot]
+    if slot<5:
+        obs=observation()
+        support.enrich(obs,image,[],ctx)
+        with pytest.raises(RuntimeError,match='owned_support_incomplete'):
+            support.choose(obs,ctx)
+        assert 'support_open_friend' not in obs['actions']
+
+
+def test_numbered_deck_without_specific_friend_fills_only_sixth(support):
+    ctx=dict(mode='start',support_options={'support_deck':3})
+    obs=observation()
+    support.enrich(obs,frame(index=3),[],ctx)
+    assert support.choose(obs,ctx)=='support_open_friend'
+    support.authorize('support_open_friend',obs,ctx)
+    friend={'page':'support_friend','actions':{'support_select_friend':{'card':{'selectable':True}}}}
+    assert support.choose(friend,ctx)=='support_select_friend'
+    support.authorize('support_select_friend',friend,ctx)
+    friend['actions']['support_select_friend']['card']['selectable']=False
+    with pytest.raises(RuntimeError,match='borrow_candidate_unverified'):
+        support.authorize('support_select_friend',friend,ctx)
+    with pytest.raises(RuntimeError,match='explicit_support_forbids_auto_compilation'):
+        support.authorize('auto_support',obs,ctx)
+    with pytest.raises(RuntimeError,match='borrowed_support_unverified'):
+        support.authorize('continue_support',obs,ctx)
+    obs['support_full']=True
+    assert support.choose(obs,ctx)=='continue_support'

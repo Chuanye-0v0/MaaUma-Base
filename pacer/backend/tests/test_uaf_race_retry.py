@@ -767,3 +767,291 @@ def test_meet_entry_never_trapped_in_story_when_fire_ocr_fluctuates(tmp_path):
                 ("实战",359,1007),("U.A.F.",363,1109),
                 ("跳过",255,1249),("缩短版",419,1249),("记录",551,1253))
         assert not h.story(p)
+
+def _placement_warning(*extra, requirement="还需在三级赛事赛事1次进入第3，努力达成吧。"):
+    p=frame(("目标达成次数不足",361,329),("距离目标期限还剩2回合",357,410),
+            ("未达成目标赛事的战绩要求。",266,782),(requirement,355,810),
+            ("取消",201,919),("前往赛事",518,919),*extra)
+    p.im[880:956,377:659]=(64,209,73)
+    return p
+
+
+def _placement_list(*, banner=(), grade="GIII", reward=True, scroll=False):
+    p=frame(("赛事一览",69,22),("经典级4月上半月",240,55),*banner,
+            ("未央奖",511,342),("经典级4月上半月",359,649),
+            ("推荐!",637,717),("OP阪神草地1800米(中距离)顺",467,742),
+            ("未央奖",144,778),("★草地",613,782),("★中距离",617,812),("+5,000人",382,799),
+            (grade,295,895),("阪神草地1600米(英里)顺·外",488,894),("阿灵顿杯",147,920),
+            ("★草地",613,935),("★英里",631,967),
+            *((("+3,800人",382,952),) if reward else ()),
+            ("预测",139,1082),("参赛",361,1084),("参赛计划",604,1081),("返回",88,1232))
+    p.im[1046:1119,220:500]=(39,211,89)
+    if scroll:
+        p.im[692:1010,697:704]=214
+        p.im[692:778,697:704]=124
+    return p
+
+
+def _placement_host(tmp_path):
+    h=_shortfall_host(tmp_path)
+    h.state.update(turn=29,pending={"turn":29,"action":"rest"},wins=[10])
+    return h
+
+
+def test_placement_warning_after_rest_resumes_and_submits_only_matching_grade(tmp_path):
+    h=_placement_host(tmp_path)
+    q=_placement_warning()
+    assert h.in_career_screen(q) and h.race_screen(q) and h.race_screen(q)
+    assert names(h)==["placement-race-menu"] and h.tap.call_args.args[1]==(518,919)
+    assert h.state['pending']=={"turn":29,"action":"rest"}
+    assert h.state['fan_search']['placement']['grade']=="G3"
+    assert h.state['fan_search']['placement']['rank']==3
+    assert h.state['fan_search']['placement']['count']==1
+    page=_placement_list()
+    assert h.in_career_screen(page) and h.race_screen(page)
+    assert h.state['turn']==30 and h.state['pending'] is None and len(h.state['actions'])==1
+    assert h.state['race']['name']=='阿灵顿杯'
+    assert h.state['race']['fan_card']['grade']=='G3'
+    assert names(h)[-1]=='select-planned'
+    assert h.state.get('fan_check_after') is None and not h.plan['schedule']
+    page.labels=[('阿灵顿杯' if t=='未央奖' and y<400 else t,x,y) for t,x,y in page.labels]
+    assert h.race_screen(page) and names(h)[-1]=='review-race'
+    confirm=frame(('参赛确认',360,310),('阿灵顿杯',361,541),('是否参赛',300,701),('参赛',518,919))
+    confirm.im[880:956,377:659]=(64,209,73)
+    assert h.race_screen(confirm)
+    assert h.state['pending']=={'turn':30,'action':'race:阿灵顿杯'}
+    assert names(h).count('confirm-race')==1
+
+
+@pytest.mark.parametrize('grade,label',[('G3','三级赛事'),('GⅡ','二级赛事'),('G1','一级赛事')])
+def test_placement_binds_grade_not_the_character_or_fan_reward(tmp_path,grade,label):
+    h=_placement_host(tmp_path)
+    q=_placement_warning(requirement='还需在'+label+'中2次进入前5名')
+    assert h.race_screen(q)
+    page=_placement_list(grade=grade,reward=False)
+    assert h.race_screen(page)
+    assert h.state['race']['name']=='阿灵顿杯'
+
+
+def test_placement_direct_list_uses_unmet_goal_only(tmp_path):
+    h=_placement_host(tmp_path)
+    for text in ('达成条件已达成',''):
+        p=_placement_list(banner=(('在三级赛事中1次进入前3',288,88),(text,351,120)))
+        assert not h.race_screen(p) and not h.tap.called
+    p=_placement_list(banner=(('在三级赛事中1次进入前3',288,88),('达成条件剩余1次',359,120)))
+    assert h.in_career_screen(p) and h.race_screen(p)
+    assert h.state['race']['name']=='阿灵顿杯'
+
+
+def test_placement_never_substitutes_an_open_race_or_ineligible_row(tmp_path):
+    h=_placement_host(tmp_path)
+    assert h.race_screen(_placement_warning())
+    first=_placement_list(grade='OP',scroll=True)
+    assert h.race_screen(first)
+    assert names(h)[-1]=='scan-fan-races'
+    assert not h.state.get('race')
+    second=_placement_list()
+    second.labels.append(('无法参赛',529,930))
+    assert not h.race_screen(second)
+    assert not h.state.get('race') and 'review-race' not in names(h)
+    assert h.race_screen(_placement_list())
+    assert h.state['race']['name']=='阿灵顿杯'
+
+
+def test_placement_warning_never_reuses_labels_for_a_different_modal(tmp_path):
+    for q in (_placement_warning(('确认购买',360,470)),_placement_warning(requirement='还需提升能力'),
+              frame(('目标达成次数不足',360,329),('前往赛事',518,919))):
+        h=_placement_host(tmp_path)
+        assert not h.race_screen(q)
+        assert not names(h)
+    h=_placement_host(tmp_path)
+    assert h.race_screen(_placement_warning())
+    h.plan['goals'].append(30)
+    assert not h.race_screen(_placement_list())
+    assert not h.state.get('race')
+
+@pytest.mark.parametrize('day,grade,title,venue,dist',[
+    (30,'GIII','阿灵顿杯','阪神',1600),
+    (43,'GII','富士锦标赛','东京',1600),
+    (43,'GI','天王奖(秋)','东京',2000),
+    (43,'','富士锦标赛','东京',1600),
+])
+def test_placement_graded_quota_uses_actual_calendar_across_both_stages(tmp_path,day,grade,title,venue,dist):
+    from core.uaf_cn.plan import race_map
+    available=[r for t,r in race_map().values() if t==day]
+    if day==43:
+        assert not any(r['grade']=='G3' for r in available)
+    h=_placement_host(tmp_path)
+    h.plan['uma_id']=107601
+    h.state.update(turn=day-1,pending={'turn':day-1,'action':'rest'},wins=[11] if day==30 else [11,12])
+    assert h.race_screen(_placement_warning())
+    page=_placement_list(grade=grade)
+    date="经典级4月上半月" if day==30 else "经典级10月下半月"
+    course=f'{venue}草地{dist}米(英里)顺'
+    page.labels=[(date if y in (55,649) else title if y==920 else course if y==894 else text,x,y)
+                 for text,x,y in page.labels]
+    assert h.race_screen(page)
+    assert h.state['race']['name']==title and h.state['turn']==day
+    assert h.state['race']['fan_card']['grade'] in ('G1','G2','G3')
+    assert not h.state['pending'] and not h.plan['schedule']
+
+
+def test_placement_g1_does_not_relax_into_other_graded_goals(tmp_path):
+    h=_placement_host(tmp_path)
+    h.plan['uma_id']=107601
+    assert h.race_screen(_placement_warning(requirement='还需在一级赛事中1次进入前3'))
+    assert not h.race_screen(_placement_list(grade='G3'))
+    assert not h.state.get('race')
+
+def _medal_frame(*caption, color=(20,180,245)):
+    # Marker colors are synthetic; the data file shipped to users has no screenshots.
+    p=frame(*caption)
+    p.im[:]=(49,32,44)
+    p.im[742:879,210:510]=color
+    p.im[687:738,307:415]=color
+    return p
+
+
+@pytest.mark.parametrize('labels,color',[
+    ((('1',360,804),('第',267,825),('名',456,826)),(20,180,245)),
+    ((('第',267,799),('2名',409,809)),(206,190,161)),
+    ((('第3名',361,819),),(67,116,172)),
+    ((('名',461,820),('第',266,814)),(32,168,250)),
+])
+def test_award_handoff_and_running_share_the_same_free_action(tmp_path,labels,color):
+    from core.career_runtime.races import post_race_visible
+    p=_medal_frame(*labels,color=color)
+    assert post_race_visible(p)
+    for phase in (None,'submitted','result','ranked'):
+        h=host(tmp_path)
+        if phase:
+            h.state['race']['phase']=phase
+        else:
+            h.state.update(race=None,pending=None,entered=False)
+        before=json.loads(json.dumps(h.state))
+        assert h.in_career_screen(p)
+        assert h.race_screen(p)
+        assert names(h)==['show-rank'] and h.state==before
+        x,y=h.tap.call_args.args[1]
+        assert 300<=x<=420 and 995<=y<=1115
+    assert not list(tmp_path.iterdir())
+
+
+def test_award_fallback_is_not_a_global_click_or_clock_confirmation(tmp_path):
+    from core.career_runtime.races import post_race_visible
+    h=host(tmp_path)
+    h.state['race']['phase']='result'
+    h.plan['race_retry']=None
+    for p in (frame(('第1名',359,821)),frame(('第1名',355,823),('确认购买',360,615)),
+              _medal_frame(('第2名',200,325),('人气第1',605,705)),
+              _medal_frame(('第1名',360,800),('取消',202,911),('确定',500,911)),
+              _medal_frame(('第1名',360,800),('使用道具',355,570)),
+              _medal_frame(('目标赛事第1名',360,811)), _medal_frame(('故事',360,711))):
+        assert not post_race_visible(p)
+        assert not h.race_screen(p)
+    assert not names(h)
+
+
+def test_medal_is_distinct_from_the_following_result_and_never_sets_rank(tmp_path):
+    h=host(tmp_path)
+    h.state['race']['phase']='result'
+    h.plan['race_retry']=None
+    pending=dict(h.state['pending'])
+    award=_medal_frame(('1',360,804),('第',267,825),('名',456,826))
+    assert h.race_screen(award)
+    assert 'rank' not in h.state['race'] and h.state['race']['phase']=='result'
+    assert h.race_screen(result())
+    assert names(h)==['show-rank','rank-next']
+    assert h.state['race']['phase']=='ranked' and h.state['pending']==pending
+    assert not h.state['actions']
+
+
+def test_portrait_wait_tracks_controls_not_character_animation(tmp_path):
+    from core.career_runtime.flow import REOBSERVE
+    h=host(tmp_path)
+    h.idle=0
+    p=frame()
+    p.im[:]=112
+    p.im[0:160:3,::2]=44
+    p.im[150:1120:2,::4]=186
+    for i in range(7):
+        p.im[300:720,170:511]=80 if i%2 else 239
+        assert h._unrecognized(p) is REOBSERVE
+    with pytest.raises(Hold,match='未识别'):
+        h._unrecognized(p)
+    assert not h.tap.called and not h.state['actions']
+
+
+def test_portrait_real_controls_changing_get_time_even_after_seven_reads(tmp_path):
+    from core.career_runtime.flow import REOBSERVE
+    from core.auto_trainer.transition_wait import TransitionBudget
+    h=host(tmp_path)
+    h.idle=0
+    now=[0.]
+    h._transition_budget=TransitionBudget(clock=lambda:now[0],total_seconds=25)
+    for i in range(12):
+        p=frame()
+        p.im[:]=105
+        p.im[10:110,10:610]=240 if (i//4)%2 else 60
+        p.im[200:1080:3,::2]=177
+        now[0]=float(i)
+        assert h._unrecognized(p) is REOBSERVE
+    assert not h.tap.called
+    now[0]=26.
+    with pytest.raises(Hold):
+        h._unrecognized(p)
+    h._acted()
+    assert h._transition_budget.started is None and h.idle==0
+    assert not h.tap.called
+
+
+def test_known_wipe_does_not_spend_the_unrecognized_page_allowance(tmp_path):
+    from core.career_runtime.flow import REOBSERVE
+    h=host(tmp_path)
+    h.idle=0
+    white=frame()
+    white.im[:]=255
+    for _ in range(11):
+        assert h._unrecognized(white) is REOBSERVE
+    assert h.idle<=1 and not names(h)
+
+def test_free_overlay_lingering_while_fading_does_not_repeat_input(tmp_path):
+    h=host(tmp_path)
+    h.state['race']['phase']='result'
+    h.plan.update(name='test',race_retry=None)
+    h.policy=SimpleNamespace(version='offline',strategy_id='offline')
+    h.prev=None
+    h.repeats=0
+    h._resumed_infirmary=None
+    h.unchanged_story=0
+    h.last_story=None
+    h.tap=type(h).tap.__get__(h)
+    h.dev.tap=Mock()
+    award=_medal_frame(('1',360,804),('第',267,825),('名',456,826))
+    blink=_medal_frame(('第1名',360,819),('点击',360,1055))
+    end=frame(('养成',60,24),('训练',359,1016),('技能',601,1016),('比赛',603,1152))
+    h.page=Mock(side_effect=[frame() for _ in range(9)]+[award,blink,award,blink,result(),end])
+    pending=dict(h.state['pending'])
+    h.run(until_home=True,max_steps=18)
+    assert [call.args[0] for call in h.dev.tap.call_args_list]==['show-rank','rank-next']
+    assert h.state['pending']==pending and not h.state['actions']
+
+
+def test_no_color_only_navigation_on_unknown_or_hidden_badge(tmp_path):
+    from core.career_runtime.races import post_race_visible
+    h=host(tmp_path)
+    h.state['race']['phase']='result'
+    h.plan['race_retry']=None
+    for p in (_medal_frame(),_medal_frame(('第1名',120,104)),_medal_frame(('3',359,800))):
+        assert not post_race_visible(p) and not h.race_screen(p)
+    assert not h.tap.called
+
+
+def test_takeover_does_not_treat_story_with_race_words_as_result(tmp_path):
+    from core.career_runtime.races import post_race_visible
+    p=frame(('明天还有一场比赛',340,588),('点击',360,1055),('跳过',216,1233),('记录',542,1248))
+    h=host(tmp_path)
+    h.state.update(race=None,pending=None)
+    assert not post_race_visible(p)
+    assert not h.race_screen(p)
+    assert not h.tap.called

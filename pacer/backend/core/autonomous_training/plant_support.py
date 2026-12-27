@@ -430,7 +430,8 @@ def enrich(observed, image, tokens, context, ocr=None):
             observed['support_deck_title_matches'] = titles[0] == index
     observed['actions'].pop('auto_support', None)
     boxes = [(x, y, x + 196, y + 260) for y in (260, 535) for x in (50, 265, 478)]
-    observed['owned_support_full'] = all((float(cv2.cvtColor(image[y + 55:b - 50, x + 30:r - 30], cv2.COLOR_BGR2HSV)[:, :, 1].mean()) > 45 for x, y, r, b in boxes[:5]))
+    from core.auto_trainer.cut_setup_observation import support_slot_observation
+    observed['owned_support_full'] = support_slot_observation(image, tokens)['owned_full']
     if index is not None:
         for name, x in [('support_prev', 32), ('support_next', 690)]:
             patch = cv2.cvtColor(image[530:608, max(0, x - 24):min(720, x + 24)], cv2.COLOR_BGR2HSV)
