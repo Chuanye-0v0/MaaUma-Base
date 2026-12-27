@@ -293,7 +293,9 @@ class Races(RaceControls):
         turn = parse_turn(header)
         displayed = parse_turn(''.join(t for t,x,y in p.labels if 609<=y<=681))
         if displayed is not None and displayed != turn:
-            return False
+            # Defer to the tracked month reset or the unowned list exit.
+            # A pending action or quota search still needs its own date.
+            return False if st.get('pending') or search else None
         gap = fan_gap(p,from_warning=bool(search))
         placement = placement_gap(p) or (search or {}).get('placement')
         if placement and p.has('达成条件已达成|目标已达成|目标达成！',60,141,135,711):
@@ -370,6 +372,22 @@ class Races(RaceControls):
         if decision is not None:
             return decision
         current = self.state.get('race') or {}
+        if getattr(self, '_resumed_race_menu', False) and (
+                fan_list_visible(p) or p.has('^参赛确认$|^出赛确认$')):
+            self._resumed_race_menu = False
+        if fan_list_visible(p) and not self.state.get('pending'):
+            header_turn = parse_turn(''.join(t for t,x,y in p.labels if 20<=y<74 and 140<=x<495))
+            if current and type(header_turn) is int and current.get('turn') != header_turn:
+                self.save(race=None)
+                current = {}
+            elif current.get('phase') in ('menu','ready') and _race_date_mismatch(p, self.state['turn']):
+                back = p.point('^返回$', 1135, 1270, 20, 220)
+                if not back:
+                    return False  # Do not select a row under a different month's banner.
+                self.save(race=None)
+                self.tap('reset-race-list-month', back, limit=2)
+                self.log.wait(.45)
+                return True
         if (current.get('phase')=='menu' and current.get('turn')==self.state['turn']
                 and current.get('name') and current['name']!='零胜战'
                 and p.has('赛事一览|比赛一览|赛事列表',0,100)
@@ -571,6 +589,13 @@ class Races(RaceControls):
             else:
                 raise Hold('未能核对目标赛日期 '+date[:32])
         self.advance(turn)
+        if getattr(self, '_resumed_race_menu', False):
+            self._resumed_race_menu = False
+            stale_race = self.state.get('race') or {}
+            if stale_race.get('phase') in ('menu', 'ready') and not self.state.get('pending'):
+                self.save(race=None)
+        elif (self.state.get('race') or {}).get('turn') not in (None, turn) and not self.state.get('pending'):
+            self.save(race=None)
         if self.state.get('pending'):
             return False
         if self.state.get('race'):

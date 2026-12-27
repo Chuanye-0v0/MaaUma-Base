@@ -31,7 +31,7 @@ internal sealed class FactorPlanPicker : StackPanel
     private readonly Func<bool>? running;
     private readonly bool daily;
     private readonly string prefix;
-    private bool updating,working,autoFinish=true;
+    private bool updating,working,autoFinish=true,explicitDisabled;
     private const int RegularLimit=4, WithFreeBonus=5;
     private int attemptLimit=WithFreeBonus;
     private JObject? snapshot;
@@ -40,10 +40,11 @@ internal sealed class FactorPlanPicker : StackPanel
     private JObject? Selected => Find(available,Id);
     internal event Action<JObject?>? Changed;
 
-    internal FactorPlanPicker(string prefix, JObject? plan=null, Func<bool>? running=null)
+    internal FactorPlanPicker(string prefix, JObject? plan=null, Func<bool>? running=null, bool explicitDisabled=false)
     {
         this.prefix=prefix;
         this.running=running;
+        this.explicitDisabled=explicitDisabled;
         daily=running!=null;
         Name=prefix+"FactorPlan";
         Spacing=9;
@@ -191,6 +192,20 @@ internal sealed class FactorPlanPicker : StackPanel
         if(config["reroll_sources"]!=null)config["reroll_sources"]=Permissions(false,false,false);
     }
 
+    private static readonly HashSet<string> AllowedPlanKeys = new(StringComparer.Ordinal)
+        {"factor_profile","rerolls","tp_budget","jewel_budget","reroll_sources"};
+
+    // Daily harvest snapshots also carry the skill list and schema version.
+    // Only the standalone factor plan sent to Pacer needs this projection.
+    private static JObject FactorSnapshot(JObject source,JObject profile)
+    {
+        var plan=new JObject { ["factor_profile"]=profile.DeepClone() };
+        foreach(var key in AllowedPlanKeys)
+            if(key!="factor_profile" && source[key] is JToken value)plan[key]=value.DeepClone();
+        ClampSpend(plan);
+        return plan;
+    }
+
     internal static void ClampSpend(JObject plan)
     {
         var count=EffectiveAttempts(plan);
@@ -213,24 +228,66 @@ internal sealed class FactorPlanPicker : StackPanel
     }
 
     private static JObject? LoadStore()=>File.Exists(StorePath)?JObject.Parse(File.ReadAllText(StorePath)):null;
+
+    internal static JObject? SharedSelectionPlan(JObject? store=null)
+    {
+        try
+        {
+            store??=LoadStore();
+            if(store?["selection"] is not JObject settings)return null;
+            var profile=Find(store["factors"] as JArray,(string?)settings["factor_profile_id"]??"");
+            return profile==null?null:FactorSnapshot(settings,profile);
+        }
+        catch(Exception e) when(e is IOException or JsonException or UnauthorizedAccessException)
+        { return null; }
+    }
+
+    internal static JObject? EffectiveCareerPlan(JObject? options,JObject? store=null,bool forceAutoFinish=false)
+    {
+        if(options==null || (bool?)options["factor_plan_disabled"]==true)return null;
+        var automatic=(bool?)options["terminal_skills"];
+        var explicitPlan=options["factor_plan"] as JObject;
+        if(automatic==false && !forceAutoFinish)return null;
+        try
+        {
+            store??=LoadStore();
+            if(store==null)return null;
+            JObject? plan;
+            if(explicitPlan!=null)
+            {
+                // A removed profile must not spend its former budget or use another profile.
+                var latest=Find(store["factors"] as JArray,(string?)explicitPlan.SelectToken("factor_profile.id")??"");
+                if(latest==null)return null;
+                plan=FactorSnapshot(explicitPlan,latest);
+            }
+            else plan=SharedSelectionPlan(store);
+            return plan;
+        }
+        catch(Exception e) when(e is IOException or JsonException or UnauthorizedAccessException)
+        { return null; }
+    }
+
     internal static void Freeze(JObject document)
     {
-        var plans=document.Descendants().OfType<JProperty>().Where(p=>p.Name=="factor_plan").ToArray();
-        if(plans.Length==0)return;
         if((string?)document["purpose_id"]!="parent_career")
         {
-            foreach(var item in plans)item.Remove();
+            foreach(var item in document.Descendants().OfType<JProperty>().Where(p=>p.Name=="factor_plan").ToArray())
+                item.Remove();
             return;
         }
-        var known=LoadStore()?["factors"] as JArray;
-        foreach(var item in plans)
+        JObject? store;
+        try { store=LoadStore(); }
+        catch(Exception e) when(e is IOException or JsonException or UnauthorizedAccessException)
+        { store=null; }
+        if(document["policies"] is JObject policies)
         {
-            var plan=item.Value as JObject;
-            var profile=Find(known,(string?)plan?["factor_profile"]?["id"]??"");
-            if(profile==null || plan==null || (bool?)item.Parent?["terminal_skills"]!=true)
-            {item.Remove();continue;}
-            plan["factor_profile"]=profile.DeepClone();
-            ClampSpend(plan);
+            foreach(var policy in policies.Properties().Select(p=>p.Value).OfType<JObject>())
+            {
+                if(policy["career_options"] is not JObject careerOpts)continue;
+                var resolved=store==null?null:EffectiveCareerPlan(careerOpts,store);
+                if(resolved!=null)careerOpts["factor_plan"]=resolved;
+                else careerOpts.Remove("factor_plan");
+            }
         }
     }
 
@@ -246,13 +303,11 @@ internal sealed class FactorPlanPicker : StackPanel
         {
             var store=LoadStore();
             available=store?["factors"] as JArray??new JArray();
-            if(daily)
+            if(daily || (!explicitDisabled && snapshot==null))
             {
-                var settings=store?["selection"] as JObject;
-                var profile=Find(available,(string?)settings?["factor_profile_id"]??"");
-                if(Id!=(string?)profile?["id"])attemptLimit=WithFreeBonus;
-                snapshot=profile==null?null:(JObject)settings!.DeepClone();
-                if(snapshot!=null)snapshot["factor_profile"]=profile!.DeepClone();
+                var shared=SharedSelectionPlan(store);
+                if(Id!=(string?)shared?["factor_profile"]?["id"])attemptLimit=WithFreeBonus;
+                snapshot=shared;
                 if((int?)snapshot?["rerolls"] is int prior && prior is >0 and <=WithFreeBonus)attemptLimit=prior;
             }
             Render();
@@ -380,10 +435,28 @@ internal sealed class FactorPlanPicker : StackPanel
         if(daily)await SaveDaily(plan);
         else
         {
+            explicitDisabled = plan == null;
             if((string?)plan?["factor_profile"]?["id"]!=Id)attemptLimit=WithFreeBonus;
             snapshot=plan;
             Render();
             Changed?.Invoke(plan);
+            if(plan!=null)
+            {
+                try
+                {
+                    var store=LoadStore();
+                    if(store?["selection"] is JObject selection)
+                    {
+                        SetSelection(selection,plan);
+                        var temp=StorePath+"."+Guid.NewGuid().ToString("N")+".tmp";
+                        File.WriteAllText(temp,store.ToString(Formatting.Indented));
+                        File.Move(temp,StorePath,true);
+                        LibraryChanged?.Invoke();
+                    }
+                }
+                catch(Exception e) when(e is IOException or JsonException or UnauthorizedAccessException)
+                { /* Non-fatal: per-build choice still applies via Changed */ }
+            }
         }
     }
 
@@ -428,7 +501,7 @@ internal sealed class FactorPlanPicker : StackPanel
         var view=new SharedFactorEditor((JObject)original.DeepClone(),catalog,selectedId);
         var title=PacerPolishTheme.TextBlock("因子方案",21);
         title.FontWeight=FontWeight.SemiBold;
-        var hint=PacerPolishTheme.TextBlock("日活和 Pacer 共用方案。保存只更新规则，选择和预算在各入口单独设置。",13,PacerPolishTheme.Sub);
+        var hint=PacerPolishTheme.TextBlock("日活和育成中心共用因子方案与默认重抽选择；也可在单个种马方案中单独切换为保留初次。",13,PacerPolishTheme.Sub);
         var save=SharedSkillWorkspace.Button("保存方案",true);
         save.Name="HarvestSaveFactors";
         var cancel=SharedSkillWorkspace.Button("取消");

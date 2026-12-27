@@ -63,6 +63,8 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         race = self.state.get('race') or {}
         self._resumed_race_menu = (not fresh and race.get('phase') in ('menu', 'ready')
                                    and not self.state.get('pending'))
+        if self._resumed_race_menu and race.get('scroll', 0) != 0:
+            self.save(race={**race, 'scroll': 0})
         if self.state.get('locked_deck'):
             self.bind_team(self.state['locked_deck'])
         elif self.state.get('entered') or self.state.get('entry_pending'):
@@ -384,6 +386,12 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 return NEXT_HANDLER
             if ((race.get('streak_ack') and p.has('^连续参赛$',280,510))
                     or self.home_visible(p) or race_home(p)):
+                if (race.get('phase')=='menu' and not race.get('streak_ack')
+                        and getattr(self,'idle',0) in (6,13)
+                        and (self.home_visible(p) or race_home(p))
+                        and not p.has('连续参赛|取消|确认|确定|赛事一览|比赛一览|赛事列表|赛事选择')
+                        and (pos:=p.point('^(赛事|比赛|出赛)$',1010,1203,356,710))):
+                    self.tap('open-race-retry',pos,limit=2)
                 return self._wait('等待赛事列表加载，已保留选赛进度',20,.35)
         return super()._active_turn(p)
 

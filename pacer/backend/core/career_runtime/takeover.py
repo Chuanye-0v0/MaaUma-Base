@@ -45,7 +45,7 @@ def picker_page(page):
 
 
 def portrait_scene(runner, page):
-    from .races import race_home, post_race_visible
+    from .races import race_home, post_race_visible, fan_list_visible
     if (getattr(runner,'plan',{}) or {}).get('factor_plan') and picker_page(page):
         return dict(owner='common',state='finish',entered=False)
     if page.has('^养成结束确认$',0,89) and page.has('养成结束',954,1165,323,697):
@@ -54,13 +54,20 @@ def portrait_scene(runner, page):
         safe = dict(route_state='main_menu', reason='ready_main_menu')
     elif race_home(page):
         safe = dict(route_state='main_menu', reason='race_day_main_menu')
+    elif fan_list_visible(page):
+        safe = dict(route_state='main_menu', reason='race_list')
     elif page.has('选项效果|^选项$'):
         safe = dict(route_state='event_choice')
     elif page.has(r'缩短事件设置|参加初级新人战|初级出道前|继承完毕|养成优俊少女事件|跳过确认|初级新人战|觉醒等级提升'):
         safe = dict(route_state='dialogue')
     else:
         safe = {}
-    race = dict(route_state='race_result') if post_race_visible(page) else {}
+    if post_race_visible(page):
+        race = dict(route_state='race_result')
+    elif page.has('^参赛确认$|^出赛确认$') and page.has('参加比赛|是否参赛|要参赛') and page.has('^取消$'):
+        race = dict(route_state='race_detail_confirm')
+    else:
+        race = {}
     return scene_from_facts(safe, race)
 
 

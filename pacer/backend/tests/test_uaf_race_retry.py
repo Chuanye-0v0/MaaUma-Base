@@ -1258,3 +1258,48 @@ def test_resume_after_leaving_derby_on_same_turn_clears_unsubmitted_menu(tmp_pat
     assert h.state['turn'] == 33 and h.state['race'] is None
     assert h.state['pending'] is None and h.state['actions'] == []
     assert not h.state.get('manual_intervals') and not h._resumed_race_menu
+
+
+def test_only_unowned_race_navigation_exits(tmp_path):
+    h, _ = _derby_plan(tmp_path)
+    h.state.update(race=None, pending=None)
+    page = _derby_page('白百合锦标赛')
+    assert h.race_screen(page)
+    assert names(h) == ['exit-untracked-race-list']
+    confirm = frame(('参赛确认',360,310),('是否参赛',300,700),('取消',166,919),('参赛',515,919))
+    assert h.race_screen(confirm)
+    assert names(h)[-1] == 'cancel-untracked-race'
+    h.state['pending'] = dict(turn=33, action='train:0')
+    assert not h.race_screen(page)
+    assert not h.race_screen(confirm)
+    assert len(names(h)) == 2 and h.state['pending']['action'] == 'train:0'
+
+
+def test_ready_list_can_be_reopened_after_resume_only_once(tmp_path):
+    h, _ = _resume_derby_home(tmp_path, 'ready', 33)
+    current = _derby_page('全国德比','东京优骏',selected=True)
+    assert h.race_screen(current)
+    assert not h.race_screen(current)
+    assert names(h) == ['review-race']
+    assert h.state['pending'] is None and h.state['race']['phase'] == 'ready'
+
+
+def test_wrong_month_listing_goes_back_without_selecting(tmp_path):
+    h, _ = _derby_plan(tmp_path)
+    fading = _derby_page('东京优骏（全国德比）',selected=True,day='经典级5月上半月')
+    fading.labels = [row for row in fading.labels if row[0] != '返回']
+    assert not h.race_screen(fading) and not h.tap.called
+    shown = _derby_page('全国德比','东京优骏',selected=True,day='经典级5月上半月')
+    assert h.race_screen(shown)
+    assert names(h) == ['reset-race-list-month']
+    assert h.state['race'] is None and h.state['pending'] is None
+    assert h.state['turn'] == 33 and not h.state['actions']
+
+
+def test_resume_can_scroll_towards_a_missing_race(tmp_path):
+    h, _ = _resume_derby_home(tmp_path, 'ready', 33)
+    page = _derby_page('白百合锦标赛',title=('奥克斯',))
+    assert h.race_screen(page)
+    assert h.state['race']['phase'] == 'menu'
+    assert names(h) == ['scroll-races']
+    assert h.tap.call_args.args[1] == (410,930,410,785,620)

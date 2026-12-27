@@ -88,7 +88,7 @@ def bright_green(im, x, y):
 
 
 def home_portal(p):
-    if not p.has('^主页$',1200,1280,272,430) or not p.has('^赛事$',1200,1280):
+    if not p.has('^主页$',1200,1280,272,430) or not p.has('^(赛事|强化编成|剧情|招募)$',1200,1280):
         return None
     if p.has(r'消耗|领取确认|是否|支付|训练值回复|回复训练值|购买|放弃'):
         return None

@@ -81,7 +81,7 @@ public sealed partial class UmaWorkflowLibraryView
             cost.Add(new("整批补给",$"TP 药 {limits?["max_tp_items"]??0} 瓶 · 萝卜 {limits?["max_carrots"]??0}",2));
         }else items.Add(new("连续育成",$"{CareerCount(doc)} 局",2));
         if(modeId==ParentPlan){
-            var plan=career.Obj("factor_plan");
+            var plan=FactorPlanPicker.EffectiveCareerPlan(career);
             var label=plan.Obj("factor_profile").Str("name")??"保留初次";
             items.Add(new("因子方案",label,2));
             cost.Add(new("因子重抽",RerollSummary(career),2));
@@ -125,11 +125,11 @@ public sealed partial class UmaWorkflowLibraryView
             items.Add(new("个人目标明细",races.Pending?"部分待确认":"仅供预览",-1,races.Details));
     }
 
-    internal static string RerollSummary(JObject options)
+    internal static string RerollSummary(JObject options, bool forceAutoFinish=false)
     {
-        if(options.Bool("terminal_skills")==false)return "手动收尾";
-        if(options["factor_plan"] is not JObject plan || plan["factor_profile"] is not JObject)return "保留初次";
-        if(FactorPlanPicker.EffectiveAttempts(plan)==0 || options.Bool("terminal_skills")!=true)return "不重抽";
+        if(!forceAutoFinish && options.Bool("terminal_skills")==false)return "手动收尾";
+        if(FactorPlanPicker.EffectiveCareerPlan(options,forceAutoFinish:forceAutoFinish) is not JObject plan)return "保留初次";
+        if(FactorPlanPicker.EffectiveAttempts(plan)==0)return "不重抽";
         var flags=plan.Obj("reroll_sources");
         var parts=new List<string>();
         if(flags==null||flags.Bool("free")==true)parts.Add("免费");

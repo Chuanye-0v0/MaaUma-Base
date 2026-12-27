@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 FIELDS = ("factor_profile", "rerolls", "tp_budget", "jewel_budget", "reroll_sources")
+_SELECTION_META_FIELDS = ("skill_list_id", "factor_profile_id")
 
 
 @lru_cache(maxsize=1)
@@ -29,13 +30,14 @@ def _validator():
 def normalize_factor_plan(value):
     if value is None or value == {}:
         return None
-    if not isinstance(value, dict) or set(value) - set(FIELDS):
+    if not isinstance(value, dict) or (set(value) - set(FIELDS) - set(_SELECTION_META_FIELDS)):
         raise ValueError("factor_plan_invalid")
     if value.get("factor_profile") in (None, {}):
         return None
+    clean = {k: v for k, v in value.items() if k in FIELDS}
     validate, library = _validator()
     preset = validate({"version": 1, "skill_list": None, "rerolls": 0,
-                       "tp_budget": 0, "jewel_budget": 0, **deepcopy(value)}, library)
+                       "tp_budget": 0, "jewel_budget": 0, **deepcopy(clean)}, library)
     return {k: preset[k] for k in FIELDS if k in preset}
 
 

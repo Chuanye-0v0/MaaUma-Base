@@ -94,6 +94,22 @@ def _prune_core_frontier(states):
     return result
 
 
+def _prune_spenddown_frontier(states):
+    """At equal cost and must_bits, a strictly smaller count with >= utility dominates."""
+    grouped = defaultdict(list)
+    for (cost, count), state in states.items():
+        grouped[(cost, state.must_bits)].append((count, state))
+    result = {}
+    for (cost, _must), items in grouped.items():
+        items.sort(key=lambda pair: pair[0])
+        best_utility = None
+        for count, state in items:
+            if best_utility is None or state.utility >= best_utility:
+                best_utility = state.utility
+                result[(cost, count)] = state
+    return result
+
+
 def search_cm_options(options, candidates, context, profile, must_targets, limits, *,
                       initial_selected=frozenset()):
     """Use the existing options, costs and prerequisites in the two search passes."""
@@ -140,7 +156,7 @@ def search_cm_options(options, candidates, context, profile, must_targets, limit
                     following[key] = _Choice(merged, key[0], *score)
         # Core values protect the race build. The filler pass keeps these
         # locked and searches for the largest affordable spend on other skills.
-        states = following if spenddown else _prune_core_frontier(following)
+        states = _prune_spenddown_frontier(following) if spenddown else _prune_core_frontier(following)
         explored += len(states)
         if explored > max_states:
             return initial_selected, max_states, True

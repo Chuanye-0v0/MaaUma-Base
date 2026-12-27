@@ -290,6 +290,18 @@ class RaceControls:
         if p.has('再挑战|使用闹钟|重新挑战|道具不足|是否重赛|回溯时间|重试比赛'):
             raise Hold('比赛重试页面，请核对资源选项')
         if not r:
+            # A pending turn or an active quota search still owns its navigation.
+            if self.state.get('pending') or self.state.get('fan_search'):
+                return False
+            if (p.has('^参赛确认$|^出赛确认$') and p.has('参加比赛|是否参赛|要参赛')
+                    and (cancel := p.point('^取消$', 742, 1078, 36, 360))):
+                self.tap('cancel-untracked-race', cancel, limit=2)
+                self.log.wait(.45)
+                return True
+            if fan_list_visible(p) and (back := p.point('^返回$', 1135, 1270, 20, 220)):
+                self.tap('exit-untracked-race-list', back, limit=2)
+                self.log.wait(.45)
+                return True
             return False
         turn,name=r['turn'],r['name']
         if (r['phase']=='menu' and p.has('赛事推荐功能',0,140) and p.has('路线')
@@ -311,6 +323,13 @@ class RaceControls:
             self.log.wait(.7)
             return True
         if p.has('赛事一览|比赛一览|赛事列表|赛事选择',0,96) and p.has('参赛计划|预测|^参赛$',1000,1134):
+            if r['phase']=='ready' and not self.state.get('pending'):
+                # Only a restored ready state can reopen the list. A frame
+                # lingering after this runner's review tap is still in flight.
+                if getattr(self, '_opened_review', None) == (turn, name):
+                    return False
+                r={**r,'phase':'menu','scroll':0}
+                self.save(race=r)
             if r['phase']!='menu':
                 return False
             if name and not self.selected_race_visible(p,name):
@@ -319,18 +338,24 @@ class RaceControls:
                     self.tap('select-planned',candidate,limit=3)
                     self.log.wait(.38)
                     return True
-                if r['scroll']>=12:
+                # Quota recovery seeds scroll at 6 to return to a previously
+                # scanned recommendation. Planned races search eight steps down.
+                pivot = 6 if r.get('fan_card') else 8
+                if 1<=r['scroll']<pivot and not fan_scroll_available(p):
+                    r['scroll']=pivot
+                if r['scroll']>=pivot+8:
                     raise Hold('本页未找到指定赛事 '+name)
-                going_up=r['scroll']>=6
+                going_up=r['scroll']>=pivot
                 r['scroll']+=1
                 self.save(race=r)
-                swipe=(410,715,410,945,360) if going_up else (410,945,410,715,360)
-                self.tap('scroll-races-up' if going_up else 'scroll-races',swipe,limit=6)
-                self.log.wait(.38)
+                swipe=(410,785,410,930,620) if going_up else (410,930,410,785,620)
+                self.tap('scroll-races-up' if going_up else 'scroll-races',swipe,limit=8)
+                self.log.wait(.55)
                 return True
             pos=p.point('^参赛$|^出赛$',1000,1133,221,492)
             if pos and bright_green(p.im,*pos):
                 self.save(race={**r,'phase':'ready'})
                 self.tap('review-race',pos,limit=1)
+                self._opened_review = (turn, name)
                 return True
         return False

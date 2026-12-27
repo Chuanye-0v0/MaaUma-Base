@@ -25,7 +25,7 @@ SKILL_STEPS = frozenset({
 
 
 def readonly_prepare_failure_state(worker_path, *, run_root, endpoint, turn_id):
-    """Admit only a failed preparation with no selection/purchase stage."""
+    """Admit only a failed preparation/scroll with no selection/purchase stage."""
     root=Path(run_root).resolve();path=Path(worker_path).resolve()
     if not path.is_relative_to(root) or not path.is_file():return None
     data=json.loads(path.read_text(encoding='utf-8'))
@@ -34,21 +34,29 @@ def readonly_prepare_failure_state(worker_path, *, run_root, endpoint, turn_id):
     if (data.get('run_session_id')!=root.name or data.get('endpoint')!=endpoint
             or data.get('turn_id')!=turn_id or data.get('output_dir')!=str(output)
             or data.get('ok') is not False or data.get('stage')!='learning_pending'
-            or learning.get('reason')!='skill_prepare_not_ready'
-            or learning.get('child_plan_path') is not None
-            or learning.get('device_action_count_complete') is not True):return None
-    prepare=output/'transaction/prepare/skill_prepare.report.json'
-    if not prepare.is_file():return None
-    prepared=json.loads(prepare.read_text(encoding='utf-8'))
-    if (prepared.get('purchase_executed') is not False or prepared.get('tap_count')!=0
-            or prepared.get('status')!='blocked' or prepared.get('reason')!='skill_planner_failed'
             or any((output/'transaction'/name).exists() for name in ('selection','confirmation','return'))):return None
+    prepare=output/'transaction/prepare/skill_prepare.report.json'
+    if learning:
+        if (learning.get('reason')!='skill_prepare_not_ready'
+                or learning.get('child_plan_path') is not None
+                or learning.get('device_action_count_complete') is not True
+                or not prepare.is_file()):return None
+        prepared=json.loads(prepare.read_text(encoding='utf-8'))
+        if (prepared.get('purchase_executed') is not False or prepared.get('tap_count')!=0
+                or prepared.get('status')!='blocked' or prepared.get('reason')!='skill_planner_failed'):return None
+    else:
+        if (data.get('purchase_executed') is True
+                or data.get('confirmation_opened') is True):return None
+        if prepare.is_file():
+            prepared=json.loads(prepare.read_text(encoding='utf-8'))
+            if prepared.get('purchase_executed') is not False or prepared.get('tap_count')!=0:return None
     points=(data.get('before') or {}).get('current_skill_points')
     receipts=list((output/'capture').glob('*-receipt.json'))
     if type(points) is not int or points<0 or not receipts:return None
     for receipt_path in receipts:
         receipt=json.loads(receipt_path.read_text(encoding='utf-8'))
-        if (receipt.get('endpoint')!=endpoint or receipt.get('performed') is not True
+        ok_status=(receipt.get('performed') is True) or (not learning and receipt.get('performed') is None)
+        if (receipt.get('endpoint')!=endpoint or not ok_status
                 or receipt.get('action_id') not in {'open_skills','scroll_skill_overlap',
                     'scroll_skill_list','scroll_skill_reveal_bottom','scroll_skill_up'}):return None
     return data

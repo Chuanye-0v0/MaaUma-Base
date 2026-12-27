@@ -45,6 +45,9 @@ def _previous_pt_reading_only(report):
 
 
 class TerminalSkills:
+    def skill_rules(self):
+        return self.plan.get('skill_rules')
+
     def run_terminal_session(self,p):
         from scripts.skill_learning_session import run_listed_terminal
         snapshot=self.terminal_list()
@@ -60,7 +63,7 @@ class TerminalSkills:
         report,code=run_listed_terminal(
             self.log.root/'learn',scenario=self.scenario,endpoint=self.dev.serial,turn=self.state['turn'],
             skill_list=snapshot,adb_path=self.dev.adb,target=target,observed_identity=identity,
-            rules=self.plan.get('skill_rules'),on_batch=progress,
+            rules=self.skill_rules(),on_batch=progress,
             spend_down=self.plan.get('spend_down') is True,
             retry_unconfirmed=getattr(self,'retry_unconfirmed',False))
         if code or not report.get('ready_to_finish'):

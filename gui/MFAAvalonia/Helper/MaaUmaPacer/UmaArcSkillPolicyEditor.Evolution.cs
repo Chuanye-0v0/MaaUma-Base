@@ -279,7 +279,7 @@ public sealed partial class UmaArcSkillPolicyEditor
         evolutionReference.IsVisible = enabled && !string.IsNullOrEmpty(evolutionReference.Text);
         var trainee = evolutionTrainees.TryGetValue(evolutionCard, out var name) ? name+" · " : "";
         evolutionNote.Text = !enabled ? "结算时所有技能均选择「不进化」。"
-            : evolutionRows.IsVisible ? trainee+"只进化已学且满足条件的技能，不会补买原技能。"
+            : evolutionRows.IsVisible ? trainee+"终局按清单学技时会自动补买未设为「不进化」且未禁买的觉醒与剧本进化原技能，并在满足条件时自动进化。"
             : evolutionCard is "" or "validation" or "current" ? "指定育成马娘和衣装后可逐项选择进化。当前沿用通用设置。"
             : "暂未收录该衣装的国服进化分支，当前沿用通用设置。";
     }

@@ -73,7 +73,32 @@ class PageIdentity:
             patch = cv2.cvtColor(image[b:d, a:c], cv2.COLOR_BGR2HSV)
             green = (patch[:, :, 0] >= 25) & (patch[:, :, 0] <= 85) & (patch[:, :, 1] > 80)
             return bool(green.any() and np.median(patch[:, :, 2][green]) > 180 and (((patch[:, :, 1] < 60) & (patch[:, :, 2] > 220)).mean() > 0.08))
-        return bool(selected and control('菜单', (580, 25, 715, 105)) and control('养成', (380, 1000, 720, 1170)))
+        if not (selected and control('养成', (380, 1000, 720, 1170))):
+            return False
+        if control('菜单', (580, 25, 715, 105)):
+            return True
+        # Top-right floating widgets can occlude the menu button on an undimmed Home screen.
+        if self.dialog_above(1050) or self.story_surface():
+            return False
+        if float(np.percentile(image[28:68, 190:390], 90)) < 210.0:
+            return False
+        good = []
+        for t in tokens:
+            if t.get('confidence', 0) >= 0.9:
+                txt = t.get('text', '').replace(' ', '')
+                box = t.get('bbox')
+                if isinstance(box, (list, tuple)) and len(box) == 4:
+                    good.append((txt, box))
+
+        def has_box(text, box):
+            x0, y0, x1, y1 = box
+            return any(txt == text and x0 <= b[0] < b[2] <= x1 and y0 <= b[1] < b[3] <= y1 for txt, b in good)
+
+        modal_words = {'取消', '关闭', '确定', '继续', '跳过', '购买', '支付', '前往养成'}
+        if any(40 <= b[0] < b[2] <= 680 and 480 <= b[1] < b[3] <= 1020 and (txt in modal_words or '删除数据' in txt) for txt, b in good):
+            return False
+        sibling_nav = any(has_box(tab, (0, 1215, 720, 1278)) for tab in ('强化编成', '剧情', '赛事', '招募'))
+        return bool(has_box('团队等级', (5, 15, 190, 80)) and has_box('社团', (5, 1080, 145, 1165)) and has_box('主页', (280, 1215, 440, 1278)) and sibling_nav)
 
     def races(self):
         return bool(self.find('赛事', (0, 130, 300, 230)) and (self.find('日常安排', (70, 1010, 360, 1140)) or self.find('团队竞技场', (70, 850, 360, 990))))

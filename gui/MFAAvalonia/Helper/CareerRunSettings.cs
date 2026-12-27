@@ -57,7 +57,7 @@ internal static class CareerRunSettings
         var timing=config["mid_skill_learning"] as JObject;
         int dates=(bool?)timing?["enabled"]==true?(timing?["dates"] as JArray)?.Count??0:0;
         var monitor=(bool?)config.SelectToken("continuation.enabled")==true?"开启":"关闭";
-        string factor=!parent?"保留初次":manual?"手动收尾，不重抽":UmaWorkflowLibraryView.RerollSummary(config);
+        string factor=!parent?"保留初次":manual?"手动收尾，不重抽":UmaWorkflowLibraryView.RerollSummary(config,forceAutoFinish:true);
         return $"本轮 {careers} 局    /    中途学技 {dates} 个日期    /    条件监控 {monitor}"+Environment.NewLine
             +$"每局因子 · {factor}    /    每局开局最多 {tpLimit} TP · 整轮补给 {RefillSummary(config)} · 重赛 {ClockSummary(config)}";
     }
@@ -76,9 +76,11 @@ internal static class CareerRunSettings
             if(config["early_skill_allowlist"] is JArray allow)request["early_skill_allowlist"]=allow.DeepClone();
         }
         if(config["continuation"] is JObject continuation)request["continuation"]=continuation.DeepClone();
-        if((string?)request["mode"]=="parent" && (string?)request["finish"]!="manual" && (bool?)config["terminal_skills"]==true &&
-           config["factor_plan"] is JObject factors && factors["factor_profile"] is JObject)
-            request["factor_plan"]=factors.DeepClone();
+        if((string?)request["mode"]=="parent" && (string?)request["finish"]!="manual")
+        {
+            if(FactorPlanPicker.EffectiveCareerPlan(config,forceAutoFinish:true) is JObject factors)
+                request["factor_plan"]=factors.DeepClone();
+        }
         if(config["manual_handoff"] is JObject manual)request["manual_handoff"]=manual.DeepClone();
         request["conserve_energy"]=(bool?)config.SelectToken("event_preferences.conserve_energy")??true;
         if(config.SelectToken("event_preferences.manual_choices") is JObject choices){

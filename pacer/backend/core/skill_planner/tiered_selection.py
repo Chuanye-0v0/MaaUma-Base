@@ -1,6 +1,12 @@
 """Select stage-eligible skills, bind groundwork sources and emit purchase rules."""
 from __future__ import annotations
 
+import re
+
+_GRADE_RANK = {"SS": 8, "S": 7, "A": 6, "B": 5, "C": 4, "D": 3, "E": 2, "F": 1, "G": 0}
+_DIST_KEYS = frozenset(("short", "mile", "middle", "long"))
+_STYLE_KEYS = frozenset(("leader", "front", "betweener", "chaser"))
+
 
 def _affordable_sources(
     ranked: list[tuple[str, str, int, bool]], count: int, budget: int, *, active: int | None = None,
@@ -72,8 +78,68 @@ def _affordable_sources(
 
 
 class SelectionPasses:
+    def _is_negative_or_debuff(self, sid: str) -> bool:
+        row = self.rows.get(sid) or {}
+        if row.get("type") == "debuff":
+            return True
+        master = self.masters.get(sid) or {}
+        if master.get("type") == "debuff":
+            return True
+        for branch in master.get("activation_branches") or (master,):
+            if not isinstance(branch, dict):
+                continue
+            for eff in branch.get("effects") or ():
+                if isinstance(eff, dict) and eff.get("target_type", 1) == 1:
+                    val = eff.get("value")
+                    if type(val) in (int, float) and val < 0:
+                        return True
+        return False
+
+    def _fallback_aptitude_bucket(self, sid: str) -> str:
+        apts = self.planner_policy.get("finish_aptitudes")
+        if not isinstance(apts, dict) or not apts:
+            return "universal"
+        row = self.rows.get(sid) or {}
+        cond = row.get("conditions") or {}
+        distances = {d for d in (cond.get("distance") or ()) if d in _DIST_KEYS}
+        styles = {s for s in (cond.get("style") or ()) if s in _STYLE_KEYS}
+        surfaces: set[str] = set()
+        kb = row.get("knowledge") if isinstance(row.get("knowledge"), dict) else {}
+        desc = str(kb.get("description") or "")
+        for tag in re.findall(r"[<＜]([^<>＜＞]+)[>＞]", desc):
+            if "草地" in tag or "芝" in tag:
+                surfaces.add("turf")
+            if "泥地" in tag or "沙地" in tag:
+                surfaces.add("dirt")
+        if not surfaces:
+            branches = kb.get("activation_branches") or ()
+            if branches and all("ground_type==2" in str(br.get("condition_code") or "") for br in branches):
+                surfaces.add("dirt")
+            elif branches and all("ground_type==1" in str(br.get("condition_code") or "") for br in branches):
+                surfaces.add("turf")
+        if not distances and not styles and not surfaces:
+            return "universal"
+        axes = []
+        if distances:
+            axes.append(max((_GRADE_RANK.get(apts.get(d, ""), -1) for d in distances), default=-1))
+        if styles:
+            axes.append(max((_GRADE_RANK.get(apts.get(s, ""), -1) for s in styles), default=-1))
+        if surfaces:
+            axes.append(max((_GRADE_RANK.get(apts.get(sf, ""), -1) for sf in surfaces), default=-1))
+        if any(r < 0 for r in axes):
+            return "universal"
+        lo = min(axes)
+        if lo >= 7:
+            return "s_apt"
+        if lo == 6:
+            return "a_apt"
+        if lo in (4, 5):
+            return "bc_apt"
+        return "low_apt"
+
     def add_unlisted_fallbacks(self):
         if self.ladder["unlisted_policy"] == "safe_cm_fallback":
+            targetless_parent_spend = self.spend_down and not self.target
             for sid in self.learnable_clickable:
                 if sid in self.eff_tier or sid in self.avoid_set:
                     continue
@@ -86,6 +152,21 @@ class SelectionPasses:
                 if (green_quota["enabled"] or green_quota["spillover_enabled"]) and self._is_green_skill(sid):
                     continue
                 rating, exclusion = self.cand_ratings[sid], self.cand_exclusions[sid]
+                if targetless_parent_spend:
+                    if self._is_negative_or_debuff(sid):
+                        self.decisions[sid]["reason"] = "negative_or_debuff_skipped"
+                        continue
+                    if exclusion not in (None, "unknown_target_requirement"):
+                        continue
+                    if self._fallback_aptitude_bucket(sid) == "low_apt":
+                        self.decisions[sid]["reason"] = "low_aptitude_skipped"
+                        continue
+                    if rating.start_requirement and self.ladder["groundwork_gate"]["enabled"]:
+                        continue
+                    self.eff_tier[sid] = self.fallback_tier_idx
+                    self.eff_rank[sid] = 999
+                    self.decisions[sid]["tier_id"] = "__fallback__"
+                    continue
                 # Spenddown maximizes cost after locking the core skills. A
                 # low-need heal would otherwise win over useful sprint fillers.
                 # Explicit tiers, actual gap promotions and speed effects remain eligible.
@@ -362,6 +443,20 @@ class SelectionPasses:
                 gold=row.get("rarity")=="gold"
                 special=sid in {"cn-db:210301","cn:全神贯注","cn:弧线大师","cn:好转一息","cn:全身全灵",
                                 "cn:脱颖而出","cn:疾风一文字","cn:一鼓作气","cn:领先一步"}
+                if not self.target:
+                    evo_ids=set(self.planner_policy.get("evolvable_priority_ids") or ())
+                    apt_b=self._fallback_aptitude_bucket(sid)
+                    good_apt=apt_b in ("s_apt","a_apt","universal")
+                    if sid in evo_ids and good_apt:
+                        rank=5
+                    elif (special or (gold and discount>0)) and good_apt:
+                        rank=4
+                    elif good_apt:
+                        rank=3
+                    else:
+                        rank=1
+                    detail=min(999,(180 if gold else 0)+int(max(0.0,discount)*8)+min(250,max(1,int(r.utility))))
+                    return rank*1000+detail
                 rank=4 if special or gold and discount>0 else 3 if generic else 2
                 return rank*1000+min(999,max(1,int(r.utility))+int(max(0,discount)*5))
             return min(8000, max(1, int(r.utility)))
@@ -518,8 +613,13 @@ class SelectionPasses:
                 step_utilities[sid] = int(band + bonus + gold_bonus)
             else:
                 r = self.cand_ratings[sid]
-                step_utilities[sid] = (min(150,max(1,bonus//35)) if self.spend_down
-                                       else int(max(1, min(150, round(r.utility)))))
+                if self.spend_down:
+                    base_score = min(150, max(1, bonus // 35))
+                    if self.rows.get(sid, {}).get("relations", {}).get("lower"):
+                        base_score = max(int(self.cm._native_utility(self.rows[sid])), base_score)
+                    step_utilities[sid] = base_score
+                else:
+                    step_utilities[sid] = int(max(1, min(150, round(r.utility))))
 
         utilities = dict(step_utilities)
         if self.planner_policy.get("allow_gold_without_lower", True) is not False:

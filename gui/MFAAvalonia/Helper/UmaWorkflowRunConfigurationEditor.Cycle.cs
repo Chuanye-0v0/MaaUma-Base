@@ -518,17 +518,25 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
     private Control ParentFactorSettings(JObject options,string prefix)
     {
         var automatic=(bool?)options["terminal_skills"];
-        var plan=options["factor_plan"]?.DeepClone() as JObject;
-        // Display the effective old permission. Never infer paid approval from
-        // a legacy plan without an explicit automatic-finish flag.
-        if(automatic!=true && plan!=null)FactorPlanPicker.ClearSpend(plan);
-        var factors=new FactorPlanPicker(prefix,plan);
+        var explicitDisabled=(bool?)options["factor_plan_disabled"]==true;
+        var plan=FactorPlanPicker.EffectiveCareerPlan(options);
+        if(!explicitDisabled && plan==null && options["factor_plan"] is JObject stale)
+        {
+            plan=(JObject)stale.DeepClone();
+            FactorPlanPicker.ClearSpend(plan);
+        }
+        var factors=new FactorPlanPicker(prefix,plan,explicitDisabled:explicitDisabled);
         factors.SetFinish(automatic!=false);
         factors.Changed+=next=>
         {
-            if(next==null)options.Remove("factor_plan");
+            if(next==null)
+            {
+                options.Remove("factor_plan");
+                options["factor_plan_disabled"]=true;
+            }
             else
             {
+                options.Remove("factor_plan_disabled");
                 options["factor_plan"]=next.DeepClone();
                 options["terminal_skills"]=true;
             }
@@ -608,7 +616,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
                 if(automatic!=editor.TerminalSkills)
                 {
                     automatic=editor.TerminalSkills;
-                    if(options["factor_plan"] is JObject existing)FactorPlanPicker.ClearSpend(existing);
+                    if(!editor.TerminalSkills && options["factor_plan"] is JObject existing)FactorPlanPicker.ClearSpend(existing);
                     changed=true;
                 }
                 if(changed)Emit();

@@ -76,7 +76,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             if((bool?)options["terminal_skills"]==false){summary.Text+=" · 手动收尾";return;}
             summary.Text+=(bool?)arc?["enabled"]==true && (string?)arc["stage_policy"]?["terminal"]?["mode"]!="skip"
                 ?" · 终局按清单学技":" · 终局直接收尾";
-            if(options["factor_plan"]?["factor_profile"]?["name"] is JValue title)summary.Text+=" · 因子 "+title;
+            if(FactorPlanPicker.EffectiveCareerPlan(options)?["factor_profile"]?["name"] is JValue title)summary.Text+=" · 因子 "+title;
         }
         refreshSummaries.Add(Refresh);Refresh();
         var labels=new StackPanel{Spacing=3,Children={new TextBlock{Text="技能清单",FontSize=14,FontWeight=FontWeight.SemiBold},summary}};

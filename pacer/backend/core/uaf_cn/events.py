@@ -127,6 +127,8 @@ def universal_event_effects(known, title, count):
         return ['力量+10','毅力+10'],'通用固定事件'
     if count==3 and (re.fullmatch(r'50\d{4}102',sid) or tkey=='新年祈福'):
         return ['体力+30','速度+5 耐力+5 力量+5 毅力+5 智力+5','技能点数+35'],'通用固定事件'
+    if count==2 and (sid=='400000036' or tkey in ('乙名史记者的深度采访','乙名史記者の徹底取材')):
+        return ['分歧1 体力-15 干劲+1 技能点数+15 友情槽+15 分歧2 体力-25 干劲-1 技能点数+15','体力-20 毅力+4 技能点数+30 友情槽+10'],'通用记者事件'
     return [],''
 
 

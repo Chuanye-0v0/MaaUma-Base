@@ -268,10 +268,132 @@ def list_only_policy(policy, *, year=None, terminal=False):
     return result
 
 
+_APTITUDE_KEYS = ("turf", "dirt", "short", "mile", "middle", "long", "leader", "front", "betweener", "chaser")
+_GRADE_RANK = {"SS": 8, "S": 7, "A": 6, "B": 5, "C": 4, "D": 3, "E": 2, "F": 1, "G": 0}
+_STYLE_CN_MAP = {"领跑": "leader", "跟前": "front", "居中": "betweener", "后追": "chaser"}
+
+
+@lru_cache(maxsize=2)
+def _uaf_roster_by_name(data_dir: str) -> dict[str, tuple[list[str], dict[str, str]]]:
+    path = Path(data_dir) / "roster.json"
+    if not path.is_file():
+        return {}
+    entries = json.loads(path.read_text(encoding="utf-8")).get("entries") or []
+    grouped: dict[str, tuple[list[str], dict[str, str]]] = {}
+    for row in entries:
+        name = str(row.get("name") or "").strip()
+        cid = str(row.get("card_id") or "").strip()
+        apt = row.get("aptitude")
+        if not name:
+            continue
+        cids, best_apt = grouped.setdefault(name, ([], {}))
+        if cid and cid not in cids:
+            cids.append(cid)
+        if isinstance(apt, list) and len(apt) == len(_APTITUDE_KEYS):
+            for k, g in zip(_APTITUDE_KEYS, apt):
+                if g in _GRADE_RANK and (k not in best_apt or _GRADE_RANK[g] > _GRADE_RANK[best_apt[k]]):
+                    best_apt[k] = g
+    return grouped
+
+
+@lru_cache(maxsize=2)
+def _uaf_evolution_base_index(backend_root: str) -> tuple[dict[str, set[str]], set[str]]:
+    root = Path(backend_root)
+    cat_path = root / "data/skills/cn_larc_end/cn_skill_planner_catalog.json"
+    id_index: dict[str, str] = {}
+    if cat_path.is_file():
+        for row in json.loads(cat_path.read_text(encoding="utf-8")).get("skills") or ():
+            sid = str(row.get("skill_id") or "").strip()
+            if not sid or row.get("base_cost") == 0:
+                continue
+            ext = row.get("external_truth") or {}
+            kb = row.get("knowledge") or {}
+            for key in (sid, ext.get("db_id"), kb.get("db_id"), row.get("name_zh_cn")):
+                k = str(key or "").strip()
+                if k and k not in id_index:
+                    id_index[k] = sid
+    evo_path = root / "data/cn_uaf_end/evolution.json"
+    by_card: dict[str, set[str]] = {}
+    scen: set[str] = set()
+    if evo_path.is_file():
+        data = json.loads(evo_path.read_text(encoding="utf-8"))
+        for row in data.get("entries") or ():
+            cid = str(row.get("card_id") or "").strip()
+            for key in (row.get("from_skill_id"), row.get("from_name")):
+                k = str(key or "").strip()
+                if k and k in id_index:
+                    if cid:
+                        by_card.setdefault(cid, set()).add(id_index[k])
+                    break
+        for row in data.get("scenario_entries") or ():
+            if str(row.get("scenario_id") or "") != "uaf":
+                continue
+            for key in (row.get("from_skill_id"), row.get("from_name")):
+                k = str(key or "").strip()
+                if k and k in id_index:
+                    scen.add(id_index[k])
+                    break
+    return by_card, scen
+
+
+def _resolve_finish_aptitudes(context: dict) -> dict[str, str]:
+    apts: dict[str, str] = {}
+    if isinstance(context.get("aptitudes"), dict):
+        for k, v in context["aptitudes"].items():
+            if v in _GRADE_RANK:
+                apts[str(k)] = str(v)
+    identity = context.get("finish_identity")
+    if isinstance(identity, dict):
+        name = str(identity.get("name") or "").strip()
+        if name:
+            data_dir = str(Path(__file__).resolve().parents[2] / "data/cn_uaf_end")
+            _cids, base_apt = _uaf_roster_by_name(data_dir).get(name, ([], {}))
+            for k, v in base_apt.items():
+                apts.setdefault(k, v)
+        rs = identity.get("run_styles")
+        if isinstance(rs, dict):
+            for cn, en in _STYLE_CN_MAP.items():
+                g = rs.get(cn)
+                if g in _GRADE_RANK:
+                    apts[en] = str(g)
+    return apts
+
+
+def _character_evolvable_catalog_ids(context: dict) -> set[str]:
+    backend_root = str(Path(__file__).resolve().parents[2])
+    by_card, scen = _uaf_evolution_base_index(backend_root)
+    result = set(scen)
+    identity = context.get("finish_identity")
+    if isinstance(identity, dict):
+        name = str(identity.get("name") or "").strip()
+        if name:
+            data_dir = str(Path(backend_root) / "data/cn_uaf_end")
+            cids, _ = _uaf_roster_by_name(data_dir).get(name, ([], {}))
+            for cid in cids:
+                result.update(by_card.get(cid, ()))
+    return result
+
+
 def policy_from_run(run_root):
-    path = Path(run_root) / "goal.json"
+    root = Path(run_root)
+    path = root / "goal.json"
     goal = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
-    return policy_from_timing(goal.get("skill_timing", {}))
+    timing = deepcopy(goal.get("skill_timing", {}))
+    prog_path = root / "progress.json"
+    scenario = None
+    if prog_path.is_file():
+        try:
+            scenario = json.loads(prog_path.read_text(encoding="utf-8-sig")).get("scenario_id")
+        except (OSError, ValueError, TypeError):
+            scenario = None
+    if scenario == "uaf" and isinstance(timing.get("arc_policy"), dict):
+        ap = timing["arc_policy"]
+        ft = ap.get("final_target") or {}
+        has_target = isinstance(ft, dict) and any(v not in (None, "", "any", "unknown") for v in ft.values())
+        ladder = ap.get("ladder")
+        if not has_target and (ladder is None or (isinstance(ladder, dict) and "groundwork_gate" not in ladder)):
+            ap["ladder"] = {**(ladder if isinstance(ladder, dict) else {}), "groundwork_gate": {"enabled": False}}
+    return policy_from_timing(timing)
 
 
 def target_context(context, policy):
@@ -363,11 +485,19 @@ def stage_skill_preference(profile, inventory, catalog, *, context, year, knowle
                          "listed_skill_ids": [], "skip_reason": policy["skip_reason"]}
     if knowledge is None:
         knowledge = load_knowledge(context.get("planner_catalog"))
+    planner_policy = dict(context.get("policy") or {})
+    if context.get("terminal_build") and policy.get("spend_down"):
+        apts = _resolve_finish_aptitudes(context)
+        if apts:
+            planner_policy.setdefault("finish_aptitudes", apts)
+        evo_ids = _character_evolvable_catalog_ids(context)
+        if evo_ids:
+            planner_policy.setdefault("evolvable_priority_ids", sorted(evo_ids))
     return _tiered_compiler().compile_tiered_skill_profile(
         profile, inventory, catalog, policy=policy, current_stats=context.get("current_stats"),
         year=year, terminal=bool(context.get("terminal_build")),
         current_race_profile=context.get("current_race_profile"),
-        planner_policy=context.get("policy"), knowledge=knowledge, cm_module=_compiler())
+        planner_policy=planner_policy, knowledge=knowledge, cm_module=_compiler())
 
 
 def validate_target_plan(actions, diagnostic, *, remaining_skill_points=None):

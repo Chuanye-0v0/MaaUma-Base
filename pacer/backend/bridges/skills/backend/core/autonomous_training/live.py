@@ -597,7 +597,11 @@ class AutonomousDevice(SupportDevice):
                 if stop.wait(0.25):
                     raise RuntimeError('operator_stop')
                 settled = capture()
-                if settled.get('page') != 'skills' or (type(before.get('current_skill_points')) is int and type(settled.get('current_skill_points')) is int and (settled['current_skill_points'] != before['current_skill_points'])):
+                if type(before.get('current_skill_points')) is int and type(settled.get('current_skill_points')) is int and (settled['current_skill_points'] != before['current_skill_points']):
+                    raise RuntimeError('skill_bottom_settlement_unverified')
+                if settled.get('page') in ('unknown', 'loading'):
+                    continue
+                if settled.get('page') != 'skills':
                     raise RuntimeError('skill_bottom_settlement_unverified')
                 if settled.get('skill_list_at_bottom') is not True:
                     after = settled

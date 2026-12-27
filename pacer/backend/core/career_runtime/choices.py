@@ -102,9 +102,11 @@ def effects(p, more=()):
     combined=np.vstack(view)
     h,s,v=cv2.split(cv2.cvtColor(combined,cv2.COLOR_BGR2HSV))
     green = ((h>=28)&(h<74)&(s>72)&(v>150))[:,50:670]
-    idx=np.flatnonzero(green.mean(axis=1)>.48)
-    bands=[g for g in np.split(idx,np.where(np.diff(idx)>2)[0]+1) if g.size>7]
-    titles=[(int(g[0]),int(g[-1])) for g in bands if len(g)<43]
+    right_green = green[:,430:615]
+    header_rows = (green.mean(axis=1)>.48) | ((right_green.mean(axis=1)>.62) & (green.mean(axis=1)>.24))
+    idx=np.flatnonzero(header_rows)
+    bands=[g for g in np.split(idx,np.where(np.diff(idx)>4)[0]+1) if g.size>7]
+    titles=[(int(g[0]),int(g[-1])) for g in bands if len(g)<76]
     result=[]
     for i,(top,bottom) in enumerate(titles):
         end = titles[i+1][0] if i+1<len(titles) else len(combined)

@@ -74,6 +74,25 @@ class FreeFinish:
         if self.state.get('factor_worker') or (self.state.get('picker_only') and not self.state.get('factor_submitted')):
             from .factors import execute_factors
             return execute_factors(self)
+        if (p.has('^指定因子确认$', 340, 480)
+                and p.has('尚未指定因子|直接完成养成', 560, 750)):
+            want_designation = bool(
+                ((self.plan.get('factor_plan') or {}).get('factor_profile') or {}).get('designated_factor')
+            )
+            if want_designation and not self.state.get('designation_action'):
+                if pos := p.point('^取消$', 775, 915, 55, 355):
+                    self.save(exit_training=False)
+                    self.tap('cancel-unassigned-factor', pos, limit=2)
+                    self.log.wait(.45)
+                    return True
+            elif not self.state.get('unassigned_factor_confirmed'):
+                if (pos := p.point('^确定$', 775, 915, 365, 665)) and bright_green(p.im, *pos):
+                    self.log.shot(p.im, 'confirm-unassigned-factor')
+                    self.save(exit_training=True, unassigned_factor_confirmed=True)
+                    self.tap('confirm-unassigned-factor', pos, limit=1)
+                    self.log.wait(.63)
+                    return True
+            return False
         designation=_designation_step(self,p)
         if designation is not None:return designation
         if p.has('^确认指定因子$|^因子选择$|^确定重新获得因子$'):
@@ -144,10 +163,10 @@ class FreeFinish:
                     and bright_green(p.im, *pos)):
                 self.tap('next-activity-points', pos, limit=3)
                 return True
-            if p.has('^完成养成$') and p.has('活动首页') and (pos:=p.point('^取消$',706,1002,60,333)):
+            if p.has('^完成养成$') and p.has('活动首页') and (pos:=p.point('^取消$|^关闭$|^前往主页$',580,1002,55,355)):
                 self.tap('dismiss-event-offer',pos)
                 return True
-            if p.has('^完成养成$') and p.has('团队编成') and (pos:=p.point('^关闭$',706,1002,60,333)):
+            if p.has('^完成养成$') and p.has('团队编成|编入队伍') and (pos:=p.point('^关闭$|^前往主页$|^取消$',580,1002,55,355)):
                 self.tap('close-team-offer',pos)
                 return True
             if (p.has('^获得誉名$|^获得称号$',0,150) and (pos:=p.point('^确定!?$',1070,1260,211,509))

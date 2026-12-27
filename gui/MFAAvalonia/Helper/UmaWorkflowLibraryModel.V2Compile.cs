@@ -152,7 +152,9 @@ public static partial class UmaWorkflowLibraryModel
                 tpl["template_id"] = "direct_career";
                 var opts = (JObject)defPolicy["career_options"]!;
                 opts.Remove("factor_plan");
+                opts.Remove("factor_plan_disabled");
                 if (build.Str("purpose_id")=="parent_career" && setting["factor_plan"] is JObject plan) opts["factor_plan"] = plan.DeepClone();
+                if (build.Str("purpose_id")=="parent_career" && (bool?)setting["factor_plan_disabled"]==true) opts["factor_plan_disabled"] = true;
             }
             defPolicy["cut_options"] = new JObject();
             if (setting["career_batch"] is JObject batch)
@@ -205,7 +207,10 @@ public static partial class UmaWorkflowLibraryModel
 
         if(modeId!="parent_career")
             foreach(var policy in policies.Properties().Select(p=>p.Value).OfType<JObject>())
+            {
                 (policy["career_options"] as JObject)?.Remove("factor_plan");
+                (policy["career_options"] as JObject)?.Remove("factor_plan_disabled");
+            }
         return tpl;
     }
 
@@ -314,10 +319,13 @@ public static partial class UmaWorkflowLibraryModel
 
             CaptureRecipeFromCareerOptions(careerOpts, recipe);
             recipe.Remove("factor_plan");
+            recipe.Remove("factor_plan_disabled");
             if (modeId == "parent_career")
             {
                 if (careerOpts["factor_plan"] is JObject plan) setting["factor_plan"] = plan.DeepClone();
                 else setting.Remove("factor_plan");
+                if ((bool?)careerOpts["factor_plan_disabled"] == true) setting["factor_plan_disabled"] = true;
+                else setting.Remove("factor_plan_disabled");
             }
             if (editedDoc["career_batch"] is JObject batch)
                 setting["career_batch"] = batch.DeepClone();

@@ -32,9 +32,41 @@ def skill_list_frames_match(source, current):
     if source is None or current is None or source.shape != (1280, 720, 3) or (current.shape != source.shape):
         return False
     diff = cv2.absdiff(source[470:SKILL_LIST_VISIBLE_BOTTOM, 30:690], current[470:SKILL_LIST_VISIBLE_BOTTOM, 30:690])
-    if diff.max() <= 10:
+    if int(diff.max()) <= 10:
         return True
-    return bool(diff[:, :450].max() <= 10 and float((diff.max(axis=2) > 10).mean()) <= 0.01)
+    if int(diff[:, :450].max()) <= 10 and float((diff.max(axis=2) > 10).mean()) <= 0.01:
+        return True
+    # Gold scenario skill cards (e.g. UAF 爆热的闪耀！) sweep an additive shimmer
+    # across the full card width. Confirm >=90% of the card region is static and
+    # the dark printed text ink has zero vertical displacement.
+    card_diff = cv2.absdiff(source[470:SKILL_LIST_VISIBLE_BOTTOM, 30:480], current[470:SKILL_LIST_VISIBLE_BOTTOM, 30:480])
+    if float((card_diff.max(axis=2) <= 12).mean()) < 0.90:
+        return False
+    ga = cv2.cvtColor(source[470:SKILL_LIST_VISIBLE_BOTTOM, 145:464], cv2.COLOR_BGR2GRAY)
+    gb = cv2.cvtColor(current[470:SKILL_LIST_VISIBLE_BOTTOM, 145:464], cv2.COLOR_BGR2GRAY)
+    unlit = np.maximum(ga, gb) < 185
+    ink_a = (ga < 120) & unlit
+    ink_b = (gb < 120) & unlit
+    if min(int(ink_a.sum()), int(ink_b.sum())) < 200:
+        return False
+    kernel = np.ones((3, 3), np.uint8)
+    near_a = cv2.dilate((ga < 125).astype(np.uint8), kernel).astype(bool)
+    near_b = cv2.dilate((gb < 125).astype(np.uint8), kernel).astype(bool)
+    agree = min(float((ink_a & near_b).sum() / ink_a.sum()), float((ink_b & near_a).sum() / ink_b.sum()))
+    if agree < 0.96:
+        return False
+    ea = cv2.Sobel(ga, cv2.CV_32F, 1, 1, ksize=3)
+    eb = cv2.Sobel(gb, cv2.CV_32F, 1, 1, ksize=3)
+    c0 = float(np.sum(ea * eb) / (np.linalg.norm(ea) * np.linalg.norm(eb) + 1e-6))
+    if c0 < 0.72:
+        return False
+    for dy in (-3, -2, -1, 1, 2, 3):
+        sa = ea[max(0, dy):ea.shape[0] + min(0, dy)]
+        sb = eb[max(0, -dy):eb.shape[0] - max(0, dy)]
+        c = float(np.sum(sa * sb) / (np.linalg.norm(sa) * np.linalg.norm(sb) + 1e-6))
+        if c > c0 + 1e-4:
+            return False
+    return True
 
 def skill_overlap_shell(*, reverse=False, travel_px=SKILL_OVERLAP_TRAVEL_PX):
     """Keep the touch down at the endpoint before releasing, in one ADB call."""

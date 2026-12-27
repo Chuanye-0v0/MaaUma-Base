@@ -256,7 +256,7 @@ var queue=new List<MFAAvalonia.Extensions.MaaFW.MaaProcessor.NodeAndParam>{
 UmaHarvestPresets.Apply(queue);
 JToken Harvest(string entry,string selector)=>JToken.Parse(queue.First(n=>n.Entry==entry).Param!).SelectToken(selector)!;
 var savedHarvest=Harvest("UmaHarvest","[0].UmaHarvest.custom_action_param.preset");
-Check((int?)savedHarvest.SelectToken("skill_list.through")==2 &&
+Check((int?)savedHarvest["version"]==1 && (int?)savedHarvest.SelectToken("skill_list.through")==2 &&
     (string?)savedHarvest.SelectToken("skill_list.id")==firstId &&
     (string?)savedHarvest.SelectToken("factor_profile.id")=="keep" && (int?)savedHarvest["tp_budget"]==6 &&
     (int?)savedHarvest["jewel_budget"]==0 && (int?)savedHarvest["rerolls"]==2,"daily preserves factor, rerolls and budgets");
@@ -667,6 +667,168 @@ void CheckRaceSettings()
     }
 }
 CheckRaceSettings();
+
+void CheckFactorProjection()
+{
+    var appAssembly = typeof(UmaWorkflowLibraryModel).Assembly;
+    var picker = appAssembly.GetType("MFAAvalonia.Helper.FactorPlanPicker",true)!;
+    const BindingFlags stat = BindingFlags.NonPublic | BindingFlags.Static;
+    var resolve = picker.GetMethod("EffectiveCareerPlan",stat)!;
+    var freeze = picker.GetMethod("Freeze",stat)!;
+    var requestSettings = appAssembly.GetType("MFAAvalonia.Helper.CareerRunSettings",true)!.GetMethod("Apply",stat)!;
+    var profileFile = Path.Combine(runs,"harvest-presets.json");
+    var previous = File.ReadAllText(profileFile);
+    var store = JObject.Parse("""
+        {"version":1,"selection":{"skill_list_id":"other","factor_profile_id":"summer","ui_extra":12,
+         "rerolls":4,"tp_budget":30,"jewel_budget":50,"reroll_sources":{"free":true,"tp":true,"jewel":true}},
+         "factors":[{"id":"summer","name":"夏","star_weights":[1,2,3],"weights":[{"key":"blue:速度","weight":1}]},
+         {"id":"winter","name":"冬","star_weights":[1,2,3],"weights":[{"key":"blue:力量","weight":1}]}]}
+        """);
+    JObject? Effective(JObject options) => (JObject?)resolve.Invoke(null,[options,store,false]);
+    JObject Send(JObject options,string finish="skip")
+    {
+        var req=new JObject {["mode"]="parent",["finish"]=finish,["factor_plan"]=new JObject()};
+        requestSettings.Invoke(null,[options,req,1]);
+        return req;
+    }
+    JObject Freeze(JObject options)
+    {
+        var frozen=new JObject { ["purpose_id"]="parent_career",["policies"]=new JObject {
+            ["default"]=new JObject {["career_options"]=options.DeepClone()} }};
+        freeze.Invoke(null,[frozen]);
+        return (JObject)frozen.SelectToken("policies.default.career_options")!;
+    }
+    try
+    {
+        File.WriteAllText(profileFile,store.ToString());
+        var original=store.DeepClone();
+        var auto=new JObject {["terminal_skills"]=true};
+        var shared=Effective(auto)!;
+        Check(shared.Count==5 && (string?)shared.SelectToken("factor_profile.id")=="summer"
+            && (int?)shared["rerolls"]==5 && (int?)shared["tp_budget"]==30 && (int?)shared["jewel_budget"]==50
+            && shared["skill_list_id"]==null && shared["factor_profile_id"]==null && shared["ui_extra"]==null,
+            "new automatic parent projects only shared factor rule and its permitted sources");
+        Check(JToken.DeepEquals(shared,Send(Freeze(auto))["factor_plan"]),"shared defaults survive freeze and request");
+        var explicitPlan=(JObject)shared.DeepClone();
+        explicitPlan["factor_profile"]=new JObject{["id"]="winter",["name"]="旧名"};
+        explicitPlan["skill_list_id"]="must-not-leak";
+        explicitPlan["jewel_budget"]=10;
+        var own=new JObject{["terminal_skills"]=true,["factor_plan"]=explicitPlan};
+        var selected=Send(Freeze(own));
+        Check((string?)selected.SelectToken("factor_plan.factor_profile.name")=="冬"
+            && (int?)selected.SelectToken("factor_plan.jewel_budget")==10
+            && selected.SelectToken("factor_plan.skill_list_id")==null
+            && (string?)explicitPlan.SelectToken("factor_profile.name")=="旧名" && JToken.DeepEquals(store,original),
+            "explicit profile refreshes by ID but keeps its own budget without mutating either source");
+        var disabled=new JObject {["terminal_skills"]=true,["factor_plan_disabled"]=true};
+        Check(Send(Freeze(disabled))["factor_plan"]==null && Effective(disabled)==null,
+            "keep original suppresses shared defaults");
+        var stopped=(JObject)own.DeepClone();
+        stopped["factor_plan_disabled"]=true;
+        Check(Effective(stopped)==null,"explicit off wins over stale embedded profile");
+        var orphan=(JObject)own.DeepClone();
+        orphan.SelectToken("factor_plan.factor_profile.id")!.Replace(new JValue("removed"));
+        var frozenOrphan=Freeze(orphan);
+        Check(Effective(orphan)==null && Send(orphan)["factor_plan"]==null &&
+              frozenOrphan["factor_plan"]==null && frozenOrphan["factor_plan_disabled"]==null,
+              "removed profile drops its snapshot without inventing a persistent opt-out");
+        // Keep the downstream behaviour visible. Apply resolves defaults again
+        // when a frozen request has no factor_plan. Use only this fixture store.
+        var afterRemoval=Send(frozenOrphan)["factor_plan"];
+        Console.WriteLine("OBSERVE removed profile after Freeze -> Apply: "+(afterRemoval==null ? "none" :
+            $"id={afterRemoval.SelectToken("factor_profile.id")} tp={afterRemoval["tp_budget"]} jewel={afterRemoval["jewel_budget"]}"));
+        Check(afterRemoval==null || JToken.DeepEquals(afterRemoval,shared),
+              "a removed profile never reuses its stale settings");
+        Check((bool?)Freeze(disabled)["factor_plan_disabled"]==true &&
+              Send(Freeze(stopped))["factor_plan"]==null,
+              "freeze preserves explicit keep-first even with stale plan data");
+
+        var legacy=new JObject();
+        Check(JToken.DeepEquals(Effective(legacy),shared) &&
+              JToken.DeepEquals(Send(Freeze(legacy))["factor_plan"],shared) && !legacy.HasValues,
+              "absent finish marker retains configured shared TP and jewel limits");
+        var nullMarker=new JObject {["terminal_skills"]=JValue.CreateNull()};
+        Check(JToken.DeepEquals(Effective(nullMarker),shared),
+              "explicit null finish marker follows the same configured budget");
+        var oldPaidOnly=(JObject)own.DeepClone();
+        oldPaidOnly.Remove("terminal_skills");
+        oldPaidOnly.SelectToken("factor_plan.reroll_sources.free")!.Replace(new JValue(false));
+        var paid=Send(Freeze(oldPaidOnly))["factor_plan"];
+        Check((int?)paid?["rerolls"]==4 && (int?)paid?["tp_budget"]==30 &&
+              (int?)paid?["jewel_budget"]==10 && (bool?)paid?.SelectToken("reroll_sources.free")==false &&
+              (bool?)paid?.SelectToken("reroll_sources.tp")==true &&
+              (bool?)paid?.SelectToken("reroll_sources.jewel")==true,
+              "legacy explicit profile keeps its own paid cap and does not gain free attempts");
+        var freeOnly=(JObject)own.DeepClone();
+        freeOnly.Remove("terminal_skills");
+        freeOnly.SelectToken("factor_plan.reroll_sources.tp")!.Replace(new JValue(false));
+        freeOnly.SelectToken("factor_plan.reroll_sources.jewel")!.Replace(new JValue(false));
+        var freePlan=Send(Freeze(freeOnly))["factor_plan"];
+        Check((int?)freePlan?["tp_budget"]==0 && (int?)freePlan?["jewel_budget"]==0 &&
+              (bool?)freePlan?.SelectToken("reroll_sources.free")==true,
+              "disabled paid sources still take precedence over numeric limits");
+
+        var paused=(JObject)own.DeepClone();
+        paused["terminal_skills"]=false;
+        var manual=new JObject {["terminal_skills"]=false};
+        var frozenManual=Freeze(manual);
+        Check(Effective(manual)==null && frozenManual["factor_plan"]==null &&
+              frozenManual["factor_plan_disabled"]==null && Freeze(paused)["factor_plan"]==null &&
+              Send(paused,"manual")["factor_plan"]==null && Send(frozenManual,"manual")["factor_plan"]==null,
+              "manual finish does not request rerolls or persist an implicit opt-out");
+        Check(JToken.DeepEquals(Send(frozenManual)["factor_plan"],shared) &&
+              JToken.DeepEquals(Send(manual,"list")["factor_plan"],shared),
+              "explicit auto finish can use shared settings without an embedded profile");
+        manual["factor_plan_disabled"]=true;
+        Check(Send(Freeze(manual))["factor_plan"]==null,
+              "explicit keep-first overrides a switch to automatic finish");
+        var emptyStore=(JObject)store.DeepClone();
+        emptyStore.Remove("selection");
+        File.WriteAllText(profileFile,emptyStore.ToString());
+        var noDefault=Freeze(auto);
+        Check(noDefault["factor_plan"]==null && noDefault["factor_plan_disabled"]==null &&
+              Send(noDefault)["factor_plan"]==null,"no default leaves both factor fields absent");
+        File.WriteAllText(profileFile,store.ToString());
+        Check(JToken.DeepEquals(Send(noDefault)["factor_plan"],shared),
+              "an empty snapshot can resolve a later shared selection");
+        if(args.Length>1)
+        {
+            var runType=appAssembly.GetType("MFAAvalonia.Helper.UafRunOptions",true)!;
+            const BindingFlags instance=BindingFlags.NonPublic|BindingFlags.Instance;
+            paused["setup"]=new JObject {["character_id"]="103202"};
+            paused["uaf_strategy_id"]="uaf.r6.gauge_ue";
+            var panel=Activator.CreateInstance(runType,instance,null,[paused,true,"offline",args[1]],null)!;
+            var finish=(ComboBox)runType.GetField("finish",instance)!.GetValue(panel)!;
+            JObject Build() => (JObject)runType.GetMethod("Request",instance)!.Invoke(panel,["127.0.0.1:65535"])!;
+            Check(finish.SelectedIndex==1 && Build()["factor_plan"]==null,"UAF manual selector starts without rerolls");
+            finish.SelectedIndex=0;
+            var built=Build();
+            Check((string?)built.SelectToken("factor_plan.factor_profile.id")=="winter"
+                  && (int?)built.SelectToken("factor_plan.jewel_budget")==10,
+                  "explicit UAF switch to automatic uses the selected profile only");
+            var noLocal=(JObject)paused.DeepClone();
+            noLocal.Remove("factor_plan");
+            var sharedPanel=Activator.CreateInstance(runType,instance,null,[noLocal,true,"offline",args[1]],null)!;
+            var sharedFinish=(ComboBox)runType.GetField("finish",instance)!.GetValue(sharedPanel)!;
+            JObject BuildShared() => (JObject)runType.GetMethod("Request",instance)!.Invoke(sharedPanel,["127.0.0.1:65535"])!;
+            Check(sharedFinish.SelectedIndex==1 && BuildShared()["factor_plan"]==null,
+                  "manual UAF without local rule starts without rerolls");
+            sharedFinish.SelectedIndex=0;
+            Check(JToken.DeepEquals(BuildShared()["factor_plan"],shared),
+                  "switching UAF from manual to automatic uses the shared profile");
+            sharedFinish.SelectedIndex=1;
+            Check(BuildShared()["factor_plan"]==null,"switching back to manual cancels rerolls");
+        }
+        File.WriteAllText(profileFile,"{");
+        var unreadable=Freeze(own);
+        Check(Send(own)["factor_plan"]==null && Send(unreadable)["factor_plan"]==null &&
+              unreadable["factor_plan"]==null && unreadable["factor_plan_disabled"]==null,
+              "unreadable store drops stale plan without writing a disabled flag");
+    }
+    finally { File.WriteAllText(profileFile,previous); }
+}
+CheckFactorProjection();
+
 
 void CheckUafRaceCards()
 {
