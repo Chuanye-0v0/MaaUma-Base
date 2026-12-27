@@ -154,8 +154,8 @@ class Training:
     def read_detail(self,hud):
         self.tap('discipline-details',(165,326))
         rows = [None]*3
-        for n in range(4):
-            im = self.dev.capture(.44 if not n else .17)
+        for n in range(7):
+            im = self.dev.capture(.44 if not n else .20)
             grid = self.eyes.detail(im,hud['totals'])
             if not grid:
                 continue
@@ -168,11 +168,15 @@ class Training:
             raise Hold('竞技详情尚未读全，不推测各项目等级')
         self.log.shot(im,f"detail-{hud['turn']:02d}")
         self.tap('detail-back',(360,1182))
-        for n in range(4):
-            after=self.dev.capture(.38 if not n else .20)
+        for n in range(8):
+            after=self.dev.capture(.42 if not n else .22)
             title,menu=self.eyes.read(after,[(4,4,104,41),(280,990,441,1041)])
             if '养成' in title and '训练' in menu:
                 return rows
+            if n == 4:
+                detail_title = self.eyes.read(after, [(181, 39, 531, 91)])[0]
+                if '竞技项目详情' in detail_title:
+                    self.tap('detail-back-retry', (360, 1182), limit=1)
         raise Hold('关闭竞技详情后未回到训练主页')
 
     def wait_preview(self, slot=None, *, wait=.28, proof=None):
@@ -227,11 +231,13 @@ class Training:
 
     def refresh_detail_from_training(self, hud):
         self.tap('preview-return', (81, 1234))
-        for n in range(4):
-            after = self.dev.capture(.38 if not n else .20)
+        for n in range(8):
+            after = self.dev.capture(.42 if not n else .22)
             title, menu = self.eyes.read(after, [(4, 4, 104, 41), (280, 990, 441, 1041)])
             if '养成' in title and '训练' in menu:
                 break
+            if n == 4 and selected_slot(self.eyes, after) is not None:
+                self.tap('preview-return-retry', (81, 1234), limit=1)
         else:
             raise Hold('退出训练预览后未回到育成主页')
         grid = self.read_detail(hud)
@@ -260,7 +266,11 @@ class Training:
         self.log.event('decision',turn=turn,raw=choice['raw_action'],chosen=choice['action'],
                        message=f"第 {turn+1} 回合 · {hud['date']} · 体力 {hud['vital']} · {choice['action']}")
         bonds={str(row['card_id']):row['bond'] for row in board['cards'] if row.get('bond') is not None}
-        self.save(mood=board['mood'],hp=board['vital'],bad_skin=board['bad_skin'],unlocked=board['ryoka_unlocked'],bonds=bonds,
+        persisted_unlocked = bool(
+            (self.state.get('unlocked') and self.state.get('no_friend_outing_turn') != turn)
+            or self.state.get('outings', 0) > 0
+        )
+        self.save(mood=board['mood'],hp=board['vital'],bad_skin=board['bad_skin'],unlocked=persisted_unlocked,bonds=bonds,
                   stats=list(board['stats']),wins_by_color=board['wins_by_color'],stat_caps=board['stat_caps'],tracked_grid=grid)
         return entry,current
 
@@ -411,21 +421,31 @@ class Training:
         self.log.wait(.53)
 
     def rest_or_out(self,p,turn,kind,*,next_grid=None):
-        for retry in range(5):
+        from ..career_runtime.modals import dismiss_unowned_reversible_modal
+        saw_outing_confirm = False
+        for retry in range(8):
+            if p.has('使用道具|购买|支付|训练值不足'):
+                raise Hold('切回育成主页时出现消费弹窗，未重复操作')
+            if dismiss_unowned_reversible_modal(self, p):
+                # Cancellation can invalidate this choice. Recompute on a fresh page.
+                return
             if visible_uaf_home(p):
                 break
-            if p.has('确认|取消|使用道具|购买|外出列表|事件进度'):
-                raise Hold('切回育成主页时出现其他弹窗，未重复操作')
-            if retry==4:
+            saw_outing_confirm |= p.has('^外出确认$')
+            if retry==7:
                 raise Hold('尚未回到育成主页')
             p=self.page(.32)
         if kind=='outing':
+            if saw_outing_confirm and self.state.get('outing_requested') == turn:
+                raise Hold('本回合已打开外出，确认页已消失，未重复打开')
             if not p.has('^外出$',1090,1210,185,365):
                 raise Hold('当前没有外出入口')
             self.save(outing_requested=turn)
             self.tap('outing-menu',(279,1122))
+            self.log.wait(.45)
         else:
             if not p.has('休息|休养|外出',955,1060,0,234):
                 raise Hold('当前没有休息入口')
             self.mark_action(turn,'rest',next_grid=next_grid)
             self.tap('rest',(125,1009))
+            self.log.wait(.45)

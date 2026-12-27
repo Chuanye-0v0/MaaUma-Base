@@ -89,6 +89,18 @@ def _pink_blobs(frame):
                                               (v > 182)).astype(np.uint8))[2][1:]
 
 
+def _friend_badge(frame, blobs):
+    for x, y, w, h, area in blobs:
+        if not (306 <= x <= 325 and 1032 <= y <= 1087 and 31 <= w <= 50 and 29 < h <= 52):
+            continue
+        if area < 360 or not (0.68 <= (w / max(h, 1)) <= 1.42):
+            continue
+        patch = frame[y:y+h, x:x+w]
+        if patch.size and float(np.mean(patch.min(axis=2) >= 210)) >= 0.16:
+            return True
+    return False
+
+
 def _pink_badge(blobs, home):
     for x, y, w, h, area in blobs:
         if (min(abs(x-c) for c in ((480,408) if home else (123,))) < 8 and 26 <= w <= 39 and 24 <= h <= 45 and area > 175
@@ -210,8 +222,7 @@ class Vision:
         mood = next((v for k,v in MOODS.items() if k in mood_str), None)
         total = [int_token(x, 500, '等级') for x in vals[9:12]]
         heat = [int_token(x, 5, '剩余', '次') for x in vals[12:15]]
-        friend = any(306 <= x <= 325 and 1032 <= y <= 1087 and 31 <= w <= 50 and h > 29
-                     for x,y,w,h,_ in blobs)
+        friend = _friend_badge(im, blobs)
         return dict(title=title, date=date, remaining=rem, turn=turn, vital=hp, max_vital=cap,
                     stats=numeric_stats(im), mood=mood, countdown=count, goal=goal,
                     race_day='比赛日' in race, consultation_remaining=consults, totals=total,

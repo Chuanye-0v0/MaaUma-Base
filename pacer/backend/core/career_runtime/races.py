@@ -306,7 +306,8 @@ class RaceControls:
         turn,name=r['turn'],r['name']
         if (r['phase']=='menu' and p.has('赛事推荐功能',0,140) and p.has('路线')
                 and (pos:=p.point('^确定$',1080,1240,210,510)) and bright_green(p.im,*pos)):
-            self.tap('race-suggestions-default',pos,limit=1)
+            self.tap('race-suggestions-default',pos,limit=4)
+            self.log.wait(.55)
             return True
         if p.has('^参赛确认$|^出赛确认$') and p.has('参加比赛|是否参赛|要参赛'):
             if r['phase'] not in ('menu','ready'):

@@ -187,8 +187,8 @@ def variant_observation(image, tokens, key):
     identity = trainee_identity(key)
     key = identity['card_id']
     record = VARIANTS[key]
-    normalize = lambda value: re.sub('[^\\w\\u4e00-\\u9fff]', '', value).lower()
-    header = ''.join((normalize(t['text']) for t in tokens if t.get('confidence', 0) >= 0.9 and 0 <= t['bbox'][0] < 400 and (375 <= t['bbox'][1] < 450)))
+    normalize = lambda value: re.sub('[^\\w\\u4e00-\\u9fff]', '', value).replace('菈', '拉').replace('茉', '莫').replace('奴', '娜').lower()
+    header = ''.join((normalize(t['text']) for t in tokens if t.get('confidence', 0) >= 0.75 and 0 <= t['bbox'][0] < 400 and (375 <= t['bbox'][1] < 450)))
     names = [record['name'], *record.get('aliases', [])]
     outfit = normalize(record['outfit'])
     outfits = [outfit, *[normalize(value) for value in record.get('outfit_aliases', [])]]

@@ -16,7 +16,7 @@ _SHA256_PATTERN = re.compile('[0-9a-f]{64}')
 
 @dataclass(frozen=True, slots=True)
 class OptimizerLimits:
-    max_candidates: int = 48
+    max_candidates: int = 96
     max_states: int = 100000
 
     def __post_init__(self) -> None:

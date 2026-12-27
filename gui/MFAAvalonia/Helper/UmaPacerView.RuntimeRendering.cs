@@ -171,10 +171,11 @@ public sealed partial class UmaPacerView
 
     private void Render(UmaPacerContext current)
     {
-        if(pacerCenter)RenderRealtimeLuck(snapshot);
-        if(pacerCenter)RenderCaptureLatency(current, snapshot);
+        if(pacerCenter && !IsUafScenario)RenderRealtimeLuck(snapshot);
+        if(pacerCenter && !IsUafScenario)RenderCaptureLatency(current, snapshot);
         if (snapshot == null) {
             if(pacerCenter) UpdateOverviewStatus(current,"idle",false,false,false,false);
+            if(IsUafScenario) ApplyUafOverviewRender(current);
             return;
         }
         var learning=snapshot["mid_skill_learning_status"] as JObject

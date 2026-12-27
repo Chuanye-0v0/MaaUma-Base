@@ -10,7 +10,8 @@ import re
 from ..career_runtime.choices import button_points, effects, _bar, _offset
 from ..auto_trainer.larc_additional_training_event import resolve_additional_training
 from ..auto_trainer.larc_scenario_events import (
-    NEEDLE_REFUSE, NEEDLE_PROCEED, acupuncture_title, acupuncture_followup_options)
+    NEEDLE_REFUSE, NEEDLE_PROCEED, acupuncture_title, acupuncture_five_options,
+    acupuncture_followup_options)
 from .device import Hold, norm
 from .vision import numeric_stats, vitality
 
@@ -454,8 +455,9 @@ class Events:
         names = [''.join(s for s,_,yy in p.labels if abs(yy-y)<39) for x,y in points]
         source='仅一个可选项'
         forced = self.plan.get('event_choices',{}).get(str(known['story_id'])) if known else None
-        if acupuncture_title([title]) and len(points)==2:
-            pair=acupuncture_followup_options(names)
+        needle_pair = acupuncture_followup_options(names) if len(points) == 2 else None
+        if len(points)==2 and (acupuncture_title([title]) or needle_pair in (NEEDLE_REFUSE,NEEDLE_PROCEED)):
+            pair=needle_pair
             if pair not in (NEEDLE_REFUSE,NEEDLE_PROCEED):
                 raise Hold('针灸确认文字未读全，不按位置猜测')
             # Opposite button orders. This trial has no opt-in to risky acupuncture.
@@ -463,10 +465,10 @@ class Events:
             self.log.event('event',title=title,story_id=known and known['story_id'],options=names,
                            visible_effects=[],scores=[],chosen=choice+1,source='针灸确认',
                            message='针灸确认 · '+pair[choice])
-            self.tap('needle-decline',points[choice],limit=1)
+            self.tap('needle-decline',points[choice],limit=3)
             self.log.wait(.47)
             return True
-        if acupuncture_title([title]) and len(points)==5 and forced is None:
+        if len(points)==5 and (acupuncture_title([title]) or acupuncture_five_options(names)) and forced is None:
             forced=5
         if forced is not None and (type(forced)is not int or not 1<=forced<=len(points)):
             raise Hold('指定事件选项不在当前可选范围')

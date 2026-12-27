@@ -44,7 +44,7 @@ def button_points(p):
         return []
     points = option_layout(p.im).get('ordered_points') or []
     if not p.has('选项效果',790,1185) and not (p.has('事件|^养成$|^训练$',0,315)
-             and p.has('记录|跳过|缩短版',1170) and all(400<y<910 for x,y in points)):
+             and p.has('记录|跳过|缩短版',1170) and all(350<y<910 for x,y in points)):
         return []
     return [(int(x),int(y)) for x,y in points]
 
@@ -128,6 +128,8 @@ def skip_button_state(im):
         return 'double' if a2 >= 0.18 else 'single'
     light = ((pill[:, :, 0] > 205) & (pill[:, :, 1] > 205) & (pill[:, :, 2] > 205)).mean()
     gray_arrow = ((im[1238:1258, 276:307].max(axis=2) < 175) & (im[1238:1258, 276:307].min(axis=2) > 60)).mean()
-    if green < 0.08 and light >= 0.45 and gray_arrow >= 0.08:
+    lhs_ink = (im[1236:1260, 195:262].max(axis=2) < 175).mean()
+    rhs_ink = (im[1236:1260, 276:322].max(axis=2) < 175).mean()
+    if green < 0.08 and light >= 0.45 and (gray_arrow >= 0.08 or (lhs_ink >= 0.10 and rhs_ink >= 0.08)):
         return 'off'
     return None

@@ -35,6 +35,11 @@ public sealed partial class UmaPacerView
 
     private void RefreshRuntimeClock()
     {
+        if (IsUafScenario)
+        {
+            RefreshUafRuntimeClock();
+            return;
+        }
         var value = displayClock.Read();
         timing.Text = displayClockVisible
             ? $"本次运行 {ClockDuration(value.ActiveSeconds)}   暂停 {ClockDuration(value.PausedSeconds)}   墙钟 {ClockDuration(value.ElapsedSeconds)}"

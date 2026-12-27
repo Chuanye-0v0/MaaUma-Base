@@ -9,6 +9,10 @@ SKILL_BATCH_PURCHASE_SAFETY_TOKEN = 'UG_PARENT_SKILL_BATCH_PURCHASE'
 MAX_TOP_REWIND_SWIPES = 24
 MAX_FRESH_PAGE_READS = 4
 FRESH_PAGE_RETRY_DELAY_SECONDS = 0.4
+_RECOVERABLE_ALIGNMENT_CAPTURE_ERRORS = frozenset({
+    'multi review target missing',
+    'partial target not fully revealed',
+})
 
 class SkillBatchAdapter(Protocol):
 
@@ -70,6 +74,7 @@ class SkillBatchPurchaseExecutor:
         self._tap_count = 0
         self._swipe_count = 0
         self._last_group_reveal_retry_used = False
+        self._last_fresh_page_error_detail: str | None = None
 
     def run_selection(self) -> SkillBatchExecutionResult:
         gate_error = self._validate_gate()
@@ -120,17 +125,38 @@ class SkillBatchPurchaseExecutor:
                 except Exception as exc:
                     return self._result('selection_alignment_failed',exc=exc)
             state, error = self._fresh_page(active_ids)
-            if error:
-                return self._result(error)
-            assert state is not None
             group_cost = sum((int(item['display_cost']) for item in items))
             selected_after = self._selected + [str(item['action_id']) for item in items]
             cumulative_after = cumulative_cost + group_cost
-            base_error = self._validate_page_base(state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_cost)
             recovered = False
             rows: dict[str, Mapping[str, Any]] | None = None
             nudged_this_page = False
             reverse_alignment_known = False
+            if error:
+                if (
+                    error == 'fresh_page_capture_failed'
+                    and self._last_fresh_page_error_detail in _RECOVERABLE_ALIGNMENT_CAPTURE_ERRORS
+                    and callable(getattr(self.adapter, 'nudge_scroll', None))
+                ):
+                    nudge_state, nudge_rows, nudge_err, nudge_exc = self._recover_missing_planned_rows(
+                        items=items,
+                        active_ids=active_ids,
+                        initial_row_error=f"planned_row_identity_mismatch:{items[0]['action_id']}",
+                        cumulative_cost=cumulative_cost,
+                        reverse_traversal=reverse,
+                    )
+                    if nudge_rows is not None and nudge_state is not None:
+                        state = nudge_state
+                        rows = nudge_rows
+                        nudged_this_page = True
+                    elif nudge_exc is not None:
+                        return self._result(nudge_err or 'page_swipe_failed', exc=nudge_exc)
+                    else:
+                        return self._result('fresh_page_capture_failed')
+                else:
+                    return self._result(error)
+            assert state is not None
+            base_error = self._validate_page_base(state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_cost)
             if base_error:
                 recovered_base_error = self._validate_page_base(state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_after)
                 recovered_selected_error = self._validate_selected_group(state, items, selected_after=selected_after, cumulative_cost=cumulative_after)
@@ -390,6 +416,7 @@ class SkillBatchPurchaseExecutor:
                 state = capture(active_ids)
             except ValueError as error:
                 if str(error) != 'frame SHA already seen':
+                    self._last_fresh_page_error_detail = str(error)
                     return (None, 'fresh_page_capture_failed')
                 state = None
                 duplicate = True

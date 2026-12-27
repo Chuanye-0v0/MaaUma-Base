@@ -96,3 +96,41 @@ def home_portal(p):
     if not (nav and selected) or has_blocking_home_overlay(p.im):
         return None
     return p.point('^(养成|育成)$', 993,1150,394,684)
+
+
+def sibling_home_tab_portal(p):
+    home_btn = p.point('^主页$', 1200, 1280, 272, 430)
+    if not home_btn or not p.has('^(赛事|强化编成|剧情|招募)$', 1200, 1280):
+        return None
+    if not p.has('^菜单$', 0, 115, 580, 720):
+        return None
+    if p.has(r'消耗|领取确认|是否|支付|训练值回复|回复训练值|购买|放弃|取消|确定|关闭'):
+        return None
+    if p.has(r'选择剧本|选择养成|选择继承|契合度|因子一览|协助卡编成|支援卡编成|最终确认|开始养成', 0, 260):
+        return None
+    if not p.has('^(赛事|强化编成|剧情|招募)$', 70, 220, 0, 260):
+        return None
+    header, _, selected = home_layout_anchors(p.im)
+    if not header or selected or has_blocking_home_overlay(p.im):
+        return None
+    return home_btn
+
+
+def continue_career_modal_point(p):
+    """Locate ONLY the bright-green '继续' button on CN's '继续养成' resume modal.
+
+    Never returns '删除数据' or '取消', and rejects any spend/delete-confirm dialog.
+    """
+    if not p.has('^继续养成$|^养成中断$|中断的养成', 230, 470):
+        return None
+    if p.has(r'删除确认|确认放弃|确定要删除|无法恢复|消耗|购买|支付|宝石|训练值不足|回复训练值'):
+        return None
+    if not p.has('删除数据|取消', 520, 1040):
+        return None
+    pos = p.point('^(继续|继续养成)$', 760, 1030, 360, 680)
+    if pos and bright_green(p.im, *pos):
+        return pos
+    cancel = p.point('^取消$', 760, 1030, 50, 355)
+    if cancel and bright_green(p.im, 518, cancel[1]):
+        return (518, cancel[1])
+    return None

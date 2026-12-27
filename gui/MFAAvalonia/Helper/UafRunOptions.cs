@@ -26,14 +26,14 @@ internal sealed class UafRunOptions
     internal static (string Id, string Label)[] StrategyChoices(bool parent) => parent
         ? new[]{("uaf.r3.gauge_ue","R3 · GaugeUE（默认冲UE）"),("uaf.r3.gauge_safe","R3 · GaugeSafe（偏稳双色400）"),("uaf.r3.gauge","R3 · Gauge（均衡版）"),("uaf.w2.parent","W2-Parent · 基础基线"),
             ("uaf.r5.gauge_ue","R5 · 历战种马"),("uaf.r5.gauge_ue_1link","R5-L · 单链接种马（试验）"),
-            ("uaf.r6.gauge_ue","R6 · 历战种马")}
+            ("uaf.r6.gauge_ue","R6 · 历战种马"),("uaf.r61.gauge_ue","R6.1 · 历战种马")}
         : new[]{("uaf.r3.reserve","R3 · Reserve（默认推荐）"),("uaf.r3.vote","R3 · Vote"),("uaf.w2.regular","W2 · 基础基线"),
             ("uaf.r5.reserve","R5 · 战马")};
     internal static string StrategyUpdateHint(bool parent,string id)
     {
-        if(id.StartsWith(parent ? "uaf.r6." : "uaf.r5.",StringComparison.Ordinal))return "";
+        if(id.StartsWith(parent ? "uaf.r61." : "uaf.r5.",StringComparison.Ordinal))return "";
         return parent
-            ? "新策略可试 · R6 历战种马。仅带一张剧本链接卡时，也可试用 R5-L。当前方案保持原选择。"
+            ? "新策略可试 · R6.1 历战种马（R6 仍保留）。仅带一张剧本链接卡时，也可试用 R5-L。当前方案保持原选择。"
             : "新策略可试 · R5 战马。可在上方选择，当前方案保持原选择。";
     }
     internal static int DefaultRisk(bool parent,string strategyId) =>

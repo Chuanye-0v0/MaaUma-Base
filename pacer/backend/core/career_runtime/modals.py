@@ -1,0 +1,135 @@
+"""Shared non-consuming reversible modal dismissal and interrupted-career re-entry."""
+from __future__ import annotations
+
+from .screen import Hold, continue_career_modal_point, home_portal, sibling_home_tab_portal
+
+_SPEND_OR_ERROR = (
+    '购买|支付|宝石|萝卜|训练值不足|回复训练值|使用闹钟|闹钟|网络错误|返回标题|标题画面'
+)
+
+
+def dismiss_unowned_reversible_modal(career, p) -> bool:
+    """Safely cancel reversible confirmation/info modals not owned by pending state.
+
+    Never taps confirm/purchase/spend controls. Returns True when a tap was sent.
+    """
+    if p.has(_SPEND_OR_ERROR):
+        return False
+
+    st = career.state
+    turn = st.get('turn')
+    pending = st.get('pending') or {}
+    p_act = pending.get('action') if pending.get('turn') == turn else None
+
+    if p.has('^外出确认$') and p.has('是否外出') and p_act not in ('ryoka_outing', 'outing'):
+        cancel = p.point('^取消$', 740, 930, 50, 360) or (202, 835)
+        updates = dict(outing_requested=None, outing_confirmed_turn=None, no_friend_outing_turn=turn)
+        if (st.get('outings') or 0) == 0:
+            updates['unlocked'] = False
+        career.save(**updates)
+        career.log.event(
+            'outing-fallback-cancel',
+            turn=turn,
+            message='未确认好友外出节点，已自动取消普通外出并重算本回合',
+        )
+        career.tap('outing-cancel', cancel, limit=3)
+        career.log.wait(.55)
+        return True
+
+    if p.has('^休息确认$|是否休息') and p.has('消耗回合数|休息') and p_act != 'rest':
+        if cancel := p.point('^取消$', 740, 930, 50, 360):
+            career.log.event(
+                'modal-cancel-rest',
+                turn=turn,
+                message='发现未登记的休息确认弹窗，已安全取消',
+            )
+            career.tap('rest-cancel', cancel, limit=3)
+            career.log.wait(.55)
+            return True
+
+    if p.has('医务室确认|保健室确认|是否前往医务室|是否去医务室') and p_act != 'infirmary':
+        if cancel := p.point('^取消$', 740, 930, 50, 360):
+            career.log.event(
+                'modal-cancel-infirmary',
+                turn=turn,
+                message='发现未登记的医务室确认弹窗，已安全取消',
+            )
+            career.tap('infirmary-cancel', cancel, limit=3)
+            career.log.wait(.55)
+            return True
+
+    if p.has('^(能力详情|养成信息|菜单|赛程|目标详情|选项)$', 0, 260) and (
+        close := p.point('^(关闭|取消)$', 920, 1265, 180, 540)
+    ):
+        career.tap('modal-info-close', close, limit=3)
+        career.log.wait(.50)
+        return True
+
+    return False
+
+
+def resume_interrupted_career(career, p) -> bool:
+    """Re-enter an already-started career if the game returned to Title/Lobby/继续养成."""
+    st = career.state
+    if not st.get('entered') or st.get('finishing') or st.get('done'):
+        return False
+    if p.has(_SPEND_OR_ERROR) or p.has('删除确认|确认放弃|确定要删除|无法恢复'):
+        return False
+
+    # Safety boundary: if tapping 养成 landed on new-career setup instead of 继续养成,
+    # the in-game career save no longer exists — never start or spend TP under an old round.
+    if p.has('^选择养成模式$|选择剧本|选择养成优俊少女|选择继承优俊少女|协助卡编成|支援卡编成|^最终确认$', 0, 240):
+        raise Hold('本局记录已开始，但游戏内无进行中养成存档，请点「开始新一轮」重新开局')
+
+    if pos := continue_career_modal_point(p):
+        career._align_resume = True
+        career.log.event(
+            'resume-continue-career',
+            turn=st.get('turn'),
+            message='确认继续进行中的养成存档',
+        )
+        career.tap('continue-career', pos, limit=3)
+        career.log.wait(1.2)
+        return True
+
+    if pos := home_portal(p):
+        career._align_resume = True
+        career.log.event(
+            'resume-from-lobby',
+            turn=st.get('turn'),
+            message='游戏已回到主页，点击养成恢复当前对局',
+        )
+        career.tap('resume-lobby-career', pos, limit=3)
+        career.log.wait(1.05)
+        return True
+
+    if pos := sibling_home_tab_portal(p):
+        career._align_resume = True
+        career.log.event(
+            'resume-lobby-tab',
+            turn=st.get('turn'),
+            message='游戏在主菜单其他页签，切回主页恢复当前对局',
+        )
+        career.tap('resume-home-tab', pos, limit=3)
+        career.log.wait(1.05)
+        return True
+
+    if p.has('^公告$|^通知$', 0, 160) and (close := p.point('^关闭$', 1060, 1268, 190, 530)):
+        career.tap('resume-close-notice', close, limit=3)
+        career.log.wait(.65)
+        return True
+
+    if p.has('日期已变更', 260, 620) and (ok := p.point('^(确定|关闭)$', 740, 960, 220, 500)):
+        career.tap('resume-date-rollover', ok, limit=2)
+        career.log.wait(.85)
+        return True
+
+    if (
+        p.has('CRIWARE|著作权|游戏版号|适龄提示|点击屏幕', 940, 1280)
+        and not p.has('取消|确定|购买|支付|删除|转移|密码|账号|登录')
+    ):
+        career.tap('resume-title-start', (360, 1020), limit=3)
+        career.log.wait(1.5)
+        return True
+
+    return False

@@ -109,6 +109,8 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                     or (p.has('^竞技项目详情$', 0, 120) and p.has('关闭', 1120))
                     or (p.has('^商量$', 0, 112) and p.has('可商量次数'))
                     or (p.has('可商量|次商量') and p.point('^关闭$', 775, 1010, 246, 480) is not None)
+                    or p.has('^外出确认$|^休息确认$')
+                    or (p.has('^外出$', 250, 424, 220, 540) and p.has('事件进度|都留岐[凉涼]花'))
                     or p.has('医务室确认|保健室确认|是否前往医务室|是否去医务室')
                     or p.has('选项效果|^选项$'))
 
@@ -352,7 +354,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                     and not p.has('商量内容确认|休息确认|外出确认|医务室确认|保健室确认|调查|因子选择|养成结束确认')):
                 # Upgrade single/off 跳过 to double-arrow (▶▶), and never tap (234,1247) while already ▶▶!
                 skip_state = skip_button_state(p.im)
-                if skip_state == 'single' or (skip_state == 'off' and p.has('跳过', 1190, 1279, 165, 355)):
+                if skip_state == 'single' or (skip_state == 'off' and p.has('跳过|缩短版|记录', 1190, 1279, 165, 620)):
                     self.unchanged_story = 0
                     self.tap('skip-to-double', (256, 1248), limit=4)
                     self.log.wait(.25)
@@ -482,7 +484,8 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             self.save(fan_check_after=None)
             if not race and fan_gap(p) and (pos:=p.point('^(赛事|比赛|出赛)$',1010,1203,356,710)):
                 self.save(fan_search=dict(turn=turn))
-                self.tap('fan-race-menu',pos,limit=1)
+                self.tap('fan-race-menu',pos,limit=3)
+                self.log.wait(.55)
                 return True
         if race:
             self.open_race(p,turn,race)
@@ -490,6 +493,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         if hud.get('clinic_bright'):
             in_camp = in_summer_camp(turn)
             if (self.state.get('outings', 0) == 2 and hud.get('friend_badge')
+                    and self.state.get('no_friend_outing_turn') != turn
                     and not in_camp and p.has('外出', 1090, 1210)):
                 self.log.event('decision', turn=turn, raw='ryoka_outing', chosen='ryoka_outing',
                                message=f"第 {turn+1} 回合 · {hud['date']} · 体力 {hud['vital']} · ryoka_outing（负面状态优先凉花第 3 次外出治疗）")
@@ -543,15 +547,17 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         if (self.state['turn'] in (29,30,53,54) and p.has('跳过|缩短版',1180) and
                 (inherit:=p.point('^因子继承!?$',880,1150,224,480))):
             self.log.shot(p.im,'inherit')
-            self.tap('inherit',inherit,limit=1)
+            self.tap('inherit',inherit,limit=3)
+            self.log.wait(.65)
             return True
         if self.state.get('outing_requested') is not None:
+            from ..career_runtime.modals import dismiss_unowned_reversible_modal
             pending=self.state.get('pending') or {}
             selected=(pending.get('action')=='ryoka_outing' and
                       pending.get('turn')==self.state['turn']==self.state['outing_requested'])
             if p.has('^外出确认$') and p.has('是否外出') and p.has('消耗回合数') and bright_green(p.im,518,835):
                 if not selected:
-                    raise Hold('没有确认凉花外出节点')
+                    return dismiss_unowned_reversible_modal(self, p)
                 if self.state.get('outing_confirmed_turn')==self.state['turn']:
                     return self._wait_outing_transition()
                 self.save(outing_confirmed_turn=self.state['turn'])
@@ -565,10 +571,30 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 fields = p.info['fields']
                 count = fields.get('凉花已完成次数')
                 number = fields.get('凉花可选节点')
-                if type(count) is not int or not 0 <= count < 5 or number != count + 1:
+                bad_list = (
+                    type(count) is not int
+                    or not 0 <= count < 5
+                    or number != count + 1
+                    or not p.has('都留岐[凉涼]花', 365, 498)
+                )
+                if bad_list:
+                    if cancel := p.point('^(取消|关闭)$', 960, 1265, 180, 540):
+                        self.save(
+                            outing_requested=None,
+                            no_friend_outing_turn=self.state['turn'],
+                            unlocked=bool(self.state.get('outings', 0) > 0),
+                        )
+                        self.log.event(
+                            'outing-list-fallback-cancel',
+                            turn=self.state['turn'],
+                            message='外出列表未见可用凉花节点，已自动取消并重算本回合',
+                        )
+                        self.tap('outing-list-cancel', cancel, limit=3)
+                        self.log.wait(.55)
+                        return True
+                    if not p.has('都留岐[凉涼]花', 365, 498):
+                        raise Hold('外出首行不是都留岐凉花')
                     raise Hold('外出列表箭头和已完成次数不一致')
-                if not p.has('都留岐[凉涼]花',365,498):
-                    raise Hold('外出首行不是都留岐凉花')
                 if count != self.state.get('outings', 0):
                     self.save(outings=count)
                     self.log.event('outing-resync', turn=self.state['turn'], completed=count,
@@ -578,6 +604,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 self.state['outing_next']=number
                 prev_grid = self.state.get('tracked_grid')
                 next_grid = [[min(100, int(v) + 1) for v in row] for row in prev_grid] if prev_grid else None
+                self.save(unlocked=True)
                 self.mark_action(self.state['turn'], 'ryoka_outing', next_grid=next_grid)
                 self.tap('select-ryoka',(311,450),limit=1)
                 return True
@@ -585,22 +612,38 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             return True
         if p.has('^商量$',0,112) and p.has('可商量次数') and not p.has('进行商量|商量内容确认') and not pending_conversion(self.state, self.state['turn']):
             self.tap('consult-dismiss',(200,1182))
+            self.log.wait(.45)
             return True
         if training_visible(p) and not self.state.get('pending'):
             self.tap('preview-return',(81,1234))
+            self.log.wait(.45)
             return True
         if p.has('^竞技项目详情$',0,120) and p.has('关闭',1120):
             self.tap('detail-return',(361,1184))
+            self.log.wait(.45)
             return True
         if (self.state.get('pending') or {}).get('action')=='infirmary' and p.has('医务室确认|保健室确认|是否前往医务室|是否去医务室'):
             confirm_pos = (518, 835) if bright_green(p.im, 518, 835) else (
                 pos if (pos := p.point('^确定$', 760, 990, 360, 680)) and bright_green(p.im, pos[0], pos[1]) else None
             )
             if confirm_pos is not None:
+                if getattr(self, 'prev', None) in ('infirmary-confirm', 'infirmary-confirm-retry'):
+                    self._infirmary_waits = getattr(self, '_infirmary_waits', 0) + 1
+                    if self._infirmary_waits == 4:
+                        self.tap('infirmary-confirm-retry', confirm_pos, limit=1)
+                        self.log.wait(.55)
+                        return True
+                    if self._infirmary_waits > 8:
+                        raise Hold('医务室已确认，尚未切换画面')
+                    self.log.wait(.45)
+                    return True
+                self._infirmary_waits = 0
                 self.save(bad_skin=False)
                 self.tap('infirmary-confirm', confirm_pos, limit=1)
+                self.log.wait(.55)
                 return True
         if self.state.get('pending',{} ) and self.state['pending']['action']=='rest' and p.has('休息确认|是否休息') and bright_green(p.im,518,835):
             self.tap('rest-confirm',(518,835))
+            self.log.wait(.55)
             return True
         return False

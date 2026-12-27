@@ -273,16 +273,18 @@ class Races(RaceControls):
                 if warning:
                     need = warning[1]
                     self.save(fan_search=dict(opened=True,placement=need))
-                    self.tap('placement-race-menu',point,limit=1)
+                    self.tap('placement-race-menu',point,limit=3)
                     self.log.event('placement-warning',**need,
                                    message=f"目标还差 {need['count']} 次前 {need['rank']}，查看符合级别的赛事")
                 else:
                     self.save(fan_search={'opened':True})
-                    self.tap('fan-race-menu',point,limit=1)
+                    self.tap('fan-race-menu',point,limit=3)
                     self.log.event('fan-warning',message='目标粉丝数不足，查看可补足的赛事')
             else:
                 self._fan_waits+=1
-                if self._fan_waits>10:
+                if self._fan_waits == 5:
+                    self.tap('placement-race-menu-retry' if warning else 'fan-race-menu-retry', point, limit=2)
+                if self._fan_waits>14:
                     raise Hold('补赛列表尚未打开，请在提示或赛事一览页继续')
                 self.log.wait(.3)
             return True

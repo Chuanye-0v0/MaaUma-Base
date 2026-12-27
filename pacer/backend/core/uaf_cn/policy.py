@@ -100,11 +100,14 @@ def assemble_board(plan, state, hud, tabs, grid):
             if p['shining']:
                 card['shining_trainings'].append(i)
     uses = state.get('outings', 0)
-    has_ryoka = any(c['card_id'] in (10104,30188) for c in cards)
-    unlocked = has_ryoka and bool(hud.get('friend_badge') or state.get('unlocked'))
+    has_ryoka = any(c['card_id'] in (10104, 30188) for c in cards)
+    no_friend_turn = (state.get('no_friend_outing_turn') == turn)
+    friend_badge = bool(hud.get('friend_badge')) and not no_friend_turn
+    persisted_unlocked = bool(state.get('unlocked')) and (uses > 0 or not no_friend_turn)
+    unlocked = bool(has_ryoka and (friend_badge or persisted_unlocked))
     # Index 51 only represents Ryoka while an available friend marker is
     # actually visible. In camp that control is replaced by a joint rest.
-    available = bool(unlocked and uses < 5 and hud.get('friend_badge')
+    available = bool(unlocked and uses < 5 and friend_badge
                      and not (36 <= turn <= 39 or 60 <= turn <= 63))
     board = dict(turn=turn, uma_id=plan['uma_id'], goal_turns=sorted(plan['goals']),
                  stats=stats[:5], skill_pt=stats[5], vital=hud['vital'], max_vital=hud['max_vital'],
@@ -151,7 +154,7 @@ class Policy:
         self.engine,rule,self.digest=load_strategy(self.branch,self.strategy_id)
         self.purpose=rule['purpose']
         self.variant=rule['variant']
-        self.local_version=rule.get('version') if self.strategy_id.startswith(('uaf.r5.', 'uaf.r6.')) else None
+        self.local_version=rule.get('version') if self.strategy_id.startswith(('uaf.r5.', 'uaf.r6.', 'uaf.r61.')) else None
         if self.local_version and plan.get('strategy_version', self.local_version)!=self.local_version:
             raise ValueError('UAF 方案中的权重版本不匹配')
         self.dynamic_risk=plan.get('dynamic_risk',True) if self.local_version else True
@@ -201,7 +204,7 @@ class Policy:
             level=self.initial_unique+sum(turn>day for day in (49,53,70))
             obs.update(fixed=sorted(fixed),elective=sorted(elective),skill_pt=board['skill_pt'],
                        unique=170*level)
-        elif self.version in ('R3','R3-Local','R5','R5-L','R6'):
+        elif self.version in ('R3','R3-Local','R5','R5-L','R6','R6.1'):
             level=self.initial_unique+sum(turn>day for day in (49,53,70))
             obs.update(skill_pt=board['skill_pt'],unique=170*level)
         levels = board['discipline_levels']
@@ -219,7 +222,7 @@ class Policy:
         # action budget, race routing, control recognition and dispatch.
         start=perf_counter()
         obs=self.current_menu(board,wins)
-        if self.version in ('R3','R3-Local','R5','R5-L','R6'):
+        if self.version in ('R3','R3-Local','R5','R5-L','R6','R6.1'):
             scores=self.engine.decide(
                 obs,
                 role='parent' if self.parent else 'ace',

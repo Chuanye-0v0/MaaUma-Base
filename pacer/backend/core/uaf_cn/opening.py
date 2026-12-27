@@ -2,7 +2,7 @@
 from difflib import SequenceMatcher
 import re
 from ..career_runtime.portrait import opening_tp_cost
-from ..career_runtime.screen import bright_green,home_portal
+from ..career_runtime.screen import bright_green, continue_career_modal_point, home_portal, sibling_home_tab_portal
 from .device import Hold,vivid
 
 
@@ -68,16 +68,26 @@ def setup_action(p, plan, assets, state):
         return act
     if normal_tab_action(p):
         return 'switch-normal-career', (190, 215)
+    if pos := continue_career_modal_point(p):
+        name_key = _alnum_cjk(plan.get('name'))
+        if not state.get('entered') and name_key and name_key not in _alnum_cjk(p.text):
+            raise Hold('游戏内已有其他马娘的未完成养成存档，请先完成或手动处理后再开新局')
+        return 'continue-career', pos
     if pos := home_portal(p):
         if state.get('entered'):
             raise Hold('本局已开始，已返回主页，禁止再开一局')
         return 'home', pos
+    if pos := sibling_home_tab_portal(p):
+        if state.get('entered'):
+            raise Hold('本局已开始，已返回主菜单，禁止再开一局')
+        return 'home-tab', pos
     if p.has('^新剧本$') and p.has('已追加新剧本') and (pos:=p.point('关闭',840,1010)):
         return 'new-scenario',pos
     if p.has('^选择养成模式$') and p.has('普通模式') and p.has('技能考试'):
         # Preserve the active event course, never navigate the store.
-        if p.has('确定',1100) and bright_green(p.im,518,1183):
-            return 'mode', (518,1183)
+        # Tap the left-upper safe area of 确定 so a late frame cannot hit the 赛事 badge below.
+        if p.has('确定',1100) and bright_green(p.im,518,1183) and bright_green(p.im,435,1162):
+            return 'mode', (435,1162)
     if p.has('选择剧本',120,214) and p.has('继续',1030,1132) and bright_green(p.im,360,1080):
         if not (p.has(r'U\.?A\.?F\.?|运动员闪耀',484,992) and p.has('15项|运动会',785,990)):
             raise Hold('请先选中 UAF 剧本，未进入其他剧本')

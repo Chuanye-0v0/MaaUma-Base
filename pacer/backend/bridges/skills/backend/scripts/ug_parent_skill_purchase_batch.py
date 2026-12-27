@@ -317,9 +317,14 @@ class _LiveBatchAdapter:
 
     def _align_geometry_and_capture(self, active_item_ids: tuple[str, ...], evidence: tuple[str, int, int]) -> dict[str, Any]:
         item_id, points, delta_y = evidence
-        start_y, end_y = (900, 860) if delta_y > 0 else (860, 900)
         self._invalidate_reverse_frame(lost_alignment=True)
-        self.adb.swipe(360, start_y, 360, end_y, duration_ms=250, scaled=False)
+        if self.swipe_profile == SKILL_OVERLAP_SWIPE['name'] and callable(getattr(self.adb, 'swipe_skill_nudge', None)):
+            from core.skill_scroll import MAX_SKILL_NUDGE_PX
+            travel_px = min(MAX_SKILL_NUDGE_PX, max(40, round(abs(delta_y) / 0.82)))
+            self.adb.swipe_skill_nudge(reverse=delta_y < 0, travel_px=travel_px)
+        else:
+            start_y, end_y = (900, 860) if delta_y > 0 else (860, 900)
+            self.adb.swipe(360, start_y, 360, end_y, duration_ms=250, scaled=False)
         self.alignment_swipe_count += 1
         time.sleep(0.8)
         state = self._capture_page_once(active_item_ids)
@@ -331,13 +336,13 @@ class _LiveBatchAdapter:
 
     def _nudge_and_capture(self, active_item_ids: tuple[str, ...], *, require_full_rows: bool=False, retry_partial_evidence: tuple[str, int, int, int | None, int | None] | None=None) -> dict[str, Any]:
         self._invalidate_reverse_frame(lost_alignment=True)
-        self.adb.swipe(360, 900, 360, 860, duration_ms=250, scaled=False)
+        self.adb.swipe(360, 860, 360, 720, duration_ms=250, scaled=False)
         self.alignment_swipe_count += 1
         time.sleep(0.8)
         state = self._capture_page_once(active_item_ids)
         if retry_partial_evidence is not None and self.alignment_swipe_count == 1 and (_reveal_bottom_partial_evidence(state, active_item_ids) == retry_partial_evidence):
             self._invalidate_reverse_frame(lost_alignment=True)
-            self.adb.swipe(360, 900, 360, 860, duration_ms=250, scaled=False)
+            self.adb.swipe(360, 860, 360, 720, duration_ms=250, scaled=False)
             self.alignment_swipe_count += 1
             time.sleep(0.8)
             state = self._capture_page_once(active_item_ids)

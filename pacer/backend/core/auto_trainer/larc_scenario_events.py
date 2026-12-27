@@ -74,7 +74,15 @@ def compact(value):
 
 
 def acupuncture_title(lines):
-    return next((line for line in lines if "安心" in line and "针灸师" in line and "登" in line), None)
+    return next((line for line in lines if "针灸师" in line or ("安心" in line and "登" in line)), None)
+
+
+def acupuncture_five_options(lines):
+    if len(lines) != 5:
+        return False
+    texts = [compact(line) for line in lines]
+    acupoint_hits = sum("穴位" in s for s in texts[:4])
+    return acupoint_hits >= 3 and ("不太放心" in texts[4] or "算了吧" in texts[4])
 
 
 def acupuncture_decline_binding(expected, index, count):

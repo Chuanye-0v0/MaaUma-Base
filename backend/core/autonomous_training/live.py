@@ -612,6 +612,13 @@ class AutonomousDevice(SupportDevice):
                     break
             else:
                 raise RuntimeError('skill_bottom_settlement_unverified')
+        if action_id in SETTLEMENT_FAST_WAIT and after.get('page') == 'unknown':
+            for _ in range(6):
+                if stop.wait(.35):
+                    raise RuntimeError('operator_stop')
+                after = capture()
+                if after.get('page') != 'unknown':
+                    break
         navigation_retry_at = time.monotonic() + 3
         deadline = time.monotonic() + (30 if action_id == 'forward_harvest' else 20)
         while time.monotonic() < deadline:

@@ -383,6 +383,23 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
         add_action("close_completed_training", "关闭", (80, 760, 340, 920))
         if "close_completed_training" not in result["actions"]:
             add_action("close_completed_training", "前往主页", (80, 760, 340, 920))
+        if "close_completed_training" not in result["actions"]:
+            relaxed_close = next(
+                (
+                    t for t in tokens
+                    if _valid_box(t)
+                    and t.get("confidence", 0) >= 0.55
+                    and re.sub(r"\s+", "", str(t.get("text", ""))) in ("关闭", "前往主页")
+                    and within(t, (80, 760, 340, 920))
+                ),
+                None,
+            )
+            if relaxed_close is not None:
+                l, u, r, b = relaxed_close["bbox"]
+                result["actions"]["close_completed_training"] = {
+                    "point": [int((l + r) // 2), int((u + b) // 2)],
+                    "confidence": float(relaxed_close["confidence"]),
+                }
     elif (contains("今后不再弹出该提示", (180, 980, 560, 1100))
             and (contains("自主训练优俊少女", (0, 90, 350, 260))
                  or exact("获得誉名", (220, 20, 500, 110)))):
@@ -426,8 +443,9 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
         result["page"] = "skill_tutorial"
         # The fourth and final tutorial advances with Close, not Continue.
         add_action("continue_skill_tutorial", "关闭", (220, 1140, 500, 1260))
-    elif exact("技能进化确认", (180, 20, 540, 480)) and (
+    elif (exact("技能进化确认", (180, 20, 540, 480)) or exact("剧本技能进化确认", (180, 20, 540, 480))) and (
         contains("是否确定进化技能", (100, 420, 620, 1140))
+        or contains("尚未选择进化剧本技能", (100, 420, 620, 1140))
         or contains("进化后将覆盖", (100, 420, 620, 1140))
         or contains("进化技能", (100, 420, 620, 1140))
         or contains("未选择", (100, 420, 620, 1140))
@@ -483,6 +501,13 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
     elif allow_navigation and exact("考试解锁", (180, 340, 540, 480)) and contains("已解锁新的考试项目", (100, 680, 620, 810)):
         result["page"] = "settlement_navigation"
         add_action("advance_settlement", "关闭", (200, 760, 520, 920))
+    elif allow_navigation and (
+        splash_pt := _exam_score_splash_action(
+            tokens, within, lambda t: re.sub(r"\s+", "", str(t.get("text", "")))
+        )
+    ) is not None:
+        result["page"] = "settlement_navigation"
+        result["actions"]["advance_settlement"] = {"point": splash_pt, "confidence": 0.85}
     elif exact("完成养成", (180, 300, 540, 480)) and contains("是否跳转至活动首页", (80, 480, 640, 790)):
         result["page"] = "exam_complete_notice"
         add_action("cancel_exam_complete_notice", "取消", (50, 580, 360, 910))
@@ -543,6 +568,20 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
                 result['page'] = 'settlement_navigation'
     return result if result["page"] is not None else None
 
+
+
+def _exam_score_splash_action(tokens, within, normalized):
+    relaxed = [t for t in tokens if _valid_box(t) and t.get('confidence', 0) >= 0.7]
+    click_tok = next((t for t in relaxed if normalized(t) == '点击' and within(t, (240, 1135, 480, 1255))), None)
+    has_done = any('完成' in normalized(t) and within(t, (80, 680, 640, 995)) for t in relaxed)
+    has_score_label = any('得分' in normalized(t) and within(t, (330, 960, 610, 1070)) for t in relaxed)
+    has_score_num = any(re.fullmatch(r'\d{1,2},\d{3}', normalized(t)) and within(t, (270, 1020, 660, 1155)) for t in relaxed)
+    if click_tok is not None and (has_done or has_score_label or has_score_num):
+        l, u, r, b = click_tok['bbox']
+        return [int((l + r) // 2), int((u + b) // 2)]
+    if has_done and has_score_label:
+        return [361, 1197]
+    return None
 
 def _valid_box(token):
     box = token.get("bbox")

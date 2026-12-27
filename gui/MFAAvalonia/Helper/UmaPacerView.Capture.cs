@@ -86,7 +86,7 @@ public sealed partial class UmaPacerView
             return;
         var current = context();
         var state = snapshot.Obj("control").Str("state") ?? "idle";
-        if (Active.Contains(state) || string.IsNullOrWhiteSpace(current.Endpoint))
+        if ((IsUafScenario && uafClockRunning) || Active.Contains(state) || string.IsNullOrWhiteSpace(current.Endpoint))
             return;
 
         probeCaptureBusy = true;

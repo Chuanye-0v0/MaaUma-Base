@@ -196,7 +196,7 @@ class PortraitCareer:
         if label=='scroll-trainee':
             self.save(trainee_scans=self.state.get('trainee_scans',0)+1)
         self.tap('setup-'+label,where,limit=16 if label.startswith('scroll') else 2)
-        self.log.wait(.47)
+        self.log.wait(1.05 if label in ('mode','scenario','home','home-tab','continue-career','trainee','parents','review-deck','own-only') else .47)
         return True
 
     def movie_skip(self,p):
@@ -221,11 +221,14 @@ class PortraitCareer:
                 return ctx._acted() if fn(ctx,page) else NEXT_HANDLER
             return dispatch
         cls=type(self)
+        from .modals import dismiss_unowned_reversible_modal, resume_interrupted_career
         return PageRoute(
             checkpoint=lambda ctx: ctx.log.check(),
             observe=lambda ctx,index:ctx.page(),limit=max_steps,
             handlers=(cls._loading, cls._opening, cls._mid_visit, cls._finish,
                       cls._active_turn, handler(cls.route),
+                      handler(dismiss_unowned_reversible_modal),
+                      handler(resume_interrupted_career),
                       handler(cls.handle_options),handler(cls.story)),
             on_unknown=cls._unrecognized,
             on_limit=cls._limit,

@@ -436,16 +436,9 @@ public sealed partial class UmaPacerView
         };
         UpdateOverviewProgressBars(synthRecord, null, currentStats);
 
-        // Replace L'Arc's luck card values with UAF Meet wins while viewing UAF.
-        realtimeLuckTitle.Text = "UAF 大赛胜场";
-        realtimeLuckStateBadge.IsVisible = true;
-        realtimeLuckStateTag.Text = wins.Length == 0 ? "未开赛" : $"{wins.Length}/5 届";
-        realtimeLuckCardScore.Text = wins.Length == 0 ? "—" : $"{wins.Sum()} 胜";
-        realtimeLuckCardCoverage.Text = wins.Length == 0 ? "每届满分 15 项（5 届共 75 项）" : $"分届：{string.Join(" / ", wins)}";
-        realtimeLuckCardJudgment.Text = "UAF 暂不计算凯旋门胡度";
-        realtimeLuckRecentBadge.IsVisible = false;
-        realtimeLuckBubble.Text = running ? "稳稳推进中～" : hasPending ? "等你回来继续" : done ? "本局辛苦啦！" : "还没开局哦～";
-        UpdateThermometerVisuals(wins.Length == 0 ? 0 : (wins.Sum() - wins.Length * 12) * 2.0);
+        ObserveUafRuntimeClock(dir, roundDir, running, hasPending, done, discarded);
+        RenderUafCaptureStatus(current, roundDir, running);
+        RenderUafRealtimeLuck(roundDir, uafState, running, hasPending, done, wins);
 
         var tracePath = string.IsNullOrEmpty(roundDir) ? "" : Path.Combine(roundDir, "trace.jsonl");
         var tailLines = string.IsNullOrEmpty(tracePath) ? [] : ReadTailLinesShared(tracePath, 35);
