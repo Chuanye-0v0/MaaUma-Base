@@ -1,7 +1,8 @@
 """UAF's scenario adapter for the common CN portrait controller."""
 from pathlib import Path
 from ..career_runtime.portrait import PortraitCareer
-from ..career_runtime.choices import tutorial_navigation
+from ..career_runtime.choices import tutorial_navigation, skip_button_state
+from ..career_runtime.presentation import training_visible
 from ..career_runtime.races import race_home
 from .device import Hold, vivid
 from .opening import auto_plan_dismiss_action, bright_green, final_trainee_matches, normal_tab_action, setup_action, ready_to_spend
@@ -14,32 +15,8 @@ from .events import Events
 from .races import Races, due_race, meet_skip_button
 from .finish import Finish
 
-def skip_button_state(im):
-    """Return 'double', 'single', 'off', or None when bottom skip pill is mid-transition."""
-    if im is None or im.shape[:2] != (1280, 720):
-        return None
-    import cv2
-    pill = im[1230:1265, 185:330]
-    hsv = cv2.cvtColor(pill, cv2.COLOR_BGR2HSV)
-    green = ((hsv[:, :, 0] >= 34) & (hsv[:, :, 0] <= 86) & (hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 145)).mean()
-    a1 = (im[1238:1258, 276:287].min(axis=2) > 205).mean()
-    a2 = (im[1238:1258, 296:307].min(axis=2) > 205).mean()
-    if green >= 0.35 and a1 >= 0.18:
-        return 'double' if a2 >= 0.18 else 'single'
-    light = ((pill[:, :, 0] > 205) & (pill[:, :, 1] > 205) & (pill[:, :, 2] > 205)).mean()
-    gray_arrow = ((im[1238:1258, 276:307].max(axis=2) < 175) & (im[1238:1258, 276:307].min(axis=2) > 60)).mean()
-    if green < 0.08 and light >= 0.45 and gray_arrow >= 0.08:
-        return 'off'
-    return None
-
-
 def home_visible(p):
     return visible_uaf_home(p)
-
-
-def training_visible(p):
-    return (p.has('^训练$',0,59,0,160) and p.has('^返回$',1165,1279,0,179)
-            and (p.has('失败率',880,1004) or p.has('决定|连携',1090,1190)))
 
 
 def _needs_last_day_meet_rescue(route, state, turn, hud):
@@ -83,6 +60,9 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         pending = self.state.get('pending') or {}
         self._resumed_infirmary = (pending.get('turn') if not fresh and pending.get('action') == 'infirmary'
                                    else None)
+        race = self.state.get('race') or {}
+        self._resumed_race_menu = (not fresh and race.get('phase') in ('menu', 'ready')
+                                   and not self.state.get('pending'))
         if self.state.get('locked_deck'):
             self.bind_team(self.state['locked_deck'])
         elif self.state.get('entered') or self.state.get('entry_pending'):
@@ -396,7 +376,9 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         # start a six-frame HUD scan across the transition.
         race=self.state.get('race') or {}
         if (race.get('phase') in ('menu','ready') and race.get('turn')==self.state.get('turn')
-                and not self.state.get('pending')):
+                and not self.state.get('pending')
+                and not getattr(self, '_align_resume', False)
+                and not getattr(self, '_resumed_race_menu', False)):
             if p.has('赛事一览|比赛一览|赛事列表|赛事选择',0,96):
                 from ..career_runtime.flow import NEXT_HANDLER
                 return NEXT_HANDLER
@@ -428,6 +410,13 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             self.save(stats=list(hud['stats'][:5]))
         turn=hud['turn']
         self.advance(turn)
+        # A resumed, unsubmitted selection may already have been left manually.
+        if getattr(self, '_resumed_race_menu', False):
+            self._resumed_race_menu = False
+            stale_race = self.state.get('race') or {}
+            if (stale_race.get('phase') in ('menu', 'ready')
+                    and not self.state.get('pending') and not hud['race_day']):
+                self.save(race=None)
         # Older clients clicked outside the summer button. A grey clinic on
         # the original camp home cannot have consumed the pending action.
         pending = self.state.get('pending') or {}

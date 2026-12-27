@@ -546,7 +546,7 @@ void CheckRaceSettings()
             Check((int)risk.Invoke(null,[parent,entry.Id])! == (entry.Id=="uaf.w2.parent"?9:28),"risk default "+entry.Id);
     }
     CheckRoles(false,["uaf.r3.reserve","uaf.r3.vote","uaf.w2.regular","uaf.r5.reserve"]);
-    CheckRoles(true,["uaf.r3.gauge_ue","uaf.r3.gauge_safe","uaf.r3.gauge","uaf.w2.parent","uaf.r5.gauge_ue","uaf.r5.gauge_ue_1link"]);
+    CheckRoles(true,["uaf.r3.gauge_ue","uaf.r3.gauge_safe","uaf.r3.gauge","uaf.w2.parent","uaf.r5.gauge_ue","uaf.r5.gauge_ue_1link","uaf.r6.gauge_ue"]);
     foreach(var scenario in new[]{"uaf","larc"})
     {
         var build=UmaWorkflowLibraryModel.CreateBlankBuild("重赛回放",null);
@@ -625,10 +625,12 @@ void CheckRaceSettings()
             var targetView=new UmaWorkflowRunConfigurationEditor(copy,value=>copy=value,section:"strategy_targets");
             var hint=targetView.GetLogicalDescendants().OfType<TextBlock>().Single(z=>z.Name?.EndsWith("UafNewStrategyNote",StringComparison.Ordinal)==true);
             var picker=targetView.GetLogicalDescendants().OfType<ComboBox>().Single(z=>z.Name?.EndsWith("UafStrategyCombo",StringComparison.Ordinal)==true);
-            Check(hint.IsVisible && hint.Text!.Contains("R5-L") && picker.SelectedIndex==0 &&
-                (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r3.gauge_ue","R5 hint preserves current plan");
+            Check(hint.IsVisible && hint.Text!.Contains("R6") && hint.Text.Contains("R5-L") && picker.SelectedIndex==0 &&
+                (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r3.gauge_ue","R6 hint preserves current plan");
             picker.SelectedIndex=4;
-            Check(!hint.IsVisible && (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r5.gauge_ue","R5 hint hides after explicit selection");
+            Check(hint.IsVisible && (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r5.gauge_ue","R6 hint keeps R5 selectable");
+            picker.SelectedIndex=6;
+            Check(!hint.IsVisible && (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r6.gauge_ue","R6 hint hides after explicit selection");
             var request=new JObject { ["mode"]="parent", ["finish"]="manual" };
             send.Invoke(null,[restored,request,2]);
             Check(JToken.DeepEquals(request["race_retry"],selected) &&
@@ -637,7 +639,7 @@ void CheckRaceSettings()
             {
                 var buildRequest=runType.GetMethod("BuildRequest",flags)!;
                 foreach(var entry in new[] {(false,"uaf.r5.reserve"),(true,"uaf.r5.gauge_ue"),
-                                              (true,"uaf.r5.gauge_ue_1link"),(true,"uaf.w2.parent")})
+                                              (true,"uaf.r5.gauge_ue_1link"),(true,"uaf.r6.gauge_ue"),(true,"uaf.w2.parent")})
                 {
                     var testDoc=(JObject)back.DeepClone();
                     var config2=(JObject)testDoc.SelectToken(opts)!;

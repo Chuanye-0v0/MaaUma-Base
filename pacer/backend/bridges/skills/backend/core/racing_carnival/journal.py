@@ -38,7 +38,7 @@ def atomic_write(path, value):
 
 
 def batch_scope(output, *, day=None):
-    """Private scheduler scope; public current-account use supplies its own key."""
+    """Build a scheduler scope. Current-account tasks supply their own key."""
     output = Path(output).resolve()
     parts = output.parts
     indices = [i for i, part in enumerate(parts) if re.fullmatch(r'account-\d+', part)]

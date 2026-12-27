@@ -243,17 +243,12 @@ class PortraitCareer:
 
     def _unrecognized(self, p):
         """Wait on transitions without guessing a target on an unknown page."""
-        from ..auto_trainer.transition_wait import TransitionBudget, classify_gentle_transition_frame
+        from ..auto_trainer.transition_wait import TransitionBudget, classify_gentle_transition_frame, observe_transition
         budget = getattr(self, '_transition_budget', None)
         if budget is None:
             budget = self._transition_budget = TransitionBudget(total_seconds=25)
         kind = classify_gentle_transition_frame(p.im, visible_text=p.text)
-        phase = ('connection' if kind == 'connecting_overlay' else
-                 'loading' if kind and 'loading' in kind else
-                 'transition' if kind else 'unknown')
-        # TransitionBudget compares the controls around the edges, not the
-        # animated character. Transitions cannot extend the absolute deadline.
-        changed = budget.observe(image=p.im, phase=phase)
+        changed = observe_transition(budget, p.im, kind)
         if budget.expired:
             raise Hold('过场长时间没有结束，已保留当前进度')
         if kind or changed:

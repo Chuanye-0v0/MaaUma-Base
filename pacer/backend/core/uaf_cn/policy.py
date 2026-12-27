@@ -151,7 +151,7 @@ class Policy:
         self.engine,rule,self.digest=load_strategy(self.branch,self.strategy_id)
         self.purpose=rule['purpose']
         self.variant=rule['variant']
-        self.local_version=rule.get('version') if self.strategy_id.startswith('uaf.r5.') else None
+        self.local_version=rule.get('version') if self.strategy_id.startswith(('uaf.r5.', 'uaf.r6.')) else None
         if self.local_version and plan.get('strategy_version', self.local_version)!=self.local_version:
             raise ValueError('UAF 方案中的权重版本不匹配')
         self.dynamic_risk=plan.get('dynamic_risk',True) if self.local_version else True
@@ -201,7 +201,7 @@ class Policy:
             level=self.initial_unique+sum(turn>day for day in (49,53,70))
             obs.update(fixed=sorted(fixed),elective=sorted(elective),skill_pt=board['skill_pt'],
                        unique=170*level)
-        elif self.version in ('R3','R3-Local','R5','R5-L'):
+        elif self.version in ('R3','R3-Local','R5','R5-L','R6'):
             level=self.initial_unique+sum(turn>day for day in (49,53,70))
             obs.update(skill_pt=board['skill_pt'],unique=170*level)
         levels = board['discipline_levels']
@@ -219,7 +219,7 @@ class Policy:
         # action budget, race routing, control recognition and dispatch.
         start=perf_counter()
         obs=self.current_menu(board,wins)
-        if self.version in ('R3','R3-Local','R5','R5-L'):
+        if self.version in ('R3','R3-Local','R5','R5-L','R6'):
             scores=self.engine.decide(
                 obs,
                 role='parent' if self.parent else 'ace',

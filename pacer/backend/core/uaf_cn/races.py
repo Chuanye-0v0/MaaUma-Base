@@ -8,7 +8,7 @@ from ..career_runtime.races import (RaceControls, race_home, target_visible, tit
                                     fan_warning_button, fan_list_visible, fan_gap, fan_candidates,
                                     fan_scroll_available, placement_warning, placement_gap,
                                     matches_placement)
-from .device import Hold
+from .device import Hold, vivid
 from .opening import bright_green
 from .vision import parse_turn, CLOCKS
 
@@ -163,6 +163,78 @@ def _match_placement_grade(card, turn, need):
         if len(grades) == 1:
             card['grade'] = grades.pop()
     return matches_placement(card, need)
+
+
+def _calendar_plaque(p, row, lo, hi, center, *, corroborated=False):
+    """Match exact known race titles, including both orders of a two-tier logo."""
+    name = row['name_zh_cn']
+    aliases = list(dict.fromkeys([name, *row.get('ocr_names', ())]))
+    # The national Derby plaque puts the short name above its formal name.
+    # Only transpose a subtitle independently registered as an OCR alias.
+    # Seasons like 天王奖(秋) remain inseparable from the race name.
+    pair = re.fullmatch(r'([^()（）]+)[(（]([^()（）]+)[)）]', name)
+    parts = ()
+    if pair and pair[2] in aliases:
+        aliases.remove(pair[2])
+        aliases.append(pair[2] + pair[1])
+        parts = pair.groups()
+    for alias in aliases:
+        point = title_cluster(p, alias, lo, hi, center)
+        if point is not None:
+            return point
+    if corroborated:
+        for part in parts:
+            point = title_cluster(p,part,lo,hi,center)
+            if point:
+                y = point[1]
+                nearby = _joined_plaque_text(p.labels,max(lo,y-65),min(hi,y+66),center-99,center+99)
+                if nearby == _race_title(part):
+                    return point
+    return None
+
+
+def _race_date_mismatch(p, turn):
+    # The list month can differ from the career header while browsing.
+    for lo,hi in ((20,74),(609,681)):
+        day = parse_turn(''.join(t for t,x,y in p.labels if lo <= y < hi and 140 <= x < 495))
+        if day is not None and day != turn:
+            return True
+    return False
+
+
+def _unique_planned_course(row, turn):
+    from .plan import race_map
+    # Oaks and the Derby are both classic May G1s on Tokyo turf over 2400m.
+    fields = ('grade','venue','surface','distance_m')
+    ids = {item['race_id'] for day,item in race_map().values()
+           if day == turn and all(item[k] == row[k] for k in fields)}
+    return ids == {row['race_id']}
+
+
+def _marked_row(p):
+    # Green corners follow each list row; a yellow recommendation is not a selection.
+    if p.im is not None and p.im.shape[:2] == (1280,720):
+        for label,x,y in p.labels:
+            if (245 <= x <= 358 and 690 <= y <= 965 and _badge_grade(label)
+                    and all(vivid(p.im,(cx-17,cy-19,cx+17,cy+19),28,78,108,150)>.07
+                            for cy in (y-23,y+101) for cx in (36,683))):
+                return y
+    return None
+
+
+def _listed_plaque(p, row, *, marked=None):
+    """Use a partial title only on its own graded row with a matching course."""
+    for label,x,y in p.labels:
+        if marked is not None and marked != y:
+            continue
+        if not (245 <= x <= 358 and 690 <= y <= 965 and _badge_grade(label) == row['grade']):
+            continue
+        course = ''.join(t for t,xx,yy in p.labels if xx>=320 and abs(y-yy)<=18)
+        if _same_open_course(course,row):
+            point = _calendar_plaque(p,row,y-18,y+93,141,corroborated=True)
+            if point:
+                return point
+    return None
 
 
 class Races(RaceControls):
@@ -365,6 +437,22 @@ class Races(RaceControls):
             return any(target_visible(p, alias, 210, 493) for alias in row['ocr_names'])
         if row and row.get('apk_code') == '1110':
             return bool(p.has('英里冠军', 240, 430, 380, 640))
+        if row:
+            if _race_date_mismatch(p, self.state['turn']):
+                return False
+            marked = _marked_row(p)
+            if marked is not None:
+                # A list animation can briefly leave the previous title behind.
+                from .plan import race_map
+                if any(_calendar_plaque(p,other,marked-18,marked+93,141)
+                       for day,other in race_map().values()
+                       if day == self.state['turn'] and other['race_id'] != row['race_id']):
+                    return False
+            if _calendar_plaque(p,row,210,493,510):
+                return True
+            if marked is not None and (_calendar_plaque(p,row,210,493,510,corroborated=True)
+                    or not any(409 < x < 610 and 309 <= y < 440 for _,x,y in p.labels)):
+                return _listed_plaque(p,row,marked=marked) is not None
         return False
 
     def find_race_in_list(self, p, name):
@@ -394,7 +482,11 @@ class Races(RaceControls):
                     if _same_open_course(details, row):
                         return (144, min(992, y+28))
             return None
-        if not row or row.get('grade') != 'G1':
+        if row and not _race_date_mismatch(p, self.state['turn']):
+            pos = _calendar_plaque(p,row,687,1016,141) or _listed_plaque(p,row)
+            if pos is not None:
+                return pos
+        if not row or row.get('grade') != 'G1' or not _unique_planned_course(row,self.state['turn']):
             return None
         venue = {'oi': '大井'}.get(row['venue_zh'], row['venue_zh'])
         need = (venue, row['surface_zh'], f"{row['distance_m']}米")
@@ -450,16 +542,19 @@ class Races(RaceControls):
         if exact or any(target_visible(p, alias) for alias in row.get('ocr_names', ())):
             return True
         venue = {'oi':'大井'}.get(row['venue_zh'], row['venue_zh'])
-        if not (venue in course and distances and surfaces):
+        if _race_date_mismatch(p,race['turn']):
             return False
-        if not grades and not (row['grade']=='G1' and _blue_grade_badge(p.im)):
-            return False
-        from .plan import race_map
-        matches = [item for day, item in race_map().values()
-                   if day==race['turn'] and item['grade']==row['grade']
-                   and item['venue']==row['venue'] and item['surface']==row['surface']
-                   and item['distance_m']==row['distance_m']]
-        return len(matches)==1 and matches[0]['race_id']==row['race_id']
+        if surfaces and distances and venue not in course:
+            from .plan import race_map
+            venues = {'大井' if item['venue_zh']=='oi' else item['venue_zh']
+                      for _,item in race_map().values()}
+            if any(v in course for v in venues):
+                return False
+        course_ok = bool(venue in course and distances and surfaces)
+        grade_ok = bool(grades or (row['grade']=='G1' and _blue_grade_badge(p.im)))
+        if _calendar_plaque(p,row,230,677,360,corroborated=course_ok and grade_ok):
+            return True
+        return course_ok and grade_ok and _unique_planned_course(row,race['turn'])
 
     def race_day(self,p):
         date=''.join(s for s,x,y in p.labels if 25 < y < 132)

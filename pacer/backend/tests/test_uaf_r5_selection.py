@@ -14,7 +14,7 @@ from core.uaf_cn.policy import Policy
 
 
 def example(tmp_path,role,sid):
-    for key,items in [('roster',[dict(card_id=103202,name='测试',outfit='默认')]),
+    for key,items in [('roster',[dict(card_id=103202,name='测试',outfit='默认',stat_bonus=[8,0,8,0,14])]),
                       ('goals',[dict(card_id=103202,goals=[dict(type='debut',turn=11)])]),
                       ('supports',[])]:
         (tmp_path/(key+'.json')).write_text(json.dumps({'entries':items}),encoding='utf8')
@@ -26,6 +26,7 @@ def example(tmp_path,role,sid):
 @pytest.mark.parametrize("role,sid,version,variant,default",[
     ('parent','uaf.r5.gauge_ue','R5','GaugeUE',28),
     ('parent','uaf.r5.gauge_ue_1link','R5-L','GaugeUE',28),
+    ('parent','uaf.r6.gauge_ue','R6','GaugeUE',28),
     ('regular','uaf.r5.reserve','R5','Reserve',28),
     ('parent','uaf.r3.gauge_ue','R3','GaugeUE',28),
     ('regular','uaf.r3.reserve','R3','Reserve',28),
@@ -44,8 +45,9 @@ def test_real_catalog_contract_and_new_request(tmp_path,role,sid,version,variant
     assert plan['race_retry']['rules']['debut']=='clock'
     strict=compile_request(dict(req,max_risk=10,dynamic_risk=False),reference=tmp_path)
     assert strict['max_risk']==10
-    if version in ('R5','R5-L'):
-        assert engine.VERSION==plan['strategy_version']==entry['version']=='UAF-'+version+'-20261226'
+    if version in ('R5','R5-L','R6'):
+        expected = 'UAF-R6-Parent-Lab-20261227' if version=='R6' else 'UAF-'+version+'-20261226'
+        assert engine.VERSION==plan['strategy_version']==entry['version']==expected
         assert digest==entry['tree_sha256'] and strict['dynamic_risk'] is False
         assert engine.__name__.split('.')[-1]==entry['module']
         for k,v in [('strategy','R3'),('variant','Vote'),('strategy_version','wrong')]:
@@ -58,10 +60,55 @@ def test_real_catalog_contract_and_new_request(tmp_path,role,sid,version,variant
     with pytest.raises(ValueError):load_strategy(wrong,sid)
 
 
-def test_invalid_snapshot_never_falls_back_to_another_strategy(monkeypatch):
+@pytest.mark.parametrize('sid,registry', [
+    ('uaf.r5.gauge_ue', 'LOCAL_R5_STRATEGIES'),
+    ('uaf.r6.gauge_ue', 'LOCAL_R6_STRATEGIES'),
+])
+def test_invalid_snapshot_never_falls_back_to_another_strategy(monkeypatch,sid,registry):
     from core.uaf_cn import assets
-    sid = 'uaf.r5.gauge_ue'
-    monkeypatch.setitem(assets.LOCAL_R5_STRATEGIES[sid], "tree_sha256", "0" * 64)
+    monkeypatch.setitem(getattr(assets,registry)[sid], "tree_sha256", "0" * 64)
     with pytest.raises(ValueError, match="版本混用"):
         load_strategy("parent", sid)
     assert load_strategy("parent", "uaf.r3.gauge_ue")[1]["name"] == "R3"
+
+
+def test_r6_parent_uses_current_legal_menu_and_reports_actual_version(tmp_path):
+    from shutil import copyfile
+    from core.uaf_cn.assets import DATA
+
+    reference = tmp_path / 'cn_uaf_end'
+    reference.mkdir()
+    assets = tmp_path / 'uaf'
+    assets.mkdir()
+    for filename in ('training.json', 'cardDB.json'):
+        copyfile(DATA / filename, assets / filename)
+    request = example(reference, 'parent', 'uaf.r6.gauge_ue')
+    plan = compile_request(request, reference=reference)
+    policy = Policy(assets, plan)
+    colors = ['blue', 'red', 'yellow', 'blue', 'red']
+    trainings = [dict(color=color, selected_level=1, level_gain=4, failure_rate=0,
+                      gains=[12 if j == i else 0 for j in range(5)] + [4])
+                 for i, color in enumerate(colors)]
+    cards = [dict(card_id=cid, limit_break=4, trainings=[i % 5], hint=False)
+             for i, cid in enumerate([30028, 30016, 30154, 30005, 30141, 30188])]
+    board = dict(turn=0, uma_id=plan['uma_id'], goal_turns=plan['goals'], cards=cards,
+                 stats=[120]*5, skill_pt=100, vital=95, max_vital=100, mood=3,
+                 bad_skin=False, race_streak=0, last_action=None, trainings=trainings,
+                 ryoka_unlocked=False, ryoka_outings_completed=0, estimated_fields={},
+                 heat_remaining=[0]*3, discipline_levels=[[1]*5 for _ in range(3)],
+                 consultation_remaining=3, legal_controls=dict(
+                     train=[True]*5, consultation=True, rest=True, outing=False,
+                     race=False, infirmary=False))
+    menu = policy.current_menu(board, ())
+    decision = policy.decide(board)
+    pick = decision['index']
+    assert 0 <= pick <= 50 and menu['mask'][pick] and pick in decision['legal']
+    assert decision['action'] == menu['actions'][pick] == decision['scores']['action']
+    assert decision['strategy_id'] == 'uaf.r6.gauge_ue'
+    assert decision['strategy_module'] == 'uaf_r6_parent'
+    assert decision['strategy_version'] == policy.snapshot()['strategy_version'] == 'UAF-R6-Parent-Lab-20261227'
+    assert decision['variant'] == 'GaugeUE' and decision['scores']['role'] == 'parent'
+    assert decision['risk_limit'] == 28 and decision['dynamic_risk'] is True
+    assert decision['sha256'] == policy.digest
+    with pytest.raises(ValueError, match='已排赛日'):
+        policy.decide(dict(board, turn=11))

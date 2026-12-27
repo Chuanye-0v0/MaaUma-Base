@@ -1,5 +1,6 @@
 """Shared 720 by 1280 CN observation helpers. Coordinates belong to one capture."""
 from __future__ import annotations
+import math
 import re
 import unicodedata
 import cv2
@@ -28,6 +29,27 @@ def canonical(image):
     if w < 720 or abs(w*1280-h*720) > 1280:
         raise ValueError('UAF 需要竖屏 720×1280 或等比例的高清截图')
     return cv2.resize(image, (720, 1280), interpolation=cv2.INTER_AREA)
+
+
+def boxed_ocr_rows(frame, rows):
+    """Keep OCR order and clip the bounding rectangles to this capture."""
+    h, w = frame.shape[:2]
+    for row in (() if rows is None else rows):
+        try:
+            polygon, text, score = row[:3]
+            score = float(score)
+            points = np.asarray(polygon, dtype=float).reshape(-1, 2)
+            if (not isinstance(text, str) or not text.strip() or not 0 <= score <= 1
+                    or len(points) < 2 or not np.isfinite(points).all()):
+                continue
+            x0, y0 = points.min(axis=0)
+            x1, y1 = points.max(axis=0)
+            left, top = max(0, math.floor(x0)), max(0, math.floor(y0))
+            right, bottom = min(w, math.ceil(x1)), min(h, math.ceil(y1))
+            if left < right and top < bottom:
+                yield text, score, (left, top, right, bottom)
+        except (TypeError, ValueError, OverflowError):
+            continue
 
 
 class Page:

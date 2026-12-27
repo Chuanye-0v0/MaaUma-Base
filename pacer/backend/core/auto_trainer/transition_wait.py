@@ -583,6 +583,14 @@ def classify_gentle_transition_frame(
     return blur_kind
 
 
+def observe_transition(budget, image, kind, *, key=None):
+    """Pass through the caller's original observation key and phase."""
+    phase = ("connection" if kind == "connecting_overlay" else
+             "loading" if kind and "loading" in kind else
+             "transition" if kind else "unknown")
+    return budget.observe(image=image, key=key, phase=phase)
+
+
 def _eligible_unrecognized_stop_reason(reason):
     if not isinstance(reason, str):
         return False
@@ -721,14 +729,7 @@ class GentleTransitionWaitPolicy:
         self.budget._gentle_consecutive_frames = consecutive
         window_elapsed = max(0.0, now - float(window_started))
 
-        phase = (
-            "connection"
-            if kind == "connecting_overlay"
-            else "loading"
-            if "loading" in kind
-            else "transition"
-        )
-        self.budget.observe(image=image, key=f"gentle_{kind}", phase=phase)
+        observe_transition(self.budget, image, kind, key=f"gentle_{kind}")
         gentle_expired_by = []
         if consecutive > self.max_consecutive_frames:
             gentle_expired_by.append("max_consecutive_frames")

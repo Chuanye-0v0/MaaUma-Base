@@ -792,6 +792,33 @@ def _placement_list(*, banner=(), grade="GIII", reward=True, scroll=False):
     return p
 
 
+def test_noisy_fan_title_regions_keep_the_three_original_substring_paths(tmp_path):
+    h=host(tmp_path)
+    title='石楠花奖'
+    race=dict(name=title,turn=23,phase='ready',fan_card=dict(name=title,meters=2000,surface='草地'))
+    h.state.update(turn=23,race=race,pending=None)
+    assert h.selected_race_visible(frame(('推荐石楠花奖GI',512,337)),title)
+    sheet=_shortfall_list()
+    sheet.labels=[('石楠花奖GIII' if s==title and y>700 else s,x,y) for s,x,y in sheet.labels]
+    assert h.find_race_in_list(sheet,title)==(144,781)
+    assert h.confirmed_race_title(frame(('推荐石楠花奖GIII',378,495),('阪神草地2000米',139,687)),race)
+    assert not h.confirmed_race_title(frame(('推荐石楠花奖GIII',378,495),('阪神泥地2000米',139,687)),race)
+
+
+def test_exact_planned_title_without_course_panel_still_confirms(tmp_path):
+    from core.uaf_cn.plan import race_map
+    race_id = 'race.1010.classic.05.second'
+    turn, row = race_map()[race_id]
+    name = row['name_zh_cn']
+    h = host(tmp_path)
+    h.plan.update(goals=[], schedule={str(turn): race_id})
+    race = dict(turn=turn, phase='ready', name=name, goal=False, scroll=0)
+    h.state.update(turn=turn, pending=None, race=race)
+    assert h.confirmed_race_title(frame((name,360,528), ('推荐',137,476)), race)
+    for conflict in (('GII',96,400), ('泥地2400米',176,679), ('草地1600米',176,679)):
+        assert not h.confirmed_race_title(frame((name,360,528), conflict), race)
+
+
 def _placement_host(tmp_path):
     h=_shortfall_host(tmp_path)
     h.state.update(turn=29,pending={"turn":29,"action":"rest"},wins=[10])
@@ -876,8 +903,19 @@ def test_placement_warning_never_reuses_labels_for_a_different_modal(tmp_path):
     (43,'GI','天王奖(秋)','东京',2000),
     (43,'','富士锦标赛','东京',1600),
 ])
-def test_placement_graded_quota_uses_actual_calendar_across_both_stages(tmp_path,day,grade,title,venue,dist):
+def test_placement_graded_quota_uses_actual_calendar_across_both_stages(tmp_path,monkeypatch,day,grade,title,venue,dist):
+    from core.uaf_cn import assets
     from core.uaf_cn.plan import race_map
+
+    # Source checkouts omit the runtime goal table. Keep the real calendar
+    # and exercise both graded objectives using just the fields read by Races.
+    if not (assets.REFERENCE / 'goals.json').is_file():
+        goals = [dict(turn=t, type='condition', condition_type=2, program_id=300,
+                      condition_value=3, count=1) for t in (31, 45)]
+        data = {'entries': [{'card_id': 107601, 'goals': goals}]}
+        (tmp_path / 'goals.json').write_text(json.dumps(data), encoding='utf-8')
+        monkeypatch.setattr(assets, 'REFERENCE', tmp_path)
+
     available=[r for t,r in race_map().values() if t==day]
     if day==43:
         assert not any(r['grade']=='G3' for r in available)
@@ -1055,3 +1093,168 @@ def test_takeover_does_not_treat_story_with_race_words_as_result(tmp_path):
     assert not post_race_visible(p)
     assert not h.race_screen(p)
     assert not h.tap.called
+
+
+def _derby_plan(tmp_path,race_id='race.1010.classic.05.second'):
+    from core.uaf_cn.plan import race_map
+    turn,row=race_map()[race_id]
+    h=host(tmp_path)
+    h.plan.update(goals=[],schedule={str(turn):race_id})
+    h.state.update(turn=turn,pending=None,race=dict(turn=turn,phase='menu',name=row['name_zh_cn'],goal=False,scroll=0))
+    return h,row['name_zh_cn']
+
+
+@pytest.mark.parametrize('words,ok',[
+    (('全国德比','东京优骏'),True),
+    (('东京优骏','全国德比'),True),
+    (('全国德比',),False),
+    (('东京优骏',),False),
+    (('全国德比东京优骏',),True),
+    (('东京优骏（全国德比）',),True),
+    (('全国泥地德比',),False),
+    (('全国泥地德比','东京优骏'),False),
+    (('德比',),False),
+])
+def test_layered_plaques_share_full_names_across_selection_and_confirmation(tmp_path,words,ok):
+    h,name=_derby_plan(tmp_path)
+    page=frame(*[(word,510,354+47*i) for i,word in enumerate(words)])
+    assert h.selected_race_visible(page,name) is ok
+    confirm=frame(*[(word,360,456+45*i) for i,word in enumerate(words)])
+    # The original confirmation reader also accepts its registered short alias.
+    assert h.confirmed_race_title(confirm,dict(h.state['race'],phase='ready')) is (ok or words==('全国德比',))
+
+
+def _derby_page(*headline,title=('全国德比','东京优骏'),selected=False,day='经典级5月下半月'):
+    p=frame(('赛事一览',68,21),('经典级5月下半月',241,54),
+            *[(s,510,354+i*47) for i,s in enumerate(headline)],(day,359,650),
+            ('推荐!',632,717),('OP',294,742),('京都草地1800米(英里)顺·外',487,742),
+            ('白百合锦标赛',144,779),('GI',293,895),('东京草地2400米(中距离)逆',482,894),
+            *[(s,145,922+32*i) for i,s in enumerate(title)],
+            ('预测',139,1082),('参赛',360,1083),('参赛计划',604,1081),('返回',88,1232))
+    p.im[1050:1118,220:500]=(48,218,95)
+    if selected:
+        for y in (870,995):
+            for x in (35,683):
+                p.im[y-10:y+10,x-10:x+10]=(14,230,152)
+    return p
+
+
+def test_derby_list_uses_actual_selected_headline_without_reselecting(tmp_path):
+    h,name=_derby_plan(tmp_path)
+    listing=_derby_page('白百合锦标赛')
+    assert h.race_screen(listing)
+    assert names(h)==['select-planned']
+    assert 880<=h.tap.call_args.args[1][1]<=980
+    current=_derby_page('全国德比','东京优骏',selected=True)
+    assert h.race_screen(current)
+    assert names(h)==['select-planned','review-race']
+    assert h.state['pending'] is None and h.state['race']['phase']=='ready'
+    assert not h.race_screen(current)
+    assert len(names(h))==2
+    review=frame(('参赛确认',360,311),('全国德比',359,455),('东京优骏',360,518),
+                 ('东京草地2400米',195,687),('GI',69,390),('是否参赛',313,719),('参赛',515,919))
+    review.im[880:957,376:660]=(47,207,69)
+    assert h.race_screen(review)
+    assert names(h)==['select-planned','review-race','confirm-race']
+    assert h.state['pending']=={'turn':33,'action':'race:'+name}
+
+
+def test_derby_short_alias_requires_row_evidence_while_other_titles_remain_valid(tmp_path):
+    h,name=_derby_plan(tmp_path)
+    assert h.selected_race_visible(_derby_page('全国德比',selected=True),name)
+    assert h.selected_race_visible(_derby_page('东京优骏',selected=True),name)
+    assert h.selected_race_visible(_derby_page(selected=True),name)
+    assert not h.selected_race_visible(_derby_page('白百合锦标赛',selected=True),name)
+    assert not h.selected_race_visible(_derby_page('全国德比',selected=False),name)
+    assert h.find_race_in_list(frame(('全国德比',144,779),('OP',294,742),('京都草地1800米',487,742)),name) is None
+    assert not h.selected_race_visible(_derby_page('全国德比',title=('奥克斯',),selected=True),name)
+    assert not h.selected_race_visible(_derby_page('全国德比','东京优骏',title=('奥克斯',),selected=True),name)
+    assert not h.selected_race_visible(_derby_page('全国泥地德比','东京优骏',selected=True),name)
+    assert not h.find_race_in_list(_derby_page(title=('全国泥地德比','东京优骏')),name)
+    assert h.confirmed_race_title(frame(('全国德比',356,544),('GI',69,390),
+                                        ('东京草地2400米',188,681)),dict(h.state['race'],phase='ready'))
+    h,name=_derby_plan(tmp_path,'race.1007.classic.05.first')
+    assert h.selected_race_visible(frame(('NHK英里杯',508,364)),name)
+    assert h.find_race_in_list(frame(('NHK英里杯',145,782)),name)==(145,782)
+    assert h.confirmed_race_title(frame(('NHK英里杯',357,532)),dict(h.state['race'],phase='ready'))
+
+
+def test_derby_never_uses_a_different_date_or_ambiguous_course_alone(tmp_path):
+    h,name=_derby_plan(tmp_path)
+    for wrong in ('奥克斯','全国泥地德比','未知'):
+        page=_derby_page(wrong,title=(wrong,),selected=True)
+        assert not h.selected_race_visible(page,name)
+        assert h.find_race_in_list(page,name) is None
+        q=frame((wrong,358,510),('GI',69,390),('东京草地2400米',194,684))
+        assert not h.confirmed_race_title(q,dict(h.state['race'],phase='ready'))
+    page=_derby_page('全国德比','东京优骏',selected=True,day='经典级5月上半月')
+    assert not h.selected_race_visible(page,name)
+    assert h.find_race_in_list(page,name) is None
+    h,name=_derby_plan(tmp_path,'race.1009.classic.05.second')
+    derby=_derby_page('全国德比','东京优骏',selected=True)
+    assert not h.selected_race_visible(derby,name)
+    assert h.find_race_in_list(derby,name) is None
+
+
+def test_derby_review_preserves_phase_and_conflicting_grade_and_course(tmp_path):
+    h,name=_derby_plan(tmp_path)
+    race=dict(h.state['race'],phase='ready')
+    for label in ('中山草地2400米','东京泥地2400米','东京草地2000米'):
+        page=frame(('全国德比东京优骏',350,512),('GI',66,412),(label,190,677))
+        assert not h.confirmed_race_title(page,race)
+    p=frame(('全国德比东京优骏',350,512),('GII',66,412),('东京草地2400米',190,677))
+    assert not h.confirmed_race_title(p,race)
+    for changes in ({'turn':34},{'phase':'submitted'}):
+        assert not h.confirmed_race_title(frame((name,356,500)),dict(race,**changes))
+
+
+def test_exact_race_without_course_panel_still_confirms(tmp_path):
+    h,name=_derby_plan(tmp_path)
+    r=dict(h.state['race'],phase='ready')
+    assert h.confirmed_race_title(frame((name,360,528),('推荐',137,476)),r)
+    assert not h.confirmed_race_title(frame((name,360,528),('泥地1600米',176,679)),r)
+
+
+def _resume_derby_home(tmp_path, phase, day):
+    # Bind an in-memory run through the real fresh/resume constructor and date alignment.
+    h, _ = _derby_plan(tmp_path)
+    plan = dict(h.plan, strategy_id='uaf.r3.gauge_ue')
+    log = Mock(root=tmp_path)
+    with patch('core.uaf_cn.pilot.Policy') as policy, patch('core.uaf_cn.pilot.Vision'):
+        policy.return_value.snapshot.return_value = {}
+        initial = Pilot(plan, tmp_path, log, h.dev, fresh=True)
+        log.load.return_value = dict(initial.state, entered=True, turn=33, pending=None,
+                                     race=dict(h.state['race'], phase=phase))
+        runner = Pilot(plan, tmp_path, log, h.dev, fresh=False)
+    runner.until_home = False
+    runner.tap = Mock()
+    runner._wait = Mock()
+    runner.before_action = Mock(return_value=True)
+    page = frame(('养成',66,33), ('训练',360,1017), ('技能',603,1018), ('比赛',605,1159))
+    runner.inspect_home = Mock(return_value=(page, dict(turn=day, race_day=False)))
+    return runner, page
+
+
+def test_resume_after_manual_derby_advances_without_replaying_race(tmp_path):
+    from core.career_runtime.flow import REOBSERVE
+    h, page = _resume_derby_home(tmp_path, 'menu', 34)
+    assert h._active_turn(page) is REOBSERVE
+    h._wait.assert_not_called()
+    h.tap.assert_not_called()
+    h.before_action.assert_called_once_with(page, 34, dict(turn=34, race_day=False))
+    assert h.state['turn'] == 34 and h.state['race'] is None
+    assert h.state['pending'] is None and h.state['actions'] == []
+    assert h.state['manual_intervals'] == [dict(from_turn=33, to_turn=34, previous_pending=None)]
+    assert not h._resumed_race_menu
+
+
+def test_resume_after_leaving_derby_on_same_turn_clears_unsubmitted_menu(tmp_path):
+    from core.career_runtime.flow import REOBSERVE
+    h, page = _resume_derby_home(tmp_path, 'ready', 33)
+    assert h._active_turn(page) is REOBSERVE
+    h._wait.assert_not_called()
+    h.tap.assert_not_called()
+    h.before_action.assert_called_once_with(page, 33, dict(turn=33, race_day=False))
+    assert h.state['turn'] == 33 and h.state['race'] is None
+    assert h.state['pending'] is None and h.state['actions'] == []
+    assert not h.state.get('manual_intervals') and not h._resumed_race_menu

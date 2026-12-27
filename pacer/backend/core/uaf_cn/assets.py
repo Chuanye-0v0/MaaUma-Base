@@ -45,12 +45,23 @@ LOCAL_R5_STRATEGIES = {
         'tree_sha256': 'f3e3d4428f5f6338380923925019b45eb06d15ed3f59bec59a09f63c1aa9a667'},
 }
 
+LOCAL_R6_STRATEGIES = {
+    'uaf.r6.gauge_ue': {
+        'id': 'uaf.r6.gauge_ue', 'mode': 'parent', 'name': 'R6', 'purpose': 'parent',
+        'variant': 'GaugeUE', 'label': 'R6 · 历战种马',
+        'module': 'uaf_r6_parent', 'version': 'UAF-R6-Parent-Lab-20261227',
+        'tree_sha256': 'a4fb38dfc7c408ffe453ae8d1194af30e7876b4691bf8dd60dd14e2327213ba2',
+    },
+}
+
+
 def strategy_catalog():
     return json.loads(checked(DATA/'strategies.json'))
 
 
 def resolve_strategy_spec(mode, strategy_id):
-    local = LOCAL_R3_STRATEGIES.get(strategy_id) or LOCAL_R5_STRATEGIES.get(strategy_id)
+    local = (LOCAL_R3_STRATEGIES.get(strategy_id) or LOCAL_R5_STRATEGIES.get(strategy_id)
+             or LOCAL_R6_STRATEGIES.get(strategy_id))
     if local is not None and local['mode'] == mode:
         return dict(local)
     catalog = strategy_catalog()
@@ -61,7 +72,7 @@ def resolve_strategy_spec(mode, strategy_id):
 
 
 def load_strategy(mode, strategy_id):
-    if strategy_id in LOCAL_R5_STRATEGIES:
+    if strategy_id in LOCAL_R5_STRATEGIES or strategy_id in LOCAL_R6_STRATEGIES:
         spec = resolve_strategy_spec(mode, strategy_id)
         folder = Path(__file__).resolve().parents[1] / spec['module']
         files = {f.relative_to(folder).as_posix(): sha256(f.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
@@ -71,6 +82,8 @@ def load_strategy(mode, strategy_id):
             raise ValueError('UAF 策略文件不完整或版本混用')
         if spec['module'] == 'uaf_r5_single_link':
             from .. import uaf_r5_single_link as engine
+        elif spec['module'] == 'uaf_r6_parent':
+            from .. import uaf_r6_parent as engine
         else:
             from .. import uaf_r5_strategy as engine
         if engine.VERSION != spec['version'] or Path(engine.__file__).resolve().parent != folder:

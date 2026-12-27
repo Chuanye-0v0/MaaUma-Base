@@ -14,16 +14,7 @@ from .policy import assemble_board, pending_conversion
 from .vision import CLOCKS, SLOT_X, SLOTS, COLORS, norm
 
 
-def visible_uaf_home(p):
-    """The header ribbon fades in after the UAF action grid."""
-    if (not p.has('^训练$',955,1065,270,454) or not p.has('^技能$',955,1065,520,710)
-            or not p.has('比赛|出赛|赛事',1080,1210,510,710)
-            or p.has('取消|确定|关闭|大赛开始|可商量!|外出确认|选择训练|是否消耗')):
-        return False
-    return p.has('^养成$',0,54,0,140) or (
-        p.has('^商量$',1080,1210,356,514)
-        and p.has('^外出$|^医务室$|^保健室$',1080,1210,20,353)
-        and p.has('^休息$|^休养$|^外出$',955,1065,0,240))
+from ..career_runtime.presentation import visible_uaf_home
 
 
 def expected_colors(before, source, target):

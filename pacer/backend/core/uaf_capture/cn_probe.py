@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
-import math
 import re
 import unicodedata
 
@@ -117,23 +116,9 @@ class _Label:
 
 def _read_rows(frame, ocr):
     rows, _ = ocr(frame, use_cls=False)
-    h, w = frame.shape[:2]
-    for row in (() if rows is None else rows):
-        try:
-            polygon, text, score = row[:3]
-            score = float(score)
-            points = np.asarray(polygon, dtype=float).reshape(-1, 2)
-            if (not isinstance(text, str) or not text.strip() or not 0 <= score <= 1
-                    or len(points) < 2 or not np.isfinite(points).all()):
-                continue
-            x0, y0 = points.min(axis=0)
-            x1, y1 = points.max(axis=0)
-            left, top = max(0, math.floor(x0)), max(0, math.floor(y0))
-            right, bottom = min(w, math.ceil(x1)), min(h, math.ceil(y1))
-            if left < right and top < bottom:
-                yield _Label(text, score, (left, top, right, bottom))
-        except (TypeError, ValueError, OverflowError):
-            continue
+    from ..career_runtime.screen import boxed_ocr_rows
+    for text, score, bbox in boxed_ocr_rows(frame, rows):
+        yield _Label(text, score, bbox)
 
 
 def _unique_value(labels, pattern, *, group=0):

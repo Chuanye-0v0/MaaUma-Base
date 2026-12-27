@@ -110,3 +110,22 @@ def effects(p, more=()):
         end = titles[i+1][0] if i+1<len(titles) else len(combined)
         result.append(' '.join(s for s,y in labels if bottom<y<end))
     return result
+
+
+def skip_button_state(im):
+    """Return 'double', 'single', 'off', or None when bottom skip pill is mid-transition."""
+    if im is None or im.shape[:2] != (1280, 720):
+        return None
+    import cv2
+    pill = im[1230:1265, 185:330]
+    hsv = cv2.cvtColor(pill, cv2.COLOR_BGR2HSV)
+    green = ((hsv[:, :, 0] >= 34) & (hsv[:, :, 0] <= 86) & (hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 145)).mean()
+    a1 = (im[1238:1258, 276:287].min(axis=2) > 205).mean()
+    a2 = (im[1238:1258, 296:307].min(axis=2) > 205).mean()
+    if green >= 0.35 and a1 >= 0.18:
+        return 'double' if a2 >= 0.18 else 'single'
+    light = ((pill[:, :, 0] > 205) & (pill[:, :, 1] > 205) & (pill[:, :, 2] > 205)).mean()
+    gray_arrow = ((im[1238:1258, 276:307].max(axis=2) < 175) & (im[1238:1258, 276:307].min(axis=2) > 60)).mean()
+    if green < 0.08 and light >= 0.45 and gray_arrow >= 0.08:
+        return 'off'
+    return None
