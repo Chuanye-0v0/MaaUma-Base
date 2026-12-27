@@ -132,6 +132,18 @@ def is_direct_candidate(prior):
     return (prior.get('last_observation') or {}).get('page') in ENTRY_PAGES and any((r.get('action_id') == 'forward_harvest' for r in prior.get('records', [])))
 
 def ensure_settlement_scope(observed, context, action=None):
+    entry = context.get('visible_settlement')
+    if entry:
+        if (observed.get('endpoint') != entry.get('endpoint') or context.get('mode') != 'harvest'
+                or not context.get('harvest_active') or not entry.get('frame_sha256')):
+            raise RuntimeError('harvest_entry_endpoint_changed')
+        page = observed.get('page')
+        if (page in PRECOMPLETION_PAGES or action in PRECOMPLETION_ACTIONS
+                or page in ('factor_reroll_confirm','designation_offer','designation_pass','designation_choices')
+                or action in ('factor_reroll','confirm_factor_reroll','cancel_factor_reroll')
+                or (entry.get('stage') != 'rating' and page == 'training_rating')
+                or (entry.get('stage') == 'tail' and page in ('factor_result','factor_confirm'))):
+            raise RuntimeError('harvest_entry_navigation_only')
     if context.get('picker_entry'):
         if observed.get('endpoint') != context['picker_entry']:
             raise RuntimeError('factor_source_device_changed')

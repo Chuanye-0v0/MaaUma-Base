@@ -204,7 +204,9 @@ public partial class MaaProcessor
                 AddLog("本地失败记录未能保存。请在关闭面板前打开「查看并提交失败报告」。", Brushes.OrangeRed, changeColor: false);
             else if (error is not UmaPublicRuntime.DailyRuntimeDirectoryException
                      && (string?)snapshot["reason"] != "task_dispatch_failed")
-                AddLog(DailyFailureAttempt.Summary(snapshot) + "可在日志旁查看失败报告。", Brushes.OrangeRed, changeColor: false);
+                AddLog(DailyFailureAttempt.Summary(snapshot) +
+                    ((string?)snapshot["reason"] is "seed_previous_unverified" or "seed_preflight_failed"
+                        ? "" : "可在日志旁查看失败报告。"), Brushes.OrangeRed, changeColor: false);
         }
         catch (Exception failure)
         {
@@ -357,7 +359,8 @@ public partial class MaaProcessor
             {
                 _dailyAttempt?.At("task_options_failed");
                 var taskAndParams = tasks.Select((task, index) => CreateNodeAndParam(task, index + 1, runId)).ToList();
-                queueGeneration = await UmaPublicRuntime.PrepareQueue(taskAndParams, Config.AdbDevice.AdbPath, Config.AdbDevice.AdbSerial, InstanceId, _dailyAttempt);
+                queueGeneration = await UmaPublicRuntime.PrepareDailyQueue(taskAndParams, Config.AdbDevice.AdbPath, Config.AdbDevice.AdbSerial, InstanceId, _dailyAttempt,
+                    warning => AddLog(warning, Brushes.OrangeRed, changeColor: false));
                 _dailyAttempt?.At("queue_execution_failed");
                 InitializeConnectionTasksAsync(token);
                 AddCoreTasksAsync(taskAndParams, token);

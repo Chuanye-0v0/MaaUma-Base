@@ -6,10 +6,24 @@ from harvest_adapter import HarvestOptions, MaaStopSignal, run_preview
 
 def configuration_failure_can_continue(result):
     """Only a proved pre-device option rejection may fail one queue item."""
-    if (not isinstance(result, dict) or result.get('ok') is not False
-            or (result.get('reason'), result.get('failure_stage')) not in {
-                ('task_options_invalid', 'options_validation'), ('task_assets_invalid', 'asset_validation')}
-            or result.get('game_task_complete') is not False
+    return ((result.get('reason'), result.get('failure_stage')) in {
+               ('task_options_invalid', 'options_validation'), ('task_assets_invalid', 'asset_validation')}
+            and _no_device_input(result)) if isinstance(result, dict) else False
+
+
+def seed_admission_skipped(task, result):
+    """An old seed owner cannot veto a separately selected daily task."""
+    return (task == 'seed_cycle' and isinstance(result,dict)
+            and result.get('kind')=='seed_cycle' and result.get('failure_stage')=='seed_admission'
+            and result.get('reason') in {'seed_new_start_previous_transaction_unverified',
+                'seed_new_start_previous_owner_unverified','seed_new_start_previous_journal_unverified',
+                'seed_previous_navigation_home_required', 'seed_journal_scope_invalid'}
+            and result.get('queue_continue') is True and result.get('pending') is False
+            and _no_device_input(result))
+
+
+def _no_device_input(result):
+    if (result.get('ok') is not False or result.get('game_task_complete') is not False
             or type(result.get('device_actions')) is not int or result['device_actions'] != 0
             or result.get('device_action_count_complete') is not True):
         return False
@@ -102,7 +116,7 @@ class BackendTaskAction(CustomAction):
                 stage = 'agent_receipt_failed'
             emit(dict(type='finished', message=self.last_result))
             advance = (self.task == 'loh' and self.last_result.get('queue_continue') is True
-                       and self.last_result.get('pending') is False)
+                       and self.last_result.get('pending') is False) or seed_admission_skipped(self.task,self.last_result)
             # Never block waiting for a stop Job inside its own action callback.
             if (stop.is_set() or self.last_result.get('stop_queue')
                     or (not self.last_result.get('ok')

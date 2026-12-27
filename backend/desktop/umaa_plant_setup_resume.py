@@ -140,8 +140,32 @@ def _reobserve_scenario(device, proof, stop):
         prior_page = page
     return observed, None
 
+def setup_action_kind(action_id):
+    """Classify the live dispatcher's actions for both resume and abandonment."""
+    from core.autonomous_training.live import START_ACTIONS, ACTION_PAGES
+    if not isinstance(action_id, str):
+        return "unknown"
+    if action_id in {"start_autonomous", "confirm_autonomous_start"}:
+        return "start"
+    if action_id in {"return_title_after_disconnect", "return_home", "open_training_menu",
+                     "cancel_training_status", "cancel_autonomous_start"}:
+        return "existing"
+    # These are generated from the exam list rather than the static map.
+    if action_id.startswith("course_") and action_id[7:] in tuple("1234567"):
+        return "selection"
+    if action_id not in START_ACTIONS:
+        return "unknown"
+    if action_id in {"plan_save_races", "plan_accept_overwrite"} or action_id.startswith("plan_store_"):
+        return "saved"
+    if action_id == "toggle_event_boost" or ACTION_PAGES[action_id] in (
+            "trainee", "inheritance", "inherit_confirm", "exam_detail", "exam_mode",
+            "auto_support_confirm", "support_deck", "support_filter", "support_settings",
+            "support_friend", "final_confirm", "plan_slots", "plan_calendar", "plan_races"):
+        return "selection"
+    return "navigation"
+
+
 def proven(source, endpoint):
-    from core.autonomous_training.live import START_ACTIONS
     source = Path(source).resolve()
     if source.name != 'plant' or source.parent.parent.name != 'tasks' or (not source.parent.name.isdigit()):
         return False
@@ -150,14 +174,13 @@ def proven(source, endpoint):
         context = json.loads((source / 'context.json').read_text(encoding='utf8'))
         if result.get('ok') is not False or result.get('current_account_only') is not True or context.get('mode') != 'start' or context.get('start_submitted') or context.get('request_id') or context.get('start_cost') or context.get('pending') or (result.get('last_observation', {}).get('endpoint') != endpoint) or result.get('account_conflict') or result.get('account_paused') or (result.get('action_outcome', {}).get('execution_status') == 'uncertain') or (result.get('action_outcome', {}).get('decision') == 'pause_account'):
             return False
-        allowed = START_ACTIONS - {'start_autonomous', 'confirm_autonomous_start', 'return_title_after_disconnect'}
         paths = []
         for row in result.get('records', []):
             path = Path(row.get('receipt_path', '')).resolve()
             if path.parent != source or path in paths:
                 return False
             actual = json.loads(path.read_text(encoding='utf8'))
-            if actual.get('action_id') not in allowed or actual.get('performed') is not True or actual.get('endpoint') != endpoint or (not actual.get('source_frame_sha256')) or any((actual.get(k) != row.get(k) for k in ('action_id', 'performed', 'endpoint', 'source_frame_sha256'))):
+            if setup_action_kind(actual.get('action_id')) not in ('navigation','selection','saved') or actual.get('performed') is not True or actual.get('endpoint') != endpoint or (not actual.get('source_frame_sha256')) or any((actual.get(k) != row.get(k) for k in ('action_id', 'performed', 'endpoint', 'source_frame_sha256'))):
                 return False
             paths.append(path)
         return bool(paths) and set(paths) == {path.resolve() for path in source.glob('*-receipt.json')}

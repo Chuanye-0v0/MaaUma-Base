@@ -184,8 +184,8 @@ _LAUNCH_REASONS = {
     "queue_prepare_failed": "准备日活队列失败",
     "device_selection_failed": "未能确认当前模拟器",
     "adb_not_found": "找不到所选的 ADB 程序",
-    "seed_preflight_failed": "连续育成启动前检查失败",
-    "seed_previous_unverified": "上一次连续育成尚未核实",
+    "seed_preflight_failed": "开种检查失败，请核对连接并重新检测",
+    "seed_previous_unverified": "上次开种尚未核实，请到「开种 → 上次育成」处理",
     "connection_save_failed": "保存本次连接信息失败",
     "task_options_failed": "准备任务选项失败",
     "startup_script_failed": "执行开始脚本失败",
@@ -360,7 +360,7 @@ def _launch_failure(pointer):
         advice={
             "adb_not_found":"请在连接设置中重新选择 ADB 程序。",
             "device_selection_failed":"请在连接设置中重新选择本机模拟器。",
-            "seed_previous_unverified":"请在开种设置中核实上次连续育成的进度。",
+            "seed_previous_unverified":"可继续原任务或重新检测游戏状态。已手动收完时，请回主页归档旧记录。",
             "agent_start_failed":"请检查程序包是否已完整解压。",
             "worker_start_failed":"请检查安装目录的权限及程序文件是否完整。",
         }

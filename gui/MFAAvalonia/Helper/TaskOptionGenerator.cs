@@ -30,7 +30,7 @@ public partial class TaskOptionGenerator(TaskQueueViewModel viewModel, Action sa
                     || !string.Equals(selected.AdbSerial,viewModel.Processor.Config.AdbDevice.AdbSerial,StringComparison.Ordinal))
                 throw new InvalidOperationException("请先明确选择本机模拟器连接。");
             return UmaSeedCycle.BuildAbandonConnection(selected.AdbPath,selected.AdbSerial);
-        });
+        }, viewModel);
 
     public void GeneratePanelContent(StackPanel panel, DragItemViewModel dragItem)
     {

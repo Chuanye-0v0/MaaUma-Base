@@ -343,3 +343,34 @@ def test_public_worker_keeps_selected_identity_through_json(seed, backend, tmp_p
     else:
         assert result['ok'] and Path(result['output_dir']) == original
         seed.engine._attempt.assert_called_once()
+
+
+
+def test_resume_empty_after_manual_harvest_ends_without_counting_or_planting(seed,backend):
+    seed.state["current"]["phase"]="harvest"
+    _write(seed.batch/"state.json",seed.state)
+    seed.engine._attempt.return_value=dict(ok=True, skipped=True,reason="harvest_empty_home_verified",
+        skip_reason="no_completed_training_at_entry",last_observation=dict(page="home",endpoint=ENDPOINT))
+    result=seed.engine.run(seed.request,lambda *_:None,Event(),execute=True)
+    assert result["reason"]=="seed_already_collected" and not result["game_task_complete"]
+    assert result["completed_cycles"]==0 and not result["target_met"]
+    assert (result["tp_spent"],result["jewel_spent"])==(7,5)
+    assert seed.engine._attempt.call_count==1 and seed.engine._attempt.call_args.args[2]=="harvest"
+    stored=json.loads((seed.batch/"state.json").read_bytes())
+    assert stored["status"]=="ended" and "attempt" not in stored["current"]
+    assert backend._public_fresh_start_guard(seed.engine,stored,seed.batch) is None
+    again=seed.engine.run(seed.request,lambda *_:None,Event(),execute=True)
+    assert again["reason"]=="seed_already_collected" and seed.engine._attempt.call_count==1
+
+
+@pytest.mark.parametrize("patch", [{"skip_reason":"unknown"},{"pending":True},{"action_outcome":{"execution_status":"uncertain"}},
+                                     {"last_observation":{"page":"training_status","endpoint":ENDPOINT}}])
+def test_unverified_empty_does_not_end_the_old_batch(seed,patch):
+    seed.state["current"]["phase"]="harvest"
+    _write(seed.batch/"state.json",seed.state)
+    value=dict(ok=True,skipped=True,reason="harvest_empty_home_verified",
+        skip_reason="no_completed_training_at_entry",last_observation=dict(page="home",endpoint=ENDPOINT))
+    seed.engine._attempt.return_value=dict(value,**patch)
+    result=seed.engine.run(seed.request,lambda *_:None,Event(),execute=True)
+    assert result["reason"]!="seed_already_collected" and not result["game_task_complete"]
+    assert json.loads((seed.batch/"state.json").read_bytes())["status"]=="paused"

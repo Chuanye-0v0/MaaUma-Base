@@ -17,15 +17,18 @@ ROOT = Path(__file__).resolve().parents[1]
 SETTINGS = ROOT / 'runs/seed-cycle-settings.json'
 DEFAULTS = dict(max_cycles=1, targets=[], total_tp_budget=0, total_jewel_budget=0, resume=False, adopt_existing=False, integrated=False)
 REASONS = dict(operator_stop='已手动停止，进度已保存', seed_total_tp_budget_exhausted='本次TP总预算已用尽，未再次开种', seed_factor_result_incomplete='因子结果尚未完整核实，保留现场与进度', seed_crop_missing_not_a_completed_cycle='没有找到原育成，不计入已完成轮数', seed_current_account_changed='当前账号已改变，停止操作', seed_uncertain_input_or_account_pause='存在未确认操作或账号暂停，需要先核实')
-REASONS['seed_scenario_observation_unverified'] = '上次剧本导航尚未核实；保留原进度，请确认游戏页面后继续上次连续育成'
-REASONS['seed_new_start_previous_transaction_unverified'] = '上次操作尚未核实；请继续上次连续育成。若仅为未提交的开种准备，可回游戏主页后使用「放弃未完成准备」；未知消耗不得直接新开。'
-REASONS['seed_previous_navigation_home_required'] = '上次开种准备尚未完成。可继续原设置，或手动回主页后放弃旧准备再开始。'
+REASONS['seed_scenario_observation_unverified'] = '上次剧本导航尚未核实；保留原进度，请确认游戏页面后点「继续原任务」'
+REASONS['seed_new_start_previous_transaction_unverified'] = '上次开种尚未核实。请到「开种 → 上次育成」继续原任务，已手动处理完的可回主页后归档。'
+REASONS['seed_already_collected'] = '已确认空仓并返回主页。旧批次已结束，本次不计收菜轮数，也没有自动开新局。'
+REASONS['seed_crop_missing_not_a_completed_cycle'] = '没有找到原育成。若已手动收完，请回主页，在「开种 → 上次育成」归档旧记录。'
+REASONS['seed_uncertain_input_or_account_pause'] = '上次操作结果未确认，请先检查游戏和消耗。已手动处理的，可回主页到「开种 → 上次育成」归档。'
+REASONS['seed_previous_navigation_home_required'] = '上次开种准备尚未完成。请到「开种 → 上次育成」继续原任务，或回游戏主页后放弃旧准备。'
 REASONS['operator_abandon_preparation'] = '已放弃未提交的开种准备，原记录和累计消耗保留'
-REASONS['seed_resume_target_changed'] = '已选连续育成批次缺失或已变化，请核对设备并重新选择「继续上次连续育成」。未新开种。'
-REASONS['seed_training_wait_timeout'] = '等待成熟超过 6 小时，进度已保存。点「继续上次连续育成」可重新检查成熟状态。'
+REASONS['seed_resume_target_changed'] = '上次开种记录已变化或不存在。请核对设备，在「开种 → 上次育成」重新选择「继续原任务」。未启动新一局。'
+REASONS['seed_training_wait_timeout'] = '等待成熟超过 6 小时，进度已保存。点「继续原任务」可重新检查成熟状态。'
 REASONS['seed_account_requires_user'] = '账号连接冲突。请先恢复原账号，若在收菜入口中断，可回主页后在开种设置点「核实收菜账号冲突」。'
 REASONS['account_connection_conflict'] = REASONS['seed_account_requires_user']
-REASONS['seed_harvest_conflict_reviewed'] = '已核实收菜入口中断，原批仍暂停，可继续上次连续育成。'
+REASONS['seed_harvest_conflict_reviewed'] = '已核实收菜入口中断，原批仍暂停，可点「继续原任务」。'
 WAIT_LIMIT = 6 * 3600
 
 _ABANDON_MESSAGES = {
@@ -122,10 +125,14 @@ def _can_count_unrecognized_factors(config, result, factors):
     )
 
 def editor_request(value):
-    if not isinstance(value, dict) or value.get('action') not in {'load', 'save', 'preflight_start', 'abandon_setup', 'review_harvest_conflict'}:
+    if not isinstance(value, dict) or value.get('action') not in {'load', 'save', 'preflight_start', 'inspect_current', 'abandon_setup', 'archive_handled', 'review_harvest_conflict'}:
         raise ValueError('seed_editor_request_invalid')
     if value['action'] == 'preflight_start':
         return _public_preflight_start(value)
+    if value['action'] == 'inspect_current':
+        return _inspect_current(value)
+    if value['action'] == 'archive_handled':
+        return _archive_handled(value)
     if value['action'] == 'abandon_setup':
         return _public_abandon_setup(value)
     if value['action'] == 'review_harvest_conflict':
@@ -295,6 +302,12 @@ def _public_fresh_start_guard(engine, state, directory):
     if _public_start_unresolved(state):
         raise RuntimeError(reason)
     current = state.get('current')
+    # Earlier local builds persisted a terminal 'completed' phase and kept
+    # the last (already counted) harvest attempt for review.
+    if (state['status']=='completed' and isinstance(current, dict)
+            and current.get('phase')=='completed' and state['completed_cycles']>0
+            and current.get('number')==state['completed_cycles']==len(state['history'])):
+        return
     if not isinstance(current, dict) or type(current.get('number')) is not int or current['number'] < 1 or (current.get('phase') not in {'plant', 'wait', 'harvest'}):
         raise RuntimeError('seed_new_start_previous_owner_unverified')
     attempt = current.get('attempt')
@@ -404,8 +417,8 @@ def _public_preflight_start(value):
         return dict(ok=True, results=[dict(ready=True)])
     engine = SimpleNamespace(endpoint=selected)
     engine._verified = MethodType(SeedCycle._verified, engine)
-    _public_fresh_start_guard(engine, state, directory)
-    return dict(ok=True, results=[dict(ready=True)])
+    recovery = _public_fresh_start_guard(engine, state, directory)
+    return dict(ok=True, results=[dict(ready=True, recovery=recovery)])
 
 
 def _abandon_reply(code):
@@ -413,43 +426,106 @@ def _abandon_reply(code):
                                      reason_code=code, message=_ABANDON_MESSAGES[code])])
 
 
-def _read_preparation_home(endpoint, adb_path, directory, stop=None):
-    """Re-observe the selected device, never tap or dismiss a popup.
+def _scene_of(observed):
+    """Describe a page without turning it into permission to spend or start."""
+    from core.training_continuation import continuation_phase
+    page = observed.get('page') or ''
+    phase = continuation_phase(observed)
+    if phase == 'protected' or observed.get('account_conflict') or observed.get('account_paused'):
+        return 'account'
+    if observed.get('autonomous_active') is True or page == 'training_menu':
+        return 'mature' if observed.get('remaining_seconds') == 0 else 'growing'
+    if page == 'home' and 'open_training' in (observed.get('actions') or {}):
+        return 'home'
+    if page == 'training_status':
+        return {'navigation':'growing','harvest':'mature'}.get(phase,'unknown')
+    if page == 'scenario':
+        return 'empty'
+    if page in {'history', 'history_summary', 'history_races', 'finish_ready'}:
+        return 'mature'
+    if page in {'skills','skill_confirmation','skill_tutorial','skill_success'}:
+        return 'skills'
+    if page in {'factor_result','factor_confirm','factor_reroll_confirm',
+                'designation_offer','designation_pass','designation_choices'}:
+        return 'factors'
+    if phase == 'harvest' or page.startswith('skill_evolution'):
+        return 'settlement'
+    if page in {'new_scenario','exam_mode','exam_list','exam_detail','trainee','inheritance',
+                'inherit_confirm','final_confirm','final_autonomous','autonomous_tutorial',
+                'auto_support_confirm'} or page.startswith(('support_', 'plan_')):
+        return 'preparation'
+    return 'unknown'
 
-    A home page is not proof no autonomous career exists. The next ordinary
-    Start still probes training status and preserves any already existing run.
-    """
+
+def _observe_current(endpoint, adb_path, directory, stop=None, *, require_home=False):
     from core.autonomous_training.live import AutonomousDevice
     from core.passive_popup_runtime import without_passive_popup
     import re
-    output = Path(directory) / 'preparation-review' / str(time.time_ns())
-    device = AutonomousDevice(endpoint, adb_path, output)
+    device=AutonomousDevice(endpoint,adb_path,Path(directory)/'preparation-review'/str(time.time_ns()))
     try:
         device.connect()
-        capture = without_passive_popup(device.capture)
-        previous = False
+        capture=without_passive_popup(device.capture)
+        previous=None
         for attempt in range(4):
             if stop is not None and stop.is_set():
                 return None
             if attempt:
                 if stop is None:
-                    time.sleep(0.35)
-                elif stop.wait(0.35):
+                    time.sleep(.35)
+                elif stop.wait(.35):
                     return None
-            observed = capture()
-            if (observed.get('endpoint') != endpoint or observed.get('account_conflict')
-                    or observed.get('account_paused') or observed.get('autonomous_active') is True
-                    or observed.get('page') not in {'home', 'unknown', 'loading'}):
+            observed=capture()
+            if observed.get('endpoint')!=endpoint:
                 return None
-            is_home = (observed.get('page') == 'home' and 'open_training' in observed.get('actions', {})
-                       and isinstance(observed.get('frame_sha256'), str)
-                       and re.fullmatch(r'[0-9a-f]{64}', observed['frame_sha256']) is not None)
-            if previous and is_home:
-                return dict(page='home', frame_sha256=observed['frame_sha256'], observed_at=time.time())
-            previous = is_home
+            scene=_scene_of(observed)
+            if require_home and scene not in ('home','unknown'):
+                return None
+            if scene=='account':
+                return dict(scene=scene)
+            digest=observed.get('frame_sha256')
+            valid = isinstance(digest,str) and re.fullmatch('[0-9a-f]{64}',digest)
+            if scene!='unknown' and valid and (not require_home or previous=='home'):
+                return dict(page=observed['page'],scene=scene,frame_sha256=digest,
+                            remaining_seconds=observed.get('remaining_seconds'),observed_at=time.time())
+            previous=scene if valid else None
         return None
     finally:
         device.close()
+
+
+def _read_preparation_home(endpoint, adb_path, directory, stop=None):
+    # The home page alone cannot prove there is no autonomous career.
+    return _observe_current(endpoint,adb_path,directory,stop,require_home=True)
+
+
+def _inspect_current(value):
+    from core.device_occupancy import hold, DeviceBusy
+    from desktop.umaa_public_context import bind, endpoint, lock_root
+    if set(value)!={'action','connection'}:
+        raise ValueError('seed_inspect_request_invalid')
+    bind(value['connection'])
+    selected=endpoint()
+    try:
+        with hold(lock_root(),selected,'umaa_seed_cycle'):
+            result=_observe_current(selected,value['connection']['adb_path'],ROOT/'runs/seed-review') or {}
+            scene=result.get('scene','unknown')
+    except DeviceBusy:
+        scene='busy'
+    except (OSError,ValueError,RuntimeError):
+        scene='unknown'
+    messages={
+        'home':'游戏主页。仅凭主页无法判断是否空仓。开种会先检查已有育成，已手动处理旧批次时可归档。',
+        'empty':'已到剧本选择页。可继续开种准备。若已手动收完，请先返回游戏主页再归档旧记录。',
+        'growing':'已有自主育成进行中。继续原任务会按原设置等待或保留已有育成，不会重复开种。',
+        'mature':'已有育成可以收菜。可继续原任务，或单独选择「收菜」。',
+        'skills':'已到技能页。请继续原任务接手学技，手动学完后可回到养成结束确认页。',
+        'factors':'已到因子页。请继续原任务接手结算，已提交的重抽不会重复执行。',
+        'settlement':'正在结算。请继续原任务，从当前画面收尾。',
+        'preparation':'正在开种准备。可继续原任务，或回主页后放弃未消耗的准备。',
+        'account':'请先在游戏中恢复原账号，确认当前育成状态。',
+        'busy':'设备正在执行任务，请等待当前任务结束。',
+        'unknown':'没有认出当前画面。请等动画结束后重新检测，原记录已保留。'}
+    return dict(ok=True, results=[dict(scene=scene,message=messages[scene])])
 
 
 def _account_interrupted(prior):
@@ -515,7 +591,7 @@ def _review_harvest_conflict(value):
             state['reason'] = 'seed_harvest_conflict_reviewed'
             phase = 'save_review'
             _save(directory / 'state.json', state)
-            return reply('已归档收菜入口的账号中断，原批仍暂停。可继续上次连续育成，或另选日活。未执行游戏操作。', True)
+            return reply('已归档收菜入口的账号中断，原批仍暂停。可点「继续原任务」，或另选日活。未执行游戏操作。', True)
     except DeviceBusy:
         return reply('设备仍有任务运行，请等任务结束后再核实。')
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
@@ -524,12 +600,60 @@ def _review_harvest_conflict(value):
         return reply('无法核对原批次或画面，未处理原记录。请检查设备连接与任务记录。')
 
 
+def _archive_handled(value):
+    """Detach a manually resolved batch. Keep its journal and all uncertain receipts intact."""
+    from core.device_occupancy import hold, DeviceBusy
+    from desktop.umaa_public_context import bind, endpoint, lock_root
+    import hashlib
+    import re
+
+    def reply(ok, message):
+        return dict(ok=True, results=[dict(archived=ok, message=message)])
+
+    if (set(value) != {'action', 'connection', 'batch_id', 'state_sha256', 'confirmed'}
+            or value['confirmed'] is not True
+            or not isinstance(value['batch_id'], str) or not re.fullmatch('[0-9]+', value['batch_id'])
+            or not isinstance(value['state_sha256'], str) or not re.fullmatch('[0-9a-f]{64}', value['state_sha256'])):
+        raise ValueError('seed_archive_request_invalid')
+    bind(value['connection'])
+    selected = endpoint()
+    changed = '上次开种记录已变化，未归档。请刷新后核对。'
+    try:
+        with hold(lock_root(), selected, 'umaa_seed_cycle'):
+            directory, state = _public_latest_state(selected)
+            if (directory is None or directory.name != value['batch_id'] or not isinstance(state,dict)
+                    or state.get('version') != 1 or state.get('endpoint') != selected
+                    or state.get('status') not in ('paused','running')):
+                return reply(False, changed)
+            latest = directory.parent / 'latest.json'
+            journal = directory / 'state.json'
+            if (directory.is_symlink() or latest.is_symlink() or journal.is_symlink()
+                    or hashlib.sha256(journal.read_bytes()).hexdigest()!=value['state_sha256']):
+                return reply(False, changed)
+            if _read_preparation_home(selected, value['connection']['adb_path'], directory) is None:
+                return reply(False, '未确认游戏主页。请先处理完旧育成并回到主页，原记录已保留。')
+            if (_public_latest_state(selected) != (directory,state)
+                    or hashlib.sha256(journal.read_bytes()).hexdigest()!=value['state_sha256']):
+                return reply(False, changed)
+            # A single same-volume rename leaves the old state, costs and action
+            # receipts byte-identical. Only an explicit new start creates a batch.
+            archived = directory / ('manual-archive-' + str(time.time_ns()) + '.json')
+            if archived.exists():
+                return reply(False, changed)
+            latest.rename(archived)
+            return reply(True, '上次开种已归档，记录和已用资源保留。可重新勾选任务并开始。')
+    except DeviceBusy:
+        return reply(False, '当前设备仍在使用，停止任务后再归档。')
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return reply(False, '无法核对原批次或游戏主页，原记录未归档。')
+
+
 def _public_abandon_setup(value):
     """Explicitly archive only a proven unsubmitted preparation; do not start."""
     from core.device_occupancy import hold, DeviceBusy
     from desktop.umaa_public_context import bind, endpoint, lock_root
     from types import SimpleNamespace, MethodType
-    if set(value) != {'action', 'connection'}:
+    if set(value) not in ({'action', 'connection'}, {'action', 'connection', 'batch_id'}):
         raise ValueError('seed_abandon_request_invalid')
     bind(value['connection'])
     selected = endpoint()
@@ -538,6 +662,8 @@ def _public_abandon_setup(value):
             directory, state = _public_latest_state(selected)
             if directory is None or not isinstance(state, dict):
                 return _abandon_reply('seed_abandon_previous_not_preparation')
+            if 'batch_id' in value and value['batch_id'] != directory.name:
+                return _abandon_reply('seed_abandon_owner_changed')
             current = state.get('current') or {}
             if (state.get('endpoint') == selected and state.get('status') == 'ended'
                     and state.get('reason') == 'operator_abandon_preparation'
@@ -560,16 +686,9 @@ def _public_abandon_setup(value):
             # Only non-submitting preparation actions qualify. In particular,
             # a race-plan save/overwrite or other committed change does not
             # become a zero-change preparation just because it did not cost TP.
-            allowed = {'open_training', 'close_notice', 'continue_scenario', 'scenario_next',
-                       'change_exam', 'close_exams', 'scroll_exams', 'confirm_exam', 'close_exam_detail',
-                       'confirm_mode', 'continue_trainee', 'scroll_trainees', 'scroll_trainees_up',
-                       'select_bakushin', 'select_scarlet', 'select_gold_ship', 'select_vodka', 'select_urara',
-                       'auto_inheritance', 'toggle_borrow', 'confirm_inheritance', 'continue_inheritance',
-                       'support_prev', 'support_next', 'support_open_friend', 'support_select_friend',
-                       'support_scroll', 'support_refresh', 'support_settings', 'support_filter_tab',
-                       'support_filter_reset', 'support_filter_apply', 'continue_support',
-                       'select_autonomous', 'continue_autonomous_tutorial'}
-            if any(row.get('action_id') not in allowed for row in prior['records']):
+            from desktop.umaa_plant_setup_resume import setup_action_kind
+            if any(setup_action_kind(row.get('action_id')) not in ('navigation','selection')
+                   for row in prior['records']):
                 return _abandon_reply('seed_abandon_previous_unverified')
             proof = _read_preparation_home(selected, value['connection']['adb_path'], directory)
             if proof is None:
@@ -651,24 +770,35 @@ class SeedCycle:
             if state['status'] in {'completed', 'ended'}:
                 return self._summary(state, directory)
         else:
-            directory, state = _latest_state(scope)
-            if directory is not None:
-                if not isinstance(state, dict) or state.get('endpoint') != self.endpoint:
-                    raise RuntimeError('seed_endpoint_changed')
-                if _public_fresh_start_guard(self, state, directory) == 'verified_navigation':
-                    # Incomplete preparation may have left the game inside its
-                    # old setup screens. A different plan must not start from
-                    # there; the existing same-batch continuation is available.
-                    # The engine already owns the per-device lease here.
-                    if _read_preparation_home(self.endpoint, self.adb_path, directory, stop) is None:
-                        return dict(ok=False, kind='seed_cycle', game_task_complete=False,
-                                    reason='seed_previous_navigation_home_required',
-                                    reason_text=REASONS['seed_previous_navigation_home_required'],
-                                    device_actions=0)
-                    # Keep the original owner if it was changed during the
-                    # readonly check (e.g. an external file edit).
-                    if _latest_state(scope) != (directory, state):
-                        raise RuntimeError('seed_new_start_previous_owner_unverified')
+            # The owner can change between the desktop's preflight and this
+            # worker acquiring its lease. This branch sends no game inputs.
+            def blocked(code):
+                message = REASONS.get(code,'上次开种记录待核对，请到「开种 → 上次育成」处理。')
+                return dict(ok=False, kind='seed_cycle', game_task_complete=False,
+                            reason=code, reason_text=message, failure_stage='seed_admission',
+                            queue_continue=True, pending=False, device_actions=0,
+                            device_action_count_complete=True)
+
+            try:
+                directory, state = _latest_state(scope)
+                if directory is not None:
+                    if not isinstance(state, dict) or state.get('endpoint') != self.endpoint:
+                        return blocked('seed_new_start_previous_owner_unverified')
+                    if _public_fresh_start_guard(self, state, directory) == 'verified_navigation':
+                        if _read_preparation_home(self.endpoint, self.adb_path, directory, stop) is None:
+                            if stop.is_set():
+                                raise RuntimeError('operator_stop')
+                            return blocked('seed_previous_navigation_home_required')
+                        if _latest_state(scope) != (directory, state):
+                            return blocked('seed_new_start_previous_owner_unverified')
+            except RuntimeError as error:
+                if str(error) not in {'seed_new_start_previous_transaction_unverified',
+                                      'seed_new_start_previous_owner_unverified',
+                                      'seed_new_start_previous_journal_unverified','seed_journal_scope_invalid'}:
+                    raise
+                return blocked(str(error))
+            except (OSError,ValueError,TypeError,KeyError):
+                return blocked('seed_new_start_previous_journal_unverified')
             if not config['cycle']['integrated'] and config['cycle']['total_tp_budget'] == 0 and (not config['cycle']['adopt_existing']):
                 raise ValueError('本次TP总上限为0，尚未授权开种；请设置TP总上限并保存')
             directory = scope / str(time.time_ns())
@@ -770,6 +900,20 @@ class SeedCycle:
                     task = 'harvest'
                 if task == 'harvest' and result.get('ok') and result.get('skipped'):
                     if result.get('skip_reason') != 'still_running':
+                        # No crop is not a successful harvest. A confirmed empty
+                        # scenario followed by Home closes this old batch only.
+                        last = result.get('last_observation') or {}
+                        if (resume and result.get('skip_reason') == 'no_completed_training_at_entry'
+                                and result.get('reason') == 'harvest_empty_home_verified'
+                                and last.get('page') == 'home' and last.get('endpoint') == self.endpoint
+                                and not _public_start_unresolved(result)
+                                and not _public_start_consuming_evidence(result)):
+                            current['empty_harvest_output'] = str(source)
+                            current.pop('attempt',None)
+                            state.update(status='ended', reason='seed_already_collected', target_met=False)
+                            save()
+                            progress(REASONS[state['reason']])
+                            return self._summary(state,directory)
                         raise RuntimeError('seed_crop_missing_not_a_completed_cycle')
                     seconds = result.get('remaining_seconds')
                     if type(seconds) is not int or seconds <= 0:
@@ -1073,11 +1217,12 @@ class SeedCycle:
     @staticmethod
     def _summary(state, directory):
         complete = state['status'] == 'completed'
+        empty = state['status'] == 'ended' and state.get('reason') == 'seed_already_collected'
         cycle = state['config']['cycle']
         single_adopted = complete and cycle['integrated'] and cycle['max_cycles'] == 1 and state['current'].get('adopted_existing') is True
-        return dict(kind='seed_cycle', ok=complete, game_task_complete=complete,
+        return dict(kind='seed_cycle', ok=complete or empty, skipped=empty, game_task_complete=complete,
                     seed_phase=state['current'].get('phase'), seed_round=state['current'].get('number'),
-                    seed_total=cycle['max_cycles'], stop_queue=state.get('reason') != 'single_plant_complete' and not single_adopted, reason=state.get('reason'), reason_text=REASONS.get(state.get('reason'), state.get('reason')), completed_cycles=state['completed_cycles'], target_met=state.get('target_met', False), tp_spent=state['tp_spent'], jewel_spent=state['jewel_spent'], output_dir=str(directory), history=state['history'])
+                    seed_total=cycle['max_cycles'], stop_queue=not empty and state.get('reason') != 'single_plant_complete' and not single_adopted, reason=state.get('reason'), reason_text=REASONS.get(state.get('reason'), state.get('reason')), completed_cycles=state['completed_cycles'], target_met=state.get('target_met', False), tp_spent=state['tp_spent'], jewel_spent=state['jewel_spent'], output_dir=str(directory), history=state['history'])
 
 def main():
     try:

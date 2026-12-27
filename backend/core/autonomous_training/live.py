@@ -222,9 +222,10 @@ def authorize_action(action, observed, context):
         if context.get('harvest_low_pt_return'):
             from core.autonomous_training.low_pt_resume import authorize_low_pt_return
             authorize_low_pt_return(observed, context)
-        elif context.get('harvest_learn_skills') is False and not context.get('harvest_no_purchase_return'):
+        elif (context.get('harvest_learn_skills') is False or context.get('recover_skill_summary')) and not context.get('harvest_no_purchase_return'):
             from core.autonomous_training.harvest_skills import _observed_fresh_frame
-            if (context.get('harvest_disabled_skill_return') or context.get('harvest_skill_attempted')
+            if (context.get('harvest_disabled_skill_return') or context.get('skill_summary_return')
+                    or context.get('harvest_skill_attempted')
                     or context.get('finish_submitted') or context.get('completion_submitted')
                     or observed.get('page') != 'skills' or observed.get('endpoint') != _public_endpoint()
                     or observed.get('skill_list_navigation_verified') is not True
@@ -363,8 +364,9 @@ class AutonomousDevice(SupportDevice):
         if completed or self.context.get("finish_entry_verified"):
             from core import factor_designation
             factor_designation.observe(tokens, observed, self.context)
-        settling = (completed and self.context.get('factor_choice_submitted') is True
-                    and not self.context.get('formation_requested'))
+        late = self.context.get('visible_settlement') or {}
+        settling = (((completed or late) and self.context.get('factor_choice_submitted') is True
+                     or late.get('stage') == 'tail') and not self.context.get('formation_requested'))
         if settling and observed['page'] == 'score_record' and set(observed['actions']) == {'continue_score_record'}:
             observed.update(page='settlement_navigation', actions={'advance_settlement': observed['actions']['continue_score_record']})
         unlock_at_finish = observed['page'] == 'exam_unlock_notice' and self.context.get('mode') == 'harvest'
@@ -530,6 +532,9 @@ class AutonomousDevice(SupportDevice):
         mark_harvest_dispatch(action_id, before, self.context, path)
         if action_id == 'return_harvest_skills':
             request = self.context.get('harvest_low_pt_return') or self.context.get('harvest_no_purchase_return')
+            if request is None and self.context.get('recover_skill_summary'):
+                request = self.context['skill_summary_return'] = {
+                    'kind': 'read_finish_summary', 'source_current_skill_points': before.get('current_skill_points')}
             if request is None and self.context.get('harvest_learn_skills') is False:
                 request = self.context['harvest_disabled_skill_return'] = {
                     'kind': 'explicit_skip', 'source_current_skill_points': before.get('current_skill_points')}

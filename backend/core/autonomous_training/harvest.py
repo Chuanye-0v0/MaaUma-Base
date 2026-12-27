@@ -471,6 +471,51 @@ def _maintenance_binding(action,observed,context):
         raise RuntimeError('expired_training_return_unverified')
 
 
+def observe_harvest_entry(observed, context):
+    """Recover non-spending steps on an already open daily harvest screen.
+
+    A fresh entry is evidence of the visible stage only. It is never a
+    receipt for a purchase, a finished cycle or an extra reroll budget.
+    """
+    from core.autonomous_training.harvest_direct_settlement import completion_is_bound
+    if (context.get("mode") != "harvest" or not context.get("harvest_active")
+            or context.get("formation_only") or completion_is_bound(context)
+            or any(context.get(key) for key in ("harvest_skill_attempted","finish_submitted",
+                    "pending","pending_purchase","factor_selection","factors_requested",
+                    "factor_choice_submitted","account_conflict","account_paused"))):
+        return
+    page = observed.get("page")
+    if page not in {"skills","training_rating","factor_result","trained_detail",
+                    "score_record","scenario_record","training_summary","affinity_result",
+                    "training_rewards","training_complete"}:
+        return
+    if observed.get("endpoint") != _public_endpoint():
+        raise RuntimeError("harvest_entry_endpoint_changed")
+    if observed.get("account_conflict") or observed.get("account_paused"):
+        raise RuntimeError("account_connection_conflict")
+    controls=observed.get("actions") or {}
+    if page == "skills":
+        if (context.get("harvest_learn_skills") and not context.get("harvest_summary")
+                and observed.get("skill_list_navigation_verified")
+                and "return_harvest_skills" in controls and "open_skill_confirmation" not in controls):
+            context["recover_skill_summary"]=True
+        return
+    if not observed.get("frame_sha256"):
+        return
+    if page == "training_rating" and "confirm_training_rating" in controls:
+        stage="rating"
+    elif (page == "factor_result" and not observed.get("factor_sheet_kind")
+          and "confirm_factors" in controls and not {"select_original_factors","select_new_factors"}.intersection(controls)):
+        stage="factors"
+    elif page in RESULT_PAGES and (RESULT_ACTIONS.get(page) in controls or
+            (page=="training_complete" and "close_completed_training" in controls)):
+        stage="tail"
+    else:
+        return
+    context["visible_settlement"]=dict(endpoint=observed["endpoint"], page=page, stage=stage,
+                                      frame_sha256=observed["frame_sha256"])
+
+
 def choose_harvest_action(observed, context):
     from core.autonomous_training.harvest_direct_settlement import completion_is_bound, ensure_settlement_scope
     ensure_settlement_scope(observed, context)
@@ -533,6 +578,10 @@ def choose_harvest_action(observed, context):
                 return 'finish_without_skills'
         action = 'open_skills'
     elif page == 'skills':
+        if context.get('recover_skill_summary') and not context.get('harvest_summary'):
+            if (context.get('skill_summary_return') or {}).get('submitted'):
+                raise RuntimeError('skill_summary_return_not_confirmed')
+            return 'return_harvest_skills'
         if context.get('harvest_learn_skills') is False:
             return 'return_harvest_skills'
         return 'learn_harvest_skills'
@@ -551,6 +600,11 @@ def choose_harvest_action(observed, context):
     else:
         if page in {'factor_result', 'factor_reroll_confirm'}:
             from core.harvest_factors import next_factor_action
+            if context.get('visible_settlement'):
+                # A manually reached result has no fresh purchase budget.
+                # Score its first visible outcome but never open another roll.
+                controls = {k:v for k,v in actions.items() if k != 'factor_reroll'}
+                observed = dict(observed, actions=controls, factor_reroll_cost=None)
             choice = next_factor_action(observed, context)
             if choice is not None:
                 if choice not in actions:
@@ -564,7 +618,9 @@ def choose_harvest_action(observed, context):
 def authorize_harvest_action(action, observed, context):
     from core.autonomous_training.harvest_direct_settlement import completion_is_bound, ensure_settlement_scope
     ensure_settlement_scope(observed, context, action)
-    completed = completion_is_bound(context, observed.get('endpoint'))
+    late = context.get('visible_settlement') or {}
+    completed = completion_is_bound(context, observed.get('endpoint')) or bool(late)
+    post_factors = context.get('factor_choice_submitted') is True or late.get('stage') == 'tail'
     if context.get('mode') != 'harvest' or context.get('harvest_active') is not True:
         raise RuntimeError('harvest_chain_not_requested')
     if action in ('delete_expired_training','close_expired_training'):
@@ -572,7 +628,7 @@ def authorize_harvest_action(action, observed, context):
             raise RuntimeError('expired_training_already_settled')
         _maintenance_binding(action,observed,context)
         return
-    if action == 'advance_settlement' and (not (completed and context.get('factor_choice_submitted') is True and (not context.get('formation_requested')) and (set(observed.get('actions', {})) == {'advance_settlement'}))):
+    if action == 'advance_settlement' and (not (completed and post_factors and (not context.get('formation_requested')) and (set(observed.get('actions', {})) == {'advance_settlement'}))):
         raise RuntimeError('settlement_navigation_not_bound')
     if action == 'confirm_history':
         if observed.get('page') != 'history_races' or observed.get('history_rewards_visible') is not True:
@@ -594,9 +650,9 @@ def authorize_harvest_action(action, observed, context):
         return
     if action == 'close_character_story_unlock' and (not (context.get('formation_verified') is True and context.get('formation_home_submitted') is True or (context.get('harvest_update_team') is False and context.get('harvest_home_submitted') is True))):
         raise RuntimeError('formation_home_not_bound')
-    if action == 'close_completed_training' and (not (context.get('harvest_update_team') is False and completed and (context.get('factor_choice_submitted') is True) and (not context.get('harvest_home_submitted')))):
+    if action == 'close_completed_training' and (not (context.get('harvest_update_team') is False and completed and post_factors and (not context.get('harvest_home_submitted')))):
         raise RuntimeError('harvest_completion_not_bound')
-    if action == 'cancel_exam_complete_notice' and (not (context.get('harvest_update_team') is False and completed and (context.get('factor_choice_submitted') is True))):
+    if action == 'cancel_exam_complete_notice' and (not (context.get('harvest_update_team') is False and completed and post_factors)):
         raise RuntimeError('harvest_completion_not_bound')
     if action == 'complete_training':
         submission = context.get('finish_submission') or {}
@@ -618,7 +674,7 @@ def authorize_harvest_action(action, observed, context):
             raise RuntimeError('factors_already_requested')
         if action == 'confirm_factor_choice' and (not context.get('factors_requested') or context.get('factor_choice_submitted')):
             raise RuntimeError('factor_confirmation_not_bound')
-    if action in RESULT_ACTIONS.values() and context.get('factor_choice_submitted') is not True:
+    if action in RESULT_ACTIONS.values() and not post_factors:
         raise RuntimeError('factor_result_not_bound')
     if action in FORMATION_ACTIONS:
         from core.jjc.formation import choose_formation_action
@@ -948,6 +1004,14 @@ class HarvestRunner:
                 if observed['page'] not in ('team_arena', 'team_formation'):
                     raise RuntimeError('formation_entry_page_required')
                 context['formation_requested'] = True
+            observe_harvest_entry(observed, context)
+            if context.get('visible_settlement'):
+                report['visible_settlement'] = context['visible_settlement']
+                self.emit(dict(type='progress', phase='harvest',
+                    message='已在结算页，直接接着收尾，不补学技能、不追加重抽。'))
+            elif context.get('recover_skill_summary'):
+                self.emit(dict(type='progress', phase='harvest',
+                    message='已到技能页，先返回读取育成结果，再按当前清单学技。'))
             replans = ReobserveBudget()
             for _ in range(80):
                 if self.stop.is_set():
@@ -984,6 +1048,7 @@ class HarvestRunner:
                     summary = observed['finish_summary']
                     if not prior:
                         context['harvest_summary'] = summary
+                        context.pop('recover_skill_summary', None)
                 if observed.get('history_rewards_visible') is True:
                     report['carrot_reward'] = observed.get('carrot_reward') or report['carrot_reward']
                 if formation_is_verified(observed, context):

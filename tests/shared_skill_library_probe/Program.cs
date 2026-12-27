@@ -1,4 +1,5 @@
 using System.Reflection;
+using DailyNode = MFAAvalonia.Extensions.MaaFW.MaaProcessor.NodeAndParam;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -795,3 +796,113 @@ void CheckUafRaceCards()
         "overseas goal with no matching artwork keeps the race name");
 }
 CheckUafRaceCards();
+
+void CheckDailySeedRecovery()
+{
+    const BindingFlags flags=BindingFlags.Static|BindingFlags.NonPublic;
+    var method=typeof(UmaPublicRuntime).GetMethod("FilterSeedStart",flags)!;
+    var warnings=new List<string>();
+    var calls=0;
+    var fail=true;
+    Task<JArray> Inspect()
+    {
+        calls++;
+        return fail?Task.FromException<JArray>(new InvalidOperationException("seed_new_start_previous_transaction_unverified")):
+            Task.FromResult(new JArray(new JObject {["ready"]=true}));
+    }
+    void Filter(List<DailyNode> queue, bool resume=false)
+    {
+        Task job=(Task)method.Invoke(null,[queue,resume,(Func<Task<JArray>>)Inspect,(Action<string>)warnings.Add])!;
+        job.GetAwaiter().GetResult();
+    }
+    DailyNode Node(string name)=>new(){Entry=name,Param="[]"};
+    var separate=new List<DailyNode> {Node("UmaHarvest"),Node("UmaJjc"),Node("UmaGuildDaily"),Node("UmaFreeGacha"),Node("UmaDailyRewards")};
+    Filter(separate);
+    Check(calls==0 && separate.Count==5 && warnings.Count==0,"independent dailies never inspect an old seed batch");
+    // Call the full launcher with no editor runtime and a deliberately
+    // unreadable old seed pointer. No device or worker may be invoked.
+    var otherDevice=Path.Combine(runs,"seed-cycles","65531");
+    Directory.CreateDirectory(otherDevice);
+    var stale=Path.Combine(otherDevice,"latest.json");
+    File.WriteAllText(stale,"incomplete previous seed");
+    var fakeAdb=Path.Combine(app,"offline-adb.exe");
+    File.WriteAllText(fakeAdb,"not an executable");
+    UmaPublicRuntime.Prepare(separate, fakeAdb, "127.0.0.1:65531","independent").GetAwaiter().GetResult();
+    Check(File.ReadAllText(stale)=="incomplete previous seed" && separate.Count==5,
+        "full daily startup bypasses corrupt seed pointer; no seed subprocess needed");
+    var mixed=new List<DailyNode>{separate[0],Node("UmaPlant"),separate[2],Node("UmaSeedCycle"),separate[4]};
+    Filter(mixed);
+    Check(calls==1 && mixed.SequenceEqual(new[]{separate[0],separate[2],separate[4]}) &&
+          warnings.Count==1 && warnings[0].Contains("跳过开种") && warnings[0].Contains("上次育成"),
+          "blocked plant skipped without removing other daily tasks");
+    var blocked=new List<DailyNode>{Node("UmaPlant")};
+    var blockedNotice=false;
+    try{Filter(blocked);}catch(InvalidOperationException ex){blockedNotice=ex.Message.Contains("重新检测游戏状态");}
+    Check(blockedNotice && blocked.Count==1 && calls==2,"single blocked plant retains a useful recovery hint");
+    Filter(blocked,true);
+    Check(calls==2 && blocked.Count==1,"resume bypasses fresh-start guard");
+    fail=false;Filter(blocked);
+    Check(calls==3 && blocked.Count==1,"normal plant keeps startup and options");
+    var legacyQueue=new List<DailyNode>{ Node("UmaSeedCycle"), Node("UmaJjc") };
+    Filter(legacyQueue);
+    Check(calls==4 && legacyQueue.Count==2,"legacy seed selection goes through the same admission");
+    var notReady=new List<DailyNode>{Node("UmaPlant"), Node("UmaJjc")};
+    Task<JArray> Reject() => Task.FromResult(new JArray(new JObject{["ready"]=false}));
+    var reject=(Task)method.Invoke(null,[notReady,false,(Func<Task<JArray>>)Reject,(Action<string>)warnings.Add])!;
+    reject.GetAwaiter().GetResult();
+    Check(notReady.Count==1 && notReady[0].Entry=="UmaJjc" && warnings.Count==2,"negative admission keeps unrelated tasks");
+
+    // AppContext points at this probe's disposable profile. No device calls.
+    var directory=Path.Combine(runs,"seed-cycles","65535","112233445566778899");
+    Directory.CreateDirectory(directory);
+    var statePath=Path.Combine(directory,"state.json");
+    var pointer=Path.Combine(Path.GetDirectoryName(directory)!,"latest.json");
+    var probeState=new JObject {
+        ["version"]=1, ["endpoint"]="127.0.0.1:65535", ["status"]="paused",
+        ["reason"]="seed_uncertain_input_or_account_pause",["tp_spent"]=60,["jewel_spent"]=3,
+        ["completed_cycles"]=2, ["config"]=new JObject{["cycle"]=new JObject{["max_cycles"]=5}},
+        ["current"]=new JObject{["phase"]="harvest",["number"]=3,["attempt"]=new JObject()}
+    };
+    File.WriteAllText(pointer,new JObject{["directory"]=directory}.ToString());
+    var count=0;
+    Func<JObject> select=()=>new JObject {["endpoint"]="127.0.0.1:65535",["adb_path"]="offline-only"};
+    var recovery=typeof(UmaSeedCycle).GetMethod("RecoveryPanel",flags)!;
+    void Render(string title, int width, bool dark)
+    {
+        File.WriteAllText(statePath,probeState.ToString(),new System.Text.UTF8Encoding(true));
+        var pane=(Control)recovery.Invoke(null,[(Func<bool>)(()=>false),(Action)(()=>count++),select,null])!;
+        var wrap=new Border{Padding=new Thickness(12),Child=pane};
+        var win=new Window{Content=wrap,Width=width,SizeToContent=SizeToContent.Height,
+            RequestedThemeVariant=dark?ThemeVariant.Dark:ThemeVariant.Light};
+        win.Show();
+        for(int i=0;i<4;i++){Dispatcher.UIThread.RunJobs();win.UpdateLayout();AvaloniaHeadlessPlatform.ForceRenderTimerTick(2);
+            using var warm=win.CaptureRenderedFrame();}
+        T Item<T>(string name) where T:Control=>pane.GetLogicalDescendants().OfType<T>().Single(x=>x.Name=="SeedRecovery"+name);
+        var pending=(string?)probeState["status"]=="paused";
+        var summary=Item<TextBlock>("Summary").Text!;
+        Check(summary.Contains("2 / 5") && summary.Contains("60 TP") && summary.Contains("3 萝卜"),"resume summary and counters "+title);
+        Check(Item<Button>("Resume").IsVisible==pending && Item<Button>("Inspect").IsVisible &&
+              Item<Button>("Archive").IsVisible==pending && Item<Button>("Abandon").IsVisible==
+              (pending && (string?)probeState["current"]!["phase"]=="plant"),"recovery actions scoped to phase "+title);
+        using(var shot=win.CaptureRenderedFrame())shot?.Save(Path.Combine(output,"daily-recovery-"+title+".png"));
+        if(title=="paused"){
+            Item<Button>("Resume").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(count==1,"recovery dispatch is explicit");
+            File.WriteAllText(statePath,probeState.ToString()+" ");
+            Item<Button>("Resume").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(count==1 && Item<TextBlock>("Result").Text!.Contains("变化"),"stale recovery selection cannot resume a changed batch");
+        }
+        win.Close();
+    }
+    Render("paused",498,false);
+    probeState["reason"]="operator_stop";
+    probeState["current"]!["phase"]="plant";
+    Render("narrow",330,false);
+    probeState["reason"]="seed_account_requires_user";
+    probeState["current"]!["phase"]="harvest";
+    Render("conflict",490,true);
+    probeState["status"]="completed";
+    probeState["current"]!["phase"]="completed";
+    Render("completed",480,false);
+}
+CheckDailySeedRecovery();

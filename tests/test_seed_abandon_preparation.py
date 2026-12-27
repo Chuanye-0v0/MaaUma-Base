@@ -232,3 +232,129 @@ def test_home_recheck_is_readonly_and_refuses_actual_running_pages(backend, tmp_
     assert bool(result) == expected
     assert actions[0] == 'connect' and actions[-1] == 'close'
     assert all(a in {'connect', 'capture', 'close'} for a in actions)
+
+
+
+def _manual_request(owner):
+    import hashlib
+    directory, _, _, _, request, _ = owner
+    return dict(request,action='archive_handled',batch_id=directory.name,confirmed=True,
+                state_sha256=hashlib.sha256((directory/'state.json').read_bytes()).hexdigest())
+
+
+@pytest.mark.parametrize("action", ["inspect_trainee_0","inspect_trainee_14","support_filter_0","support_filter_9",
+                                     "scroll_exams_up","toggle_event_boost","course_3","auto_support","confirm_auto_support",
+                                     "plan_open_slots","plan_cancel_races"])
+def test_setup_actions_share_one_navigation_policy(backend, owner, action):
+    from desktop.umaa_plant_setup_resume import setup_action_kind
+    directory,source,state,prior,request,probes=owner
+    row=prior['records'][-1]
+    row['action_id']=action
+    _write(source/'4-receipt.json',row)
+    _write(source/'adapter_result.json',prior)
+    assert setup_action_kind(action) in ('navigation','selection')
+    assert backend._public_fresh_start_guard(_engine(backend),state,directory)=='verified_navigation'
+    assert backend.editor_request(request)['results'][0]['abandoned']
+    assert len(probes)==1
+
+
+@pytest.mark.parametrize("action", ["inspect_trainee_15","support_filter_10","support_filter_untrusted",
+                                    "course_0","course_8","start_autonomous","confirm_autonomous_start",
+                                    "return_title_after_disconnect","confirm_factor_reroll","plan_save_races",
+                                    "plan_store_3","plan_accept_overwrite"])
+def test_non_preparation_cannot_use_free_abandon(backend,owner,action):
+    directory,source,state,prior,request,probes=owner
+    prior["records"][-1]["action_id"]=action
+    _write(source/'4-receipt.json',prior["records"][-1])
+    _write(source/'adapter_result.json',prior)
+    assert not backend.editor_request(request)["results"][0]["abandoned"]
+    assert not probes and _read(directory/'state.json')==state
+
+
+def test_legacy_completed_batch_is_not_an_active_owner(backend,owner):
+    directory,source,state,prior,request,probes=owner
+    state['current']['phase']='completed'
+    state.update(status="completed",completed_cycles=2,reason="seed_factor_result_incomplete")
+    state["history"].append(dict(number=2,target_met=False))
+    _write(directory/'state.json',state)
+    assert backend.editor_request(dict(request, action="preflight_start"))["results"][0]["ready"]
+    assert not probes and _read(directory/'state.json')==state
+
+
+@pytest.mark.parametrize("phase",["plant","wait","harvest"])
+def test_manual_archive_preserves_all_evidence_and_budget(backend,owner,phase):
+    directory,source,state,prior,_,probes=owner
+    state["current"]["phase"]=phase
+    state["reason"]="seed_uncertain_input_or_account_pause"
+    _write(directory/'state.json',state)
+    _write(source/"recovery/last-action.json",dict(execution_status="uncertain",input_attempts=1))
+    request=_manual_request(owner)
+    files={p:p.read_bytes() for p in directory.rglob('*.json')}
+    with pytest.raises(RuntimeError):
+        backend._public_fresh_start_guard(_engine(backend),state,directory)
+    response=backend.editor_request(request)['results'][0]
+    assert response["archived"] and len(probes)==1
+    assert all(p.read_bytes()==v for p,v in files.items())
+    assert backend._latest_state(directory.parent)==(None,None)
+    assert not backend.editor_request(request)["results"][0]["archived"]
+    assert backend.editor_request(dict(action="preflight_start",connection=request['connection']))["results"][0]["ready"]
+
+
+@pytest.mark.parametrize("cause",["unconfirmed","stale","other","during","not_home","busy"])
+def test_manual_archive_is_explicit_and_bound_to_current_batch(backend,owner,monkeypatch,cause):
+    directory,source,state,prior,_,probes=owner
+    request=_manual_request(owner)
+    latest=directory.parent/'latest.json'
+    original=latest.read_bytes()
+    if cause=="unconfirmed":
+        request["confirmed"]=False
+        with pytest.raises(ValueError):backend.editor_request(request)
+        assert not probes and latest.read_bytes()==original
+        return
+    if cause=="stale":request["state_sha256"]="f"*64
+    if cause=="other":request["batch_id"]="45678"
+    if cause=="during":
+        def changed(*args):
+            _write(directory/'state.json',dict(state,tp_spent=90))
+            return {"page":"home"}
+        monkeypatch.setattr(backend,"_read_preparation_home",changed)
+    if cause=="not_home":monkeypatch.setattr(backend,"_read_preparation_home",lambda *a:None)
+    if cause=="busy":
+        from core.device_occupancy import hold
+        from desktop.umaa_public_context import lock_root
+        # The lock intentionally allows reentrancy on its owning thread.
+        from concurrent.futures import ThreadPoolExecutor
+        with hold(lock_root(),ENDPOINT,'umaa_seed_cycle'), ThreadPoolExecutor(1) as pool:
+            assert not pool.submit(backend.editor_request,request).result(timeout=5)['results'][0]['archived']
+    else:
+        assert not backend.editor_request(request)['results'][0]['archived']
+    assert latest.read_bytes()==original
+    assert not probes
+
+
+@pytest.mark.parametrize("page,seconds,scene", [
+    ("home",None,"home"),("scenario",None,"empty"),("training_status",30,"growing"),
+    ("training_status",0,"mature"),("skills",None,"skills"),("factor_result",None,"factors"),
+    ("training_rating",None,"settlement"),("support_deck",None,"preparation"),
+    ("trainee",None,"preparation"),("connection_conflict",None,"account"),("unknown",None,"unknown")])
+def test_inspect_current_scene_is_read_only(backend,owner,monkeypatch,page,seconds,scene):
+    from core.autonomous_training import live
+    directory,source,state,prior,request,probes=owner
+    seen=[]
+    class Device:
+        def __init__(self,endpoint,adb,output):
+            self.endpoint=endpoint
+        def connect(self):seen.append("connect")
+        def capture(self):
+            seen.append("capture")
+            return dict(page=page,remaining_seconds=seconds,endpoint=self.endpoint,frame_sha256="e"*64,
+                        actions={"open_training":{}} if page=="home" else {})
+        def step(self,*args):raise AssertionError("recheck must not send game inputs")
+        def close(self):seen.append("close")
+    monkeypatch.setattr(live,"AutonomousDevice",Device)
+    monkeypatch.setattr(backend.time,"sleep",lambda *_:None)
+    result=backend.editor_request(dict(request,action="inspect_current"))["results"][0]
+    assert result["scene"]==scene and result["message"]
+    assert seen[0]=='connect' and seen[-1]=='close' and 1<=seen.count("capture")<=4
+    assert _read(directory/'state.json')==state and (directory.parent/'latest.json').exists()
+    assert not probes

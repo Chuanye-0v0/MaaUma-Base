@@ -40,6 +40,10 @@ def receipt_text(event, account=''):
             text = f"竞速嘉年华：已完成 {message.get('races_completed',0)} 场（挑战赛 {message.get('challenge_completed',0)} 场），已有小药 {message.get('jelly_confirmed',0)}；" + ('活动未开放已跳过' if message.get('skip_verified') else '已收尾' if message.get('ok') else '现场已保留：'+str(message.get('reason','未确认')))
         elif message.get('kind') == 'batch':
             text = f"多账号日活：完成 {message.get('completed', 0)}/{message.get('total', 0)}，" + ('全部完成' if message.get('ok') else '未完成项已保留，可继续批次')
+        elif message.get('kind') == 'seed_cycle' and message.get('failure_stage') == 'seed_admission':
+            text = '已跳过开种。' + str(message.get('reason_text') or '请到「开种 → 上次育成」处理旧记录。')
+        elif message.get('reason') == 'seed_already_collected':
+            text = '原育成已空仓，本轮未计入收菜次数。旧批次已结束，可重新开种。'
         elif message.get('reason') == 'single_plant_complete':
             text = '开种完成／已有育成已保留；未等待收菜，后续项目可继续'
         elif message.get('kind') == 'seed_cycle':

@@ -42,7 +42,7 @@ def queue(tmp_path, monkeypatch):
     action = load('mfa_action').BackendTaskAction(backend, 'daily_legend')
     backend.run = Mock(return_value={'ok': False, 'reason': 'race_grid_not_observed'})
     ctx = SimpleNamespace(tasker=Mock())
-    return SimpleNamespace(backend=backend, generation=generation, ctx=ctx,
+    return SimpleNamespace(backend=backend, generation=generation, ctx=ctx, action=action,
                            marker=runs / 'queue-stopped.txt',
                            run=lambda: action.run(ctx, SimpleNamespace(custom_action_param='{}')))
 
@@ -118,3 +118,32 @@ def test_new_queue_collects_rewards_after_limited_legend():
     tasks = json.loads((ROOT / 'interface.json').read_text('utf8'))['task']
     order = [task['entry'] for task in tasks]
     assert order.index('UmaLimitedLegend') < order.index('UmaDailyRewards')
+
+def _blocked_seed():
+    return dict(kind="seed_cycle",ok=False,game_task_complete=False,
+                reason="seed_previous_navigation_home_required",failure_stage="seed_admission",
+                queue_continue=True,pending=False,device_actions=0,device_action_count_complete=True)
+
+
+def test_seed_gate_at_dispatch_keeps_following_daily_tasks(queue):
+    queue.action.task="seed_cycle"
+    queue.backend.run.return_value=_blocked_seed()
+    assert queue.run()
+    assert queue.action.last_result["game_task_complete"] is False
+    assert not queue.marker.exists()
+    queue.action.task="daily_rewards"
+    queue.backend.run.return_value={"ok":True}
+    assert queue.run() and queue.backend.run.call_count==2
+    queue.ctx.tasker.post_stop.assert_not_called()
+
+
+@pytest.mark.parametrize("patch", [
+    {"device_actions":1},{"queue_continue":False},{"failure_stage":"seed_cycle"},
+    {"reason":"seed_total_tp_budget_exhausted"},{"pending":True},{"account_conflict":True},
+    {"action_outcome":{"execution_status":"uncertain"}},{"stop_queue":True}
+])
+def test_seed_gate_never_swallows_an_active_or_uncertain_operation(queue,patch):
+    queue.action.task="seed_cycle"
+    queue.backend.run.return_value=dict(_blocked_seed(),**patch)
+    assert not queue.run()
+    queue.ctx.tasker.post_stop.assert_called_once()

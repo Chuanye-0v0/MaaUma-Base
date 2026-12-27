@@ -140,12 +140,38 @@ public static class UmaPublicRuntime
             || error?.Contains("seed_journal_scope_invalid",StringComparison.Ordinal)==true
             || error?.Contains("上次",StringComparison.Ordinal)==true;
 
+    internal const string PreviousSeedHelp =
+        "上次开种尚未结束。请到「开种 → 上次育成」点「继续原任务」或「重新检测游戏状态」。已手动处理完的，可回游戏主页归档旧记录。";
+
     internal static string SeedStartPreflightBlockedMessage(string? error)
+        => PreviousSeedUnverified(error)
+            ? PreviousSeedHelp
+            : "开种检查失败。请核对模拟器连接，或到「开种 → 上次育成」重新检测。";
+
+    // A seed journal only owns a new plant on the same endpoint. Explicit
+    // resume is separately bound to the original batch inside UmaSeedCycle.
+    internal static async Task FilterSeedStart(List<MaaProcessor.NodeAndParam> nodes, bool resume,
+        Func<Task<JArray>> check, Action<string>? warn)
     {
-        if(PreviousSeedUnverified(error))
-            return "上次连续育成操作尚未核实，新任务未启动。请到开种设置点「继续上次连续育成」核实原批。若收菜时账号冲突，请先恢复原账号并回主页，再点「核实收菜账号冲突」。若开种尚未提交且未消耗资源，可回主页点「放弃未消耗的开种准备」。已有育成或未知消费不会被自动放弃。";
-        return "启动前检查未通过，新任务未启动。请确认当前模拟器连接及旧育成状态；如需恢复，到开种设置点「继续上次连续育成」，不要手动修改任务记录。";
+        static bool IsPlant(MaaProcessor.NodeAndParam node) => node.Entry is "UmaPlant" or "UmaSeedCycle";
+        if (resume || !nodes.Any(IsPlant)) return;
+        string help;
+        try
+        {
+            var proof = await check();
+            if (proof.FirstOrDefault().Bool("ready") == true) return;
+            help = PreviousSeedHelp;
+        }
+        catch (Exception error) when (error is InvalidOperationException or IOException or TimeoutException
+            or UnauthorizedAccessException or JsonException or System.ComponentModel.Win32Exception)
+        {
+            help = SeedStartPreflightBlockedMessage(error.Message);
+        }
+        if (nodes.All(IsPlant)) throw new InvalidOperationException(help);
+        nodes.RemoveAll(IsPlant);
+        warn?.Invoke("本次已跳过开种，其他日活继续执行。" + help);
     }
+
     public static Task Prepare(List<MaaProcessor.NodeAndParam> nodes, string adbPath, string address, string instanceId = "default")
         => PrepareQueue(nodes, adbPath, address, instanceId);
 
@@ -161,7 +187,10 @@ public static class UmaPublicRuntime
         }
     }
 
-    internal static async Task<string> PrepareQueue(List<MaaProcessor.NodeAndParam> nodes, string adbPath, string address, string instanceId, DailyFailureAttempt? attempt = null)
+    internal static Task<string> PrepareQueue(List<MaaProcessor.NodeAndParam> nodes, string adbPath, string address, string instanceId, DailyFailureAttempt? attempt = null)
+        => PrepareDailyQueue(nodes,adbPath,address,instanceId,attempt,null);
+
+    internal static async Task<string> PrepareDailyQueue(List<MaaProcessor.NodeAndParam> nodes, string adbPath, string address, string instanceId, DailyFailureAttempt? attempt, Action<string>? warn)
     {
         attempt?.At("task_options_failed");
         RequireLiveTaskSelection(nodes);
@@ -171,27 +200,21 @@ public static class UmaPublicRuntime
         if (!File.Exists(adbPath))
             throw new InvalidOperationException("请在设备连接设置中选择本机模拟器的 ADB 设备。");
         var runs = RequireWritableDailyRuns();
-        attempt?.At("seed_preflight_failed");
         var resumeCycle = UmaSeedCycle.IsResumeRequested(instanceId);
-        if (!resumeCycle) {
-            // Prove the previous current owner is safe before ANY selected daily
-            // task can run or any selected task snapshot is changed.
-            JArray proof;
-            try {
-                proof = await Request(new JObject {
+        try
+        {
+            await FilterSeedStart(nodes, resumeCycle, () => {
+                attempt?.At("seed_preflight_failed");
+                return Request(new JObject {
                     ["action"]="preflight_start",
                     ["connection"]=new JObject { ["endpoint"]=endpoint, ["adb_path"]=adbPath }
                 }, "desktop.umaa_seed_cycle");
-            } catch(Exception error) when(error is InvalidOperationException or IOException or TimeoutException) {
-                var message=SeedStartPreflightBlockedMessage(error.Message);
-                attempt?.At(PreviousSeedUnverified(error.Message)?"seed_previous_unverified":"seed_preflight_failed",error);
-                throw new InvalidOperationException(message);
-            }
-            if (proof.FirstOrDefault().Bool("ready") != true)
-            {
-                attempt?.At("seed_previous_unverified");
-                throw new InvalidOperationException(SeedStartPreflightBlockedMessage("seed_new_start_previous_transaction_unverified"));
-            }
+            }, warn);
+        }
+        catch (InvalidOperationException error)
+        {
+            attempt?.At(error.Message == PreviousSeedHelp ? "seed_previous_unverified" : "seed_preflight_failed", error);
+            throw;
         }
         attempt?.At("connection_save_failed");
         var config = Path.Combine(AppContext.BaseDirectory, "config");
@@ -204,7 +227,7 @@ public static class UmaPublicRuntime
         UmaSeedCycle.NormalizeLegacySelection(nodes);
         if (!resumeCycle) {
             UmaHarvestPresets.Apply(nodes);
-            UmaPublicPlant.Apply(nodes);
+            if (nodes.Any(n=>n.Entry=="UmaPlant")) UmaPublicPlant.Apply(nodes);
         }
         UmaSeedCycle.Apply(nodes, instanceId);
         try {

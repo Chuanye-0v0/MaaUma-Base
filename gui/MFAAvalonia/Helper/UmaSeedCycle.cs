@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Security.Cryptography;
+using System.Text;
+using Avalonia.Threading;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -10,6 +14,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using MFAAvalonia.Extensions.MaaFW;
+using UmaCutPanel;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -85,7 +90,7 @@ public static class UmaSeedCycle
         var resumeCycle=!string.IsNullOrWhiteSpace(instanceId) && RequestedModes.TryRemove(instanceId,out var requested) && requested;
         var plants=nodes.Where(n=>n.Entry=="UmaPlant").ToArray();
         if(plants.Length==0) {
-            if(resumeCycle)throw new InvalidOperationException("请选择开种以继续上次连续育成；未启动。");
+            if(resumeCycle)throw new InvalidOperationException("请选择开种并点击「继续原任务」。");
             return;
         }
         if(plants.Length!=1)throw new InvalidOperationException("请只保留一个开种任务；未启动。");
@@ -152,21 +157,68 @@ public static class UmaSeedCycle
             throw new InvalidOperationException("旧连续育成设置不完整，未启动。");
         return BuildResumeOptions(config,endpoint,batchId);
     }
-    private static (JObject State,string BatchId) ReadCurrentBatch(string endpoint) {
+    private sealed record Batch(JObject State,string Id,string Digest)
+    {
+        public bool Pending => (string?)State["status"] is "running" or "paused";
+        public string Phase => (string?)State.SelectToken("current.phase") ?? "";
+        public string Stage => (string?)State["status"] switch
+        {
+            "completed" => "已完成",
+            "ended" => "已结束",
+            _ => Phase switch
+            {
+                "plant" => "开种准备",
+                "wait" => "等待育成",
+                "harvest" => "收菜与因子",
+                _ => "待核对"
+            }
+        };
+        public string Summary
+        {
+            get
+            {
+                string Number(string path) => State.SelectToken(path) is JValue { Type: JTokenType.Integer } v ? v.ToString() : "—";
+                return $"已完成 {Number("completed_cycles")} / {Number("config.cycle.max_cycles")} 局  ·  " +
+                       $"已记录 {Number("tp_spent")} TP、{Number("jewel_spent")} 萝卜";
+            }
+        }
+        public string Hint => (string?)State["reason"] switch
+        {
+            "seed_already_collected" => "已确认空仓，未多计收菜次数。可以按本次设置开始。",
+            "operator_abandon_preparation" => "已放弃未提交的准备，原记录已保留。",
+            _ when !Pending => "按本次设置开始时会先检查游戏里是否已有育成。",
+            "seed_account_requires_user" or "account_connection_conflict" => "请先恢复原账号。收菜入口中断可核实账号冲突。",
+            "seed_uncertain_input_or_account_pause" or "tp_refill_result_unverified" =>
+                "有操作尚未核实。请检查实际消耗，已手动处理完才归档。",
+            "seed_crop_missing_not_a_completed_cycle" => "未找到原育成。若已手动收完，请回主页后归档。",
+            _ when Phase=="plant" => "继续会沿用原设置。未消耗的准备可回主页后放弃。",
+            _ => "可接着上次进度收菜。若已手动处理完，请回游戏主页后归档。"
+        };
+    }
+
+    private static Batch? ReadBatch(string endpoint) {
         var port=endpoint.Split(':').Last();
         var scope=Path.GetFullPath(Path.Combine(UmaPublicRuntime.BackendRoot,"runs","seed-cycles",port));
         var latest=Path.Combine(scope,"latest.json");
-        if(!File.Exists(latest))throw new InvalidOperationException("当前设备没有可继续的连续育成，请使用开始。");
+        if(!File.Exists(latest)) return null;
         var pointer=JObject.Parse(File.ReadAllText(latest));
         var directory=Path.GetFullPath((string?)pointer["directory"] ?? throw new InvalidOperationException("旧任务记录目录缺失，未启动。"));
         if(!string.Equals(Path.GetDirectoryName(directory),scope,StringComparison.OrdinalIgnoreCase)
             || !System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(directory),@"^[0-9]+$"))
             throw new InvalidOperationException("旧任务记录目录无效，未启动。");
-        var state=JObject.Parse(File.ReadAllText(Path.Combine(directory,"state.json")));
-        if((string?)state["endpoint"]!=endpoint)throw new InvalidOperationException("旧连续育成不属于当前设备，未启动。");
-        if((string?)state["status"] is "completed" or "ended")
-            throw new InvalidOperationException("上次连续育成已结束；请使用开始，按本次设置重新检查当前界面。");
-        return (state,Path.GetFileName(directory));
+        var bytes=File.ReadAllBytes(Path.Combine(directory,"state.json"));
+        var state=JObject.Parse(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'));
+        if((string?)state["endpoint"]!=endpoint)
+            throw new InvalidOperationException("这条记录不属于当前设备，请重新选择模拟器。");
+        if((string?)state["status"] is not ("completed" or "ended" or "running" or "paused"))
+            throw new InvalidOperationException("上次育成记录的状态无法识别。");
+        return new Batch(state, Path.GetFileName(directory), Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
+    }
+
+    private static (JObject State,string BatchId) ReadCurrentBatch(string endpoint) {
+        var batch=ReadBatch(endpoint) ?? throw new InvalidOperationException("当前设备没有可继续的育成，请使用开始。");
+        if(!batch.Pending)throw new InvalidOperationException("上次育成已结束，请使用开始。");
+        return (batch.State,batch.Id);
     }
     private static JObject BuildResumeOptions(JObject config,string endpoint,string batchId) {
         // Bind the request to the exact endpoint and numeric directory read above.
@@ -231,13 +283,13 @@ public static class UmaSeedCycle
         if(result.Bool("abandoned")==true && code=="seed_previous_setup_abandoned")
             return "已归档旧开种准备；没有执行游戏动作，也没有启动新任务。确认游戏状态后请另点开始。";
         return code switch {
-            "seed_abandon_previous_not_preparation"=>"没有可放弃的未提交开种准备。如需恢复，请继续上次连续育成。",
-            "seed_abandon_previous_unverified"=>"旧记录仍存在未核实操作、资源或账号风险，未归档。请继续原批或先核实游戏现场。",
+            "seed_abandon_previous_not_preparation"=>"没有可放弃的未提交开种准备。如需恢复，请继续原任务。",
+            "seed_abandon_previous_unverified"=>"旧记录仍存在未核实操作、资源或账号风险，未归档。请继续原任务，已手动处理的可回主页归档。",
             "seed_abandon_observation_unverified"=>"当前画面无法确认，未放弃。请先在游戏中确认育成状态并回到主页；已有育成请继续原任务或收菜。",
             "seed_abandon_owner_changed"=>"旧任务记录已变化，未放弃；请重新核对后再操作。",
             "device_busy"=>"当前设备正在运行任务，请先停止并等待停止完成。",
-            "seed_abandon_read_failed"=>"旧任务记录读取失败，未改原记录；请核对连接和现场，或继续上次连续育成。",
-            _=>"未放弃旧准备。请核对当前设备和游戏状态，或继续上次连续育成。"
+            "seed_abandon_read_failed"=>"旧任务记录读取失败，未改原记录；请核对连接和现场，或点「继续原任务」。",
+            _=>"未放弃旧准备。请核对当前设备和游戏状态，或点「继续原任务」。"
         };
     }
     private static JObject BuildConflictReview(JObject selected,JObject state,string batchId) {
@@ -252,72 +304,225 @@ public static class UmaSeedCycle
             ["attempt_id"]=Path.GetFileName(Path.GetDirectoryName(output))
         };
     }
-    private static async Task<bool> ConfirmReview(Window owner,JObject selected,bool conflict) {
-        var dialog=new Window { Title=conflict?"核实收菜账号冲突":"放弃未消耗的开种准备",Width=510,SizeToContent=SizeToContent.Height,
+    private enum Review { Inspect, Abandon, Conflict, Archive }
+
+    private static async Task<bool> ConfirmReview(Window owner, JObject selected, Review action, Batch batch)
+    {
+        var (title, message, button) = action switch
+        {
+            Review.Archive => ("归档上次育成？",
+                "仅在你已自行处理原育成并核对消耗后使用。归档会保留历史、已用资源和未确认的回执，之后不能再继续原批次。\n\n程序只检查游戏主页，不点击游戏。归档后请另点「开始任务」按新设置执行。",
+                "我已处理完，确认归档"),
+            Review.Conflict => ("核实收菜账号冲突",
+                "请先恢复原账号并回到主页。仅适用于还没有手动收菜或更换育成的情况。核实后保留原批次和消耗，不会自动启动。","我已恢复原账号，核实中断"),
+            _ => ("放弃未消耗的开种准备？",
+                "只放弃未提交、未消耗资源的准备。请确认没有需要接管的育成并回到主页。已保存的配置和历史记录都会保留。","核实并放弃旧准备")
+        };
+        var dialog=new Window { Title=title,Width=504,SizeToContent=SizeToContent.Height,
             CanResize=false,WindowStartupLocation=WindowStartupLocation.CenterOwner };
         var layout=new StackPanel { Spacing=14,Margin=new Thickness(20) };
-        layout.Children.Add(new TextBlock { Text="当前设备："+(string?)selected["endpoint"],TextWrapping=TextWrapping.Wrap });
-        var message=conflict
-            ? "请确认已手动登录回原账号、没有手动收菜或更换育成，并已回到游戏主页。程序不会自动核对账号身份。\n只在收菜尚未操作时归档本次中断，保留原批次、进度和消耗。核实不会启动任务或点击游戏。"
-            : "仅放弃尚未提交、未消耗资源的旧开种准备。\n请先在游戏中确认当前账号没有需要接管的育成，并手动回到主页。程序只读核实原记录和当前页面，不会代替你点击游戏、退还资源或新开一局；旧回执和进度仍保留。\n如果已有育成或操作未核实，请取消并继续原任务。";
+        PacerPolishTheme.Install(dialog);
+        PacerPolishTheme.Bind(layout, Avalonia.Controls.Documents.TextElement.ForegroundProperty, PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(layout, Panel.BackgroundProperty, PacerPolishTheme.Panel);
+        PacerPolishTheme.Bind(dialog, Window.BackgroundProperty, PacerPolishTheme.Panel);
+        layout.Children.Add(new TextBlock { Text=$"设备 {(string?)selected["endpoint"]}   ·   {batch.Stage}", FontWeight=FontWeight.SemiBold });
+        layout.Children.Add(new TextBlock { Text=batch.Summary, TextWrapping=TextWrapping.Wrap });
         layout.Children.Add(new TextBlock { Text=message,TextWrapping=TextWrapping.Wrap });
         var actions=new StackPanel { Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Spacing=10 };
-        var cancel=new Button { Content="取消" };var confirm=new Button { Content=conflict?"我已恢复原账号，核实中断":"核实并放弃旧准备" };
+        var cancel=new Button { Content="取消",IsCancel=true };
+        var confirm=new Button { Content=button };
+        PacerPolishTheme.Secondary(cancel);
+        PacerPolishTheme.Primary(confirm);
         cancel.Click+=(_,_)=>dialog.Close(false);confirm.Click+=(_,_)=>dialog.Close(true);
         actions.Children.Add(cancel);actions.Children.Add(confirm);layout.Children.Add(actions);dialog.Content=layout;
         return await dialog.ShowDialog<bool>(owner);
     }
-    public static Control CreateControls(Func<bool> running,Action? resumeCycle=null,Func<JObject>? abandonConnection=null) {
+
+    internal static Control RecoveryPanel(Func<bool> running, Action? resumeCycle, Func<JObject> connection,
+                                          INotifyPropertyChanged? ownerState=null)
+    {
+        var panel=new StackPanel { Name="SeedRecoveryPanel", Spacing=9 };
+        var title=new TextBlock { Name="SeedRecoveryTitle",Text="上次育成",FontSize=15,FontWeight=FontWeight.SemiBold };
+        var summary=new TextBlock { Name="SeedRecoverySummary", TextWrapping=TextWrapping.Wrap, IsVisible=false };
+        var guidance=new TextBlock { Name="SeedRecoveryHint", TextWrapping=TextWrapping.Wrap, Opacity=.9 };
+        var outcome=new TextBlock { Name="SeedRecoveryResult",TextWrapping=TextWrapping.Wrap, IsVisible=false };
+        var status=new TextBlock { Name="SeedRecoveryPhase", FontSize=12, FontWeight=FontWeight.SemiBold };
+        var badge=new Border { Child=status,Padding=new Thickness(8,3),CornerRadius=new CornerRadius(9),
+            VerticalAlignment=VerticalAlignment.Center, HorizontalAlignment=HorizontalAlignment.Right };
+        var heading=new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing=6 };
+        heading.Children.Add(title);
+        Grid.SetColumn(badge,1);
+        heading.Children.Add(badge);
+        var card=new Border { BorderThickness=new Thickness(1),Name="SeedRecoveryCard",
+            Padding=new Thickness(14,12,12,9),CornerRadius=new CornerRadius(10),Child=panel };
+        PacerPolishTheme.Install(card);
+        PacerPolishTheme.Bind(card,Border.BackgroundProperty,PacerPolishTheme.Panel);
+        PacerPolishTheme.Bind(card,Border.BorderBrushProperty,PacerPolishTheme.Line);
+        PacerPolishTheme.Bind(title,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(summary,TextBlock.ForegroundProperty,PacerPolishTheme.Text);
+        PacerPolishTheme.Bind(guidance,TextBlock.ForegroundProperty,PacerPolishTheme.Sub);
+        PacerPolishTheme.Bind(outcome,TextBlock.ForegroundProperty,PacerPolishTheme.Accent);
+        var tools=new WrapPanel();
+        Button Tool(string key,string text)
+        {
+            var button=new Button { Name="SeedRecovery"+key, Content=text,Margin=new Thickness(0,0,8,5),
+                MinHeight=32, Padding=new Thickness(11,5),CornerRadius=new CornerRadius(6) };
+            if(key=="Resume") PacerPolishTheme.Primary(button);
+            else PacerPolishTheme.Secondary(button);
+            button.Padding=new Thickness(10,5);
+            button.MinHeight=32;
+            button.FontSize=13;
+            tools.Children.Add(button);
+            return button;
+        }
+        var resume=Tool("Resume","继续原任务");
+        var check=Tool("Inspect","重新检测游戏状态");
+        var archive=Tool("Archive","归档并重新开始…");
+        var abandon=Tool("Abandon","放弃未消耗的开种准备…");
+        var account=Tool("Conflict","核实收菜账号冲突…");
+        ToolTip.SetTip(check,"只识别当前画面，不点击、不切号、不修改进度。");
+        ToolTip.SetTip(resume,"只按本批原设置继续，不会重跑其他日活。");
+        ToolTip.SetTip(archive,"手动处理完后使用。保留历史和消耗，归档后另点开始。");
+        panel.Children.Add(heading);panel.Children.Add(summary);panel.Children.Add(guidance);
+        panel.Children.Add(tools);panel.Children.Add(outcome);
+        bool reviewing=false;
+        IDisposable? badgeTone=null, phaseTone=null;
+        Batch? shown=null;
+        string? shownEndpoint=null;
+        void Result(string? text)
+        {
+            outcome.Text=text;
+            outcome.IsVisible=!string.IsNullOrWhiteSpace(text);
+        }
+        void Refresh()
+        {
+            shown=null;shownEndpoint=null;
+            badge.IsVisible=false;
+            summary.IsVisible=false;
+            try
+            {
+                shownEndpoint=connection().Value<string>("endpoint") ?? throw new InvalidOperationException("请选择模拟器。");
+                shown=ReadBatch(shownEndpoint);
+                if(shown==null)
+                    guidance.Text="当前设备没有待处理记录。可以直接开始或检测游戏画面。";
+                else
+                {
+                    badge.IsVisible=true;
+                    status.Text=shown.Stage;
+                    badgeTone?.Dispose(); phaseTone?.Dispose();
+                    phaseTone=status.Bind(TextBlock.ForegroundProperty,new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension(
+                        shown.Pending ? PacerPolishTheme.Warn : PacerPolishTheme.Ok));
+                    badgeTone=badge.Bind(Border.BackgroundProperty,new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension(
+                        shown.Pending ? PacerPolishTheme.WarnSoft : PacerPolishTheme.OkSoft));
+                    summary.Text=shown.Summary;
+                    summary.IsVisible=true;
+                    guidance.Text=shown.Hint;
+                }
+            }
+            catch(InvalidOperationException error) { guidance.Text=error.Message; }
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException)
+            { guidance.Text="暂时读不到上次开种记录，其他日活仍可单独执行。"; }
+            var pending=shown?.Pending==true;
+            resume.IsVisible=pending && resumeCycle!=null;
+            archive.IsVisible=pending;
+            abandon.IsVisible=pending && shown?.Phase=="plant" && shown.State.SelectToken("current.attempt") is JObject;
+            account.IsVisible=pending && shown?.Phase=="harvest" &&
+                (string?)shown.State["reason"] is "seed_account_requires_user" or "account_connection_conflict";
+            tools.IsEnabled=!reviewing;
+            if(running() && !reviewing)guidance.Text="当前任务正在运行，结束后可检测或处理上次育成。";
+        }
+        bool SameRecord(JObject selected,Batch? expected)
+        {
+            var endpoint=selected.Value<string>("endpoint");
+            if(endpoint==null || endpoint!=shownEndpoint || !JToken.DeepEquals(selected,connection()))return false;
+            var fresh=ReadBatch(endpoint);
+            return expected!=null && fresh?.Id==expected.Id && fresh.Digest==expected.Digest && fresh.Pending;
+        }
+        const string changed="设备或进度已变化，请核对后再操作。";
+        resume.Click+=(_,_)=>{
+            try
+            {
+                if(running() || reviewing){Result("请先停止当前任务。");return;}
+                if(!SameRecord(connection(),shown)){Refresh();Result(changed);return;}
+                resumeCycle?.Invoke();
+            }
+            catch(InvalidOperationException error){Result(error.Message);}
+            catch(Exception){Result("未能读取原任务，请核对当前设备和进度。");}
+        };
+        async Task InspectOrResolve(Review action)
+        {
+            if(reviewing || running()){Result("请等当前任务停止后再操作。");return;}
+            var batch=shown;
+            reviewing=true;
+            tools.IsEnabled=false;
+            Result(null);
+            try
+            {
+                var selected=connection();
+                JObject request;
+                if(action==Review.Inspect)
+                {
+                    request=new JObject { ["action"]="inspect_current", ["connection"]=selected.DeepClone() };
+                }
+                else
+                {
+                    if(batch==null || !SameRecord(selected,batch)){Result(changed);return;}
+                    if(TopLevel.GetTopLevel(panel) is not Window owner)return;
+                    request=action switch
+                    {
+                        Review.Conflict => BuildConflictReview(selected,batch.State,batch.Id),
+                        Review.Archive => new JObject { ["action"]="archive_handled",["connection"]=selected.DeepClone(),
+                            ["batch_id"]=batch.Id,["state_sha256"]=batch.Digest },
+                        _ => BuildAbandonRequest(selected)
+                    };
+                    if(action==Review.Abandon)request["batch_id"]=batch.Id;
+                    if(!await ConfirmReview(owner,selected,action,batch))return;
+                    if(running() || !SameRecord(selected,batch)){Result(changed);return;}
+                    if(action!=Review.Abandon)request["confirmed"]=true;
+                }
+                Result(action==Review.Inspect ? "正在检测当前游戏画面…" : "正在核对旧记录和游戏主页…");
+                var rows=await UmaPublicRuntime.Request(request,"desktop.umaa_seed_cycle");
+                if(!JToken.DeepEquals(selected,connection())){Result("设备已切换，请重新检测当前设备。");return;}
+                Result(action==Review.Abandon ? AbandonResultMessage(rows.FirstOrDefault()) :
+                    (string?)rows.FirstOrDefault()?["message"] ?? "没有收到检测结果，请重新检测。");
+            }
+            catch(InvalidOperationException error){Result(error.Message);}
+            catch(Exception){Result("操作未完成，请核对设备和进度后重试。");}
+            finally{reviewing=false;Refresh();}
+        }
+        check.Click+=async(_,_)=>await InspectOrResolve(Review.Inspect);
+        archive.Click+=async(_,_)=>await InspectOrResolve(Review.Archive);
+        abandon.Click+=async(_,_)=>await InspectOrResolve(Review.Abandon);
+        account.Click+=async(_,_)=>await InspectOrResolve(Review.Conflict);
+        void SelectionChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if(e.PropertyName is "CurrentDevice" or "IsRunning")
+                Dispatcher.UIThread.Post(()=>{ if(!reviewing){Result(null);Refresh();} });
+        }
+        panel.AttachedToVisualTree+=(_,_)=>{
+            if(ownerState!=null) ownerState.PropertyChanged+=SelectionChanged;
+            Refresh();
+        };
+        panel.DetachedFromVisualTree+=(_,_)=>{ if(ownerState!=null) ownerState.PropertyChanged-=SelectionChanged; };
+        return card;
+    }
+
+    public static Control CreateControls(Func<bool> running,Action? resumeCycle=null,Func<JObject>? abandonConnection=null)
+        => CreateControls(running,resumeCycle,abandonConnection,null);
+
+    internal static Control CreateControls(Func<bool> running,Action? resumeCycle,Func<JObject>? abandonConnection,
+                                           INotifyPropertyChanged? ownerState) {
         var root=new StackPanel { Spacing=8,Margin=new Thickness(0,8,0,16) };
-        var title=new TextBlock { Text="育成次数",FontSize=15 };
+        if(abandonConnection!=null)
+            root.Children.Add(RecoveryPanel(running,resumeCycle,abandonConnection,ownerState));
+        var title=new TextBlock { Text="育成次数",FontSize=15,FontWeight=FontWeight.SemiBold };
         var count=new NumericUpDown { Minimum=1,Maximum=100,Value=1,FormatString="0",Width=120 };
         var adopt=new CheckBox { Content="等待已有自主育成完成后收菜并继续",IsChecked=false };
-        ToolTip.SetTip(adopt,"仅首次发现已有自主育成时等待，不接管普通育成，不重复开种。已有育成收菜后计为第一轮。");
+        ToolTip.SetTip(adopt,"仅首次发现已有自主育成时等待，不重复开种。已有育成收菜后计为第一轮。");
         var save=new Button { Content="保存育成次数及等待设置" };
-        var hint=new TextBlock { Text="开始按本次设置重新检查当前界面；只有继续按钮才恢复旧连续进度。未勾等待时1次只开种；勾选等待后，若首次发现已有自主育成，则等待、收菜并计为第一轮（1次也可）；没有已有育成时，1次仍只开种。2次及以上按收菜设置循环种收、达标提前停止，循环本身含收菜，无需另外勾选收菜；另勾选的日活（含单独收菜）仍先执行一次，已单独收取的育成不计入循环。缺TP先用药，确认无药才用萝卜，不买药。",TextWrapping=TextWrapping.Wrap };
+        var hint=new TextBlock { Text="1 次只开种，2 次起按收菜设置循环执行。勾选等待后，首次遇到的已有育成会收菜并计入第一轮。",TextWrapping=TextWrapping.Wrap };
         JObject? data=null;
-        bool reviewPending=false;
         root.Children.Add(title);root.Children.Add(count);root.Children.Add(adopt);root.Children.Add(save);root.Children.Add(hint);
-        if(resumeCycle!=null) {
-            var resume=new Button { Content="继续上次连续育成（仅此项 / 原设置）",HorizontalAlignment=HorizontalAlignment.Stretch };
-            resume.Click+=(_,_)=> {
-                if(running() || reviewPending){hint.Text="当前任务或核实尚未结束，等待结束后才能继续。";return;}
-                try{resumeCycle();}catch(Exception error){hint.Text="继续未启动："+error.Message;}
-            };
-            root.Children.Add(resume);
-        }
-        if(abandonConnection!=null) {
-            var abandon=new Button { Content="放弃未消耗的开种准备…",Margin=new Thickness(0,0,8,6) };
-            var account=new Button { Content="核实收菜账号冲突…" };
-            ToolTip.SetTip(account,"手动恢复原账号并回主页后，核实尚未执行操作的收菜中断。");
-            ToolTip.SetTip(abandon,"仅归档已核实无消耗的开种准备，不会自动放弃已有育成或未知消费。先回到游戏主页。") ;
-            async Task Review(bool conflict) {
-                if(running() || reviewPending){hint.Text="请等当前任务完全停止后再核实。";return;}
-                if(TopLevel.GetTopLevel(root) is not Window owner)return;
-                reviewPending=true;account.IsEnabled=abandon.IsEnabled=false;
-                try {
-                    var selected=abandonConnection();
-                    JObject request;
-                    if(conflict) {
-                        var (state,batchId)=ReadCurrentBatch((string)selected["endpoint"]!);
-                        request=BuildConflictReview(selected,state,batchId);
-                    } else request=BuildAbandonRequest(selected);
-                    if(!await ConfirmReview(owner,selected,conflict))return;
-                    if(running() || !JToken.DeepEquals(selected,abandonConnection())) {
-                        hint.Text="任务或所选设备已变化，未处理旧记录。";return;
-                    }
-                    if(conflict)request["confirmed"]=true;
-                    var rows=await UmaPublicRuntime.Request(request,"desktop.umaa_seed_cycle");
-                    hint.Text=conflict ? (string?)rows.FirstOrDefault()?["message"] ?? "未确认核实结果。" : AbandonResultMessage(rows.FirstOrDefault());
-                }catch(InvalidOperationException error){hint.Text=error.Message;}
-                catch(Exception){hint.Text="核实未完成，请先核对当前设备和原任务记录。";}
-                finally{reviewPending=false;account.IsEnabled=abandon.IsEnabled=true;}
-            }
-            abandon.Click+=async(_,_)=>await Review(false);
-            account.Click+=async(_,_)=>await Review(true);
-            var reviews=new WrapPanel();
-            reviews.Children.Add(abandon);reviews.Children.Add(account);root.Children.Add(reviews);
-        }
         save.Click+=async(_,_)=> {
             if(running()){hint.Text="请停止任务后修改次数；运行中的任务设置保持不变。";return;}
             if(data==null)return;
