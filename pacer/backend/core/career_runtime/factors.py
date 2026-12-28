@@ -69,6 +69,13 @@ def execute_factors(runner,worker=None):
         runner.log.event('factor-hold',reason=report.get('reason'))
         if report.get('reason') == 'RuntimeError:factor_picker_list_incomplete_after_retry':
             raise Hold('选卡页仍有因子没读全，尚未确定。继续原局可接着读，不会重复重抽')
+        records = report.get('records') if isinstance(report.get('records'), list) else []
+        any_dispatched = any(
+            isinstance(r, dict) and r.get('status') != 'not_performed_reobserve'
+            for r in records
+        )
+        if not any_dispatched:
+            raise Hold(f"因子阶段暂未就绪（{report.get('reason') or '请检查当前画面'}），尚未点击或扣费，点「继续本轮」可接着处理")
         raise Hold('因子结果或扣费回执未确认，本局暂停，不会重复确认')
     state=report.get('factor_selection') or {}
     if state.get('pending') or not state.get('done'):

@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.32",
+  "based_on_version": "0.8.33",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -3054,6 +3054,7 @@
     "pacer/backend/scripts/validate_event_knowledge.py",
     "pacer/backend/tests/test_uaf_event_energy_and_gold_skill.py",
     "pacer/backend/tests/test_uaf_host_patch_r4.py",
+    "pacer/backend/tests/test_uaf_hotfix_0833.py",
     "pacer/backend/tests/test_uaf_infirmary_auto_cure.py",
     "pacer/backend/tests/test_uaf_opening_and_takeover.py",
     "pacer/backend/tests/test_uaf_r3_gauge_ue.py",

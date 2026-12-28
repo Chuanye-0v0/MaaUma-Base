@@ -294,7 +294,12 @@ def run_settlement(*, d1_root, run_root, output_dir, endpoint, execute=False, ad
             report.setdefault("resume_history", []).append({"prior_reason":saved.get("reason"),
                 "original_report":str(backup),"completed_actions_replayed":False})
         else:
-            output.mkdir(parents=True, exist_ok=False)
+            if output.exists() and (
+                (output / "report.json").exists()
+                or any((output / "capture").glob("*receipt*.json"))
+            ):
+                raise ValueError("settlement_untracked_output_exists")
+            output.mkdir(parents=True, exist_ok=True)
             if finish.get("factor_plan"):
                 report["factor_plan"] = deepcopy(finish["factor_plan"])
         if factors_only:

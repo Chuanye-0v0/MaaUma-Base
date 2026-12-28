@@ -34,6 +34,42 @@ def run_path(value,port,runs):
     return folder
 
 
+def _advance_post_career_tail(runner, page):
+    """Advance only free, read-only post-career settlement tail notices to reach Home."""
+    from core.career_runtime.screen import bright_green
+    if page.has('购买|支付|充值|宝石|消耗|确定因子|重新获得因子|技能获取|继续养成|养成中断'):
+        return False
+    if page.has('^关注训练员$', 300, 530) and (pos := page.point('^取消$|^关闭$', 730, 950, 60, 530)):
+        runner.tap('dismiss-follow-trainer', pos)
+        return True
+    if (page.has('领取成功|活动剧情解锁|解锁角色剧情|获得嘉年华加成技能', 0, 960)
+            and not page.has('取消')
+            and (pos := page.point('^关闭$', 740, 1255, 75, 540))):
+        runner.tap('close-finish-unlock', pos)
+        return True
+    if (page.has('活动奖励|获得的活动积分|活动加成总计', 0, 840)
+            and (pos := page.point('^下一页$|^继续$|^确定$', 1080, 1273, 210, 510))
+            and bright_green(page.im, *pos)):
+        runner.tap('next-activity-points', pos, limit=3)
+        return True
+    if page.has('^完成养成$') and page.has('活动首页|团队编成|编入队伍') and (pos := page.point('^取消$|^关闭$|^前往主页$', 580, 1002, 55, 355)):
+        runner.tap('dismiss-post-career-offer', pos)
+        return True
+    if (page.has('^获得誉名$|^获得称号$', 0, 150) and (pos := page.point('^确定!?$', 1070, 1260, 211, 509))
+            and bright_green(page.im, *pos)):
+        runner.tap('accept-title', pos)
+        return True
+    if page.has('^关闭$', 1065) and page.has('养成信息|继承|场地适应性|育成信息'):
+        runner.tap('close-summary', page.point('^关闭$', 1065))
+        return True
+    if (page.has('评分|总战绩|总成绩|主要获胜经历|战[0-9]+胜|获得奖励|获得道具')
+            and (pos := page.point('^下一页$|^继续$|^确定$', 1080, 1273, 232, 491))
+            and bright_green(page.im, *pos)):
+        runner.tap('next-career-tail', pos, limit=3)
+        return True
+    return False
+
+
 def _verify_next_round_home(runner,index):
     """An empty state file is created before the first frame, even on a failed connection."""
     from core.career_runtime.screen import Hold,home_portal
@@ -47,8 +83,27 @@ def _verify_next_round_home(runner,index):
             'verified_variant','trainee_scans','support_settings')):
         return
     page=runner.page()
-    if not home_portal(page) and runner.return_from_lobby(page):
-        page=runner.page()
+    fade_waits=0
+    for _ in range(8):
+        if page.has('^继续养成$|养成中断|养成中$'):
+            break
+        if home_portal(page):
+            runner.save(batch_home_verified=True)
+            return
+        if runner.return_from_lobby(page):
+            for _poll in range(3):
+                page=runner.page(.45)
+                if home_portal(page) or page.labels:
+                    break
+            continue
+        if _advance_post_career_tail(runner, page):
+            page=runner.page(.55)
+            continue
+        if not page.labels and fade_waits < 2:
+            fade_waits += 1
+            page=runner.page(.40)
+            continue
+        break
     if not home_portal(page) or page.has('^继续养成$|养成中断|养成中$'):
         raise Hold('上局结束后未确认游戏主页，不会自动开下一局')
     runner.save(batch_home_verified=True)

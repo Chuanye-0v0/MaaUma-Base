@@ -222,6 +222,29 @@ def _marked_row(p):
     return None
 
 
+def _marked_unique_course_matches(p, row, turn, marked):
+    """Confirm the green-bracketed row matches a unique scheduled course on this turn."""
+    if marked is None or not _unique_planned_course(row, turn):
+        return False
+    row_badges = [
+        _badge_grade(label) for label, x, yy in p.labels
+        if 245 <= x <= 358 and abs(yy - marked) <= 18
+    ]
+    grades = {g for g in row_badges if g is not None}
+    if grades != {row['grade']}:
+        return False
+    venue = {'oi': '大井'}.get(row['venue_zh'], row['venue_zh'])
+    course = ''.join(t for t, xx, yy in p.labels if xx >= 260 and abs(yy - marked) <= 18)
+    if not all(tok in course for tok in (venue, row['surface_zh'], f"{row['distance_m']}米")):
+        return False
+    from .plan import race_map
+    if any(_calendar_plaque(p, other, 210, 493, 510)
+           for day, other in race_map().values()
+           if day == turn and other['race_id'] != row['race_id']):
+        return False
+    return True
+
+
 def _listed_plaque(p, row, *, marked=None):
     """Use a partial title only on its own graded row with a matching course."""
     for label,x,y in p.labels:
@@ -473,6 +496,14 @@ class Races(RaceControls):
             target = _race_title(name)
             if target and target in _joined_plaque_text(p.labels, 210, 493, 360, 665):
                 return True
+            marked_fc = _marked_row(p)
+            if marked_fc is not None:
+                for c in fan_candidates(p):
+                    if (abs(int(c['y']) - (marked_fc + 21)) <= 32
+                            and c.get('surface') == card.get('surface')
+                            and c.get('meters') == card.get('meters')
+                            and (_race_title(c['name']) == target or c.get('reward') == card.get('reward'))):
+                        return True
         row = self._planned_race_row(name)
         if row and row['grade'] == 'Pre-OP':
             return any(target_visible(p, alias, 210, 493) for alias in row['ocr_names'])
@@ -491,8 +522,10 @@ class Races(RaceControls):
                     return False
             if _calendar_plaque(p,row,210,493,510):
                 return True
-            if marked is None or _listed_plaque(p,row,marked=marked) is None:
+            if marked is None:
                 return False
+            if _listed_plaque(p,row,marked=marked) is None:
+                return _marked_unique_course_matches(p, row, self.state['turn'], marked)
             if (_calendar_plaque(p,row,210,493,510,corroborated=True)
                     or not any(409 < x < 610 and 309 <= y < 440 for _,x,y in p.labels)):
                 return True

@@ -521,10 +521,12 @@ class Events:
             previous = None
             unrelated = 0
             old_names = [_key(s) for s in names]
-            for attempt in range(10):
+            for attempt in range(12):
                 current = self.page(.42 if not attempt else .28)
                 fresh = button_points(current)
                 if current.has('^选项$') or len(fresh) != len(points):
+                    if current.has('^选项$') and attempt in (4, 8) and (retry_back := current.point('^关闭$', 680)):
+                        self.tap('hide-effects', retry_back, limit=3)
                     previous = None
                     unrelated = 0
                     mismatch = '返回事件后选项布局变化'

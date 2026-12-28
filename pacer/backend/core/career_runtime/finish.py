@@ -145,8 +145,8 @@ class FreeFinish:
             self.save(factor_review=True)
             self.tap('keep-first-factor',point,limit=1)
             return True
-        if (self.state.get('factor_review') and p.has('^确定因子确认$',0,118)
-                and p.has('确定获得该因子|将无法重新获得因子') and p.has('^取消$',1080)
+        if (self.state.get('factor_review') and p.has('^确定因子确认$|^选择因子确认$',0,118)
+                and p.has('确定获得该因子|将无法重新获得因子|将无法变更因子') and p.has('^取消$',1080)
                 and p.has('^确定$',1080,1266,420,661) and bright_green(p.im,518,1180)):
             if self.state.get('factor_submitted'):
                 return False

@@ -432,11 +432,13 @@ class Finish(Skills,FreeFinish):
                 self.tap('review-scenario-evolution',res['point'],limit=2)
                 return True
             raise Hold('剧本技能进化分支未确认，已保留当前页面请人工确认')
-        if (p.has('^技能进化确认$', 0, 480)
-                and p.has('是否确定进化技能|进化后将覆盖|进化技能|未选择')
-                and (pos := p.point('^确定$', 740, 1255, 360, 670))
-                and bright_green(p.im, *pos)):
-            self.log.shot(p.im, 'evolution')
-            self.tap('evolution-submit', pos, limit=2)
-            return True
+        if (p.has('^(?:剧本)?技能进化确认$', 0, 480)
+                and p.has('是否确定进化技能|尚未选择进化剧本技能|进化后将覆盖|进化技能|未选择')):
+            pos = p.point('^确定$', 740, 1255, 360, 670)
+            if not pos and p.has('^取消$', 1080, 1255, 60, 340) and bright_green(p.im, 518, 1184):
+                pos = (518, 1184)
+            if pos and bright_green(p.im, *pos):
+                self.log.shot(p.im, 'evolution')
+                self.tap('evolution-submit', pos, limit=2)
+                return True
         return False
