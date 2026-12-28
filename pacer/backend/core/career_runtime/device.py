@@ -557,8 +557,28 @@ class Device:
             raise Hold('设备离线或命令失败，未切换实例')
         return res.stdout
 
+    def _run_readonly(self, *args):
+        """Read-only ADB probe/capture: on transient TCP drop, reconnect same serial once."""
+        try:
+            return self._run(*args)
+        except Halt:
+            raise
+        except Hold:
+            if not str(getattr(self, 'serial', '')).startswith('127.0.0.1:'):
+                raise
+            try:
+                self.ensure_connected()
+            except Halt:
+                raise
+            except Hold:
+                pass
+            log = getattr(self, 'log', None)
+            if hasattr(log, 'wait'):
+                log.wait(0.2)
+            return self._run(*args)
+
     def foreground(self):
-        window = self._run('shell','dumpsys','window').decode(errors='ignore')
+        window = self._run_readonly('shell','dumpsys','window').decode(errors='ignore')
         if not re.search(r'mCurrentFocus=Window\{[^\r\n}]*\s'+re.escape(GAME)+r'/',window):
             raise Halt('当前前台并非国服游戏，已停止')
         if re.search(r'mCurrentFocus=[^\r\n]*(?:PayActivity|PaymentActivity)',window,re.I):
@@ -639,11 +659,11 @@ class Device:
         self.capture_backend = 'adb'
         if self.raw:
             try:
-                frame = parse_adb_raw_screencap(self._run('exec-out','screencap'))[0]
+                frame = parse_adb_raw_screencap(self._run_readonly('exec-out','screencap'))[0]
             except ValueError:
                 self.raw = False
         if not self.raw:
-            raw = self._run('exec-out','screencap','-p')
+            raw = self._run_readonly('exec-out','screencap','-p')
             frame = cv2.imdecode(np.frombuffer(raw, np.uint8),cv2.IMREAD_COLOR)
         if frame is None:
             raise Hold('没有取得截图')

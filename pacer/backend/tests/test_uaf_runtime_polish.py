@@ -202,6 +202,48 @@ class FrameTests(unittest.TestCase):
         self.assertEqual(dev.capture_backend, 'adb')
         dev._run.assert_called_once_with('exec-out', 'screencap')
 
+    def test_readonly_foreground_reconnects_same_serial_once_without_resending_input(self):
+        focus = b'mCurrentFocus=Window{1 u0 com.bilibili.umamusu/MainActivity}'
+        def make_dev():
+            dev = device.Device.__new__(device.Device)
+            dev.serial = '127.0.0.1:16384'
+            dev.log = Mock()
+            dev.size = (720, 1280)
+            dev.last_frame = np.zeros((1280, 720, 3), np.uint8)
+            dev.action_count = 0
+            dev.capture_backend = 'mumu-ipc'
+            dev.ensure_connected = Mock()
+            return dev
+
+        # Case A: transient drop on foreground() reconnects once, then sends input once.
+        dev = make_dev()
+        dev._run = Mock(side_effect=[device.Hold('设备离线或命令失败，未切换实例'), focus, b''])
+        dev.tap('view-race-result', 254, 1174)
+        dev.ensure_connected.assert_called_once_with()
+        calls = [c.args for c in dev._run.call_args_list]
+        self.assertEqual(calls, [
+            ('shell', 'dumpsys', 'window'),
+            ('shell', 'dumpsys', 'window'),
+            ('shell', 'input', 'tap', 254, 1174),
+        ])
+
+        # Case B: persistent offline raises Hold and never sends input.
+        dev = make_dev()
+        dev._run = Mock(side_effect=[device.Hold('设备离线或命令失败，未切换实例'), device.Hold('设备离线或命令失败，未切换实例')])
+        with self.assertRaises(device.Hold):
+            dev.tap('view-race-result', 254, 1174)
+        dev.ensure_connected.assert_called_once_with()
+        self.assertFalse(any(c.args[:2] == ('shell', 'input') for c in dev._run.call_args_list))
+
+        # Case C: input tap failure itself is NEVER retried.
+        dev = make_dev()
+        dev._run = Mock(side_effect=[focus, device.Hold('设备离线或命令失败，未切换实例')])
+        with self.assertRaises(device.Hold):
+            dev.tap('view-race-result', 254, 1174)
+        dev.ensure_connected.assert_not_called()
+        input_calls = [c.args for c in dev._run.call_args_list if c.args[:2] == ('shell', 'input')]
+        self.assertEqual(len(input_calls), 1)
+
     def test_resolve_mumu_instance_from_nemu_xml_and_port_formula(self):
         root = self.root / 'mumu_test'
         for idx, port in ((0, 16384), (3, 16999)):
