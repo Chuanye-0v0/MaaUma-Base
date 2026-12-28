@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 
 from ..career_runtime.screen import Hold
+from ..auto_trainer.larc_target_skills import scenario_skill_catalog
 from ..career_runtime.skills import TerminalSkills, terminal_identity
 
 _APTITUDE_KEYS = ('turf', 'dirt', 'short', 'mile', 'middle', 'long', 'leader', 'front', 'betweener', 'chaser')
@@ -38,7 +39,7 @@ def _roster_aptitudes(data_dir: str) -> dict[str, dict[str, str]]:
 
 @lru_cache(maxsize=2)
 def _planner_skill_restrictions(backend_root: str) -> dict[str, dict[str, frozenset[str]]]:
-    path = Path(backend_root) / 'data' / 'skills' / 'cn_larc_end' / 'cn_skill_planner_catalog.json'
+    path = scenario_skill_catalog(backend_root, 'uaf') / 'cn_skill_planner_catalog.json'
     if not path.is_file():
         return {}
     rows = json.loads(path.read_text(encoding='utf-8')).get('skills') or []
@@ -289,7 +290,7 @@ def _norm_evo_key(text: object) -> str:
 
 @lru_cache(maxsize=2)
 def _catalog_skill_id_index(backend_root: str) -> dict[str, str]:
-    path = Path(backend_root) / 'data' / 'skills' / 'cn_larc_end' / 'cn_skill_planner_catalog.json'
+    path = scenario_skill_catalog(backend_root, 'uaf') / 'cn_skill_planner_catalog.json'
     if not path.is_file():
         return {}
     rows = json.loads(path.read_text(encoding='utf-8')).get('skills') or []
@@ -579,7 +580,16 @@ class Skills(TerminalSkills):
                     return True
                 # Apply the same aptitude reading to the first purchase and its saved goal.
                 self._terminal_snapshot = filtered
-            return super().run_terminal_session(p)
+                if self.plan.get('uaf_parent_ue_finish') is True and self.plan.get('mode')=='parent':
+                    from .ue_panel import observe
+                    p=observe(self,p)
+                    self._terminal_page=p
+            done=super().run_terminal_session(p)
+            if done and self.plan.get('uaf_parent_ue_finish') is True and self.plan.get('mode')=='parent':
+                from .ue_panel import receipt
+                audit=receipt(learn)
+                if audit:self.log.event('parent-ue-result',**audit)
+            return done
         finally:
             self._terminal_page = None
             self._terminal_snapshot = None
@@ -608,6 +618,8 @@ class Skills(TerminalSkills):
                 self.plan, page=page, eyes=eyes, identity=identity,
                 assets=getattr(self, 'assets', None),
             )
+            if page is not None and self.plan.get('uaf_parent_ue_finish') is True:
+                self.save(ue_finish_aptitudes=apts)
             return filter_parent_terminal_list(snap, apts)
         return snap
 

@@ -419,6 +419,23 @@ def apply_race_preference(api, prepared, output, context, preference_path):
     report = api.replan(source_report_path=Path(prepared["planner_report_path"]),
         planner_catalog=Path(context["planner_catalog"]), output_dir=output,
         build_context=context, preference_profile=api.load_preference(preference_path))
+    if (target_enabled and context.get("terminal_build") is True and
+            getattr(api,"uaf_parent_ue_root",None) is not None):
+        # The parent module can only propose a second dry run. D1 still owns
+        # eligibility, immutable price evidence, validation and all purchases.
+        root=Path(api.uaf_parent_ue_root)
+        try:
+            plan=_read(root.parent/"plan.json")
+            if plan.get("uaf_parent_ue_finish") is True and plan.get("mode")=="parent":
+                path=Path(__file__).resolve().parents[1]/"core/uaf_cn/parent_ue.py"
+                spec=importlib.util.spec_from_file_location("_uaf_parent_ue",path)
+                helper=importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(helper)
+                report=helper.recommend(api,root,plan,prepared,output,context,
+                    preference_path,target_diagnostic,report,_target_policy().validate_target_plan)
+        except (ValueError,KeyError,OSError,TypeError,ImportError,AttributeError,RuntimeError) as exc:
+            # Nothing has been sent to selection. Keep the original valid plan.
+            (output/"ue-skip.txt").write_text(type(exc).__name__,encoding="utf-8")
     result = api.publish(output, report, manifest)
     if timing is not None:
         result["classic_policy_path"] = str(output / "classic_policy.json")

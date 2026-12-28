@@ -470,9 +470,19 @@ class Races(RaceControls):
                     return False
             if _calendar_plaque(p,row,210,493,510):
                 return True
-            if marked is not None and (_calendar_plaque(p,row,210,493,510,corroborated=True)
+            if marked is None or _listed_plaque(p,row,marked=marked) is None:
+                return False
+            if (_calendar_plaque(p,row,210,493,510,corroborated=True)
                     or not any(409 < x < 610 and 309 <= y < 440 for _,x,y in p.labels)):
-                return _listed_plaque(p,row,marked=marked) is not None
+                return True
+            # A decorated heading can lose one glyph. Only go to review when
+            # the marked row itself has the full title and a unique course.
+            title = _race_title(name)
+            heading = _joined_plaque_text(p.labels,309,440,410,609)
+            if (len(title) >= 5 and len(heading) == len(title)-1
+                    and title_cluster(p,name,marked-18,marked+93,141) is not None
+                    and _unique_planned_course(row,self.state['turn'])):
+                return any(heading == title[:i] + title[i+1:] for i in range(len(title)))
         return False
 
     def find_race_in_list(self, p, name):

@@ -296,10 +296,18 @@ def _uaf_roster_by_name(data_dir: str) -> dict[str, tuple[list[str], dict[str, s
     return grouped
 
 
+def scenario_skill_catalog(backend_root, scenario, *, fallback=None):
+    """Keep L'Arc IDs frozen. Older installs without the UAF bundle keep their prior data."""
+    root = Path(backend_root) / "data" / "skills"
+    if scenario == "uaf" and (root / "cn_uaf_end" / "cn_skill_planner_catalog.json").is_file():
+        return root / "cn_uaf_end"
+    return Path(fallback) if fallback is not None else root / "cn_larc_end"
+
+
 @lru_cache(maxsize=2)
 def _uaf_evolution_base_index(backend_root: str) -> tuple[dict[str, set[str]], set[str]]:
     root = Path(backend_root)
-    cat_path = root / "data/skills/cn_larc_end/cn_skill_planner_catalog.json"
+    cat_path = scenario_skill_catalog(root, "uaf") / "cn_skill_planner_catalog.json"
     id_index: dict[str, str] = {}
     if cat_path.is_file():
         for row in json.loads(cat_path.read_text(encoding="utf-8")).get("skills") or ():
@@ -452,7 +460,9 @@ def read_current_stats(run_root, progress, *snapshots, terminal=False):
 def load_knowledge(planner_catalog):
     """Load U3 without replacing D1's core or scripts packages."""
     u3_root = Path(__file__).resolve().parents[2]
-    catalog_dir = u3_root / "data/skills/cn_larc_end"
+    uaf = scenario_skill_catalog(u3_root, "uaf")
+    catalog_dir = (uaf if planner_catalog and Path(planner_catalog).resolve() == uaf / "cn_skill_planner_catalog.json"
+                   else scenario_skill_catalog(u3_root, "larc"))
     def module(name, path):
         spec = importlib.util.spec_from_file_location(name, path)
         result = importlib.util.module_from_spec(spec)

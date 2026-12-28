@@ -85,10 +85,8 @@ class PortraitCareer:
         im=self.dev.capture(wait)
         p=Page(im,self.eyes.scan(im))
         protected=p.text
-        from .tp import PROMPT
-        if (self.state.get('entry_pending') and self.state.get('checked_deck')
-                and not self.state.get('entered') and getattr(self,'allow_start',False)
-                and any(getattr(self,'tp_left',{}).values()) and PROMPT.search(p.text)):
+        from .tp import PROMPT, may_refill
+        if PROMPT.search(p.text) and may_refill(self):
             # Route only the scoped TP modal to the opening recognizer.
             # Account, storefront, payment and deletion guards remain active.
             protected=PROMPT.sub('',protected)
@@ -221,11 +219,11 @@ class PortraitCareer:
                 return ctx._acted() if fn(ctx,page) else NEXT_HANDLER
             return dispatch
         cls=type(self)
-        from .modals import dismiss_unowned_reversible_modal, resume_interrupted_career
+        from .modals import dismiss_date_change, dismiss_unowned_reversible_modal, resume_interrupted_career
         return PageRoute(
             checkpoint=lambda ctx: ctx.log.check(),
             observe=lambda ctx,index:ctx.page(),limit=max_steps,
-            handlers=(cls._loading, cls._opening, cls._mid_visit, cls._finish,
+            handlers=(cls._loading, handler(dismiss_date_change), cls._opening, cls._mid_visit, cls._finish,
                       cls._active_turn, handler(cls.route),
                       handler(dismiss_unowned_reversible_modal),
                       handler(resume_interrupted_career),

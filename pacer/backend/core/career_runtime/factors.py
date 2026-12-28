@@ -48,7 +48,15 @@ def execute_factors(runner,worker=None):
             runner.log.save(name,record)
     if not runner.state.get('factor_worker'):
         runner.save(factor_worker=True)
-    runner.log.event('factor',message='按本局方案评估因子，达标即停')
+    if runner.state.get('picker_only'):
+        message='逐组读取已有因子并评分，不再重抽'
+    elif (plan.get('factor_profile') or {}).get('requirements'):
+        message='按方案检查达标条件，达标即停'
+    elif plan.get('rerolls'):
+        message='按本局预算重抽，在选卡页逐组读全后评分'
+    else:
+        message='本局不重抽'
+    runner.log.event('factor',message=message)
     if worker is None:
         from scripts.larc_autonomy_skills import run_settlement_stage
         worker=run_settlement_stage
@@ -59,6 +67,8 @@ def execute_factors(runner,worker=None):
             or report.get('turn_index')!=turn or report.get('endpoint')!=endpoint
             or report.get('factor_plan')!=plan or report.get('final_page')!='factors_committed'):
         runner.log.event('factor-hold',reason=report.get('reason'))
+        if report.get('reason') == 'RuntimeError:factor_picker_list_incomplete_after_retry':
+            raise Hold('选卡页仍有因子没读全，尚未确定。继续原局可接着读，不会重复重抽')
         raise Hold('因子结果或扣费回执未确认，本局暂停，不会重复确认')
     state=report.get('factor_selection') or {}
     if state.get('pending') or not state.get('done'):
@@ -67,5 +77,8 @@ def execute_factors(runner,worker=None):
     why={'factor_list_not_fully_recognized':'因子列表未读全，保留原结果',
          'target_factors_met':'目标已达成','configured_reroll_limit':'达到本局上限',
          'reroll_unavailable_or_budget':'重抽不可用或超出本局预算'}.get(state.get('limit_reason'),'已确认保留结果')
+    if state.get('limit_reason') == 'picker_scored':
+        label='原因子' if state['best_roll']==0 else f"新因子 {state['best_roll']}"
+        why=f"已比较 {len(state['picker_scores'])} 组，保留{label}（{state['retained']['score']:g} 分）"
     runner.log.event('factor-done',message=f"{why} · 重抽 {state.get('rolls',0)} 次 · TP {state.get('tp_spent',0)} · 萝卜 {state.get('jewel_spent',0)}")
     return True

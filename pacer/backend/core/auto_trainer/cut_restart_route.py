@@ -20,7 +20,7 @@ from core.execution_frames import ExecutionFrames
 from core.native_capture_adb import adb_for_capture
 from core.perception import Perception
 from core.coordinates import CoordinateConfig,CoordinateScaler
-from core.auto_trainer.cut_tp_refill import analyze_tp_refill,analyze_tp_controls,tp_resource_shortage,_foreground,_green_enabled,energy_drink_30
+from core.auto_trainer.cut_tp_refill import refill_entry_allowed,analyze_tp_refill,analyze_tp_controls,tp_resource_shortage,_foreground,_green_enabled,energy_drink_30
 from core.auto_trainer.transition_wait import connecting_overlay_visible,career_comic_loading_visible,TransitionBudget
 from core.auto_trainer.cut_friend_support import empty_friend_slot,choose_friend_support,target_from_profile
 from core.auto_trainer.runtime_control import Reobserve,input_guard
@@ -160,8 +160,9 @@ def analyze_restart_frame(path, *, config, phase, references=None, reader=None, 
     if career_comic_loading_visible(image):
         return {**result,'state':'wait','reason':'restart_loading_comic','next_phase':phase}
     remaining=remaining_resources or {'tp_items':config.max_tp_items,'carrots':config.max_carrots}
-    refill_entry_verified=ordinary_start_verified or support_start_verified
-    if phase in {'setup','starting','refill','opening','refill_return'} and refill_entry_verified:
+    refill_entry_verified=refill_entry_allowed(
+        phase, support_start_verified=support_start_verified, ordinary_start_verified=ordinary_start_verified)
+    if refill_entry_verified:
         refill=analyze_tp_refill(image,remaining=remaining,selected_resource_kind=selected_resource_kind,
             returning=phase=='refill_return' or (refill_selection or {}).get('stage')=='confirmed',reader=reader,
             medicine_enabled=config.max_tp_items>0,carrots_enabled=config.max_carrots is None or config.max_carrots>0,
@@ -175,7 +176,7 @@ def analyze_restart_frame(path, *, config, phase, references=None, reader=None, 
         return {**result,'reason':'account_login_conflict'}
     if '养成结束确认' in text and '养成结束' in text:
         return {**result,'state':'existing_career_handoff','reason':'career_end_confirmation_visible'}
-    if phase in {'setup','starting','refill','opening','refill_return'} and refill_entry_verified:
+    if refill_entry_verified:
         shortage=tp_resource_shortage(tokens,boxes,selected_resource_kind=selected_resource_kind)
         if shortage is not None:
             if shortage.get('center'):shortage['center']=[round(v*scale) for v in shortage['center']]
@@ -207,7 +208,7 @@ def analyze_restart_frame(path, *, config, phase, references=None, reader=None, 
 
     # Refill is permitted only while starting the next ordinary cut attempt.
     tp=('TP' in text or '训练值' in text or '训练点' in text)
-    if phase in {'setup','starting','refill','opening'} and tp and refill_entry_verified:
+    if refill_entry_verified and phase!='refill_return' and tp:
         if any(t in text for t in ('训练值不足','TP不足','是否恢复训练值','是否回复训练值','是否进行回复','是否进行恢复')) and not any(t in text for t in ('竞技值不足','RP不足')):
             return action('open_tp_refill',('恢复','回复','确定','OK'),'refill')
         if any(t in text for t in ('恢复TP','回复TP','恢复训练值','回复训练值')):

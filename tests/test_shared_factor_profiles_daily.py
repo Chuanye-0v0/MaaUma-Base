@@ -463,3 +463,39 @@ def test_picker_scan_cannot_reopen_a_paid_sheet_or_replay_an_unknown_payment(api
     with pytest.raises(RuntimeError):
         api.choose(unowned,ctx)
     assert "picker_scan" not in ctx["factor_selection"]
+
+
+def test_daily_paid_and_free_receipts_precede_carousel_scoring(api):
+    from core.autonomous_training.harvest import HarvestRunner, mark_harvest_dispatch, authorize_harvest_action
+    ctx=context(profile(),rerolls=3,tp=10,jewels=0)
+    free=dict(resource="free",amount=0)
+    start=dict(observation([],complete=False,**free),factor_multi_offer=True)
+    new=dict(observation([],complete=False),factor_sheet_kind="rerolled",
+             actions={"factor_reroll":{},"open_factor_choices":{}})
+    last=dict(observation([],complete=False),factor_sheet_kind="last_reroll",
+              actions={"open_factor_choices":{}},factor_reroll_cost=None)
+    def card(i):
+        return dict(observation([factor(W1,[1,3,2][i])]),factor_sheet_kind="picker",factor_card=i,
+                    actions={"factor_card_older":{},"factor_card_newer":{},"confirm_factors":{}})
+    frames=[start,modal(**free),new,modal(),last,*[card(i) for i in (2,1,0,1)],
+            dict(endpoint=ADDRESS,page="factor_confirm",actions={"confirm_factor_choice":{}}),
+            dict(endpoint=ADDRESS,page="training_complete",actions={"close_completed_training":{}}),
+            dict(endpoint=ADDRESS,page="home",actions={})]
+    log,progress=[],[]
+    device=SimpleNamespace(context=ctx,endpoint=ADDRESS,capture=lambda:frames[0])
+    def step(action,stop):
+        shown=frames.pop(0)
+        authorize_harvest_action(action,shown,ctx)
+        mark_harvest_dispatch(action,shown,ctx,"offline")
+        log.append(action)
+        return dict(action_id=action,performed=True,endpoint=ADDRESS,observation=frames[0])
+    device.step=step
+    runner=HarvestRunner(device,progress.append,threading.Event())
+    out=runner.run(update_team=False,execute=True,learn_skills=False)
+    assert out["ok"],out["reason"]
+    assert log==["factor_reroll","confirm_factor_reroll"]*2+["open_factor_choices","factor_card_older",
+                "factor_card_older","factor_card_newer","confirm_factors","confirm_factor_choice","close_completed_training"]
+    state=out["factor_selection"]
+    assert state["picker_scores"]==[10,30,20] and state["best_roll"]==1
+    assert state["rolls"]==2 and state["free_rolls"]==1 and state["tp_spent"]==10 and state["jewel_spent"]==0
+    assert not any("保留初次结果" in str(msg) for msg in progress)

@@ -259,6 +259,24 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                     updateNote,
                     strategyNote
                 }}));
+                if(parent && kind=="career")
+                {
+                    var chase=new CheckBox {
+                        Name=prefix+"UafParentUeFinish",
+                        Content="种马终局冲 UE",
+                        IsChecked=options["uaf_parent_ue_finish"]?.Type==JTokenType.Boolean
+                            && (bool)options["uaf_parent_ue_finish"]!
+                    };
+                    chase.IsCheckedChanged+=(_,_)=>{
+                        if(chase.IsChecked==true)options["uaf_parent_ue_finish"]=true;
+                        else options.Remove("uaf_parent_ue_finish");
+                        Emit();
+                    };
+                    Children.Add(SettingsCard(prefix+"UafParentUeCard",new StackPanel{Spacing=6,Children={
+                        chase,
+                        Note("仅限清单补学。保留必学、优先与进化技能，预计有机会到 UE 时调整备选升级及补分技能。已达标或无法估分时沿用原方案。")
+                    }}));
+                }
                 return;
             }
             var strategyCardBody=new StackPanel{Spacing=12};

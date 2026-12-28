@@ -307,8 +307,11 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
             return report, 0
         if d1 is None:
             raise ValueError("terminal_skill_root_missing")
-        catalogs = (Path(__file__).resolve().parents[1] / "data/skills/cn_larc_end" if purchase_policy["enabled"]
-                    else d1 / "data/skills/cn-20260916")
+        from core.auto_trainer.larc_target_skills import scenario_skill_catalog
+        catalogs = (scenario_skill_catalog(Path(__file__).resolve().parents[1], scenario)
+                    if purchase_policy["enabled"] else d1 / "data/skills/cn-20260916")
+        if scenario == "uaf" and catalogs.name == "cn_uaf_end":
+            external_skill_db_path = catalogs / "skill_database.json"
         resolver, planner = (catalogs / name for name in (
             "cn_skill_resolver_catalog.json", "cn_skill_planner_catalog.json"))
         database = Path(external_skill_db_path).resolve(strict=True)

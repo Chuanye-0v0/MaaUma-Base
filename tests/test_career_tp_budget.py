@@ -185,3 +185,64 @@ def test_tp_modal_does_not_disable_payment_guard(tp):
     with pytest.raises(tp.Hold) as error:
         page('训练值不足')
     assert type(error.value) is tp.Hold
+
+
+def test_support_start_refill_before_final_confirmation(tp, monkeypatch):
+    """CN can ask for a drink on the deck, before there is a price or entry intent."""
+    from core.career_runtime.portrait import PortraitCareer
+    c, _ = run(tp)
+    c.state = {'checked_deck': True, 'entered': False}
+    c.tp_left = {'tp_items': 1, 'carrots': 0}
+    c.save = c.state.update
+    c.eyes = Mock()
+    c.dev = Mock()
+    def frame(*labels):
+        c.eyes.scan.return_value = {'tokens': [
+            dict(text=text, confidence=.99, bbox=[10, y-5, 110, y+5])
+            for text, y in labels
+        ]}
+        return PortraitCareer.page(c)
+    p = frame(('还需4训练值才可开始养成', 610), ('是否回复训练值？', 670))
+    confirm = stage('confirm_tp_refill', resource_kind='tp_items',
+                    resource_amount=1, selected_units=1,
+                    preview_resource_before=47, preview_resource_after=46)
+    actions = [stage('open_tp_refill'), stage('choose_tp_item'), stage('minimize_tp_refill'),
+               stage('select_one_tp_refill'), confirm, confirm,
+               stage('close_tp_result', reported_resource_kind='tp_items', reported_resource_delta=1)]
+    monkeypatch.setattr(tp, 'recognize', Mock(side_effect=actions))
+    for _ in range(6):
+        assert tp.handle(c,p)
+        assert not c.state.get('entry_pending') and not c.state.get('spent_tp')
+    deck=frame(('协助卡编成',182), ('开始养成！',1070), ('效果一览',1070))
+    assert tp.handle(c,deck)
+    assert not tp.handle(c,deck)
+    assert not c.state['refill_flow']
+    assert c.state['entry_refill']==dict(kind='tp_items',amount=1,verified=True)
+    assert [x.args[0] for x in c.tap.call_args_list].count('confirm_tp_refill')==1
+    with pytest.raises(tp.Hold):
+        tp.handle(c,p)
+
+
+@pytest.mark.parametrize('scope',['disabled','entered','no_deck','no_start','invalid_price','rp','deletion','pay'])
+def test_early_refill_preserves_boundaries(tp, scope):
+    from core.career_runtime.portrait import PortraitCareer
+    from core.career_runtime.screen import Halt
+    c, p=run(tp)
+    c.state={'checked_deck':True}
+    if scope=='disabled': c.tp_left=tp.freeze(None)
+    if scope=='entered': c.state['entered']=True
+    if scope=='no_deck': c.state['checked_deck']=False
+    if scope=='no_start': c.allow_start=False
+    if scope=='invalid_price': c.state.update(entry_pending=True, spent_tp=60)
+    if scope=='rp': p.has=lambda *_:True
+    if scope in ('deletion','pay'):
+        c.eyes=Mock()
+        c.dev=Mock()
+        label='删除确认' if scope=='deletion' else '确认支付'
+        c.eyes.scan.return_value=dict(tokens=[dict(text='是否回复训练值'+label,confidence=.99,bbox=[0,100,400,200])])
+        with pytest.raises(Halt):
+            PortraitCareer.page(c)
+    else:
+        with pytest.raises(tp.Hold):
+            tp.handle(c,p)
+    c.tap.assert_not_called()

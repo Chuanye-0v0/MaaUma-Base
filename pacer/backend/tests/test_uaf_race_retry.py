@@ -1303,3 +1303,75 @@ def test_resume_can_scroll_towards_a_missing_race(tmp_path):
     assert h.state['race']['phase'] == 'menu'
     assert names(h) == ['scroll-races']
     assert h.tap.call_args.args[1] == (410,930,410,785,620)
+
+
+@pytest.mark.parametrize('name', ['宝石榴石', '宝石石', '钻石花', '胡萝卜星'])
+def test_ranking_name_is_not_currency(tmp_path, name):
+    h=host(tmp_path)
+    won=frame(('第1名',165,302),('初级新人战',200,522),('人气第1',620,733),
+              (name,366,985),('人气第13',620,1021),('重新挑战',204,1178),('下一页',510,1178))
+    assert h.race_screen(won)
+    assert names(h)==['rank-next']
+    assert h.state['race']['phase']=='ranked'
+
+
+def test_losing_result_uses_same_filtered_retry_text(tmp_path):
+    h=host(tmp_path)
+    lost=frame(('第2名',165,302),('初级新人战',200,522),('人气第1',620,733),
+               ('钻石花',366,985),('人气第13',620,1021),('重新挑战',204,1178),('下一页',510,1178))
+    proof=dict(rank=2,box=[66,1139,284,78],screen_size=[720,1280])
+    with patch.object(clock,'read_result_entry_and_candidate',return_value=(proof,None)) as reader:
+        assert h.race_screen(lost)
+        assert '钻石花' not in reader.call_args.args[1]
+    assert names(h)==['open-race-retry']
+
+
+@pytest.mark.parametrize('warning', ['使用宝石','购买宝石','宝石不足','支付','兑换','消耗宝石','宝石','宝石×10'])
+def test_currency_guard_still_applies_at_standings_coordinates(tmp_path, warning):
+    for p in [frame(('第2名',165,302),('初级新人战',200,522),('人气第1',620,733),
+                    (warning,366,985),('人气第13',620,1021),('重新挑战',204,1178),('下一页',510,1178)),
+              modal((warning,366,985),('人气第13',620,1021))]:
+        h=host(tmp_path)
+        with pytest.raises(Hold,match='购买'):
+            h.race_screen(p)
+        assert not names(h)
+
+
+def _senior_mile_page(*, marked=True, header='维多利英里赛', title='维多利亚英里赛',
+                      date='高级5月上半月', course='东京草地1600米(英里)逆', grade='GI'):
+    page=frame(('赛事一览',92,44),('高级5月上半月',242,53),('GI',511,279),(header,511,356),
+               (date,359,650),('推荐!',635,718),(grade,293,742),(course,470,742),
+               (title,144,776),('GI',293,895),('船桥泥地1600米(英里)逆',471,895),
+               ('柏市纪念',145,934),('预测',139,1082),('参赛',360,1083),('参赛计划',604,1082))
+    page.im[1046:1118,221:500]=(32,221,117)
+    if marked:
+        for y in (719,843):
+            for x in (36,683):
+                page.im[y-10:y+10,x-10:x+10]=(32,221,117)
+    return page
+
+
+def test_marked_planned_miler_with_one_missing_heading_glyph_goes_to_review_once(tmp_path):
+    h=host(tmp_path)
+    name='维多利亚英里赛'
+    h.plan.update(schedule={'56':'race.1008.senior.05.first'})
+    h.state.update(turn=56,pending=None,race=dict(turn=56,name=name,goal=False,phase='menu',scroll=0))
+    page=_senior_mile_page()
+    assert h.race_screen(page)
+    assert names(h)==['review-race']
+    assert h.state['race']['phase']=='ready' and h.state['pending'] is None
+    assert not h.race_screen(page)
+    assert names(h)==['review-race']
+
+
+@pytest.mark.parametrize('change', [
+    dict(marked=False), dict(title='柏市纪念'), dict(header='柏市纪念'),
+    dict(date='高级5月下半月'), dict(course='东京草地1800米'), dict(course='船桥泥地1600米'),
+    dict(grade='GII'), dict(header='维多利赛'), dict(title='维多利英里赛')
+])
+def test_missing_glyph_needs_exact_marked_row_and_course(tmp_path,change):
+    h=host(tmp_path)
+    name='维多利亚英里赛'
+    h.plan.update(schedule={'56':'race.1008.senior.05.first'})
+    h.state.update(turn=56,pending=None,race=dict(turn=56,name=name,goal=False,phase='menu',scroll=0))
+    assert not h.selected_race_visible(_senior_mile_page(**change),name)

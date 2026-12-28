@@ -1,10 +1,6 @@
 """Read the six actual cards on the game deck page and lock them for one run."""
 from ..career_runtime.screen import Hold,bright_green
-
-
-def deck_page(p):
-    return (p.has('协助卡编成|支援卡编成',130,218) and p.has('效果一览',1015,1130)
-            and not p.has('取消|确定|复制确认|购买|支付|删除|编辑完成'))
+from ..career_runtime.support import deck_page
 
 
 def confirmed_team(rows,plan,catalog):

@@ -10510,6 +10510,369 @@
       ],
       "supported": true,
       "factor_key": "white:大师驱动"
+    },
+    {
+      "id": "cn-db:201033",
+      "name": "豪风一闪",
+      "db_id": "201033",
+      "description": "在直线速度上升＜一哩＞",
+      "rarity": "gold",
+      "distances": [
+        "mile"
+      ],
+      "styles": [
+        "any"
+      ],
+      "supported": true,
+      "factor_key": "white:英里直线"
+    },
+    {
+      "id": "cn-db:202871",
+      "name": "君临",
+      "db_id": "202871",
+      "description": "在赛事末期的最终弯道位于中间梯队之后\n的位置时加速能力提升\n<后追·中距离>",
+      "rarity": "gold",
+      "distances": [
+        "middle"
+      ],
+      "styles": [
+        "chaser"
+      ],
+      "supported": true,
+      "factor_key": "white:倾尽全力的步伐"
+    },
+    {
+      "id": "cn-db:202872",
+      "name": "倾尽全力的步伐",
+      "db_id": "202872",
+      "description": "在赛事末期的最终弯道位于中间梯队之后\n的位置时加速能力略微提升\n<后追·中距离>",
+      "rarity": "normal",
+      "distances": [
+        "middle"
+      ],
+      "styles": [
+        "chaser"
+      ],
+      "supported": true,
+      "factor_key": "white:倾尽全力的步伐"
+    },
+    {
+      "id": "cn-db:202882",
+      "name": "热血沸腾",
+      "db_id": "202882",
+      "description": "在最后直道非领先选手\n且距离领先选手4身位以内时\n速度少量提升<战术：后追>",
+      "rarity": "normal",
+      "distances": [
+        "any"
+      ],
+      "styles": [
+        "chaser"
+      ],
+      "supported": true,
+      "factor_key": "white:热血沸腾"
+    },
+    {
+      "id": "cn-db:202892",
+      "name": "不动之心",
+      "db_id": "202892",
+      "description": "临近赛事中期位于后方时\n略微恢复体力<战术：后追>",
+      "rarity": "normal",
+      "distances": [
+        "any"
+      ],
+      "styles": [
+        "chaser"
+      ],
+      "supported": true,
+      "factor_key": "white:不动之心"
+    },
+    {
+      "id": "cn-db:202901",
+      "name": "飞翔脚",
+      "db_id": "202901",
+      "description": "接近竞赛後期时\n若位於队列中段之後速度会上升\n＜作战．後追＞",
+      "rarity": "gold",
+      "distances": [
+        "any"
+      ],
+      "styles": [
+        "chaser"
+      ],
+      "supported": true,
+      "factor_key": "white:动力十足"
+    },
+    {
+      "id": "cn-db:202902",
+      "name": "动力十足",
+      "db_id": "202902",
+      "description": "临近赛事末期位于中间梯队之后的位置时\n速度略微提升\n<战术：后追>",
+      "rarity": "normal",
+      "distances": [
+        "any"
+      ],
+      "styles": [
+        "chaser"
+      ],
+      "supported": true,
+      "factor_key": "white:动力十足"
+    },
+    {
+      "id": "cn-db:202912",
+      "name": "瓦解敌势",
+      "db_id": "202912",
+      "description": "在最终弯道位于后方时\n极略微降低前后各3人的速度\n略微提升自身速度<战术：后追>",
+      "rarity": "normal",
+      "distances": [
+        "any"
+      ],
+      "styles": [
+        "chaser"
+      ],
+      "supported": true,
+      "factor_key": "white:瓦解敌势"
+    },
+    {
+      "id": "cn-db:202921",
+      "name": "一心不乱",
+      "db_id": "202921",
+      "description": "在竞赛中期稍微消耗持久力\n使速度大幅上升＜作战．後追＞",
+      "rarity": "gold",
+      "distances": [
+        "any"
+      ],
+      "styles": [
+        "chaser"
+      ],
+      "supported": true,
+      "factor_key": "white:毫无保留"
+    },
+    {
+      "id": "cn-db:202922",
+      "name": "毫无保留",
+      "db_id": "202922",
+      "description": "在赛事中期使用少量体力\n速度少量提升<战术：后追>",
+      "rarity": "normal",
+      "distances": [
+        "any"
+      ],
+      "styles": [
+        "chaser"
+      ],
+      "supported": true,
+      "factor_key": "white:毫无保留"
+    },
+    {
+      "id": "cn-db:202932",
+      "name": "踏影",
+      "db_id": "202932",
+      "description": "在赛事后半段试图赶超时\n速度略微提升<战术：后追>",
+      "rarity": "normal",
+      "distances": [
+        "any"
+      ],
+      "styles": [
+        "chaser"
+      ],
+      "supported": true,
+      "factor_key": "white:踏影"
+    },
+    {
+      "id": "cn-db:202942",
+      "name": "鬼气逼人",
+      "db_id": "202942",
+      "description": "在赛事中期位于后方时\n极略微降低前方的速度\n自身速度略微提升<后追·中距离>",
+      "rarity": "normal",
+      "distances": [
+        "middle"
+      ],
+      "styles": [
+        "chaser"
+      ],
+      "supported": true,
+      "factor_key": "white:鬼气逼人"
+    },
+    {
+      "id": "cn-db:202951",
+      "name": "沙地的开拓者",
+      "db_id": "202951",
+      "description": "接近竞赛中期时若位於队列前方\n速度会上升＜沙地＞",
+      "rarity": "gold",
+      "distances": [
+        "any"
+      ],
+      "styles": [
+        "any"
+      ],
+      "supported": true,
+      "factor_key": "white:先驱者"
+    },
+    {
+      "id": "cn-db:202952",
+      "name": "先驱者",
+      "db_id": "202952",
+      "description": "接近竞赛中期时若位於队列前方\n速度会略微上升＜沙地＞",
+      "rarity": "normal",
+      "distances": [
+        "any"
+      ],
+      "styles": [
+        "any"
+      ],
+      "supported": true,
+      "factor_key": "white:先驱者"
+    },
+    {
+      "id": "cn-db:202961",
+      "name": "热情",
+      "db_id": "202961",
+      "description": "接近竞赛後期时\n若位於队列中段之後速度会上升\n＜一哩＞",
+      "rarity": "gold",
+      "distances": [
+        "mile"
+      ],
+      "styles": [
+        "any"
+      ],
+      "supported": true,
+      "factor_key": "white:激扬的意志"
+    },
+    {
+      "id": "cn-db:202962",
+      "name": "激扬的意志",
+      "db_id": "202962",
+      "description": "接近竞赛後期时\n若位於队列中段之後速度会略微上升\n＜一哩＞",
+      "rarity": "normal",
+      "distances": [
+        "mile"
+      ],
+      "styles": [
+        "any"
+      ],
+      "supported": true,
+      "factor_key": "white:激扬的意志"
+    },
+    {
+      "id": "cn-db:202972",
+      "name": "紧抓良机",
+      "db_id": "202972",
+      "description": "在竞赛後期一开始若提早位於\n队列中段之後，加速力略微上升\n＜後追．长距离＞",
+      "rarity": "normal",
+      "distances": [
+        "long"
+      ],
+      "styles": [
+        "chaser"
+      ],
+      "supported": true,
+      "factor_key": "white:紧抓良机"
+    },
+    {
+      "id": "cn-db:202981",
+      "name": "流星一瞬",
+      "db_id": "202981",
+      "description": "接近竞赛後期时\n若位於队列前方速度会上升\n＜作战．前列＞",
+      "rarity": "gold",
+      "distances": [
+        "any"
+      ],
+      "styles": [
+        "front"
+      ],
+      "supported": true,
+      "factor_key": "white:飞跃的预感"
+    },
+    {
+      "id": "cn-db:202982",
+      "name": "飞跃的预感",
+      "db_id": "202982",
+      "description": "接近竞赛後期时\n若位於队列前方速度会略微上升\n＜作战．前列＞",
+      "rarity": "normal",
+      "distances": [
+        "any"
+      ],
+      "styles": [
+        "front"
+      ],
+      "supported": true,
+      "factor_key": "white:飞跃的预感"
+    },
+    {
+      "id": "cn-db:202991",
+      "name": "直线赛道◎",
+      "db_id": "202991",
+      "description": "变得擅长直线赛道",
+      "rarity": "normal",
+      "distances": [
+        "any"
+      ],
+      "styles": [
+        "any"
+      ],
+      "supported": true,
+      "factor_key": "white:直线赛道"
+    },
+    {
+      "id": "cn-db:202992",
+      "name": "直线赛道○",
+      "db_id": "202992",
+      "description": "变得稍微擅长直线赛道",
+      "rarity": "normal",
+      "distances": [
+        "any"
+      ],
+      "styles": [
+        "any"
+      ],
+      "supported": true,
+      "factor_key": "white:直线赛道"
+    },
+    {
+      "id": "cn-db:210301",
+      "name": "爆热的闪耀！",
+      "db_id": "210301",
+      "description": "在赛事中期时速度提升\n根据U.A.F.决赛中的夺冠次数\n提升效果<英里/中距离>",
+      "rarity": "gold",
+      "distances": [
+        "mile",
+        "middle"
+      ],
+      "styles": [
+        "any"
+      ],
+      "supported": true,
+      "factor_key": "white:燃烧之魂"
+    },
+    {
+      "id": "cn-db:210302",
+      "name": "燃烧之魂",
+      "db_id": "210302",
+      "description": "在赛事中期时速度略微提升\n<英里/中距离>",
+      "rarity": "normal",
+      "distances": [
+        "mile",
+        "middle"
+      ],
+      "styles": [
+        "any"
+      ],
+      "supported": true,
+      "factor_key": "white:燃烧之魂"
+    },
+    {
+      "id": "cn-db:210311",
+      "name": "运动员之魂",
+      "db_id": "210311",
+      "description": "在赛事后半段略微冲向前方\n毅力十二分强大时稍微冲向前方\n<英里/中距离>",
+      "rarity": "normal",
+      "distances": [
+        "mile",
+        "middle"
+      ],
+      "styles": [
+        "any"
+      ],
+      "supported": true,
+      "factor_key": "white:运动员之魂"
     }
   ],
   "factors": [
@@ -12867,6 +13230,81 @@
       "key": "white:胆魄",
       "name": "胆魄",
       "kind": "白因子"
+    },
+    {
+      "key": "white:倾尽全力的步伐",
+      "name": "倾尽全力的步伐",
+      "kind": "白因子"
+    },
+    {
+      "key": "white:热血沸腾",
+      "name": "热血沸腾",
+      "kind": "白因子"
+    },
+    {
+      "key": "white:不动之心",
+      "name": "不动之心",
+      "kind": "白因子"
+    },
+    {
+      "key": "white:动力十足",
+      "name": "动力十足",
+      "kind": "白因子"
+    },
+    {
+      "key": "white:瓦解敌势",
+      "name": "瓦解敌势",
+      "kind": "白因子"
+    },
+    {
+      "key": "white:毫无保留",
+      "name": "毫无保留",
+      "kind": "白因子"
+    },
+    {
+      "key": "white:踏影",
+      "name": "踏影",
+      "kind": "白因子"
+    },
+    {
+      "key": "white:鬼气逼人",
+      "name": "鬼气逼人",
+      "kind": "白因子"
+    },
+    {
+      "key": "white:先驱者",
+      "name": "先驱者",
+      "kind": "白因子"
+    },
+    {
+      "key": "white:激扬的意志",
+      "name": "激扬的意志",
+      "kind": "白因子"
+    },
+    {
+      "key": "white:紧抓良机",
+      "name": "紧抓良机",
+      "kind": "白因子"
+    },
+    {
+      "key": "white:飞跃的预感",
+      "name": "飞跃的预感",
+      "kind": "白因子"
+    },
+    {
+      "key": "white:直线赛道",
+      "name": "直线赛道",
+      "kind": "白因子"
+    },
+    {
+      "key": "white:燃烧之魂",
+      "name": "燃烧之魂",
+      "kind": "白因子"
+    },
+    {
+      "key": "white:运动员之魂",
+      "name": "运动员之魂",
+      "kind": "白因子"
     }
   ],
   "provenance": {
@@ -12891,6 +13329,26 @@
       }
     ],
     "master_input": "data/skills/cn_larc_end/cn_skill_master.json",
-    "external_factor_names_imported": false
+    "external_factor_names_imported": false,
+    "uaf_additions": {
+      "cutoff_exclusive": "2024-06-26",
+      "source": "CN / TW skill tables matched to JP skill IDs",
+      "regional_availability_verified": false,
+      "skills": 24,
+      "reference_names": [
+        "201033",
+        "202901",
+        "202921",
+        "202951",
+        "202952",
+        "202961",
+        "202962",
+        "202972",
+        "202981",
+        "202982",
+        "202991",
+        "202992"
+      ]
+    }
   }
 }

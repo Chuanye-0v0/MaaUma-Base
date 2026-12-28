@@ -75,6 +75,10 @@ def transition_pending(action, before, after):
         return (after.get('factor_sheet_kind')!='picker' or after.get('factor_card') is None
                 or after.get('factor_card')==before.get('factor_card'))
     if action=='open_factor_choices':
+        return after.get('factor_sheet_kind') not in ('extra_roll_notice','picker_notice','picker')
+    if action=='return_to_factor_rolls':
+        return after.get('factor_sheet_kind')!='rerolled'
+    if action=='enter_factor_picker':
         return after.get('factor_sheet_kind') not in ('picker_notice','picker')
     if action=='continue_factor_choices':
         return after.get('factor_sheet_kind')!='picker' or after.get('factor_card') is None
@@ -320,6 +324,41 @@ def authorize_action(action, observed, context):
             raise RuntimeError('course_not_eligible')
 
 
+def _settle_borrowed_support(observed, context, capture, stop):
+    """Wait out the friend-slot flash, without reissuing the selection."""
+    options = context.get('support_options') or {}
+    target = options.get('borrow_card_id')
+    if not target or context.get('mode') != 'start' or context.get('start_submitted'):
+        return observed
+    required = plant_support._required_deck(options, context)
+    first_index = observed.get('support_deck_index')
+    for _ in range(3):
+        if observed.get('page') != 'support_deck' or observed.get('owned_support_full') is not True:
+            break
+        if required is not None and observed.get('support_deck_index') != required:
+            break
+        card = observed.get('borrowed_support') or {}
+        if card.get('card_id') not in (None, target):
+            break
+        if any(type(card.get(key)) is int and card[key] < minimum for key, minimum in (
+                ('level', options.get('borrow_min_level', 1)),
+                ('limit_break', options.get('borrow_min_break', 0)))):
+            break
+        if plant_support.matches(card, options) and observed.get('support_full') is True:
+            break
+        if stop.wait(.25):
+            raise RuntimeError('operator_stop')
+        observed = capture()
+        if observed.get('page') != 'support_deck':
+            break
+        index = observed.get('support_deck_index')
+        if first_index is not None and index is not None and index != first_index:
+            raise RuntimeError('support_deck_unverified')
+        if first_index is None:
+            first_index = index
+    return observed
+
+
 class AutonomousDevice(SupportDevice):
 
     def __init__(self, endpoint, adb_path, output_dir):
@@ -479,6 +518,8 @@ class AutonomousDevice(SupportDevice):
                     raise ReobserveRequired(action_id, before)
         if action_id not in before['actions']:
             before = await_candidate(capture, stop, action_id, before, 'exam_list' if action_id.startswith('course_') else before['page'] if action_id == 'toggle_event_boost' else ACTION_PAGES.get(action_id), reason='action_not_allowed:' + action_id)
+        if action_id == 'continue_support':
+            before = _settle_borrowed_support(before, self.context, capture, stop)
         candidate = before['actions'].get(action_id)
         if candidate is None:
             raise RuntimeError('action_not_allowed:' + action_id)
@@ -639,6 +680,8 @@ class AutonomousDevice(SupportDevice):
                 if not transition_pending(action_id, before, after):
                     break
             receipt['history_arrival_reobservations'] = reads
+        if action_id == 'support_select_friend':
+            after = _settle_borrowed_support(after, self.context, capture, stop)
         receipt.update(performed=True, status='observed', observation=after)
         if action_id == 'toggle_event_boost':
             receipt['event_boost'].update(available=after.get('event_boost_available') is True, after=after.get('event_boost_enabled'))

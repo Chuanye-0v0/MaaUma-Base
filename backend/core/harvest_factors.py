@@ -10,6 +10,7 @@ import re
 import cv2
 import numpy as np
 FACTOR_NAVIGATION = frozenset({'open_factor_choices','continue_factor_choices',
+                                'return_to_factor_rolls','enter_factor_picker',
                                 'factor_card_older','factor_card_newer'})
 FACTOR_ACTIONS = FACTOR_NAVIGATION | {'factor_reroll', 'confirm_factor_reroll', 'cancel_factor_reroll', 'select_original_factors', 'select_new_factors'}
 
@@ -30,7 +31,8 @@ def score_factors(rows, profile):
         if not math.isfinite(contribution):
             raise ValueError('factor_score_invalid')
         parts.append(dict(key=row['key'], stars=count, score=contribution))
-    return dict(score=sum((p['score'] for p in parts)), contributions=parts)
+    # A different row order must not break a tie between the same white skills.
+    return dict(score=math.fsum(p['score'] for p in parts), contributions=parts)
 
 def prefer_new(original, new, profile, targets=None):
     """Equal scores keep the already-retained result; no unnecessary change."""
@@ -154,19 +156,33 @@ def observe_factor_controls(image, tokens, observed, context, library, *, ocr=No
         add('cancel_factor_reroll', one(['取消'], (60, 750, 340, 1240)))
     elif observed.get('page') != 'factor_result':
         return observed
-    if observed.get('factor_sheet_kind')=='picker_notice':
+    if observed.get('factor_sheet_kind') in ('picker_notice','extra_roll_notice'):
         return observed
     if observed.get('page') == 'factor_result':
         from .factor_pages import factor_tokens,mark_view
         enriched=factor_tokens(image,tokens,ocr,library)
         observed['factor_observation'] = read_factors(image,enriched,library,profile)
         mark_view(image,observed['factor_observation'],profile,goals=bool(context.get('factor_goal')))
+        if observed.get('factor_sheet_kind') == 'picker':
+            return observed  # Carousel titles are not legacy comparison buttons.
         add('factor_reroll', one(['重新获得因子', '重新获取因子'], (40, 1080, 360, 1240)))
+        # The first page has no picker title. Multi-roll counters/pass labels
+        # identify this format before the first draw, even on a short sheet.
+        if 'factor_reroll' in observed['actions'] and 'confirm_factors' in observed['actions']:
+            observed['factor_multi_offer'] = any(
+                re.search(r'还可重新(?:获得|获取)[1-9][0-9]*次|重新(?:获得|获取)因子通行证生效中|额外重新(?:获得|获取)[1-9][0-9]*次',
+                          normalize(t['text']))
+                for t in tokens if t.get('confidence',0)>=.8 and len(t.get('bbox',()))==4
+                and t['bbox'][0]<360 and 1080<=t['bbox'][1]<=1245)
         for action, names in [('select_original_factors', ['原来的因子', '原因子']), ('select_new_factors', ['新获得的因子', '新因子'])]:
             add(action, one(names, (50, 80, 670, 240)))
     from core.factor_pages import visible_cost,price_lines
     roi=(40,400,680,1150) if modal is not None else (40,1120,360,1245)
     cost=visible_cost(tokens,roi)
+    if cost is None and modal is None and 'factor_reroll' in observed['actions']:
+        from .factor_pages import verified_zero_cost
+        if verified_zero_cost(image, tokens, ocr):
+            cost=dict(resource='free',amount=0)
     if modal is not None:
         from .factor_pages import free_reroll_balance
         pending_free=(context.get('factor_selection') or {}).get('pending')=={'resource':'free','amount':0}
@@ -231,8 +247,47 @@ def _visible_choice_matches(state,observed):
 
 
 
+def defer_to_picker(observed, context, *, before_scroll=False):
+    # A legacy comparison discards a group at every draw. Only a carousel
+    # keeps every card until the end. Explicit stop goals still need early reads.
+    from .factor_goals import allows_factor_reroll
+    from .harvest_presets import effective_rerolls
+    preset = context.get('harvest_preset') or {}
+    profile = preset.get('factor_profile') or {}
+    state = context.get('factor_selection') or {}
+    controls = observed.get('actions', {})
+    has_targets = context.get('factor_goal') or profile.get('requirements')
+    if (has_targets and not state.get('defer_scoring')
+            and (before_scroll or (observed.get('factor_observation') or {}).get('complete'))):
+        return False
+    if (context.get('visible_settlement') or context.get('picker_entry')
+            or not allows_factor_reroll(profile) or not effective_rerolls(preset)
+            or {'select_original_factors','select_new_factors'}.intersection(controls)):
+        return False
+    if observed.get('factor_sheet_kind') in ('rerolled','last_reroll'):
+        return bool(state.get('rolls') and 'open_factor_choices' in controls)
+    return bool(not state.get('rolls') and observed.get('factor_multi_offer')
+                and 'factor_reroll' in controls and 'confirm_factors' in controls
+                and _affordable(observed.get('factor_reroll_cost'),preset,state))
+
+
+def _ready_for_picker(state):
+    return (state.get('defer_scoring') and state.get('multi_result') and state.get('rolls')
+            and state.get('limit_reason') and not state.get('pending')
+            and not state.get('needs_comparison') and not state.get('confirmation_submitted'))
+
+
+def _picker_end(observed, state):
+    # The receipt count is a lower bound when a player also drew manually.
+    # The card count never increases the spending budget.
+    last = (state.get('picker_scan') or {}).get('last')
+    if last is not None:
+        return last
+    return max(state.get('rolls',0), observed.get('factor_last_card',0)) or None
+
+
 def _has_winner(state):
-    return (not state.get('picker_scan') and state.get('multi_result') and state.get('done') and state.get('retained')
+    return (not state.get('defer_scoring') and not state.get('picker_scan') and state.get('multi_result') and state.get('done') and state.get('retained')
             and not state.get('pending') and not state.get('needs_comparison'))
 
 
@@ -307,15 +362,20 @@ def prepare_picker(device, observed, stop=None, *, dispatch=False):
         if not (device.context.get('harvest_preset') or {}).get('factor_profile'):
             return observed
         scan = state.get('picker_scan') or {}
+        last = _picker_end(observed, state)
+        if last is not None and not scan.get('cards') and active < last:
+            if 'factor_card_newer' in actions:
+                return observed
+            continue
         if active and 'factor_card_older' not in actions:
             continue
-        if scan.get('last') is None and 'factor_card_newer' not in actions:
+        if last is None and 'factor_card_newer' not in actions:
             if active == 0:
                 continue
             if last_edge != active:
                 last_edge = active
                 continue
-        elif scan.get('last') is None:
+        elif last is None:
             return observed
         packet = observed.get('factor_observation') or {}
         if not packet.get('complete') and packet.get('rail'):
@@ -340,9 +400,9 @@ def _scan_picker(observed, context):
             or state.get('pending') or state.get('confirmation_submitted')):
         raise RuntimeError('factor_choices_unbound')
     if not state:
-        state = context['factor_selection'] = dict(rolls=0, tp_spent=0, jewel_spent=0,
-                                                   history=[], done=False)
+        state = context['factor_selection'] = _new_selection()
     scan = state.setdefault('picker_scan', {'cards':{}})
+    state['done'] = False  # No final selection until every card has been read.
     if observed.get('factor_sheet_kind') == 'picker_notice':
         return 'continue_factor_choices'
     active = observed.get('factor_card')
@@ -350,10 +410,12 @@ def _scan_picker(observed, context):
         raise RuntimeError('factor_card_not_identified_after_retry')
     if not scan.get('cards') and active == 0 and 'factor_card_newer' not in observed.get('actions', {}):
         raise RuntimeError('factor_picker_arrow_not_visible')
-    if 'last' not in scan and 'factor_card_newer' in observed.get('actions', {}):
+    last = _picker_end(observed, state)
+    if not scan['cards'] and ((last is not None and active < last)
+                             or (last is None and 'factor_card_newer' in observed.get('actions', {}))):
         scan.update(cursor=active, action='factor_card_newer')
         return 'factor_card_newer'
-    last = scan.setdefault('last', active)
+    last = scan.setdefault('last', active if last is None else last)
     if active > last or (active < last and str(active+1) not in scan['cards']):
         raise RuntimeError('factor_picker_card_skipped')
     parsed = observed.get('factor_observation') or {}
@@ -373,6 +435,8 @@ def _scan_picker(observed, context):
     state.update(multi_result=True, done=True, needs_comparison=False, best_roll=best,
                  picker_last=last, picker_scores=[cards[str(n)]['score'] for n in range(last+1)],
                  retained=keep, target_met=bool(any(keep['rank'][:2])), limit_reason='picker_scored')
+    state['history'] = [dict(roll=n, **cards[str(n)]) for n in range(last+1)]
+    state.pop('defer_scoring', None)
     state.pop('picker_scan')
     return _picker_action(observed, state)
 
@@ -388,6 +452,8 @@ def _picker_action(observed,state):
                 and scan.get('action') in ('factor_card_newer','factor_card_older')):
             return scan['action']
         raise RuntimeError('factor_navigation_changed')
+    if kind in ('rerolled','last_reroll') and _ready_for_picker(state):
+        return 'open_factor_choices'
     if not _has_winner(state):
         raise RuntimeError('factor_choices_unbound')
     if kind in ('rerolled','last_reroll'):
@@ -408,17 +474,50 @@ def _picker_action(observed,state):
     return None  # The normal confirm_factors -> confirm_factor_choice route owns the final input.
 
 
+def _extra_roll_action(context):
+    from core.harvest_presets import effective_rerolls
+    state = context.get('factor_selection') or {}
+    if not (_has_winner(state) or _ready_for_picker(state)) or state.get('confirmation_submitted'):
+        raise RuntimeError('factor_choices_unbound')
+    preset = context.get('harvest_preset') or {}
+    # Returning is free. Only the next result and cost confirmation can
+    # authorize a draw. Never bounce on a price we cannot use or read.
+    if (state.get('limit_reason') == 'reroll_unavailable_or_budget'
+            and state.get('rechecked_extra_roll') != state['rolls']
+            and state['rolls'] < effective_rerolls(preset)
+            and _affordable(dict(resource='free',amount=0), preset, state)):
+        return 'return_to_factor_rolls'
+    return 'enter_factor_picker'
+
+
 def next_factor_action(observed, context):
     kind=observed.get('factor_sheet_kind')
     state=context.get('factor_selection') or {}
     if kind not in ('picker','picker_notice') and ('picker_scan' in state or 'picker_last' in state):
         raise RuntimeError('factor_picker_scope_only')
+    if kind == 'extra_roll_notice':
+        return _extra_roll_action(context)
     if kind in ('picker','picker_notice'):
         active=observed.get('factor_card')
         if (not _has_winner(state) or type(active) is int and
                 active > state.get('picker_last',state.get('rolls',0))):
             return _scan_picker(observed,context)
         return _picker_action(observed,state)
+    if observed.get('page') == 'factor_result' and not state.get('pending'):
+        # A draw receipt owns the budget, while the final cards own the scores.
+        if defer_to_picker(observed,context):
+            state = context.setdefault('factor_selection', _new_selection())
+            state['defer_scoring'] = True
+            if state['rolls']:
+                state.update(multi_result=True, needs_comparison=False)
+            if not state.get('done'):
+                action = _draw_action(observed, context['harvest_preset'], state)
+                if action:
+                    return action
+            if state['rolls']:
+                return _picker_action(observed,state)
+        elif state.get('defer_scoring') and state.get('rolls'):
+            raise RuntimeError('factor_result_not_yet_identified')
     if kind in ('rerolled','last_reroll'):
         if not (state.get('rolls') and state.get('retained')):
             raise RuntimeError('factor_choices_unbound')
@@ -447,6 +546,10 @@ def next_factor_action(observed, context):
     return action
 
 
+def _new_selection():
+    return dict(rolls=0, tp_spent=0, jewel_spent=0, history=[], done=False)
+
+
 def _next_factor_action(observed, context):
     """Retain the best proven list. Unknown costs/layouts stop paid rerolls only."""
     from core.factor_goals import allows_factor_reroll, factor_rank
@@ -455,7 +558,7 @@ def _next_factor_action(observed, context):
     profile = preset.get('factor_profile')
     if not profile:
         return None
-    state = context.setdefault('factor_selection', dict(rolls=0, tp_spent=0, jewel_spent=0, history=[], done=False))
+    state = context.setdefault('factor_selection', _new_selection())
     if state.get('done'):
         return None
     if state.get('pending'):
@@ -529,7 +632,13 @@ def _next_factor_action(observed, context):
         state.update(done=True, target_met=True, limit_reason='target_factors_met',
                      goal_source='cycle' if cycle_hit else 'profile')
         return None
-    if not allows_factor_reroll(profile):
+    return _draw_action(observed, preset, state)
+
+
+def _draw_action(observed, preset, state):
+    from core.factor_goals import allows_factor_reroll
+    from core.harvest_presets import effective_rerolls
+    if not allows_factor_reroll(preset.get('factor_profile')):
         state.update(done=True, limit_reason='no_reroll_profile_or_rules')
         return None
     if 'reroll_sources' in preset and not any(preset['reroll_sources'].values()):
@@ -554,7 +663,9 @@ def authorize_factor_action(action, observed, context):
     state = context.get('factor_selection') or {}
     preset = context.get('harvest_preset') or {}
     if action in FACTOR_NAVIGATION:
-        if _picker_action(observed,state)!=action:
+        expected = (_extra_roll_action(context) if observed.get('factor_sheet_kind') == 'extra_roll_notice'
+                    else _picker_action(observed,state))
+        if expected != action:
             raise RuntimeError('factor_navigation_changed')
         return
     if 'picker_scan' in state or 'picker_last' in state or context.get('picker_entry'):
@@ -566,8 +677,14 @@ def authorize_factor_action(action, observed, context):
             packet=observed.get('factor_observation') or {}
             current=packet.get('visible_signature') or [(r['key'],r['stars']) for r in packet.get('rows',[])]
             expected=context.get('expected_reroll_rows') or []
-            if (not current or [tuple(v) for v in current]!=[tuple(v) for v in expected]
-                    or observed.get('factor_reroll_cost')!=context['expected_reroll_cost']):
+            if state.get('defer_scoring'):
+                # Authorization depends on the same live offer and price, not
+                # on transient white rows. Never turn a picker into a purchase.
+                same_source = (defer_to_picker(observed, context)
+                               and observed.get('factor_sheet_kind') == ('rerolled' if state['rolls'] else None))
+            else:
+                same_source = current and [tuple(v) for v in current]==[tuple(v) for v in expected]
+            if not same_source or observed.get('factor_reroll_cost')!=context['expected_reroll_cost']:
                 raise RuntimeError('factor_source_or_price_changed')
         if state.get('done') or state.get('pending') or state.get('rolls', 0) >= effective_rerolls(preset) or (not _affordable(observed.get('factor_reroll_cost'), preset, state)):
             raise RuntimeError('factor_reroll_budget_unverified')
@@ -595,7 +712,10 @@ def record_factor_receipt(action, receipt, context):
     if receipt.get('performed') is not True or receipt.get('action_id') != action:
         raise RuntimeError('factor_input_outcome_unknown')
     state = context['factor_selection']
-    if action == 'cancel_factor_reroll':
+    if action == 'return_to_factor_rolls':
+        state.update(done=False, rechecked_extra_roll=state['rolls'])
+        state.pop('limit_reason', None)
+    elif action == 'cancel_factor_reroll':
         state.pop('pending', None)
         state.update(done=True, limit_reason='reroll_cost_not_authorized')
     elif action == 'confirm_factor_reroll' or (action == 'factor_reroll'

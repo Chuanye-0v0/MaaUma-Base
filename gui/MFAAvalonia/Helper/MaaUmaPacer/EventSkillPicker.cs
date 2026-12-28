@@ -763,6 +763,7 @@ public sealed class EventSkillPicker : StackPanel
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var candidate in new[]
         {
+            Path.Combine(appRoot, "pacer", "backend", "data", "skills", "cn_uaf_end", "cn_skill_planner_catalog.json"),
             Path.Combine(appRoot, "pacer", "backend", "data", "skills", "cn_larc_end", "cn_skill_planner_catalog.json"),
             Path.Combine(appRoot, "backend", "data", "skills", "cn_larc_end", "cn_skill_planner_catalog.json"),
             Path.Combine(appRoot, "pacer", "backend", "bridges", "skills", "backend", "data", "skills", "cn-20260916", "cn_skill_planner_catalog.json"),

@@ -1191,3 +1191,47 @@ def test_preview_retry_never_repeats_slot_or_submits_missing_risk(monkeypatch):
     with pytest.raises(Hold):
         h.wait_preview(1)
     assert not h.tap.called and not h.page.called
+
+
+def test_date_rollover_runs_before_uaf_opening(tmp_path):
+    from core.career_runtime.modals import dismiss_date_change
+    labels=[('日期变化',360,413),('日期发生了变化',360,641),('确定',360,834)]
+    page=_opening_screen(*labels)
+    page.im[796:872,220:502]=(30,215,118)
+    h=_make_pilot(tmp_path)
+    h.run_label=lambda:'test'
+    h.page=lambda:page
+    with pytest.raises(Hold,match='步数上限'):
+        h.run(allow_start=True,max_steps=1)
+    assert h.taps==[('resume-date-rollover',(360,834))]
+    assert not h.state.get('entered') and not h.state.get('entry_pending')
+    for extra in [('是否购买',320,695),('取消',230,820),('重新登录',360,534)]:
+        wrong=_opening_screen(*labels,extra)
+        wrong.im[:]=page.im
+        assert not dismiss_date_change(h,wrong)
+    assert not dismiss_date_change(h,_opening_screen(*labels))
+    assert len(h.taps)==1
+
+
+def test_rollover_route_only_owns_a_verified_transition(tmp_path,monkeypatch):
+    from core.career_runtime.modals import dismiss_date_change
+    from bridges.skills.backend.core import title_screen
+    h=_make_pilot(tmp_path)
+    title=_opening_screen(('Ver.2.6',100,35))
+    monkeypatch.setattr(title_screen,'title_page',lambda im,tokens: {'point':[360,1080]} if im is title.im else None)
+    assert not dismiss_date_change(h,title)
+    date=_opening_screen(('日期变化',357,410),('日期发生了变化',362,620),('确定',360,836))
+    date.im[793:868,220:502]=(30,215,118)
+    assert dismiss_date_change(h,date)
+    assert dismiss_date_change(h,_opening_screen(('健康游戏忠告',340,530)))
+    assert dismiss_date_change(h,title)
+    assert dismiss_date_change(h,title)
+    for label in ['切换账号','选择账号','重新登录','请输入验证码','是否使用道具','购买确认']:
+        assert not dismiss_date_change(h,_opening_screen((label,356,546),('确定',510,830)))
+    assert dismiss_date_change(h,_opening_screen(('优俊月享',358,410),('取消',203,830),('购买',510,830)))
+    assert dismiss_date_change(h,_opening_screen(('兑换积分到期通知',358,410),('关闭',201,833),('前往招募',510,830)))
+    assert h.taps==[('resume-date-rollover',(360,836)),('rollover-title',(360,1080)),
+                    ('rollover-cancel-offer',(203,830)),('rollover-close-expiry',(201,833))]
+    assert not dismiss_date_change(h,_opening_screen(('选择剧本',368,52)))
+    assert not dismiss_date_change(h,title)
+    assert not h.state.get('entry_pending')

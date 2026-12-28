@@ -133,6 +133,10 @@ def compile_request(request,reference=REFERENCE):
     if finish not in ('skip','manual','list'):
         raise Hold('请选择育成结束时的处理方式')
     learn=None
+    chase=request.get('uaf_parent_ue_finish',False)
+    if type(chase) is not bool:
+        raise Hold('种马终局冲 UE 开关无效')
+    use_chase=chase and mode=='parent' and finish=='list' and request.get('spend_down',True)
     if "spend_down" in request and type(request["spend_down"]) is not bool:
         raise Hold("终局补学开关无效")
     if finish=='list':
@@ -187,6 +191,7 @@ def compile_request(request,reference=REFERENCE):
                 max_risk=number(request.get('max_risk',28 if strategy['name'] in ('R3','R3-Local','R5','R5-L','R6','R6.1') else (9 if mode=='parent' else 28)),0,100,'失败率'),
                 tp_limit=30,tp_budget=budget,use_items=any(budget.values()),finish=finish,skill_list=learn,
                 spend_down=finish=='list' and request.get('spend_down',True),
+                **({'uaf_parent_ue_finish':True} if use_chase else {}),
                 skill_target=target,evolution_policy=evolution,event_choices=events,
                 condition_days=[r['turn'] for r in goals if r['type']=='condition'],
                 label=str(request.get('label',''))[:80])

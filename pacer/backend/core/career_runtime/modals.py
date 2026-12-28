@@ -1,11 +1,63 @@
 """Shared non-consuming reversible modal dismissal and interrupted-career re-entry."""
 from __future__ import annotations
 
-from .screen import Hold, continue_career_modal_point, home_portal, sibling_home_tab_portal
+from .screen import Hold, bright_green, continue_career_modal_point, home_portal, sibling_home_tab_portal
 
 _SPEND_OR_ERROR = (
     '购买|支付|宝石|萝卜|训练值不足|回复训练值|使用闹钟|闹钟|网络错误|返回标题|标题画面'
 )
+
+
+def dismiss_date_change(career, p):
+    """Follow only the rollover we just observed. Never choose an account."""
+    if (p.has('^日期变化$', 300, 500) and p.has('^日期发生了变化$', 510, 745)
+            and not p.has(_SPEND_OR_ERROR) and not p.has('取消|消耗|登录|账号|删除|放弃|确认开局')):
+        ok = p.point('^确定$', 740, 960, 220, 500)
+        if not ok or not bright_green(p.im, *ok):
+            return False
+        career.tap('resume-date-rollover', ok, limit=2)
+        career._rollover_reads = 60
+        career._title_started = False
+        career.log.wait(.85)
+        return True
+    if not getattr(career, '_rollover_reads', 0):
+        return False
+    career._rollover_reads -= 1
+    if p.has('切换账号|选择账号|密码|验证码|重新登录|账号.*其他设备|同意协议'):
+        return False
+    # Reuse the full title signature. The copyright footer mentions login
+    # even on a normal title page, and the start caption blinks.
+    from bridges.skills.backend.core.title_screen import title_page
+    from bridges.skills.backend.core.passive_skip import continue_point
+    title = title_page(p.im, p.info.get('tokens', []))
+    if title and not p.has('支付|购买|消耗|取消|确认|退出'):
+        if not career._title_started:
+            career.tap('rollover-title', tuple(title['point']), limit=1)
+            career._title_started = True
+        career.log.wait(.7)
+        return True
+    if p.has('^公告$|^通知$', 0, 150) and (close := p.point('^关闭$', 1070, 1265, 195, 520)):
+        career.tap('rollover-close-notice', close, limit=2)
+    elif (p.has('^优俊月享$', 300, 500) and p.has('^购买$', 750, 935, 390, 685)
+          and (cancel := p.point('^取消$', 750, 935, 60, 340))):
+        career.tap('rollover-cancel-offer', cancel, limit=2)
+    elif (p.has('^兑换积分到期通知$', 300, 500) and p.has('^前往招募$', 750, 935, 390, 685)
+          and (close := p.point('^关闭$', 750, 935, 60, 340))):
+        career.tap('rollover-close-expiry', close, limit=2)
+    elif (p.has('^获得了$|^登录奖励$|^登陆奖励$')
+          and not p.has('消耗|购买|支付|充值|使用|确认|取消|是否|兑换|前往')
+          and (skip := continue_point(p.im))):
+        career.tap('rollover-skip-reward', tuple(skip), limit=3)
+    elif home_portal(p) or p.has('选择养成模式|选择剧本|协助卡编成|支援卡编成|最终确认', 0, 240):
+        career._rollover_reads = 0
+        return False
+    elif (not p.labels or p.has('健康游戏忠告|抵制不良游戏|正在启动游戏|加载中|游戏忠告')):
+        career.log.wait(.55)
+        return True
+    else:
+        return False
+    career.log.wait(.65)
+    return True
 
 
 def dismiss_unowned_reversible_modal(career, p) -> bool:

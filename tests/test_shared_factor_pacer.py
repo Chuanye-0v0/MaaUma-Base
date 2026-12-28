@@ -15,7 +15,8 @@ ENDPOINT = "127.0.0.1:16416"
 ACTIONS = ("factor_reroll", "confirm_factor_reroll", "cancel_factor_reroll",
            "select_original_factors", "select_new_factors", "confirm_factors", "confirm_factor_choice",
            "open_designation","skip_designation","change_designation","pick_designation","apply_designation","use_designation",
-           "open_factor_choices","continue_factor_choices","factor_card_older","factor_card_newer")
+           "open_factor_choices","continue_factor_choices","factor_card_older","factor_card_newer",
+           "return_to_factor_rolls","enter_factor_picker")
 
 
 def plan(*, rolls=2, tp=30, jewel=20, target=3):
@@ -560,12 +561,13 @@ def test_monthly_all_results_use_best_roll_after_all_confirmations(playback):
     p.bind(plan(rolls=3,tp=0,jewel=0,target=None))
     p.frames=[result(2,price=FREE),confirm(FREE),_monthly_sheet(1),confirm(FREE),
               _monthly_sheet(3),confirm(FREE),_monthly_sheet(1,final=True),
-              _monthly_notice(),_monthly_card(3,1),_monthly_card(2,3),*TAIL]
+              _monthly_notice(),_monthly_card(3,1),_monthly_card(2,3),
+              _monthly_card(1,1),_monthly_card(0,2),_monthly_card(1,1),_monthly_card(2,3),*TAIL]
     out=p.call()
     assert out["ok"],out.get("reason")
     assert p.actions==["factor_reroll","confirm_factor_reroll"]*3+[
-        "open_factor_choices","continue_factor_choices","factor_card_older",
-        "confirm_factors","confirm_factor_choice"]
+        "open_factor_choices","continue_factor_choices"]+["factor_card_older"]*3+[
+        "factor_card_newer","factor_card_newer","confirm_factors","confirm_factor_choice"]
     state=out["factor_selection"]
     assert state["best_roll"]==2 and state["free_rolls"]==state["rolls"]==3
     assert [item["score"] for item in state["history"]]==[60,30,90,30]
@@ -573,18 +575,19 @@ def test_monthly_all_results_use_best_roll_after_all_confirmations(playback):
     assert not state["tp_spent"] and not state["jewel_spent"]
 
 
-def test_monthly_tie_and_short_read_preserve_original_without_further_draws(playback):
+def test_monthly_short_read_still_draws_last_chance_and_tie_keeps_original(playback):
     p=playback
     p.bind(plan(rolls=3,tp=0,jewel=0,target=None))
     partial=_monthly_sheet(3)
     partial["factor_observation"]["complete"]=False
     p.frames=[result(2,price=FREE),confirm(FREE),_monthly_sheet(2),confirm(FREE),
-              partial,_monthly_notice(),_monthly_card(2,3),_monthly_card(1,2),
-              _monthly_card(0,2),*TAIL]
+              partial,confirm(FREE),_monthly_sheet(1,final=True),_monthly_notice(),
+              _monthly_card(3,1),_monthly_card(2,1),_monthly_card(1,2),_monthly_card(0,2),*TAIL]
     out=p.call()
     assert out["ok"],out.get("reason")
-    assert p.actions.count("factor_reroll")==2
-    assert p.actions.count("factor_card_older")==2
+    assert p.actions.count("factor_reroll")==3
+    assert p.actions.count("factor_card_older")==3
+    assert out["factor_selection"]["best_roll"]==0
     assert out["factor_summary"]["score"]==60
 
 
@@ -592,7 +595,8 @@ def test_monthly_wrong_card_content_and_unowned_picker_never_commit(playback):
     p=playback
     p.bind(plan(rolls=1,tp=0,jewel=0,target=None))
     p.frames=[result(2,price=FREE),confirm(FREE),_monthly_sheet(3,final=True),
-              _monthly_notice(),_monthly_card(1,1),*TAIL]
+              _monthly_notice(),_monthly_card(1,3),_monthly_card(0,2),
+              _monthly_card(1,1),*TAIL]
     out=p.call()
     assert not out["ok"] and "confirm_factors" not in p.actions
     assert "confirm_factor_choice" not in p.actions
@@ -652,7 +656,7 @@ def test_white_only_pacer_keeps_lower_blue_with_better_whites(playback):
     card=_monthly_card(1,1)
     for frame in (other,card):
         frame["factor_observation"]["rows"].append(row(2,"white:弯道能手"))
-    p.frames=[first,confirm(FREE),other,_monthly_notice(),card,*TAIL]
+    p.frames=[first,confirm(FREE),other,_monthly_notice(),card,_monthly_card(0,3),card,*TAIL]
     out=p.call()
     assert out["ok"],out.get("reason")
     assert out["factor_summary"]["score"]==40
@@ -695,7 +699,7 @@ def test_target_card_single_star_glare_is_reread_before_commit(playback):
     p=playback
     p.bind(plan(rolls=1,tp=0,jewel=0,target=None))
     p.frames=[result(1,price=FREE),confirm(FREE),_monthly_sheet(3,final=True),
-              _monthly_notice(),_manual_card(1,2,1),*TAIL]
+              _monthly_notice(),_manual_card(1,3,1),_manual_card(0,1,1),_manual_card(1,2,1),*TAIL]
     out=p.call()
     assert out["ok"],out.get("reason")
     assert p.actions.count("confirm_factors")==1 and p.actions.count("confirm_factor_reroll")==1
@@ -726,3 +730,218 @@ def test_picker_header_confidence_dedup_and_disagreement(d1):
         observation={"actions":{}}
         card_controls(im,tokens,observation)
         assert observation.get("factor_card")==expected
+
+def _extra_notice():
+    return {"page":"factor_result", "factor_sheet_kind":"extra_roll_notice",
+            "actions":controls("return_to_factor_rolls","enter_factor_picker")}
+
+
+def test_extra_roll_price_recovery_does_not_replay_or_rescore(playback):
+    p=playback
+    p.bind(plan(rolls=3,tp=0,jewel=0,target=None))
+    missed=_monthly_sheet(1)
+    missed["factor_reroll_cost"]=None
+    p.frames=[result(3,price=FREE),confirm(FREE),missed,_extra_notice(),
+              _monthly_sheet(1),confirm(FREE),_monthly_sheet(3,final=True),
+              _monthly_notice(),_monthly_card(2,3),_monthly_card(1,1),_monthly_card(0,3),*TAIL]
+    out=p.call()
+    assert out["ok"],out.get("reason")
+    assert p.actions[2:6]==["open_factor_choices","return_to_factor_rolls",
+                             "factor_reroll","confirm_factor_reroll"]
+    state=out["factor_selection"]
+    assert [r["score"] for r in state["history"]]==[90,30,90]
+    assert state["rolls"]==state["free_rolls"]==2 and not state.get("best_roll")
+    assert state["tp_spent"]==state["jewel_spent"]==0
+
+
+@pytest.mark.parametrize("rolls,expected_returns",[(1,0),(3,1)])
+def test_extra_warning_no_loop_when_capped_or_unreadable(playback,rolls,expected_returns):
+    p=playback
+    p.bind(plan(rolls=rolls,tp=0,jewel=0,target=None))
+    missed=_monthly_sheet(2)
+    missed["factor_reroll_cost"]=None
+    p.frames=[result(1,price=FREE),confirm(FREE),missed,_extra_notice(),
+              *([missed,_extra_notice()]*expected_returns),_monthly_notice(),
+              _monthly_card(1,2),_monthly_card(0,1),_monthly_card(1,2),*TAIL]
+    out=p.call()
+    assert out["ok"],out.get("reason")
+    assert p.actions.count("return_to_factor_rolls")==expected_returns
+    assert p.actions.count("enter_factor_picker")==p.actions.count("confirm_factor_reroll")==1
+    assert out["factor_selection"]["rolls"]==1
+
+
+def test_single_new_card_header_needs_two_pagination_dots(d1):
+    from core.factor_pages import card_controls
+    import numpy as np
+    image = np.full((1280,720,3),255,np.uint8)
+    header = dict(text="新因子",confidence=.99,bbox=[298,129,423,174])
+    def active():
+        result = {"actions":{}}
+        card_controls(image,[header],result)
+        return result.get("factor_card")
+    assert active() is None
+    image[178:186,348:356]=(24,222,153)
+    image[178:186,364:372]=(22,70,121)
+    assert active()==1
+    image[178:186,380:388]=(22,70,121)
+    assert active() is None
+
+
+def test_event_free_roll_exact_preview_and_unchanged_balance(d1):
+    from core.factor_pages import verified_zero_cost, free_reroll_balance
+    import numpy as np
+    image=np.full((1280,720,3),255,np.uint8)
+    image[677:688,415:422]=90
+    def reader(*texts):
+        replies=iter(texts)
+        return lambda *args,**kwargs: ([[next(replies),.995]],None)
+    label=dict(text="训练值消耗",bbox=[134,1183,257,1210],confidence=.99)
+    zero=dict(text="0",bbox=[262,1190,274,1203],confidence=.746)
+    price=[label,zero]
+    good="训练值消耗0"
+    assert verified_zero_cost(image,price,reader(good,good))
+    assert not verified_zero_cost(image,price,reader(good,"训练值消耗30"))
+    assert not verified_zero_cost(image,[label,dict(zero,text="30")],reader(good,good))
+    assert not verified_zero_cost(image,[label,dict(zero,text="宝石")],reader(good,good))
+    tokens=[dict(text=t,bbox=bb,confidence=.99) for t,bb in [
+        ("每天可不消耗训练值额外重新获得1次！",[182,492,529,514]),
+        ("训练值",[245,669,314,697]),("2929",[358,667,488,697])]]
+    assert free_reroll_balance(image,tokens,reader("29","29","29","29"),pending_free=True)
+    assert not free_reroll_balance(image,tokens,reader("29","29","29","29"))
+    assert not free_reroll_balance(image,tokens,reader("59","59","29","29"),pending_free=True)
+    assert not free_reroll_balance(image,tokens,None,pending_free=True)
+    assert not free_reroll_balance(image,tokens+[dict(label,text="宝石")],None,pending_free=True)
+
+def test_roll_before_reading_then_scroll_every_card_and_keep_earliest_tie(playback,monkeypatch):
+    from core import factor_pages
+    p=playback
+    selected=plan(rolls=3,tp=30,jewel=0,target=None)
+    selected["factor_profile"].update(score_scope="white",
+        weights=[dict(key="white:弯道能手",weight=20,min_stars=1)])
+    selected["reroll_sources"]=dict(free=True,tp=True,jewel=False)
+    p.bind(selected)
+    first=result(1,price=FREE,complete=False)
+    first.update(factor_multi_offer=True)
+    first["factor_observation"]["rows"]=[]
+    second=_monthly_sheet(1)
+    second["factor_observation"].update(complete=False,coverage=True,rail=dict(top=134,bottom=521))
+    third=deepcopy(second)
+    third["factor_reroll_cost"]=TP
+    last=_monthly_sheet(1,final=True)
+    last["factor_observation"].update(complete=False,rows=[])
+    def card(i):
+        shown=_monthly_card(i,1)
+        shown["factor_observation"].update(complete=False,coverage=True,rail=dict(top=205,bottom=655,start=204,end=880))
+        return shown
+    p.frames=[first,confirm(FREE),second,confirm(FREE),third,confirm(TP),last,
+              _monthly_notice(),*[card(i) for i in (3,2,1,0,1)],*TAIL]
+    # Each card has a white factor below the fold. Swiping vertically must
+    # never change the currently selected card or authorize another draw.
+    visited=[]
+    base=factor_pages.whole_list
+    def scroll(device,observed,*,picker=False):
+        if not picker:
+            return base(device,observed)
+        i=observed["factor_card"]
+        visited.append(i)
+        assert p.actions.count("confirm_factor_reroll")==3
+        top=deepcopy(observed)
+        overlap=row(1,"white:直线恢复")
+        top["factor_observation"]["rows"].append(overlap)
+        bottom=deepcopy(top)
+        bottom["factor_observation"].update(rows=[overlap,row([1,3,3,2][i],"white:弯道能手")],
+                                           rail=dict(top=430,bottom=880,start=204,end=880))
+        frames=iter([bottom,deepcopy(top)])
+        fake=SimpleNamespace(endpoint=ENDPOINT,capture=lambda:next(frames),command=lambda *a:None)
+        return base(fake,top,picker=True)
+    monkeypatch.setattr(factor_pages,"whole_list",scroll)
+    monkeypatch.setattr(factor_pages.time,"sleep",lambda _s:None)
+    out=p.call()
+    assert out["ok"],out.get("reason")
+    state=out["factor_selection"]
+    assert visited==[3,2,1,0] and state["picker_scores"]==[20,60,60,40]
+    assert state["best_roll"]==1 and [r["roll"] for r in state["history"]]==[0,1,2,3]
+    assert state["free_rolls"]==2 and state["tp_spent"]==30 and not state["jewel_spent"]
+    assert p.actions[-2:]==["confirm_factors","confirm_factor_choice"]
+
+
+def test_late_picker_read_failure_resumes_without_more_draws(playback,monkeypatch):
+    p=playback
+    p.bind(plan(rolls=1,tp=0,jewel=0,target=None))
+    first=dict(result(1,price=FREE,complete=False),factor_multi_offer=True)
+    partial=_monthly_card(0,1)
+    partial["factor_observation"]["complete"]=False
+    p.frames=[first,confirm(FREE),_monthly_sheet(1,final=True),_monthly_notice(),
+              _monthly_card(1,2),partial,_monthly_card(1,2),*TAIL]
+    monkeypatch.setattr(time,"sleep",lambda _s:None)
+    out=p.call()
+    assert not out["ok"] and "factor_picker_list_incomplete" in out["reason"]
+    assert "confirm_factors" not in p.actions and p.actions.count("factor_reroll")==1
+    p.frames[p.index]=_monthly_card(0,1)
+    out=p.call()
+    assert out["ok"],out.get("reason")
+    assert out["factor_selection"]["picker_scores"]==[30,60]
+    assert p.actions.count("factor_reroll")==p.actions.count("confirm_factor_reroll")==1
+
+
+def test_deferred_roll_rechecks_cost_and_never_uses_a_changed_payment(playback):
+    p=playback
+    p.bind(plan(rolls=3,tp=0,jewel=0,target=None))
+    first=dict(result(1,price=FREE,complete=False),factor_multi_offer=True)
+    p.frames=[first,confirm(JEWEL),first,*TAIL]
+    out=p.call()
+    assert out["ok"],out.get("reason")
+    assert p.actions==["factor_reroll","cancel_factor_reroll","confirm_factors","confirm_factor_choice"]
+    assert out["factor_selection"]["rolls"]==0 and not out["factor_selection"]["jewel_spent"]
+
+
+def test_nine_full_rows_without_a_scrollbar_do_not_need_an_extra_row_of_padding(d1):
+    import numpy as np
+    from core import factor_pages
+    im=np.full((1280,720,3),255,np.uint8)
+    rows=[dict(key=f"white:{i}",stars=1,y=y) for i,y in enumerate(range(206,839,79))]
+    assert len(rows)==9 and rows[-1]["y"]==838
+    for r in rows:
+        y=r["y"]
+        im[y-8:y+9,549:566]=(20,191,251)
+    for missing in (False,True):
+        data=dict(rows=rows[:-1] if missing else rows,unknown=[],complete=False)
+        factor_pages.mark_view(im,data,{})
+        assert data["complete"] is not missing
+
+
+def test_roll_budget_and_price_are_checked_even_when_no_factor_rows_are_read(d1):
+    from core.harvest_factors import next_factor_action, authorize_factor_action
+    item=dict(result(1,price=FREE,complete=False),factor_multi_offer=True,endpoint=ENDPOINT)
+    item["factor_observation"]["rows"]=[]
+    ctx=dict(mode="harvest",harvest_active=True,completion_submitted=True,harvest_preset=plan(target=None),
+             expected_reroll_cost=FREE,expected_reroll_rows=[])
+    assert next_factor_action(item,ctx)=="factor_reroll"
+    authorize_factor_action("factor_reroll",item,ctx)
+    for replaced in (dict(item,factor_reroll_cost=TP),dict(item,factor_multi_offer=False)):
+        with pytest.raises(RuntimeError,match="price_changed"):
+            authorize_factor_action("factor_reroll",replaced,ctx)
+    for chosen in (plan(rolls=0,target=None),plan(rolls=2,target=None,tp=0)):
+        action=next_factor_action(dict(item,factor_reroll_cost=TP),dict(ctx,harvest_preset=chosen,
+                                                                     factor_selection={}))
+        assert action is None
+
+
+def test_explicit_goal_still_stops_on_a_verified_hit_but_not_on_a_failed_read(d1):
+    from core.harvest_factors import next_factor_action
+    item=dict(result(3,price=FREE),factor_multi_offer=True,endpoint=ENDPOINT)
+    ctx=dict(mode="harvest",harvest_active=True,completion_submitted=True,harvest_preset=plan())
+    assert next_factor_action(item,deepcopy(ctx)) is None
+    item["factor_observation"]["complete"]=False
+    assert next_factor_action(item,ctx)=="factor_reroll"
+
+
+def test_manual_carousel_both_arrows_wrap_and_no_draw_ledger(playback):
+    p=playback
+    p.bind(plan(rolls=0,tp=0,jewel=0,target=None))
+    p.frames=[dict(_monthly_card(i,[2,3,1][i]),factor_last_card=2) for i in (1,2,1,0,1)]+TAIL
+    out=p.call()
+    assert out["ok"],out.get("reason")
+    assert out["factor_selection"]["picker_scores"]==[60,90,30]
+    assert p.actions==["factor_card_newer","factor_card_older","factor_card_older",
+                       "factor_card_newer","confirm_factors","confirm_factor_choice"]

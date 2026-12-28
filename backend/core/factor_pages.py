@@ -67,13 +67,47 @@ def visible_cost(tokens,roi):
 
 
 def verified_zero_cost(image,tokens,ocr=None):
-    # A complete zero-cost phrase (including a split line) is sufficient;
-    # neither a pass banner nor a bare zero proves the next roll is free.
-    return visible_cost(tokens,(40,1120,360,1245))==dict(resource='free',amount=0)
+    roi = (40,1120,360,1245)
+    cost = visible_cost(tokens, roi)
+    if cost is not None:
+        return cost == dict(resource='free', amount=0)
+    # The activity banner makes the small orange zero a low-confidence
+    # separate token. Read the full label and number at two scales instead.
+    if ocr is None or image.shape[:2] != (1280,720) or '训练值消耗' not in price_lines(tokens,roi):
+        return False
+    for token in tokens:
+        box = token.get('bbox', ())
+        if len(box) != 4 or not 40 <= box[0] < 360 or not 1120 <= box[1] < 1245:
+            continue
+        text = str(token.get('text', ''))
+        if re.search('宝石|萝卜|钻石|购买|支付', text):
+            return False
+        if 1180 <= (box[1]+box[3])/2 <= 1209 and re.search('[1-9]', text):
+            return False
+    return exact_crop(ocr, image, (126,1184,290,1208), minimum=.94) == '训练值消耗0'
+
+
+def picker_dots(image):
+    """CN carousel: newest at the left, original at the right, both arrows can wrap."""
+    if image.shape[:2] != (1280,720):
+        return None
+    h,s,v = cv2.split(cv2.cvtColor(image[176:189,302:419],cv2.COLOR_BGR2HSV))
+    ink=(s>75)&(v>75)&(h<80)
+    _,_,stats,centres=cv2.connectedComponentsWithStats(ink.astype('uint8'))
+    dots=sorted(round(x) for i,(x,y) in enumerate(centres[1:],1)
+                if 25<=stats[i,cv2.CC_STAT_AREA]<=115 and 4<=y<=8)
+    n=len(dots)
+    if not 2<=n<=6 or any(abs(x-(58+16*i-8*(n-1)))>2 for i,x in enumerate(dots)):
+        return None
+    selected=[i for i,x in enumerate(dots) if 25<int(h[6,x])<80]
+    if len(selected)==1:
+        return n-1, n-1-selected[0]
+    return None
 
 
 def card_controls(image, tokens, result):
     """Arrows on the all-results picker point from the newest roll to the original."""
+    dots=picker_dots(image)
     labels=[]
     for token in tokens:
         if token.get('confidence', 0) < .85 or len(token.get('bbox', ())) != 4:
@@ -84,8 +118,14 @@ def card_controls(image, tokens, result):
         name = re.sub(r'[\s：:]', '', token['text'])
         if name in ('原因子','原来的因子','原本的因子','初次因子','最初的因子','初始因子','原始因子','初次获得的因子'):
             labels.append(0)
+        elif name == '新因子' and dots == (1,1):
+            labels.append(1)
         elif match := re.fullmatch(r'新因子([1-9][0-9]?)',name):
             labels.append(int(match[1]))
+    if dots is not None:
+        last,active=dots
+        result['factor_last_card']=last
+        labels.append(active)
     if len(set(labels))!=1:return
     result['factor_card']=labels[0]
     for action,x in (('factor_card_newer',59),('factor_card_older',661)):
@@ -101,14 +141,16 @@ def free_reroll_balance(image, tokens, ocr, *, pending_free=False):
         return False
     labels = [(re.sub(r'\s', '', t['text']), t['bbox']) for t in tokens
               if len(t.get('bbox', [])) == 4 and t.get('confidence', 0) >= .8]
-    if not any(re.fullmatch(r'重新(?:获得|获取)因子通行证生效中', s) for s, _ in labels):
-        return False
+    has_pass = any(re.fullmatch(r'重新(?:获得|获取)因子通行证生效中', s) for s, _ in labels)
     all_text = ''.join(s for s, _ in labels)
+    bonus = pending_free and bool(re.search(r'不消耗训练值额外重新(?:获得|获取)[1-9][0-9]*次', all_text))
+    if not (has_pass or bonus):
+        return False
     if re.search(r'宝石|萝卜|钻石|支付|购买|(?:消耗|使用)[:：]?[1-9]', all_text):
         return False
     # A verified free preview, a current pass and the same free-roll prompt
     # are enough when the faded balance is absent. A visible debit overrides them.
-    offered_free = pending_free and bool(re.search(r'还可重新(?:获得|获取)[1-9]\d*次', all_text))
+    offered_free = has_pass and pending_free and bool(re.search(r'还可重新(?:获得|获取)[1-9]\d*次', all_text))
     anchors = [(t+b)//2 for s,(x,t,r,b) in labels
                if s in ('训练值', '体力', 'TP') and 180 < x < 320 and 520 < t < b < 810]
     if not anchors:
@@ -129,6 +171,10 @@ def free_reroll_balance(image, tokens, ocr, *, pending_free=False):
         right = exact_crop(ocr,image,(433,y-18,503,y+18))
         if left and right and left.isdecimal() and right.isdecimal():
             return left==right and len(left)<=3
+    if bonus:
+        # The banner alone does not authorize a roll. A concatenated 2929
+        # needs independent 29 -> 29 crops, or two explicit equal values.
+        return bool(pair or (len(values)==2 and all(s.isdecimal() for _,s in values)))
     # Never interpret an isolated nonzero number as a free price.
     return offered_free and (not line or bool(pair) or bool(re.fullmatch(r'(\d{1,3})\1',line)))
 
@@ -212,7 +258,19 @@ def whole_view(image,rows,limits=(172,863)):
 
 def mark_view(image,parsed,profile,*,goals=False):
     thumb=rail(image)
-    if not thumb:return
+    if not thumb:
+        # Nine rows can fill the whole sheet with only 32 px below the last
+        # row. Verify the star bands and the blank margin, not a fixed gap.
+        rows=parsed.get('rows') or []
+        if (rows and not parsed.get('unknown') and not parsed.get('complete')
+                and 185<=rows[0]['y']<=255 and rows[-1]['y']<=845
+                and len({r['key'] for r in rows})==len(rows)
+                and all(66<=b['y']-a['y']<=92 for a,b in zip(rows,rows[1:]))
+                and whole_view(image,rows,(174,865))):
+            tail=image[rows[-1]['y']+38:898,80:635]
+            if tail.size and (tail.min(axis=2)>225).mean()>.90:
+                parsed.update(complete=True,scope='full')
+        return
     lo,hi=thumb['start']+25,thumb['end']-17
     rows=sorted((r for r in parsed.get('rows',[]) if lo<=r['y']<=hi),key=lambda r:r['y'])
     unknown=[r for r in parsed.get('unknown',[]) if lo<=r.get('y',lo)<=hi]
@@ -245,6 +303,10 @@ def stitch(all_rows,following):
 
 def whole_list(device,observed,*,picker=False):
     """Only swipe the sheet; return its freshest visible controls even on a partial read."""
+    if not picker:
+        from .harvest_factors import defer_to_picker
+        if defer_to_picker(observed, getattr(device,'context',{}), before_scroll=True):
+            return observed
     first=observed.get('factor_observation') or {}
     original_index = observed.get('factor_card')
     def sheet(frame):
@@ -256,7 +318,7 @@ def whole_list(device,observed,*,picker=False):
                 and ('confirm_factors' in controls or 'select_original_factors' in controls or 'open_factor_choices' in controls)
                 and (frame.get('factor_observation') or {}).get('rail'))
     if not picker and observed.get('factor_sheet_kind') in ('picker','picker_notice'):
-        return observed  # Contents were scored on the result sheet, before this carousel.
+        return observed  # prepare_picker owns carousel scrolling.
     if first.get('complete') or not sheet(observed) or (not picker and (not first.get('coverage') or not _at_top(first))):
         return observed
 

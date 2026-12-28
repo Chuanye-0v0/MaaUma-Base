@@ -200,6 +200,12 @@ def observe(raw, tokens, required_variant=None, *, image=None, evolution_policy=
     if '关闭应用' in labels and '等待' in labels and any(('没有响应' in label for label in labels)):
         result['page'] = 'application_not_responding'
         return result
+    from core.passive_tutorial import pager_identity
+    pager = pager_identity(image)
+    if pager and pager['page_count'] == 1:
+        # Never interpret a guide's illustrations as support selection controls.
+        result.update(page='loading', tutorial_footer=[t for t in tokens if t['bbox'][1] >= 1166])
+        return result
     for recognizer in (observe_harvest, observe_formation):
         settlement = recognizer(raw, tokens, evolution_policy=evolution_policy) if recognizer is observe_harvest else recognizer(raw, tokens)
         if settlement is not None:
@@ -237,10 +243,9 @@ def observe(raw, tokens, required_variant=None, *, image=None, evolution_policy=
         return float(((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 85) & (hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 150)).mean()) >= 0.2
 
     def _exam_tutorial_match():
-        from core.passive_tutorial import pager_identity
         prev_btn = find('上一页', (20, 1120, 180, 1250))
         next_btn = find('继续', (200, 1120, 520, 1250)) or find('关闭', (200, 1120, 520, 1250))
-        has_pager = bool(pager_identity(image))
+        has_pager = bool(pager)
         if not (prev_btn or has_pager):
             return (False, None)
         if has('自主训练') or has('行动方针'):

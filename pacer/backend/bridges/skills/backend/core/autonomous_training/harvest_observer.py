@@ -353,7 +353,15 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
         add_action("close_character_story_unlock", "关闭", (220, 760, 500, 1240))
         if not result['actions']:
             add_action('close_character_story_unlock', '前往主页', (220, 760, 500, 1240))
-    elif (exact("确定因子确认", (180, 0, 540, 120))
+    elif (exact("选择因子确认", (160, 320, 570, 490))
+          and contains("可额外重新获得因子", (100, 490, 620, 670))
+          and contains("直接开始选择因子", (80, 570, 640, 760))):
+        # Before the picker, not the final "是否确定获得该因子" dialog.
+        result.update(page="factor_result", factor_sheet_kind="extra_roll_notice")
+        add_action("return_to_factor_rolls", "取消", (65, 750, 340, 950))
+        add_action("enter_factor_picker", "确定", (390, 750, 660, 950))
+    elif ((exact("确定因子确认", (180, 0, 540, 120))
+           or exact("选择因子确认", (180, 0, 540, 120)))
             and contains("是否确定获得该因子", (150, 1000, 570, 1140))):
         result["page"] = "factor_confirm"
         add_action("confirm_factor_choice", "确定", (400, 1120, 650, 1240))

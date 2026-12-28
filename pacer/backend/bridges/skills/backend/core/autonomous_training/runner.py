@@ -307,6 +307,14 @@ class AutonomousRunner:
         self.device, self.emit, self.stop = (device, emit, stop_event)
 
     def run(self, mode, *, initial_observation=None):
+        from core.passive_popup_runtime import tutorial_scope
+        with tutorial_scope(self.device, self.stop) as session:
+            result = self._run(mode, initial_observation=initial_observation)
+            if session is not None:
+                session.annotate(result)
+            return result
+
+    def _run(self, mode, *, initial_observation=None):
         if mode not in ('start', 'harvest'):
             raise ValueError('invalid_mode')
         report = dict(kind='autonomous_training', mode=mode, ok=False, start_submitted=False, start_confirmed=False, no_refill=True, records=[])

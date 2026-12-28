@@ -10,6 +10,12 @@ from core.auto_trainer.cut_condition_probe import ocr_tokens
 TITLES={'回复训练值','恢复训练值','回复TP','恢复TP'}
 
 
+def refill_entry_allowed(phase, *, support_start_verified, ordinary_start_verified):
+    """The game can prompt on the support deck or after the final TP confirmation."""
+    return (phase in {'setup', 'starting', 'refill', 'opening', 'refill_return'}
+            and (support_start_verified or ordinary_start_verified))
+
+
 def energy_drink_30(text):
     """The authorized consumable is the 30-TP drink, not any energy item."""
     return re.search(r'(?:能量饮料|精力饮料)[（(]?30(?!\d)',str(text)) is not None

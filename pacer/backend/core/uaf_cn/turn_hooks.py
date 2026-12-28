@@ -16,6 +16,35 @@ def race_turn(page,expected):
     return 11 if '出道前' in date and '比赛日' in date else parse_turn(date,None,expected=expected)
 
 
+def _ue_race_panel(eyes, image, values):
+    # Same frame, no new navigation. In the final-race layout some current-value
+    # slots are slightly further left than on a normal training screen.
+    if getattr(image, "shape", None) != (1280,720,3):
+        return None
+    raw=list(values[:5])
+    if len(raw)!=5:
+        return None
+    try:
+        boxes=[(x-d,y,x+61,b) for y,b,d in ((915,946,3),(918,947,1))
+               for x in (71,185,297,410,523)]
+        readings=eyes.read(image,boxes,.93)
+        if len(readings)!=10:
+            return None
+        out=[]
+        for j,old in enumerate(raw):
+            candidates=[str(v) for v in (readings[j],readings[j+5]) if v]
+            if any(not s.isascii() or not s.isdigit() or len(s)>4 for s in candidates):
+                return None
+            nums=[int(v) for v in candidates]+([old] if type(old) is int else [])
+            if len(nums)<2 or len(set(nums))!=1 or not 1<=nums[0]<=2000:
+                return None
+            out.append(nums[0])
+        return out
+    except Exception:
+        # Optional estimator. Do not block an unrelated scheduled race.
+        return None
+
+
 class TurnHooks:
     calendar_date=staticmethod(date_for_turn)
     checkpoint_days={'junior':23,'inheritance':30,'pre_expedition':35,'inheritance2':54}
@@ -24,6 +53,12 @@ class TurnHooks:
         race_day=hud is None
         values=race_stats(page.im) if race_day else hud.get('stats') or []
         numbers=dict(zip((*SLOTS,'skill_pt'),values))
+        # Reuse this race-day observation, never the previous training preview.
+        if (race_day and turn==77 and self.plan.get('mode')=='parent'
+                and self.plan.get('uaf_parent_ue_finish') is True):
+            raw=_ue_race_panel(self.eyes,page.im,values)
+            self.save(ue_final_race=dict(turn=turn, stats=raw, key=self.state.get('key'))
+                      if raw else None)
         rows=[]
         for slot,card in enumerate(self.state.get('locked_deck',[])):
             cid=card['card_id']

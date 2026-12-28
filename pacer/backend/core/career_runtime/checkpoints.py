@@ -8,7 +8,7 @@ from time import time_ns
 from core.auto_trainer import larc_continuation as rules
 from .screen import Hold
 from .services import date_index
-from .mid_skills import BACKEND, D1
+from .mid_skills import BACKEND, D1, skill_inputs
 
 
 def due_checks(config,day,calendar):
@@ -53,10 +53,10 @@ def readonly_inventory(runner,folder,turn):
     endpoint=runner.dev.serial
     runner.log.save(str(folder.relative_to(runner.log.root)/'progress.json'),
                     dict(run_session_id=folder.name,device=endpoint,next_turn=turn))
-    catalog=D1/'data/skills/cn-20260916'
+    catalog, database = skill_inputs(runner)
     argv=[sys.executable,'-B','-X','utf8',str(BACKEND/'scripts/larc_continuation_skill_worker.py'),
           '--run-root',str(folder),'--output-dir',str(worker),'--d1-root',str(D1),
-          '--external-skill-db-path',str(BACKEND/'data/skill_database.json'),'--catalog-dir',str(catalog),
+          '--external-skill-db-path',str(database),'--catalog-dir',str(catalog),
           '--endpoint',endpoint,'--adb-path',str(runner.dev.adb),'--execute-readonly']
     child=run_controlled_process(argv,cwd=str(BACKEND),capture_output=True,text=True,
           encoding='utf-8',errors='replace',env={**os.environ,'UMA_ISOLATED_SKILL_WORKER':'1',

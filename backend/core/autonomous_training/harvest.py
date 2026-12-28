@@ -1080,7 +1080,9 @@ class HarvestRunner:
                         retained = factor_state.get('retained') or {}
                         message = f"因子方案评分：{retained['score']:g}；保留已识别的当前结果" if retained else '因子清单未读全：保留初次结果，不使用重抽资源'
                         if factor_state.get('picker_scan'):
-                            message = '正在浏览已有因子并评分，不再重抽'
+                            message = '正在逐组读取完整因子并评分'
+                        elif factor_state.get('defer_scoring'):
+                            message = f"已重抽 {factor_state['rolls']} 次，进入选卡页后逐组评分"
                         elif factor_state.get('limit_reason') == 'picker_scored':
                             label = '原因子' if factor_state['best_roll']==0 else f"新因子 {factor_state['best_roll']}"
                             message = f"已比较 {factor_state['picker_last']+1} 组因子，选择{label}（{retained['score']:g} 分）"

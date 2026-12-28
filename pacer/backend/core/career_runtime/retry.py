@@ -6,6 +6,7 @@ dialog is distinct from consuming a clock. No shop or currency route exists.
 from __future__ import annotations
 
 import hashlib
+import re
 
 from ..auto_trainer import race_clock_retry as clock
 from ..auto_trainer.race_retry_budget import ClockBudget, retry_mode
@@ -68,6 +69,23 @@ def decline_disabled_retry(host, page):
     return handle_retry(host, page, role, decline_only=True)
 
 
+_RESOURCE = re.compile('萝卜|宝石|钻石|购买|充值|支付|商店|补充道具|兑换')
+_COST_WORD = re.compile('购买|充值|支付|商店|补充|兑换|消耗|使用|持有|余额|不足|需要|付费|确认|扣除')
+
+
+def _standings_text(labels):
+    """Exclude only names in the runner column paired with a popularity row.
+
+    Result OCR can drop characters inside a name. Keep amounts, standalone
+    currencies and purchase language even where a dialog could overlap a row.
+    """
+    popularity = [y for s, x, y in labels if x >= 520 and re.search('人气第', s)]
+    return '\n'.join(s for s, x, y in labels if not (
+        265 <= x <= 505 and 610 <= y <= 1125
+        and len(s) > 2 and s.isalpha() and _RESOURCE.search(s) and not _COST_WORD.search(s)
+        and any(abs(row - y) <= 56 for row in popularity)))
+
+
 def handle_retry(host, page, role, *, decline_only=False):
     """Return True only when this frame is owned by retry handling."""
     state = host.state
@@ -109,7 +127,9 @@ def handle_retry(host, page, role, *, decline_only=False):
         return False
     if phase == 'opening' and not prompt:
         return _wait(host, '重赛窗口尚未打开，请查看比赛结果')
-    if page.has('萝卜|宝石|钻石|购买|充值|支付|商店|补充道具|兑换'):
+    if paired and not prompt:
+        text = _standings_text(page.labels)
+    if _RESOURCE.search(text):
         raise Hold('重赛画面涉及购买或其他资源，已保留现场')
     reader = getattr(host.eyes, 'ocr', None)
     if prompt:

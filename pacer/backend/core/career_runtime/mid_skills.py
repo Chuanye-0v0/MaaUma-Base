@@ -15,6 +15,14 @@ BACKEND=Path(__file__).resolve().parents[2]
 D1=BACKEND/'bridges/skills/backend'
 
 
+def skill_inputs(runner):
+    from core.auto_trainer.larc_target_skills import scenario_skill_catalog
+    catalog = scenario_skill_catalog(BACKEND, getattr(runner, 'scenario', None),
+                                     fallback=D1/'data/skills/cn-20260916')
+    db = catalog/'skill_database.json' if catalog.name == 'cn_uaf_end' else BACKEND/'data/skill_database.json'
+    return catalog, db
+
+
 @dataclass(frozen=True)
 class Timing:
     mid_skill_learning: dict
@@ -64,9 +72,10 @@ def launch(runner,folder,visit):
     # mistaken for an instruction to buy again on a later date.
     ledger=dict(visit['ledger'],run_session_id=folder.name)
     runner.log.save(str(folder.relative_to(root)/'ownership.json'),ledger)
+    catalog, database = skill_inputs(runner)
     ctx=SimpleNamespace(root=folder,progress=dict(device=endpoint),
                         d1_skill_root=D1,adb_path=runner.dev.adb,
-                        external_skill_db_path=BACKEND/'data/skill_database.json')
+                        startup_skill_catalog_dir=catalog,external_skill_db_path=database)
     request=dict(year=visit['date']['year_index'],required=ledger['target']['required'],
                  max_purchase_count=min(ledger['target']['required'],ledger['options']['max_skills']),
                  ledger_path=folder/'ownership.json')

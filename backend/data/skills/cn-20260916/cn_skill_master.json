@@ -4,7 +4,7 @@
   "scope": "cn_wiki_implemented_snapshot",
   "source_url": "https://wiki.biligame.com/umamusume/api.php",
   "pagination_complete": true,
-  "row_count": 1284,
+  "row_count": 1296,
   "aliases": [
     {
       "page": "简/出闸困难",
@@ -36622,6 +36622,9 @@
         ],
         "supersedes": [
           "cn:英里直线○"
+        ],
+        "upper": [
+          "cn-db:201033"
         ]
       },
       "group_id": 20103,
@@ -67294,7 +67297,11 @@
       "source_urls": [
         "https://wiki.biligame.com/umamusume/%E7%AE%80/%E5%8A%A8%E5%8A%9B%E5%8D%81%E8%B6%B3"
       ],
-      "relations": {},
+      "relations": {
+        "upper": [
+          "cn-db:202901"
+        ]
+      },
       "group_id": 20290,
       "group_rate": 1,
       "upgrade_cost": 180,
@@ -67503,7 +67510,11 @@
       "source_urls": [
         "https://wiki.biligame.com/umamusume/%E7%AE%80/%E6%AF%AB%E6%97%A0%E4%BF%9D%E7%95%99"
       ],
-      "relations": {},
+      "relations": {
+        "upper": [
+          "cn-db:202921"
+        ]
+      },
       "group_id": 20292,
       "group_rate": 1,
       "upgrade_cost": 160,
@@ -70908,7 +70919,8 @@
       "base_cost": 170,
       "conditions": {
         "distance": [
-          "any"
+          "mile",
+          "middle"
         ],
         "style": [
           "any"
@@ -120899,6 +120911,1106 @@
         "upgrade_cost": null,
         "total_cost": 0,
         "trigger_evaluation_supported": false
+      }
+    },
+    {
+      "skill_id": "cn-db:201033",
+      "name_zh_cn": "豪风一闪",
+      "type": "speed",
+      "rarity": "gold",
+      "tags": [],
+      "base_cost": 360,
+      "conditions": {
+        "distance": [
+          "mile"
+        ],
+        "style": [
+          "any"
+        ]
+      },
+      "relations": {
+        "lower": [
+          "cn:英里直线◎"
+        ],
+        "supersedes": [
+          "cn:英里直线○",
+          "cn:英里直线◎"
+        ]
+      },
+      "source_urls": [
+        "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+        "https://wiki.biligame.com/umamusume/模块:技能数据库内容"
+      ],
+      "knowledge": {
+        "db_id": "201033",
+        "description": "在直线速度上升＜一哩＞",
+        "trigger": "",
+        "trigger_code": "distance_type==2&straight_random==1",
+        "precondition": "",
+        "type_raw": "速度",
+        "value_raw": "0.35",
+        "duration_raw": "3.0",
+        "cooldown_raw": "500.0",
+        "effects": [
+          {
+            "kind": "speed",
+            "type_raw": "速度",
+            "value": 0.35,
+            "duration_seconds": 3.0,
+            "cooldown_seconds": 500.0
+          }
+        ],
+        "evaluation_score": 508,
+        "upgrade_cost": 150,
+        "total_cost": 360,
+        "trigger_evaluation_supported": false
+      },
+      "name_ja": "豪風一閃",
+      "wiki_key": "繁/豪風一閃",
+      "rarity_raw": "传说",
+      "icon_color_raw": "黄色",
+      "icon_color": "yellow",
+      "description": "在直线速度上升＜一哩＞",
+      "trigger": "",
+      "type_raw": "速度",
+      "value_raw": "0.35",
+      "duration_raw": "3.0",
+      "duration_seconds": 3.0,
+      "cooldown_seconds": 500.0,
+      "evaluation_score": 508,
+      "evaluation_power": null,
+      "icon_id": "20012",
+      "effects": [
+        {
+          "kind": "speed",
+          "type_raw": "速度",
+          "value": 0.35,
+          "duration_seconds": 3.0,
+          "cooldown_seconds": 500.0
+        }
+      ],
+      "source_url": "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+      "db_id": "201033",
+      "local_db_id": "201033",
+      "local_icon_id": "20012",
+      "group_id": 20103,
+      "group_rate": 3,
+      "upgrade_cost": 150,
+      "total_cost": 360,
+      "trigger_code": "distance_type==2&straight_random==1",
+      "precondition": "",
+      "uaf_reference": {
+        "name_source": "tw_simplified",
+        "source_name": "豪風一閃",
+        "cn_live_availability_verified": false,
+        "cutoff_exclusive": "2024-06-26"
+      }
+    },
+    {
+      "skill_id": "cn-db:202901",
+      "name_zh_cn": "飞翔脚",
+      "type": "speed",
+      "rarity": "gold",
+      "tags": [],
+      "base_cost": 360,
+      "conditions": {
+        "distance": [
+          "any"
+        ],
+        "style": [
+          "chaser"
+        ]
+      },
+      "relations": {
+        "lower": [
+          "cn-db:202902"
+        ],
+        "supersedes": [
+          "cn-db:202902"
+        ]
+      },
+      "source_urls": [
+        "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+        "https://wiki.biligame.com/umamusume/模块:技能数据库内容"
+      ],
+      "knowledge": {
+        "db_id": "202901",
+        "description": "接近竞赛後期时\n若位於队列中段之後速度会上升\n＜作战．後追＞",
+        "trigger": "",
+        "trigger_code": "running_style==4&phase_laterhalf_random==1&order_rate>=40",
+        "precondition": "",
+        "type_raw": "速度",
+        "value_raw": "0.35",
+        "duration_raw": "2.4",
+        "cooldown_raw": "500.0",
+        "effects": [
+          {
+            "kind": "speed",
+            "type_raw": "速度",
+            "value": 0.35,
+            "duration_seconds": 2.4,
+            "cooldown_seconds": 500.0
+          }
+        ],
+        "evaluation_score": 508,
+        "upgrade_cost": 180,
+        "total_cost": 360,
+        "trigger_evaluation_supported": false
+      },
+      "name_ja": "飛翔脚",
+      "wiki_key": "繁/飛翔腳",
+      "rarity_raw": "传说",
+      "icon_color_raw": "黄色",
+      "icon_color": "yellow",
+      "description": "接近竞赛後期时\n若位於队列中段之後速度会上升\n＜作战．後追＞",
+      "trigger": "",
+      "type_raw": "速度",
+      "value_raw": "0.35",
+      "duration_raw": "2.4",
+      "duration_seconds": 2.4,
+      "cooldown_seconds": 500.0,
+      "evaluation_score": 508,
+      "evaluation_power": null,
+      "icon_id": "20012",
+      "effects": [
+        {
+          "kind": "speed",
+          "type_raw": "速度",
+          "value": 0.35,
+          "duration_seconds": 2.4,
+          "cooldown_seconds": 500.0
+        }
+      ],
+      "source_url": "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+      "db_id": "202901",
+      "local_db_id": "202901",
+      "local_icon_id": "20012",
+      "group_id": 20290,
+      "group_rate": 2,
+      "upgrade_cost": 180,
+      "total_cost": 360,
+      "trigger_code": "running_style==4&phase_laterhalf_random==1&order_rate>=40",
+      "precondition": "",
+      "uaf_reference": {
+        "name_source": "tw_simplified",
+        "source_name": "飛翔腳",
+        "cn_live_availability_verified": false,
+        "cutoff_exclusive": "2024-06-26"
+      }
+    },
+    {
+      "skill_id": "cn-db:202921",
+      "name_zh_cn": "一心不乱",
+      "type": "speed",
+      "rarity": "gold",
+      "tags": [],
+      "base_cost": 320,
+      "conditions": {
+        "distance": [
+          "any"
+        ],
+        "style": [
+          "chaser"
+        ]
+      },
+      "relations": {
+        "lower": [
+          "cn-db:202922"
+        ],
+        "supersedes": [
+          "cn-db:202922"
+        ]
+      },
+      "source_urls": [
+        "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+        "https://wiki.biligame.com/umamusume/模块:技能数据库内容"
+      ],
+      "knowledge": {
+        "db_id": "202921",
+        "description": "在竞赛中期稍微消耗持久力\n使速度大幅上升＜作战．後追＞",
+        "trigger": "",
+        "trigger_code": "running_style==4&phase_random==1",
+        "precondition": "",
+        "type_raw": "速度",
+        "value_raw": "0.45",
+        "duration_raw": "2.4",
+        "cooldown_raw": "500.0",
+        "effects": [
+          {
+            "kind": "speed",
+            "type_raw": "速度",
+            "value": 0.45,
+            "duration_seconds": 2.4,
+            "cooldown_seconds": 500.0
+          },
+          {
+            "kind": "recovery",
+            "type_raw": "回复",
+            "value": -0.02,
+            "duration_seconds": 2.4,
+            "cooldown_seconds": 500.0
+          }
+        ],
+        "evaluation_score": 508,
+        "upgrade_cost": 160,
+        "total_cost": 320,
+        "trigger_evaluation_supported": false
+      },
+      "name_ja": "一心不乱",
+      "wiki_key": "繁/一心不亂",
+      "rarity_raw": "传说",
+      "icon_color_raw": "黄色",
+      "icon_color": "yellow",
+      "description": "在竞赛中期稍微消耗持久力\n使速度大幅上升＜作战．後追＞",
+      "trigger": "",
+      "type_raw": "速度",
+      "value_raw": "0.45",
+      "duration_raw": "2.4",
+      "duration_seconds": 2.4,
+      "cooldown_seconds": 500.0,
+      "evaluation_score": 508,
+      "evaluation_power": null,
+      "icon_id": "20012",
+      "effects": [
+        {
+          "kind": "speed",
+          "type_raw": "速度",
+          "value": 0.45,
+          "duration_seconds": 2.4,
+          "cooldown_seconds": 500.0
+        },
+        {
+          "kind": "recovery",
+          "type_raw": "回复",
+          "value": -0.02,
+          "duration_seconds": 2.4,
+          "cooldown_seconds": 500.0
+        }
+      ],
+      "source_url": "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+      "db_id": "202921",
+      "local_db_id": "202921",
+      "local_icon_id": "20012",
+      "group_id": 20292,
+      "group_rate": 2,
+      "upgrade_cost": 160,
+      "total_cost": 320,
+      "trigger_code": "running_style==4&phase_random==1",
+      "precondition": "",
+      "uaf_reference": {
+        "name_source": "tw_simplified",
+        "source_name": "一心不亂",
+        "cn_live_availability_verified": false,
+        "cutoff_exclusive": "2024-06-26"
+      }
+    },
+    {
+      "skill_id": "cn-db:202951",
+      "name_zh_cn": "沙地的开拓者",
+      "type": "speed",
+      "rarity": "gold",
+      "tags": [],
+      "base_cost": 320,
+      "conditions": {
+        "distance": [
+          "any"
+        ],
+        "style": [
+          "any"
+        ]
+      },
+      "relations": {
+        "lower": [
+          "cn-db:202952"
+        ],
+        "supersedes": [
+          "cn-db:202952"
+        ]
+      },
+      "source_urls": [
+        "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+        "https://wiki.biligame.com/umamusume/模块:技能数据库内容"
+      ],
+      "knowledge": {
+        "db_id": "202951",
+        "description": "接近竞赛中期时若位於队列前方\n速度会上升＜沙地＞",
+        "trigger": "",
+        "trigger_code": "ground_type==2&phase_laterhalf_random==0&order_rate<=50",
+        "precondition": "",
+        "type_raw": "速度",
+        "value_raw": "0.35",
+        "duration_raw": "3.0",
+        "cooldown_raw": "500.0",
+        "effects": [
+          {
+            "kind": "speed",
+            "type_raw": "速度",
+            "value": 0.35,
+            "duration_seconds": 3.0,
+            "cooldown_seconds": 500.0
+          }
+        ],
+        "evaluation_score": 508,
+        "upgrade_cost": 160,
+        "total_cost": 320,
+        "trigger_evaluation_supported": false
+      },
+      "name_ja": "砂の開拓者",
+      "wiki_key": "繁/沙地的開拓者",
+      "rarity_raw": "传说",
+      "icon_color_raw": "黄色",
+      "icon_color": "yellow",
+      "description": "接近竞赛中期时若位於队列前方\n速度会上升＜沙地＞",
+      "trigger": "",
+      "type_raw": "速度",
+      "value_raw": "0.35",
+      "duration_raw": "3.0",
+      "duration_seconds": 3.0,
+      "cooldown_seconds": 500.0,
+      "evaluation_score": 508,
+      "evaluation_power": null,
+      "icon_id": "20012",
+      "effects": [
+        {
+          "kind": "speed",
+          "type_raw": "速度",
+          "value": 0.35,
+          "duration_seconds": 3.0,
+          "cooldown_seconds": 500.0
+        }
+      ],
+      "source_url": "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+      "db_id": "202951",
+      "local_db_id": "202951",
+      "local_icon_id": "20012",
+      "group_id": 20295,
+      "group_rate": 2,
+      "upgrade_cost": 160,
+      "total_cost": 320,
+      "trigger_code": "ground_type==2&phase_laterhalf_random==0&order_rate<=50",
+      "precondition": "",
+      "uaf_reference": {
+        "name_source": "tw_simplified",
+        "source_name": "沙地的開拓者",
+        "cn_live_availability_verified": false,
+        "cutoff_exclusive": "2024-06-26"
+      }
+    },
+    {
+      "skill_id": "cn-db:202952",
+      "name_zh_cn": "先驱者",
+      "type": "speed",
+      "rarity": "normal",
+      "tags": [],
+      "base_cost": 160,
+      "conditions": {
+        "distance": [
+          "any"
+        ],
+        "style": [
+          "any"
+        ]
+      },
+      "relations": {
+        "upper": [
+          "cn-db:202951"
+        ]
+      },
+      "source_urls": [
+        "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+        "https://wiki.biligame.com/umamusume/模块:技能数据库内容"
+      ],
+      "knowledge": {
+        "db_id": "202952",
+        "description": "接近竞赛中期时若位於队列前方\n速度会略微上升＜沙地＞",
+        "trigger": "",
+        "trigger_code": "ground_type==2&phase_laterhalf_random==0&order_rate<=50",
+        "precondition": "",
+        "type_raw": "速度",
+        "value_raw": "0.15",
+        "duration_raw": "3.0",
+        "cooldown_raw": "500.0",
+        "effects": [
+          {
+            "kind": "speed",
+            "type_raw": "速度",
+            "value": 0.15,
+            "duration_seconds": 3.0,
+            "cooldown_seconds": 500.0
+          }
+        ],
+        "evaluation_score": 217,
+        "upgrade_cost": 160,
+        "total_cost": 160,
+        "trigger_evaluation_supported": false
+      },
+      "name_ja": "パイオニア",
+      "wiki_key": "繁/先驅者",
+      "rarity_raw": "普通",
+      "icon_color_raw": "黄色",
+      "icon_color": "yellow",
+      "description": "接近竞赛中期时若位於队列前方\n速度会略微上升＜沙地＞",
+      "trigger": "",
+      "type_raw": "速度",
+      "value_raw": "0.15",
+      "duration_raw": "3.0",
+      "duration_seconds": 3.0,
+      "cooldown_seconds": 500.0,
+      "evaluation_score": 217,
+      "evaluation_power": null,
+      "icon_id": "20011",
+      "effects": [
+        {
+          "kind": "speed",
+          "type_raw": "速度",
+          "value": 0.15,
+          "duration_seconds": 3.0,
+          "cooldown_seconds": 500.0
+        }
+      ],
+      "source_url": "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+      "db_id": "202952",
+      "local_db_id": "202952",
+      "local_icon_id": "20011",
+      "group_id": 20295,
+      "group_rate": 1,
+      "upgrade_cost": 160,
+      "total_cost": 160,
+      "trigger_code": "ground_type==2&phase_laterhalf_random==0&order_rate<=50",
+      "precondition": "",
+      "uaf_reference": {
+        "name_source": "tw_simplified",
+        "source_name": "先驅者",
+        "cn_live_availability_verified": false,
+        "cutoff_exclusive": "2024-06-26"
+      }
+    },
+    {
+      "skill_id": "cn-db:202961",
+      "name_zh_cn": "热情",
+      "type": "speed",
+      "rarity": "gold",
+      "tags": [],
+      "base_cost": 360,
+      "conditions": {
+        "distance": [
+          "mile"
+        ],
+        "style": [
+          "any"
+        ]
+      },
+      "relations": {
+        "lower": [
+          "cn-db:202962"
+        ],
+        "supersedes": [
+          "cn-db:202962"
+        ]
+      },
+      "source_urls": [
+        "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+        "https://wiki.biligame.com/umamusume/模块:技能数据库内容"
+      ],
+      "knowledge": {
+        "db_id": "202961",
+        "description": "接近竞赛後期时\n若位於队列中段之後速度会上升\n＜一哩＞",
+        "trigger": "",
+        "trigger_code": "distance_type==2&phase_laterhalf_random==1&order_rate>=40",
+        "precondition": "",
+        "type_raw": "速度",
+        "value_raw": "0.35",
+        "duration_raw": "2.4",
+        "cooldown_raw": "500.0",
+        "effects": [
+          {
+            "kind": "speed",
+            "type_raw": "速度",
+            "value": 0.35,
+            "duration_seconds": 2.4,
+            "cooldown_seconds": 500.0
+          }
+        ],
+        "evaluation_score": 508,
+        "upgrade_cost": 180,
+        "total_cost": 360,
+        "trigger_evaluation_supported": false
+      },
+      "name_ja": "熱情",
+      "wiki_key": "繁/熱情",
+      "rarity_raw": "传说",
+      "icon_color_raw": "黄色",
+      "icon_color": "yellow",
+      "description": "接近竞赛後期时\n若位於队列中段之後速度会上升\n＜一哩＞",
+      "trigger": "",
+      "type_raw": "速度",
+      "value_raw": "0.35",
+      "duration_raw": "2.4",
+      "duration_seconds": 2.4,
+      "cooldown_seconds": 500.0,
+      "evaluation_score": 508,
+      "evaluation_power": null,
+      "icon_id": "20012",
+      "effects": [
+        {
+          "kind": "speed",
+          "type_raw": "速度",
+          "value": 0.35,
+          "duration_seconds": 2.4,
+          "cooldown_seconds": 500.0
+        }
+      ],
+      "source_url": "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+      "db_id": "202961",
+      "local_db_id": "202961",
+      "local_icon_id": "20012",
+      "group_id": 20296,
+      "group_rate": 2,
+      "upgrade_cost": 180,
+      "total_cost": 360,
+      "trigger_code": "distance_type==2&phase_laterhalf_random==1&order_rate>=40",
+      "precondition": "",
+      "uaf_reference": {
+        "name_source": "tw_simplified",
+        "source_name": "熱情",
+        "cn_live_availability_verified": false,
+        "cutoff_exclusive": "2024-06-26"
+      }
+    },
+    {
+      "skill_id": "cn-db:202962",
+      "name_zh_cn": "激扬的意志",
+      "type": "speed",
+      "rarity": "normal",
+      "tags": [],
+      "base_cost": 180,
+      "conditions": {
+        "distance": [
+          "mile"
+        ],
+        "style": [
+          "any"
+        ]
+      },
+      "relations": {
+        "upper": [
+          "cn-db:202961"
+        ]
+      },
+      "source_urls": [
+        "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+        "https://wiki.biligame.com/umamusume/模块:技能数据库内容"
+      ],
+      "knowledge": {
+        "db_id": "202962",
+        "description": "接近竞赛後期时\n若位於队列中段之後速度会略微上升\n＜一哩＞",
+        "trigger": "",
+        "trigger_code": "distance_type==2&phase_laterhalf_random==1&order_rate>=40",
+        "precondition": "",
+        "type_raw": "速度",
+        "value_raw": "0.15",
+        "duration_raw": "2.4",
+        "cooldown_raw": "500.0",
+        "effects": [
+          {
+            "kind": "speed",
+            "type_raw": "速度",
+            "value": 0.15,
+            "duration_seconds": 2.4,
+            "cooldown_seconds": 500.0
+          }
+        ],
+        "evaluation_score": 217,
+        "upgrade_cost": 180,
+        "total_cost": 180,
+        "trigger_evaluation_supported": false
+      },
+      "name_ja": "滾る想い",
+      "wiki_key": "繁/激揚的意志",
+      "rarity_raw": "普通",
+      "icon_color_raw": "黄色",
+      "icon_color": "yellow",
+      "description": "接近竞赛後期时\n若位於队列中段之後速度会略微上升\n＜一哩＞",
+      "trigger": "",
+      "type_raw": "速度",
+      "value_raw": "0.15",
+      "duration_raw": "2.4",
+      "duration_seconds": 2.4,
+      "cooldown_seconds": 500.0,
+      "evaluation_score": 217,
+      "evaluation_power": null,
+      "icon_id": "20011",
+      "effects": [
+        {
+          "kind": "speed",
+          "type_raw": "速度",
+          "value": 0.15,
+          "duration_seconds": 2.4,
+          "cooldown_seconds": 500.0
+        }
+      ],
+      "source_url": "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+      "db_id": "202962",
+      "local_db_id": "202962",
+      "local_icon_id": "20011",
+      "group_id": 20296,
+      "group_rate": 1,
+      "upgrade_cost": 180,
+      "total_cost": 180,
+      "trigger_code": "distance_type==2&phase_laterhalf_random==1&order_rate>=40",
+      "precondition": "",
+      "uaf_reference": {
+        "name_source": "tw_simplified",
+        "source_name": "激揚的意志",
+        "cn_live_availability_verified": false,
+        "cutoff_exclusive": "2024-06-26"
+      }
+    },
+    {
+      "skill_id": "cn-db:202972",
+      "name_zh_cn": "紧抓良机",
+      "type": "acceleration",
+      "rarity": "normal",
+      "tags": [],
+      "base_cost": 160,
+      "conditions": {
+        "distance": [
+          "long"
+        ],
+        "style": [
+          "chaser"
+        ]
+      },
+      "relations": {},
+      "source_urls": [
+        "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+        "https://wiki.biligame.com/umamusume/模块:技能数据库内容"
+      ],
+      "knowledge": {
+        "db_id": "202972",
+        "description": "在竞赛後期一开始若提早位於\n队列中段之後，加速力略微上升\n＜後追．长距离＞",
+        "trigger": "",
+        "trigger_code": "running_style==4&distance_type==4&phase_firstquarter_random==2&order_rate>=40",
+        "precondition": "",
+        "type_raw": "加速度",
+        "value_raw": "0.2",
+        "duration_raw": "1.2",
+        "cooldown_raw": "500.0",
+        "effects": [
+          {
+            "kind": "acceleration",
+            "type_raw": "加速度",
+            "value": 0.2,
+            "duration_seconds": 1.2,
+            "cooldown_seconds": 500.0
+          }
+        ],
+        "evaluation_score": 217,
+        "upgrade_cost": 160,
+        "total_cost": 160,
+        "trigger_evaluation_supported": false
+      },
+      "name_ja": "好機を捉えて",
+      "wiki_key": "繁/緊抓良機",
+      "rarity_raw": "普通",
+      "icon_color_raw": "黄色",
+      "icon_color": "yellow",
+      "description": "在竞赛後期一开始若提早位於\n队列中段之後，加速力略微上升\n＜後追．长距离＞",
+      "trigger": "",
+      "type_raw": "加速度",
+      "value_raw": "0.2",
+      "duration_raw": "1.2",
+      "duration_seconds": 1.2,
+      "cooldown_seconds": 500.0,
+      "evaluation_score": 217,
+      "evaluation_power": null,
+      "icon_id": "20041",
+      "effects": [
+        {
+          "kind": "acceleration",
+          "type_raw": "加速度",
+          "value": 0.2,
+          "duration_seconds": 1.2,
+          "cooldown_seconds": 500.0
+        }
+      ],
+      "source_url": "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+      "db_id": "202972",
+      "local_db_id": "202972",
+      "local_icon_id": "20041",
+      "group_id": 20297,
+      "group_rate": 1,
+      "upgrade_cost": 160,
+      "total_cost": 160,
+      "trigger_code": "running_style==4&distance_type==4&phase_firstquarter_random==2&order_rate>=40",
+      "precondition": "",
+      "uaf_reference": {
+        "name_source": "tw_simplified",
+        "source_name": "緊抓良機",
+        "cn_live_availability_verified": false,
+        "cutoff_exclusive": "2024-06-26"
+      }
+    },
+    {
+      "skill_id": "cn-db:202981",
+      "name_zh_cn": "流星一瞬",
+      "type": "speed",
+      "rarity": "gold",
+      "tags": [],
+      "base_cost": 360,
+      "conditions": {
+        "distance": [
+          "any"
+        ],
+        "style": [
+          "front"
+        ]
+      },
+      "relations": {
+        "lower": [
+          "cn-db:202982"
+        ],
+        "supersedes": [
+          "cn-db:202982"
+        ]
+      },
+      "source_urls": [
+        "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+        "https://wiki.biligame.com/umamusume/模块:技能数据库内容"
+      ],
+      "knowledge": {
+        "db_id": "202981",
+        "description": "接近竞赛後期时\n若位於队列前方速度会上升\n＜作战．前列＞",
+        "trigger": "",
+        "trigger_code": "running_style==2&phase_laterhalf_random==1&order_rate<=50",
+        "precondition": "",
+        "type_raw": "速度",
+        "value_raw": "0.35",
+        "duration_raw": "2.4",
+        "cooldown_raw": "500.0",
+        "effects": [
+          {
+            "kind": "speed",
+            "type_raw": "速度",
+            "value": 0.35,
+            "duration_seconds": 2.4,
+            "cooldown_seconds": 500.0
+          }
+        ],
+        "evaluation_score": 508,
+        "upgrade_cost": 180,
+        "total_cost": 360,
+        "trigger_evaluation_supported": false
+      },
+      "name_ja": "流星光底",
+      "wiki_key": "繁/流星一瞬",
+      "rarity_raw": "传说",
+      "icon_color_raw": "黄色",
+      "icon_color": "yellow",
+      "description": "接近竞赛後期时\n若位於队列前方速度会上升\n＜作战．前列＞",
+      "trigger": "",
+      "type_raw": "速度",
+      "value_raw": "0.35",
+      "duration_raw": "2.4",
+      "duration_seconds": 2.4,
+      "cooldown_seconds": 500.0,
+      "evaluation_score": 508,
+      "evaluation_power": null,
+      "icon_id": "20012",
+      "effects": [
+        {
+          "kind": "speed",
+          "type_raw": "速度",
+          "value": 0.35,
+          "duration_seconds": 2.4,
+          "cooldown_seconds": 500.0
+        }
+      ],
+      "source_url": "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+      "db_id": "202981",
+      "local_db_id": "202981",
+      "local_icon_id": "20012",
+      "group_id": 20298,
+      "group_rate": 2,
+      "upgrade_cost": 180,
+      "total_cost": 360,
+      "trigger_code": "running_style==2&phase_laterhalf_random==1&order_rate<=50",
+      "precondition": "",
+      "uaf_reference": {
+        "name_source": "tw_simplified",
+        "source_name": "流星一瞬",
+        "cn_live_availability_verified": false,
+        "cutoff_exclusive": "2024-06-26"
+      }
+    },
+    {
+      "skill_id": "cn-db:202982",
+      "name_zh_cn": "飞跃的预感",
+      "type": "speed",
+      "rarity": "normal",
+      "tags": [],
+      "base_cost": 180,
+      "conditions": {
+        "distance": [
+          "any"
+        ],
+        "style": [
+          "front"
+        ]
+      },
+      "relations": {
+        "upper": [
+          "cn-db:202981"
+        ]
+      },
+      "source_urls": [
+        "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+        "https://wiki.biligame.com/umamusume/模块:技能数据库内容"
+      ],
+      "knowledge": {
+        "db_id": "202982",
+        "description": "接近竞赛後期时\n若位於队列前方速度会略微上升\n＜作战．前列＞",
+        "trigger": "",
+        "trigger_code": "running_style==2&phase_laterhalf_random==1&order_rate<=50",
+        "precondition": "",
+        "type_raw": "速度",
+        "value_raw": "0.15",
+        "duration_raw": "2.4",
+        "cooldown_raw": "500.0",
+        "effects": [
+          {
+            "kind": "speed",
+            "type_raw": "速度",
+            "value": 0.15,
+            "duration_seconds": 2.4,
+            "cooldown_seconds": 500.0
+          }
+        ],
+        "evaluation_score": 217,
+        "upgrade_cost": 180,
+        "total_cost": 180,
+        "trigger_evaluation_supported": false
+      },
+      "name_ja": "飛躍の予感",
+      "wiki_key": "繁/飛躍的預感",
+      "rarity_raw": "普通",
+      "icon_color_raw": "黄色",
+      "icon_color": "yellow",
+      "description": "接近竞赛後期时\n若位於队列前方速度会略微上升\n＜作战．前列＞",
+      "trigger": "",
+      "type_raw": "速度",
+      "value_raw": "0.15",
+      "duration_raw": "2.4",
+      "duration_seconds": 2.4,
+      "cooldown_seconds": 500.0,
+      "evaluation_score": 217,
+      "evaluation_power": null,
+      "icon_id": "20011",
+      "effects": [
+        {
+          "kind": "speed",
+          "type_raw": "速度",
+          "value": 0.15,
+          "duration_seconds": 2.4,
+          "cooldown_seconds": 500.0
+        }
+      ],
+      "source_url": "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+      "db_id": "202982",
+      "local_db_id": "202982",
+      "local_icon_id": "20011",
+      "group_id": 20298,
+      "group_rate": 1,
+      "upgrade_cost": 180,
+      "total_cost": 180,
+      "trigger_code": "running_style==2&phase_laterhalf_random==1&order_rate<=50",
+      "precondition": "",
+      "uaf_reference": {
+        "name_source": "tw_simplified",
+        "source_name": "飛躍的預感",
+        "cn_live_availability_verified": false,
+        "cutoff_exclusive": "2024-06-26"
+      }
+    },
+    {
+      "skill_id": "cn-db:202991",
+      "name_zh_cn": "直线赛道◎",
+      "type": "green",
+      "rarity": "normal",
+      "tags": [],
+      "base_cost": 160,
+      "conditions": {
+        "distance": [
+          "any"
+        ],
+        "style": [
+          "any"
+        ]
+      },
+      "relations": {
+        "lower": [
+          "cn-db:202992"
+        ],
+        "supersedes": [
+          "cn-db:202992"
+        ]
+      },
+      "source_urls": [
+        "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+        "https://wiki.biligame.com/umamusume/模块:技能数据库内容"
+      ],
+      "knowledge": {
+        "db_id": "202991",
+        "description": "变得擅长直线赛道",
+        "trigger": "",
+        "trigger_code": "corner_count==0",
+        "precondition": "",
+        "type_raw": "被动",
+        "value_raw": "60.0",
+        "duration_raw": "",
+        "cooldown_raw": "",
+        "effects": [
+          {
+            "kind": "green",
+            "type_raw": "被动",
+            "value": 60.0,
+            "duration_seconds": null,
+            "cooldown_seconds": null
+          }
+        ],
+        "evaluation_score": 174,
+        "upgrade_cost": 90,
+        "total_cost": 160,
+        "trigger_evaluation_supported": false
+      },
+      "name_ja": "直線コース◎",
+      "wiki_key": "繁/直線賽道◎",
+      "rarity_raw": "普通",
+      "icon_color_raw": "绿色",
+      "icon_color": "green",
+      "description": "变得擅长直线赛道",
+      "trigger": "",
+      "type_raw": "被动",
+      "value_raw": "60.0",
+      "duration_raw": "",
+      "duration_seconds": null,
+      "cooldown_seconds": null,
+      "evaluation_score": 174,
+      "evaluation_power": null,
+      "icon_id": "10011",
+      "effects": [
+        {
+          "kind": "green",
+          "type_raw": "被动",
+          "value": 60.0,
+          "duration_seconds": null,
+          "cooldown_seconds": null
+        }
+      ],
+      "source_url": "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+      "db_id": "202991",
+      "local_db_id": "202991",
+      "local_icon_id": "10011",
+      "group_id": 20299,
+      "group_rate": 2,
+      "upgrade_cost": 90,
+      "total_cost": 160,
+      "trigger_code": "corner_count==0",
+      "precondition": "",
+      "uaf_reference": {
+        "name_source": "tw_simplified",
+        "source_name": "直線賽道◎",
+        "cn_live_availability_verified": false,
+        "cutoff_exclusive": "2024-06-26"
+      }
+    },
+    {
+      "skill_id": "cn-db:202992",
+      "name_zh_cn": "直线赛道○",
+      "type": "green",
+      "rarity": "normal",
+      "tags": [],
+      "base_cost": 70,
+      "conditions": {
+        "distance": [
+          "any"
+        ],
+        "style": [
+          "any"
+        ]
+      },
+      "relations": {
+        "upper": [
+          "cn-db:202991"
+        ]
+      },
+      "source_urls": [
+        "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+        "https://wiki.biligame.com/umamusume/模块:技能数据库内容"
+      ],
+      "knowledge": {
+        "db_id": "202992",
+        "description": "变得稍微擅长直线赛道",
+        "trigger": "",
+        "trigger_code": "corner_count==0",
+        "precondition": "",
+        "type_raw": "被动",
+        "value_raw": "40.0",
+        "duration_raw": "",
+        "cooldown_raw": "",
+        "effects": [
+          {
+            "kind": "green",
+            "type_raw": "被动",
+            "value": 40.0,
+            "duration_seconds": null,
+            "cooldown_seconds": null
+          }
+        ],
+        "evaluation_score": 129,
+        "upgrade_cost": 70,
+        "total_cost": 70,
+        "trigger_evaluation_supported": false
+      },
+      "name_ja": "直線コース○",
+      "wiki_key": "繁/直線賽道○",
+      "rarity_raw": "普通",
+      "icon_color_raw": "绿色",
+      "icon_color": "green",
+      "description": "变得稍微擅长直线赛道",
+      "trigger": "",
+      "type_raw": "被动",
+      "value_raw": "40.0",
+      "duration_raw": "",
+      "duration_seconds": null,
+      "cooldown_seconds": null,
+      "evaluation_score": 129,
+      "evaluation_power": null,
+      "icon_id": "10011",
+      "effects": [
+        {
+          "kind": "green",
+          "type_raw": "被动",
+          "value": 40.0,
+          "duration_seconds": null,
+          "cooldown_seconds": null
+        }
+      ],
+      "source_url": "https://wiki.biligame.com/umamusume/模块:技能繁中数据库内容",
+      "db_id": "202992",
+      "local_db_id": "202992",
+      "local_icon_id": "10011",
+      "group_id": 20299,
+      "group_rate": 1,
+      "upgrade_cost": 70,
+      "total_cost": 70,
+      "trigger_code": "corner_count==0",
+      "precondition": "",
+      "uaf_reference": {
+        "name_source": "tw_simplified",
+        "source_name": "直線賽道○",
+        "cn_live_availability_verified": false,
+        "cutoff_exclusive": "2024-06-26"
       }
     }
   ]

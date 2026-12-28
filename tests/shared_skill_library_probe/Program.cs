@@ -81,10 +81,16 @@ Check(Find<StackPanel>("SkillListHistoryRows").Children.Count == 2 &&
       Find<TextBlock>("SkillListHeading").Text!.Contains("新"), "saved list empty state and history visible together");
 Check(!editor.GetLogicalDescendants().OfType<Control>().Any(c => c.Name is "SkillListApply" or "SkillListCutoff" or "SkillListRangeSummary"),
     "editor does not apply to a task or choose a cutoff");
-Check(SharedSkillAssets.Catalog.Count >= 667 &&
+Check(SharedSkillAssets.Catalog.Count >= 691 &&
     SharedSkillAssets.Catalog.Count(t=>(string?)t["i"]=="cn-db:202801" && (string?)t["n"]=="抢占先机")==1 &&
     Find<TextBlock>("SkillListMatchCount").Text == $"{SharedSkillAssets.Catalog.Count} 项", "full skill catalog");
 Check(SharedSkillAssets.Icon("cn:弧线大师", 32).Source != null, "embedded game icon");
+foreach(var (id,icon) in new[]{("210301","20222"),("210302","20221"),("210311","20231")})
+{
+    var key="cn-db:"+id;
+    Check(SharedSkillAssets.Catalog.Any(t=>(string?)t["i"]==key && (string?)t["icon"]==icon)
+          && SharedSkillAssets.Icon(key,32).Source!=null,"embedded UAF skill icon "+id);
+}
 Check(editor.GetVisualDescendants().Count(c => c is Button b && b.Name?.StartsWith("SkillListAdd_") == true) < 130,
     "virtualized list");
 Render("blank");
@@ -179,10 +185,10 @@ editor.SelectList(firstId);
 Flush();
 Click("SkillListReset");
 Click("SkillListKind4");
-Check(Find<TextBlock>("SkillListMatchCount").Text == "124 项", "green filter");
+Check(Find<TextBlock>("SkillListMatchCount").Text == "126 项", "green filter");
 Find<ComboBox>("SkillListRarity").SelectedIndex = 1;
 Flush();
-Check(Find<TextBlock>("SkillListMatchCount").Text != "124 项", "rarity filter");
+Check(Find<TextBlock>("SkillListMatchCount").Text != "126 项", "rarity filter");
 Search("良场地恶煞");
 Check(Find<Button>("SkillListAdd_cn:良场地恶煞").IsVisible, "filtered skill available");
 Click("SkillListReset");
@@ -546,7 +552,7 @@ void CheckRaceSettings()
             Check((int)risk.Invoke(null,[parent,entry.Id])! == (entry.Id=="uaf.w2.parent"?9:28),"risk default "+entry.Id);
     }
     CheckRoles(false,["uaf.r3.reserve","uaf.r3.vote","uaf.w2.regular","uaf.r5.reserve"]);
-    CheckRoles(true,["uaf.r3.gauge_ue","uaf.r3.gauge_safe","uaf.r3.gauge","uaf.w2.parent","uaf.r5.gauge_ue","uaf.r5.gauge_ue_1link","uaf.r6.gauge_ue"]);
+    CheckRoles(true,["uaf.r3.gauge_ue","uaf.r3.gauge_safe","uaf.r3.gauge","uaf.w2.parent","uaf.r5.gauge_ue","uaf.r5.gauge_ue_1link","uaf.r6.gauge_ue","uaf.r61.gauge_ue"]);
     foreach(var scenario in new[]{"uaf","larc"})
     {
         var build=UmaWorkflowLibraryModel.CreateBlankBuild("重赛回放",null);
@@ -624,13 +630,25 @@ void CheckRaceSettings()
             copyOpts["uaf_strategy_id"]="uaf.r3.gauge_ue";
             var targetView=new UmaWorkflowRunConfigurationEditor(copy,value=>copy=value,section:"strategy_targets");
             var hint=targetView.GetLogicalDescendants().OfType<TextBlock>().Single(z=>z.Name?.EndsWith("UafNewStrategyNote",StringComparison.Ordinal)==true);
+            var chase=targetView.GetLogicalDescendants().OfType<CheckBox>().Single(z=>z.Name?.EndsWith("UafParentUeFinish",StringComparison.Ordinal)==true);
+            Check(chase.IsChecked!=true && copy.SelectToken(opts+".uaf_parent_ue_finish")==null,"parent UE defaults off");
+            chase.IsChecked=true;
+            var chosen=(JObject)build.DeepClone();
+            UmaWorkflowLibraryModel.CaptureV2(chosen,"parent_career",copy);
+            var checkedDoc=UmaWorkflowLibraryModel.CompileV2(chosen,"parent_career");
+            Check((bool?)checkedDoc.SelectToken(opts+".uaf_parent_ue_finish")==true &&
+                restored["uaf_parent_ue_finish"]==null,"parent UE flag survives save/reload without mutating base");
+            chase.IsChecked=false;
+            Check(copy.SelectToken(opts+".uaf_parent_ue_finish")==null,"parent UE can turn back off");
             var picker=targetView.GetLogicalDescendants().OfType<ComboBox>().Single(z=>z.Name?.EndsWith("UafStrategyCombo",StringComparison.Ordinal)==true);
             Check(hint.IsVisible && hint.Text!.Contains("R6") && hint.Text.Contains("R5-L") && picker.SelectedIndex==0 &&
                 (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r3.gauge_ue","R6 hint preserves current plan");
             picker.SelectedIndex=4;
             Check(hint.IsVisible && (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r5.gauge_ue","R6 hint keeps R5 selectable");
             picker.SelectedIndex=6;
-            Check(!hint.IsVisible && (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r6.gauge_ue","R6 hint hides after explicit selection");
+            Check(hint.IsVisible && hint.Text!.Contains("R6.1") && (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r6.gauge_ue","R6.1 hint retains R6");
+            picker.SelectedIndex=7;
+            Check(!hint.IsVisible && (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r61.gauge_ue","R6.1 hint hides after explicit selection");
             var request=new JObject { ["mode"]="parent", ["finish"]="manual" };
             send.Invoke(null,[restored,request,2]);
             Check(JToken.DeepEquals(request["race_retry"],selected) &&
@@ -639,7 +657,7 @@ void CheckRaceSettings()
             {
                 var buildRequest=runType.GetMethod("BuildRequest",flags)!;
                 foreach(var entry in new[] {(false,"uaf.r5.reserve"),(true,"uaf.r5.gauge_ue"),
-                                              (true,"uaf.r5.gauge_ue_1link"),(true,"uaf.r6.gauge_ue"),(true,"uaf.w2.parent")})
+                                              (true,"uaf.r5.gauge_ue_1link"),(true,"uaf.r6.gauge_ue"),(true,"uaf.r61.gauge_ue"),(true,"uaf.w2.parent")})
                 {
                     var testDoc=(JObject)back.DeepClone();
                     var config2=(JObject)testDoc.SelectToken(opts)!;
@@ -650,6 +668,24 @@ void CheckRaceSettings()
                     JObject Build()=> (JObject)buildRequest.Invoke(null,
                         [testDoc,"127.0.0.1:65535",entry.Item1,"离线",args[1]])!;
                     var snapshot=Build();
+                    {
+                        var testFlags=(JObject)config2.DeepClone();
+                        testFlags["uaf_parent_ue_finish"]=true;
+                        testFlags["terminal_skills"]=true;
+                        testFlags["shared_skill_lists"]=JObject.Parse("""{"terminal":{"id":"ue-lab","name":"终局测试","through":1,"avoid":[],"tiers":[{"id":"T0","label":"必学","skills":["cn:弧线大师"]}]}}""");
+                        testFlags["arc_policy"]=JObject.Parse("""{"enabled":true,"mode":"tiered_ladder","spend_down":true}""");
+                        var docUE=(JObject)testDoc.DeepClone();
+                        docUE.SelectToken(opts)!.Replace(testFlags);
+                        JObject UE()=> (JObject)buildRequest.Invoke(null,
+                            [docUE,"127.0.0.1:65535",entry.Item1,"离线",args[1]])!;
+                        var u=UE();
+                        Check((string?)u["finish"]=="list" && ((bool?)u["uaf_parent_ue_finish"]==true)==entry.Item1 &&
+                            snapshot["uaf_parent_ue_finish"]==null,"UE request only on opted-in parent "+entry.Item2);
+                        docUE.SelectToken(opts+".arc_policy.spend_down")!.Replace(false);
+                        Check(UE()["uaf_parent_ue_finish"]==null,"UE respects list-only "+entry.Item2);
+                        docUE.SelectToken(opts+".terminal_skills")!.Replace(false);
+                        Check(UE()["uaf_parent_ue_finish"]==null,"UE respects manual "+entry.Item2);
+                    }
                     Check(snapshot["strategy_id"]!.ToString()==entry.Item2 &&
                           JToken.DeepEquals(snapshot["race_retry"],selected) &&
                           (int)snapshot["max_risk"]! == (entry.Item2=="uaf.w2.parent"?9:28),

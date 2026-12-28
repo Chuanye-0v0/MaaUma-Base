@@ -70,7 +70,22 @@ class PassivePopupSession:
         if self.failure:
             result.update(ok=False, game_task_complete=False, reason=self.failure, device_action_count_complete=False)
 
-def install_passive_popup_recovery(device):
+@contextmanager
+def tutorial_scope(device, stop):
+    """An explicit standalone runner may handle tutorials, never unscoped capture."""
+    if _active.get() is not None or not all(hasattr(device, k) for k in ('endpoint','command','output_dir')):
+        yield None
+        return
+    with PassivePopupSession(device.endpoint, stop) as session:
+        capture, command = device.capture, device.command
+        try:
+            install_passive_popup_recovery(device, tutorials_only=True)
+            yield session
+        finally:
+            device.capture, device.command = capture, command
+
+
+def install_passive_popup_recovery(device, *, tutorials_only=False):
     session = _active.get()
     if session is None or session.endpoint != _public_endpoint() or device.endpoint != session.endpoint:
         return
@@ -85,14 +100,15 @@ def install_passive_popup_recovery(device):
         return raw
 
     def candidate(observed):
-        if isinstance(observed, dict) and observed.get('page') == 'connection_conflict':
+        if not tutorials_only and isinstance(observed, dict) and observed.get('page') == 'connection_conflict':
             session.failure = 'account_connection_conflict'
             raise RuntimeError(session.failure)
         if not isinstance(observed, dict):
             return None
         page = observed.get('page')
         owner_close = OWNER_REWARD_CLOSE.get(page)
-        if page in {'connection_conflict', 'connection_interrupted', 'auth_blocked', 'blocked', 'password', 'purchase_confirm', 'skill_confirm'}:
+        if page in {'connection_conflict', 'connection_interrupted', 'auth_blocked', 'blocked', 'password', 'purchase_confirm', 'skill_confirm',
+                    'skill_confirmation', 'factor_confirm', 'factor_reroll_confirm', 'tp_shortage', 'autonomous_start_notice'}:
             return None
         raw = latest.get('raw')
         if not raw or observed.get('endpoint') != session.endpoint or observed.get('frame_sha256') != hashlib.sha256(raw).hexdigest():
@@ -102,11 +118,12 @@ def install_passive_popup_recovery(device):
             return None
         if page == 'autonomous_tutorial' and 'continue_autonomous_tutorial' in observed.get('actions', {}) or (page == 'skill_tutorial' and 'continue_skill_tutorial' in observed.get('actions', {})) or (page == 'exam_tutorial' and 'continue_exam_tutorial' in observed.get('actions', {})):
             return None
-        research = detect_factor_research(image, observed.get('tokens', [])) or detect_date_change(image, observed.get('tokens', []))
+        research = not tutorials_only and (detect_factor_research(image, observed.get('tokens', [])) or detect_date_change(image, observed.get('tokens', [])))
         if research:
             research.update(source_frame_sha256=observed['frame_sha256'], captured_monotonic=latest['captured'], endpoint=session.endpoint)
             return research
-        tutorial = detect_tutorial(image, observed.get('tokens', []))
+        tutorial = detect_tutorial(image, observed.get('tutorial_footer', observed.get('tokens', [])),
+                                   ocr=getattr(device, 'ocr', None))
         if tutorial:
             if page == 'carnival_notice' and 'continue_notice' in observed.get('actions', {}):
                 return None
@@ -118,6 +135,8 @@ def install_passive_popup_recovery(device):
             return tutorial
         if pager_identity(image):
             observed.update(page='loading', actions={})
+            return None
+        if tutorials_only:
             return None
         if owner_close and owner_close in observed.get('actions', {}):
             return None

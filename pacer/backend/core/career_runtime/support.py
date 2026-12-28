@@ -8,6 +8,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+def deck_page(p):
+    return (p.has('协助卡编成|支援卡编成',130,218) and p.has('效果一览',1015,1130)
+            and not p.has('取消|确定|复制确认|购买|支付|删除|编辑完成'))
+
+
 @dataclass(frozen=True)
 class SupportRequest:
     support_deck: int = 0

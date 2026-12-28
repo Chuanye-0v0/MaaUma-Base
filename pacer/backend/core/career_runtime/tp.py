@@ -87,21 +87,40 @@ def debit_for(action, flow, left):
     return dict(kind=kind,amount=amount,verified=False)
 
 
+def may_refill(career):
+    """Use one entry decision for both the page guard and the action handler."""
+    state = career.state
+    if (not getattr(career, 'allow_start', False) or state.get('entered')
+            or not state.get('checked_deck') or not any(getattr(career, 'tp_left', {}).values())):
+        return False
+    from ..auto_trainer.cut_tp_refill import refill_entry_allowed
+    pending = state.get('entry_pending')
+    price = state.get('spent_tp')
+    # review-deck has already verified the support team. A shortage here
+    # precedes the final confirmation, so no opening charge exists yet.
+    return refill_entry_allowed(
+        'starting' if pending else 'setup',
+        support_start_verified=not pending and price in (None, 0),
+        ordinary_start_verified=bool(pending) and price in (15, 30))
+
+
 def handle(career, page):
     state = career.state
     flow = state.get('refill_flow') or {}
     if not flow and not PROMPT.search(page.text):
         return False
     left = getattr(career,'tp_left',{})
-    if not (career.allow_start and state.get('entry_pending') and state.get('checked_deck')
-            and not state.get('entered') and state.get('spent_tp') in (15,30) and any(left.values())):
+    if not may_refill(career):
         raise Hold('开局 TP 不足，未启用补给或本轮额度已用完')
     debit = state.get('entry_refill')
-    if flow.get('stage')=='paid' and career.ready_to_spend(page,career.plan):
+    from .support import deck_page
+    if flow.get('stage')=='paid' and (
+            career.ready_to_spend(page,career.plan)
+            or (not PROMPT.search(page.text) and deck_page(page))):
         if not debit or debit.get('verified') is not True:
             raise Hold('补给结果未确认')
-        # Clear only the failed entry intent. The ordinary double-check must
-        # still verify the trainee, scenario, deck and price before submission.
+        # Resume normal deck / final-page checks. Keep the verified debit
+        # for this round, even after a restart or a second shortage prompt.
         career.save(entry_pending=False,spent_tp=0,refill_flow=None)
         return True
     if debit and not flow:

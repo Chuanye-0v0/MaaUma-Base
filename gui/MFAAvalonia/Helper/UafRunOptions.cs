@@ -355,6 +355,10 @@ internal sealed class UafRunOptions
         if(finish.SelectedIndex==2){
             request["skill_list"]=list?.DeepClone();
             request["spend_down"]=(bool?)config.SelectToken("arc_policy.spend_down") ?? true;
+            if(parent && (bool?)request["spend_down"]==true &&
+                    config["uaf_parent_ue_finish"]?.Type==JTokenType.Boolean &&
+                    (bool)config["uaf_parent_ue_finish"]!)
+                request["uaf_parent_ue_finish"]=true;
         }
         if(config["support_profile"] is JObject profile&&(bool?)profile["apply_owned_cards"]==true){
             if((string?)profile.SelectToken("source.kind")!="user_declared" || profile["cards"] is not JArray cards)
