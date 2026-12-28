@@ -195,8 +195,61 @@ def _owner_busy(run, state):
     return False
 
 
+_ROUND_DIR_RE = re.compile(r'round-[0-9]{4}')
+_SKILL_CAPTURE_SUBPATHS = (
+    'capture',
+    'transaction/prepare/capture',
+    'transaction/prepare/planner/parser_output/icons',
+    'transaction/selection/live_capture',
+    'transaction/return_after_learning/capture',
+    'transaction/success_close/capture',
+)
+
+
+def _is_plain_dir(path):
+    try:
+        return path.is_dir() and not path.is_symlink() and path.resolve() == path
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _round_roots(run):
+    rounds = [run]
+    try:
+        for child in run.iterdir():
+            if _ROUND_DIR_RE.fullmatch(child.name) and _is_plain_dir(child):
+                rounds.append(child)
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return rounds
+
+
+def _has_prunable_captures(rounds):
+    for r in rounds:
+        if _is_plain_dir(r / 'frames') or _is_plain_dir(r / 'f' / 'capture') or _is_plain_dir(r / 'learn' / 'skills'):
+            return True
+    return False
+
+
+def _remove_plain_files(directory, pattern):
+    for image in directory.glob(pattern):
+        try:
+            if not image.is_symlink() and image.is_file():
+                image.unlink()
+        except (OSError, ValueError, RuntimeError):
+            continue
+
+
+def _rmdir_if_empty(directory):
+    try:
+        if _is_plain_dir(directory) and not any(directory.iterdir()):
+            directory.rmdir()
+    except (OSError, ValueError, RuntimeError):
+        pass
+
+
 def prune_old_run_frames(runs_root, *, keep_recent=8, keep_unfinished=3, current_dir=None):
-    """Best-effort cleanup of top-level UAF frame caches only."""
+    """Best-effort cleanup of UAF frame and settlement capture caches."""
     try:
         root = Path(runs_root).absolute()
         current = Path(current_dir).resolve() if current_dir is not None else None
@@ -204,36 +257,70 @@ def prune_old_run_frames(runs_root, *, keep_recent=8, keep_unfinished=3, current
         runs = []
         for run in root.iterdir():
             try:
-                if run == current or not run.is_dir() or run.resolve() != run:
-                    continue
-                frames = run / 'frames'
-                if not frames.is_dir() or frames.resolve() != frames:
+                if run == current or not _is_plain_dir(run):
                     continue
                 state_file = run / 'state.json'
                 if state_file.is_symlink() or not state_file.is_file():
                     continue
-                runs.append((run.stat().st_mtime, run))
+                rounds = _round_roots(run)
+                if not _has_prunable_captures(rounds):
+                    continue
+                modified = max(r.stat().st_mtime for r in rounds)
+                runs.append((modified, run, rounds))
             except (OSError, ValueError, RuntimeError):
                 continue
     except (OSError, ValueError, RuntimeError):
         return
 
-    for modified, run in sorted(runs, reverse=True)[keep_recent:]:
+    for modified, run, rounds in sorted(runs, key=lambda item: (item[0], item[1]), reverse=True)[keep_recent:]:
         try:
             if modified >= cutoff:
                 continue
-            state = json.loads((run / 'state.json').read_bytes())
-            if not isinstance(state, dict) or _owner_busy(run, state):
+            top_state = json.loads((run / 'state.json').read_bytes())
+            if not isinstance(top_state, dict) or _owner_busy(run, top_state):
                 continue
-            if state.get('done') is not True and keep_unfinished > 0:
+            all_done = top_state.get('done') is True
+            malformed = False
+            for r in rounds[1:]:
+                rs = r / 'state.json'
+                if rs.is_symlink():
+                    malformed = True
+                    break
+                if rs.is_file():
+                    r_state = json.loads(rs.read_bytes())
+                    if not isinstance(r_state, dict) or _owner_busy(r, r_state):
+                        malformed = True
+                        break
+                    if r_state.get('done') is not True:
+                        all_done = False
+            if malformed:
+                continue
+            if not all_done and keep_unfinished > 0:
                 keep_unfinished -= 1
                 continue
-            frames = run / 'frames'
-            for image in frames.glob('*.jpg'):
-                if not image.is_symlink() and image.is_file():
-                    image.unlink()
-            if not any(frames.iterdir()):
-                frames.rmdir()
+            for r in rounds:
+                frames = r / 'frames'
+                if _is_plain_dir(frames):
+                    _remove_plain_files(frames, '*.jpg')
+                    _rmdir_if_empty(frames)
+                f_cap = r / 'f' / 'capture'
+                if _is_plain_dir(f_cap):
+                    _remove_plain_files(f_cap, '*.png')
+                    _rmdir_if_empty(f_cap)
+                    _rmdir_if_empty(r / 'f')
+                skills = r / 'learn' / 'skills'
+                if _is_plain_dir(skills):
+                    for batch in skills.glob('batch_*'):
+                        if not _is_plain_dir(batch):
+                            continue
+                        for sub_rel in _SKILL_CAPTURE_SUBPATHS:
+                            sub_dir = batch / sub_rel
+                            if _is_plain_dir(sub_dir):
+                                _remove_plain_files(sub_dir, '*.png')
+                                cur = sub_dir
+                                while cur != batch:
+                                    _rmdir_if_empty(cur)
+                                    cur = cur.parent
         except (OSError, ValueError, RecursionError):
             continue
 

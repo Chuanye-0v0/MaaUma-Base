@@ -282,6 +282,34 @@ class FrameTests(unittest.TestCase):
         device.prune_old_run_frames(self.root, keep_recent=0)
         self.assertFalse(frames.exists())
 
+    def test_multi_round_and_settlement_captures_pruned_keeping_json(self):
+        old = self.sample('multi', 900, done=True).parent
+        r2 = old / 'round-0002'
+        (r2 / 'frames').mkdir(parents=True)
+        (r2 / 'state.json').write_text(json.dumps({'done': True}), encoding='utf8')
+        (r2 / 'frames' / '000001-home-01.jpg').write_bytes(b'jpg')
+        (r2 / 'f' / 'capture').mkdir(parents=True)
+        (r2 / 'f' / 'capture' / '0001.png').write_bytes(b'png')
+        (r2 / 'f' / 'result.json').write_bytes(b'{}')
+        batch_cap = r2 / 'learn' / 'skills' / 'batch_001' / 'capture'
+        batch_cap.mkdir(parents=True)
+        (batch_cap / '0001.png').write_bytes(b'png')
+        (batch_cap / 'receipt.json').write_bytes(b'{}')
+        prep_cap = r2 / 'learn' / 'skills' / 'batch_001' / 'transaction' / 'prepare' / 'capture'
+        prep_cap.mkdir(parents=True)
+        (prep_cap / '0002.png').write_bytes(b'png')
+        stamp = self.now - 900
+        os.utime(old, (stamp, stamp))
+        os.utime(r2, (stamp, stamp))
+        device.prune_old_run_frames(self.root, keep_recent=0, keep_unfinished=0)
+        self.assertFalse((old / 'frames').exists())
+        self.assertFalse((r2 / 'frames').exists())
+        self.assertFalse((r2 / 'f' / 'capture').exists())
+        self.assertTrue((r2 / 'f' / 'result.json').is_file())
+        self.assertFalse((batch_cap / '0001.png').exists())
+        self.assertTrue((batch_cap / 'receipt.json').is_file())
+        self.assertFalse(prep_cap.exists())
+
 
 class EventTitleTests(unittest.TestCase):
     def title(self, labels, known=None):
