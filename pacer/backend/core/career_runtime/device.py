@@ -19,6 +19,7 @@ import numpy as np
 
 from ..adb_raw_capture import parse_adb_raw_screencap
 from .screen import Hold, Halt, canonical
+from .timing import count, mark, measure, timed
 
 
 def atomic_write(path,data):
@@ -290,6 +291,7 @@ class Log:
         if self.request.exists():
             raise Halt('已按要求暂停')
 
+    @timed('wait')
     def wait(self, seconds):
         deadline = time.monotonic() + seconds
         while True:
@@ -300,12 +302,14 @@ class Log:
             time.sleep(min(.2, delay))
 
     def event(self, kind, **data):
+        mark(kind,data)
         item = dict(at=time.strftime('%Y-%m-%d %H:%M:%S'), kind=kind, **data)
         with (self.root/'trace.jsonl').open('a', encoding='utf-8') as fp:
             fp.write(dumps(item)+'\n')
         if data.get('message'):
             print(item['at'][11:],data['message'],flush=True)
 
+    @timed('io.save')
     def save(self, name, obj):
         atomic_write(self.root/name, dumps(obj).encode('utf8'))
 
@@ -452,10 +456,14 @@ class Device:
 
     def _run(self, *args, timeout=6):
         self.log.check()
+        name = ('adb.input' if args[:2]==('shell','input') else
+                'adb.foreground' if args[:2]==('shell','dumpsys') else
+                'capture.adb' if args[:2]==('exec-out','screencap') else 'adb.other')
         try:
-            res = subprocess.run([str(self.adb),'-s',self.serial,*map(str,args)], stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
-                                 creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            with measure(name):
+                res = subprocess.run([str(self.adb),'-s',self.serial,*map(str,args)], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
+                                     creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         except (subprocess.TimeoutExpired, OSError) as exc:
             raise Hold('设备响应异常，停止发送操作') from exc
         if res.returncode:
@@ -534,9 +542,13 @@ class Device:
         return frame
 
     def _grab_raw_frame(self):
-        frame = self._read_native_frame()
+        with measure('capture.native_probe'):
+            frame = self._read_native_frame()
         if frame is not None:
+            count('native_frames')
             return frame
+        if getattr(self,'capture_backend',None) not in (None,'adb'):
+            count('native_fallbacks')
         self.capture_backend = 'adb'
         if self.raw:
             try:
@@ -548,8 +560,10 @@ class Device:
             frame = cv2.imdecode(np.frombuffer(raw, np.uint8),cv2.IMREAD_COLOR)
         if frame is None:
             raise Hold('没有取得截图')
+        count('adb_frames')
         return frame
 
+    @timed('ocr.landscape')
     def _landscape_ocr(self, land):
         ocr = getattr(self, '_land_ocr', None)
         if ocr is None:
@@ -619,6 +633,7 @@ class Device:
             self.log.event('navigation-frame-recheck',purpose=purpose,reads=reads)
         return frame
 
+    @timed('capture.prepare')
     def capture(self, delay=0.0):
         if delay:
             self.log.wait(delay)

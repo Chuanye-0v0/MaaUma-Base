@@ -185,6 +185,20 @@
       "Node.Action.Starting": "社团日活：领取、捐赠与请求跑鞋"
     }
   },
+  "UmaMonthlyMatch": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "UmaMonthlyMatchBackendLive",
+    "custom_action_param": {
+      "track": "highest",
+      "max_rp": 0
+    },
+    "next": [],
+    "focus": {
+      "Node.Action.Starting": "月度对抗赛常规赛优先使用免费次数，额外参赛按上限使用现有 RP",
+      "Node.Action.Failed": "月度对抗赛未完成，请查看执行回执"
+    }
+  },
   "UmaFreeGacha": {
     "recognition": "DirectHit",
     "action": "Custom",

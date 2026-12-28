@@ -104,6 +104,17 @@ def profile_for(mode,request):
     return dict(target=target,floor=floor,weights=weights)
 
 
+def outfit_evolution(policy, card_id):
+    """Translate this outfit's IDs to D1 names without changing a saved plan."""
+    if 'by_card' not in policy:
+        return policy
+    from ..skill_planner.skill_evolution import freeze_evolution
+    try:
+        return freeze_evolution(policy, str(card_id))
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        raise Hold('请核对当前衣装的技能进化设置和技能资料') from exc
+
+
 def compile_request(request,reference=REFERENCE):
     if not isinstance(request,dict) or request.get('schema')!='maauma.uaf.request.v1':
         raise Hold('请从育成配置打开 UAF')
@@ -163,6 +174,7 @@ def compile_request(request,reference=REFERENCE):
     evolution=request.get('evolution_policy') or dict(enabled=True,default_branch='original')
     if not isinstance(target,dict) or not isinstance(evolution,dict):
         raise Hold('技能目标或进化设置有误')
+    evolution=outfit_evolution(evolution,cid)
     style=target.get('style')
     if style not in ('leader','front','betweener','chaser'):
         style='any'

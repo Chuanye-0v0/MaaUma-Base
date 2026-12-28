@@ -162,21 +162,7 @@ public sealed partial class UmaPacerView
             throw new InvalidOperationException("当前有其他任务占用设备，请先完成或停止该任务。");
         if (!File.Exists(adb) || !File.Exists(UafPythonPath) || !File.Exists(UafScriptPath))
             throw new InvalidOperationException("未找到 ADB 或 UAF 运行文件，请检查安装。");
-        // Automatically retire any older unfinished local folders on this device (matching L'Arc UX).
-        if (Directory.Exists(UafRunsHome))
-        {
-            var oldKey = device.Split(':').Last();
-            foreach (var oldDir in Directory.EnumerateDirectories(UafRunsHome, $"{oldKey}-*"))
-            {
-                try
-                {
-                    if (CareerRunProgress.Pending(oldDir))
-                        File.WriteAllText(Path.Combine(oldDir, "discarded.flag"), DateTime.Now.ToString("O"), Encoding.UTF8);
-                }
-                catch (IOException) { }
-            }
-        }
-
+        // career_session archives prior runs under the device lock after creating the new series.
         var lib = workflowLibrary!;
         var parent = lib.SelectedModeId == "parent_career";
         var request = UafRunOptions.BuildRequest(doc, device, parent, lib.SelectedConfigurationLabel, AppContext.BaseDirectory);
@@ -239,13 +225,6 @@ public sealed partial class UmaPacerView
             args.ArgumentList.Add(arg);
 
         var proc = new Process { StartInfo = args, EnableRaisingEvents = true };
-        uafProcess = proc;
-        uafActiveRun = runDir;
-        uafPauseRequested = false;
-        uafStopRequested = false;
-        uafLiveLine = resume ? "正在读取上一局进度…" : "正在核对模拟器和育成方案…";
-        commandError = null;
-
         proc.OutputDataReceived += (_, e) =>
         {
             if (string.IsNullOrWhiteSpace(e.Data)) return;
@@ -262,7 +241,21 @@ public sealed partial class UmaPacerView
             });
         };
 
-        proc.Start();
+        try
+        {
+            if (!proc.Start()) throw new InvalidOperationException("未能启动 UAF 运行进程。");
+        }
+        catch
+        {
+            proc.Dispose();
+            throw;
+        }
+        uafProcess = proc;
+        uafActiveRun = runDir;
+        uafPauseRequested = false;
+        uafStopRequested = false;
+        uafLiveLine = resume ? "正在读取上一局进度…" : "正在核对模拟器和育成方案…";
+        commandError = null;
         proc.BeginOutputReadLine();
         var stderrTask = proc.StandardError.ReadToEndAsync();
         Render(context());

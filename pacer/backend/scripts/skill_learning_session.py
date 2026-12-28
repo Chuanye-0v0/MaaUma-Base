@@ -71,7 +71,7 @@ def run_listed_terminal(root, *, scenario, endpoint, turn, skill_list, adb_path,
 def _unconfirmed_retry(saved, original, root, state, identity):
     """Explicit retry after a cleared cart. Recheck the balance before any input."""
     worker_path = Path(saved.get("final_worker_report_path", "")).resolve(strict=True)
-    if (not identity or saved.get("finish_identity")!=identity
+    if (saved.get("unconfirmed_recoveries") or not identity or saved.get("finish_identity")!=identity
             or saved.get("ready_reason")!="degraded_terminal_skill_selection_skipped"
             or saved.get("diagnostics") or saved.get("ready_to_finish") is not True
             or saved.get("batches",[])[-1:]!=[str(worker_path)]
@@ -91,10 +91,22 @@ def _unconfirmed_retry(saved, original, root, state, identity):
             or "race_skill_confirmation_not_opened:" not in str(worker.get("reason"))
             or worker.get("purchase_executed") is not False or worker.get("confirmation_opened") is not False
             or worker.get("returned_after_unconfirmed_selection") is not True
-            or type(left) is not int or left<=0 or worker.get("after_return_points")!=left
+            or type(left) is not int or left<=0 or type(worker.get("after_return_points")) is not int
+            or type(worker.get("before",{}).get("current_skill_points")) is not int
+            or worker.get("after_return_points")!=left
             or worker.get("before",{}).get("current_skill_points")!=left):
         raise ValueError("unconfirmed_retry_unverified")
     return left
+
+
+def _cleared_cart_points(saved, original, root, state, identity):
+    """A UI hint is never authorization. Validate the worker again on resume."""
+    if saved.get("ready_reason") != "degraded_terminal_skill_selection_skipped":
+        return None
+    try:
+        return _unconfirmed_retry(saved, original, root, state, identity)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
 
 
 def _untouched_identity_probe(worker_path, worker, root, report, turn_id, identity):
@@ -172,6 +184,9 @@ def _finish_degraded_terminal_skills(
         finish_identity=worker.get("finish_identity") or identity,
         final_worker_report_path=str(worker_path),
     )
+    if report.get("scenario") == "uaf":
+        report["unconfirmed_retry_available"] = _cleared_cart_points(
+            report, destination, root, state, report["finish_identity"]) is not None
     _atomic_write_json(destination, report)
     if type(degraded_pts) is int:
         report["skill_pt_ledger"] = summarize_run_skill_pt(root, current_pt=degraded_pts)
@@ -253,6 +268,11 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                         report["stop_reason"] = "terminal_skill_pending_requires_review"
                         return report, 2
                     readonly_recovery=worker_path
+                if readonly_recovery is not None and state.get("unconfirmed_retry"):
+                    # A failed rescan cannot turn into a fresh inventory visit
+                    # without its balance check. Completed receipts still win.
+                    report["stop_reason"] = "terminal_skill_retry_requires_review"
+                    return report, 2
                 if readonly_recovery is None:pending_return = worker_path.parent
             original = Path(state["report_path"]).resolve(strict=True)
             if not original.is_relative_to(root):
@@ -262,8 +282,11 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                     or saved.get("scenario", "larc") != scenario or saved.get("run_session_id") != root.name
                     or saved.get("device") != report["device"] or saved.get("turn_index") != report["turn_index"]):
                 raise ValueError("terminal_skill_ready_report_mismatch")
-            if retry_unconfirmed and state.get("status")=="ready" and saved.get("degraded_reason"):
-                retry_balance = _unconfirmed_retry(saved,original,root,state,observed_identity)
+            if state.get("status")=="ready" and saved.get("ready_reason")=="degraded_terminal_skill_selection_skipped":
+                points = _cleared_cart_points(saved,original,root,state,observed_identity)
+                saved["unconfirmed_retry_available"] = points is not None
+                if retry_unconfirmed is True:
+                    retry_balance = points
             if pending_return is None and readonly_recovery is None and retry_balance is None:
                 return saved, 0
             report=saved
@@ -273,6 +296,7 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                     report=str(original),worker=report.pop('final_worker_report_path'),
                     reason=report.pop('degraded_reason'),points=retry_balance))
                 report.pop('ready_reason',None)
+                report.pop('unconfirmed_retry_available',None)
                 report.pop('skill_pt_ledger',None)
                 report.update(ready_to_finish=False,stop_reason='rechecking_unspent_points')
             elif readonly_recovery is not None:
@@ -335,6 +359,8 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
             state = {"run_session_id": root.name, "device": report["device"],
                      "turn_index": report["turn_index"], "status": "pending",
                      "report_path": str(destination), "worker_report_path": str(batch / "worker_report.json")}
+            if retry_balance is not None:
+                state["unconfirmed_retry"] = True
             _atomic_write_json(state_path, state)
             _atomic_write_json(destination, report)
             argv = [sys.executable, "-B", str(Path(__file__).with_name("larc_d1_skill_worker.py").resolve()),
@@ -386,7 +412,8 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                     "diagnostics_path": getattr(child, "diagnostics_path", None),
                 }
                 _atomic_write_json(output / f"{batch.name}_process.json", proc_payload)
-                if not worker_path.is_file() and pending_return is None and (not batch.exists() or not any(batch.iterdir())):
+                if (retry_balance is None and not worker_path.is_file() and pending_return is None
+                        and (not batch.exists() or not any(batch.iterdir()))):
                     _atomic_write_json(output / f"{batch.name}_process.attempt1.json", proc_payload)
                     child = process_runner(argv, **child_kwargs)
                     child_code = child.returncode
@@ -431,7 +458,7 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                     mismatch = re.search(r"planned_row_identity_mismatch:([^\s]+)", reason_text)
                     mismatched_id = mismatch.group(1) if mismatch else None
                     retries = report.setdefault("selection_retry_batches", [])
-                    if len(retries) < 2:
+                    if retry_balance is None and len(retries) < 2:
                         # A missed live row does not mean the skill is absent.
                         # The worker has returned with no purchase confirmed;
                         # first allow one fresh inventory/plan using ADB. Only
@@ -488,7 +515,7 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                 )
                 if safe_readonly_prepare:
                     prep_retries = report.setdefault("prepare_retry_batches", [])
-                    if len(prep_retries) < 1:
+                    if retry_balance is None and len(prep_retries) < 1:
                         prep_retries.append({
                             "batch": str(worker_path),
                             "reason": worker.get("reason"),

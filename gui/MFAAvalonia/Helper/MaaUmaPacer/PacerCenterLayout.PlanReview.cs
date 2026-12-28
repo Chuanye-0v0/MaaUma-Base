@@ -32,9 +32,9 @@ internal sealed partial class PacerCenterLayout
         strip.Name="PlanReviewStrip";strip.Margin=new Thickness(18,10,18,0);
         outer.Children.Add(strip);
         var popup=new Flyout{Placement=PlacementMode.BottomEdgeAlignedRight};
-        var details=new StackPanel{Spacing=8,Width=283};
+        var details=new StackPanel{Spacing=8};
         PacerPolishTheme.Install(details);
-        popup.Content=new ScrollViewer {Content=details,MaxHeight=395,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
+        popup.Content=new ScrollViewer {Content=details,Width=283,MaxHeight=395,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
         open.Flyout=popup;
 
         static TextBlock Heading(string label,string color=PacerPolishTheme.Text)
@@ -75,8 +75,8 @@ internal sealed partial class PacerCenterLayout
                     var key=PacerPolishTheme.TextBlock(row.Title,13,PacerPolishTheme.Sub);
                     var value=PacerPolishTheme.TextBlock(row.Value,13);
                     value.TextAlignment=TextAlignment.Right;value.HorizontalAlignment=HorizontalAlignment.Stretch;
-                    value.MaxLines=2;value.TextTrimming=TextTrimming.CharacterEllipsis;
-                    var grid=new Grid {Width=242,ColumnDefinitions=new("Auto,*"),ColumnSpacing=8,Children={key,value}};
+                    value.TextWrapping=TextWrapping.Wrap;
+                    var grid=new Grid {ColumnDefinitions=new("Auto,*"),ColumnSpacing=8,Children={key,value}};
                     Grid.SetColumn(value,1);
                     if(row.Section<0)
                     {
@@ -86,6 +86,8 @@ internal sealed partial class PacerCenterLayout
                     var link=new Button {Content=grid,HorizontalAlignment=HorizontalAlignment.Stretch,
                         HorizontalContentAlignment=HorizontalAlignment.Stretch,MinHeight=27,Padding=new Thickness(0,3),
                         BorderThickness=new Thickness(0),Background=Brushes.Transparent,CornerRadius=new CornerRadius(4)};
+                    // The button template sizes content to the text even with Stretch.
+                    link.SizeChanged+=(_,e)=>grid.Width=e.NewSize.Width;
                     ToolTip.SetTip(link,row.Title+" · "+row.Value+"　点击查看");
                     link.Click+=(_,_)=>{popup.Hide();select(row.Section);};
                     body.Children.Add(link);

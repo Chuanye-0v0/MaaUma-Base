@@ -4,7 +4,7 @@ import re
 import cv2
 import numpy as np
 
-from ..career_runtime.races import (RaceControls, race_home, target_visible, title_cluster, _race_title,
+from ..career_runtime.races import (RaceControls, race_home, post_race_visible, target_visible, title_cluster, _race_title,
                                     fan_warning_button, fan_list_visible, fan_gap, fan_candidates,
                                     fan_scroll_available, placement_warning, placement_gap,
                                     matches_placement)
@@ -322,16 +322,24 @@ class Races(RaceControls):
         search = dict(search or {},turn=turn)
         rows = list(fan_candidates(p, placement=bool(placement)))
         candidates = [c for c in rows if _match_placement_grade(c,turn,placement)] if placement else rows
-        if not rows and not (search.get('recommended') or search.get('backup')):
+        if not rows and not (search.get('covering') or search.get('recommended') or search.get('backup')):
             return False
+        planned = self._scheduled_race_row()
+        def matches_plan(card):
+            return bool(planned and _race_title(card['name']) == _race_title(planned['name_zh_cn'])
+                        and card['surface'] == planned['surface_zh'] and card['meters'] == planned['distance_m'])
         def priority(card):
             if placement:
-                return (bool(self._planned_race_row(card['name'])),card['recommended'],
+                return (bool(planned and planned['name_zh_cn']==card['name']),card['recommended'],
                         card['grade'] == 'G3',card['grade'] == 'G2')
-            return (card['recommended'],card.get('reward') or 0)
+            return (matches_plan(card),card['recommended'],card.get('reward') or 0)
         suitable = [card for card in candidates if card['suitable'] and (placement or card['reward']>=gap)]
         selected = max(suitable,key=priority) if suitable else None
-        if not selected:
+        # A warning or manual list entry can bypass home()'s scheduled race.
+        # Keep the original covering choice while looking for it on later pages.
+        if not selected or (not placement and planned and not any(map(matches_plan,candidates))):
+            if selected:
+                search.setdefault('covering',selected)
             for card in candidates:
                 if card['recommended']:
                     search['recommended']=card
@@ -345,7 +353,7 @@ class Races(RaceControls):
                 self.tap('scan-fan-races',(415,943,415,755,400),limit=8)
                 self.log.wait(.45)
                 return True
-            selected = search.get('recommended') or search.get('backup')
+            selected = search.get('covering') or search.get('recommended') or search.get('backup')
         if not selected:
             return False
         # Navigation and a race submission are separate. Only the normal
@@ -359,7 +367,8 @@ class Races(RaceControls):
             self.log.event('placement-race',turn=turn,name=name,**placement,
                            message=f"按目标战绩补赛，选择{selected['grade']} {name}，赛后按游戏实际进度继续")
         else:
-            why='单场可补足且适性合适' if suitable else '游戏推荐' if selected['recommended'] else '适性合适'
+            covered=selected['suitable'] and selected['reward']>=gap
+            why='单场可补足且适性合适' if covered else '游戏推荐' if selected['recommended'] else '适性合适'
             self.log.event('fan-race',turn=turn,gap=gap,reward=selected['reward'],name=name,
                            message=f"粉丝还差 {gap} 人，选择{name}（{why}，标示 +{selected['reward']} 人）")
         if visible and not self.selected_race_visible(p,name):
@@ -377,6 +386,16 @@ class Races(RaceControls):
         if getattr(self, '_resumed_race_menu', False) and (
                 fan_list_visible(p) or p.has('^参赛确认$|^出赛确认$')):
             self._resumed_race_menu = False
+        if (getattr(self, '_resumed_race_menu', False) and current.get('phase') in ('menu','ready')
+                and current.get('turn') == self.state['turn'] and not self.state.get('pending')
+                and not self.state.get('fan_search') and not current.get('retry_phase')
+                and not p.has('购买|支付|充值|消耗|使用道具|闹钟|连续参赛|赛事一览|比赛一览|赛事列表|赛事选择')
+                and post_race_visible(p)):
+            # The player entered a race while paused. Drop only the unsubmitted
+            # menu, never infer which race ran or create a clock/action receipt.
+            self.save(race=None)
+            self._resumed_race_menu = False
+            return super().race_screen(p)
         if fan_list_visible(p) and not self.state.get('pending'):
             header_turn = parse_turn(''.join(t for t,x,y in p.labels if 20<=y<74 and 140<=x<495))
             if current and type(header_turn) is int and current.get('turn') != header_turn:
@@ -425,7 +444,7 @@ class Races(RaceControls):
             return True
         return super().race_screen(p)
 
-    def _planned_race_row(self, name):
+    def _scheduled_race_row(self):
         calendar = self.state.get('uaf_schedule', self.plan.get('schedule', {}))
         rid = calendar.get(str(self.state.get('turn')))
         if not rid:
@@ -433,9 +452,11 @@ class Races(RaceControls):
         rid = str(rid).removeprefix('race:')
         from .plan import race_map
         day, row = race_map().get(rid, (None, None))
-        if day == self.state.get('turn') and row and row['name_zh_cn'] == name:
-            return row
-        return None
+        return row if day == self.state.get('turn') else None
+
+    def _planned_race_row(self, name):
+        row = self._scheduled_race_row()
+        return row if row and row['name_zh_cn'] == name else None
 
     def selected_race_visible(self, p, name):
         if name=='零胜战':

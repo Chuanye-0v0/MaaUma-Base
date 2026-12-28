@@ -6,9 +6,9 @@ import time
 from pathlib import Path
 from core.legend_race.observer import selected_horse
 from core.legend_selection.runner import LegendSelectionRunner
-from core.location_navigation import navigate_runner
+from core.location_navigation import DAILY_HOME_ROUTES, navigate_runner
 from core.action_recovery import ReobserveRequired, ReobserveBudget, failure_details
-from core.daily_tasks.live import PAGES, SAFE_DISMISS_ACTIONS, NEUTRAL_REPLAN_ACTIONS
+from core.daily_tasks.live import PAGES, SAFE_DISMISS_ACTIONS, NEUTRAL_REPLAN_ACTIONS, GUIDE_NAVIGATION
 from core.daily_tasks.resume import resolve_resume_source, account_protected
 REWARD_ACTIONS = {'open_missions', 'skip_mission_dialog', 'claim_missions', 'close_claim', 'return_home', 'tab_日常', 'tab_主要', 'tab_称号', 'tab_限定', 'open_gifts', 'claim_gifts', 'close_gifts'}
 
@@ -152,6 +152,26 @@ class DailyTasksRunner:
                     if outcome.get('execution_status') != 'not_executed':
                         raise
                     fresh = error.observation
+                    if action in GUIDE_NAVIGATION and fresh.get('page') == 'daily_navigation_guide':
+                        expected = self.current
+                        if (outcome.get('input_attempts') != 0 or outcome.get('acknowledged_inputs') != 0
+                                or fresh.get('endpoint') != self.device.endpoint or expected.get('endpoint') != self.device.endpoint
+                                or not fresh.get('frame_sha256') or not expected.get('frame_sha256')):
+                            raise
+                        replans.accept(error)
+                        self._capture()
+                        if self.current.get('endpoint') != self.device.endpoint or not self.current.get('frame_sha256'):
+                            raise
+                        if self.current.get('page') != expected.get('page'):
+                            if action in NEUTRAL_REPLAN_ACTIONS:
+                                error.observation = self.current
+                                if pages and self.current.get('page') in pages:
+                                    return None
+                            raise
+                        # Preserve the original course, tickets and other bindings.
+                        # The next step must still authorize from a new frame.
+                        self.current = expected
+                        continue
                     if action in NEUTRAL_REPLAN_ACTIONS and fresh.get('page') in {'unknown', 'loading'} and pages:
                         self.current = replans.accept(error)
                         self._capture()
@@ -211,6 +231,9 @@ class DailyTasksRunner:
         if receipt.get('reason') != 'skip_page_changed':
             attempts = receipt.get('action_outcome', {}).get('input_attempts')
             self.actions += attempts if type(attempts) is int and attempts > 0 else 1
+        if action in GUIDE_NAVIGATION and self.current.get('page') == 'daily_navigation_guide':
+            # The navigation already ran. Only observe its postcondition.
+            self._capture()
         if pages:
             if action == 'return_home' and set(pages) == {'home'}:
                 self._navigate_home()
@@ -279,9 +302,7 @@ class DailyTasksRunner:
         self._navigate_home()
 
     def _navigate_home(self):
-        routes = {page: 'return_home' for page in ('missions', 'limited_shop', 'shop_menu', 'arena', 'daily_races', 'selection', 'races', 'schedule')}
-        routes.update(daily_details='close_details', gifts='close_gifts', limited_sale='cancel_limited_sale')
-        navigate_runner(self, routes, {'home'}, lambda error: 'daily_transition_timeout' if error.kind in {'transition_unverified', 'deadline'} else 'daily_unexpected_page:' + str(error.observation.get('page')))
+        navigate_runner(self, DAILY_HOME_ROUTES, {'home'}, lambda error: 'daily_transition_timeout' if error.kind in {'transition_unverified', 'deadline'} else 'daily_unexpected_page:' + str(error.observation.get('page')))
 
     def _race_list(self, *, include_pending=False):
         routes = dict(home='open_races', races='open_schedule', schedule='open_daily_races', race_help='close_race_help')

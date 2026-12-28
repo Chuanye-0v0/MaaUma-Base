@@ -25,7 +25,8 @@ TASK_NAMES={'plant':'开种','harvest':'收菜','jjc':'JJC','activities':'日常
     'daily_legend':'日常传奇赛事','limited_legend':'限时传奇赛','story_event':'活动领奖／转盘',
     'daily_rewards':'每日任务领奖／礼物箱','champions_registration':'大赛报名',
     'champions_race':'大赛','cleanup':'收尾','seed_cycle':'连续育成','free_gacha':'免费招募',
-    'racing_carnival':'竞速嘉年华','strongest_team':'最强队伍','loh':'英雄谭','guild_daily':'社团日常'}
+    'racing_carnival':'竞速嘉年华','strongest_team':'最强队伍','loh':'英雄谭','guild_daily':'社团日常',
+    'monthly_match':'月度对抗赛常规赛'}
 JOB_ID=re.compile(r'job-[A-Za-z0-9_-]{1,128}')
 DIAGNOSTIC_ID=re.compile(r'[A-Za-z][A-Za-z0-9_.:-]{0,119}')
 MAX_REQUEST=256*1024

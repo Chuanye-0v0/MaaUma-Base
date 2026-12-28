@@ -98,6 +98,36 @@ def validate(options, library=None):
     return result
 
 
+def notify_harvest_factors(result, preset, *, dedupe_key=None, index=None, total=None):
+    """A completed round owns one detailed push, including a zero-draw target hit."""
+    try:
+        selection = result.get('factor_selection') or {}
+        if (result.get('ok') is not True or result.get('dry_run') or result.get('skipped')
+                or result.get('pending') or (result.get('action_outcome') or {}).get('execution_status') == 'uncertain'
+                or selection.get('done') is not True
+                or any(selection.get(k) for k in ('pending', 'confirmation_submitted', 'await_selection', 'needs_comparison'))):
+            return False
+        if not (selection.get('rolls') or selection.get('picker_last')
+                or any(row.get('roll') for row in selection.get('history', []))):
+            from core.factor_goals import allows_factor_reroll
+            from core.harvest_presets import effective_rerolls
+            if (not preset or not effective_rerolls(preset)
+                    or not allows_factor_reroll(preset.get('factor_profile'))
+                    or 'reroll_sources' in preset and not any(preset['reroll_sources'].values())):
+                return False
+        from desktop.notifications import send_factor_result
+        if dedupe_key is None:
+            dedupe_key = f"harvest:{Path(result['output_dir']).parent.name}:factors"
+        receipt = send_factor_result(selection, scenario='harvest', dedupe_key=dedupe_key,
+                                     index=index, total=total)
+        # Muting career summaries should not suppress the separate seed hit opt-in.
+        # A failed or ambiguous delivery must not trigger a second provider request.
+        return receipt is not None and receipt.get('status') != 'muted'
+    except Exception as error:
+        _logger.debug("Factor notification unavailable (%s)", type(error).__name__)
+        return True
+
+
 def _can_count_unrecognized_factors(config, result, factors):
     """For an explicitly no-learn, no-target, no-reroll cycle only.
 
@@ -941,15 +971,23 @@ class SeedCycle:
                 state['completed_cycles'] += 1
                 recheck_expired = False
                 current.pop('attempt')
-                if hit or state['completed_cycles'] == cycle['max_cycles']:
+                finished = hit or state['completed_cycles'] == cycle['max_cycles']
+                if finished:
                     state.update(status='completed', reason='target_factors_met' if hit else 'max_cycles_reached', target_met=hit)
-                    save()
-                    if hit:
+                else:
+                    state['current'] = dict(number=state['completed_cycles'] + 1, phase='plant')
+                save()
+                # The durable history only retains the winner. Pass the full child
+                # selection now, once per completed round, including recovered ones.
+                number = state['completed_cycles']
+                handled = notify_harvest_factors(result, state['config']['harvest'].get('preset'),
+                    dedupe_key=f"seed:{directory.name}:cycle:{number}:factors", index=number,
+                    total=cycle['max_cycles'])
+                if finished:
+                    if hit and not handled:
                         self._notify_factor_hit(state, directory)
                     progress('目标因子全部达标，停止开种' if hit else '已达到最大轮数，停止开种')
                     return self._summary(state, directory)
-                state['current'] = dict(number=state['completed_cycles'] + 1, phase='plant')
-                save()
             raise RuntimeError('seed_progress_invalid')
         except (RuntimeError, ValueError, OSError, KeyError, TypeError) as error:
             state.update(status='paused', reason=str(error))

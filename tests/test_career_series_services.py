@@ -13,8 +13,10 @@ EP='127.0.0.1:17999'
 
 
 @pytest.fixture
-def api():
+def api(monkeypatch, notification_root):
     with backend_imports(BACKEND):
+        from desktop import notifications
+        monkeypatch.setattr(notifications, 'installation_root', lambda *_: notification_root)
         from core.career_runtime import series,mid_skills as mid,checkpoints,services
         from core.career_runtime.device import Log
         from core.career_runtime.screen import Hold

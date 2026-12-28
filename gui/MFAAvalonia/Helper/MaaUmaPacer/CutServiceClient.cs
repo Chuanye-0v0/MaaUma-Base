@@ -29,8 +29,13 @@ internal sealed class CutServiceClient(string root,string? pythonOverride=null,
     public Task<JObject> Feedback(JObject request,Action<JObject>? progress=null,CancellationToken cancellationToken=default)
     {
         var action=(string?)request["action"];
-        if(action is not ("submit_feedback" or "submit_runtime_stop_report"))throw new InvalidOperationException("不支持此上传操作。");
-        return Run(action=="submit_feedback"?"cut_support_client.py":"submit_runtime_stop_report.py",null,request,progress,cancellationToken);
+        var script=action switch {
+            "submit_feedback"=>"cut_support_client.py",
+            "submit_runtime_stop_report"=>"submit_runtime_stop_report.py",
+            "submit_career_review"=>"submit_career_review.py",
+            _=>throw new InvalidOperationException("不支持此上传操作。")
+        };
+        return Run(script,null,request,progress,cancellationToken);
     }
     public Task<JObject> Update(string action,Action<JObject>? progress=null,CancellationToken cancellationToken=default)
     {
@@ -63,7 +68,7 @@ internal sealed class CutServiceClient(string root,string? pythonOverride=null,
             info.Environment["TEMP"]=info.Environment["TMP"]=temp;
             using var process=Process.Start(info) ?? throw new IOException("未能启动服务接口。");
             try {
-            var feedback=input?["action"]?.Type==JTokenType.String && (string?)input["action"] is "submit_feedback" or "submit_runtime_stop_report";
+            var feedback=input?["action"]?.Type==JTokenType.String && (string?)input["action"] is "submit_feedback" or "submit_runtime_stop_report" or "submit_career_review";
             using var deadline=new CancellationTokenSource(feedback?Timeout.InfiniteTimeSpan:action=="prepare" ? downloadTimeout ?? TimeSpan.FromHours(2) : TimeSpan.FromMinutes(2));
             using var stalled=new CancellationTokenSource();
             using var invalidUploadOutput=new CancellationTokenSource();

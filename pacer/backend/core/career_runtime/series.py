@@ -222,11 +222,38 @@ class PortraitSeries:
         return True
 
     def finish(self,report):
+        previous=self.batch['completed']
         completed_once(self.batch,report)
         self._stop_after_current()
         self._save()
         self.log.event('career-complete',completed=self.batch['completed'],total=self.limit,
                        message=f"已完成 {self.batch['completed']}/{self.limit} 局")
+        if self.batch['completed'] != previous:
+            self._notify_completion(report)
+
+    def _notify_completion(self, report):
+        # The series has already committed the home receipt. A notification
+        # cannot retry a game action or make the next career conditional on I/O.
+        try:
+            from .notices import send_outcome
+            index = self.batch['completed']
+            root = self._folder(index)
+            state = json.loads((root/'state.json').read_bytes())
+            has_plan = bool(self.plan.get('factor_plan'))
+            if ((has_plan and not state.get('factor_submitted')) or not state.get('done') or state.get('pending')
+                    or state.get('key') != report.get('state_key') or state.get('final_page') != 'home'
+                    or report.get('career_complete') is not True or report.get('final_page') != 'home'):
+                return
+            result = send_outcome('career_completed', scenario=state.get('scenario'),
+                selection=state.get('factor_result') if has_plan else None, require_factors=has_plan,
+                index=index, total=self.limit, finished_at=(root/'complete.json').stat().st_mtime,
+                dedupe_key=f'career:{self.root.name}:{index}:factor-results')
+            if result:
+                self.log.event('factor-notification' if has_plan else 'career-notification',
+                               index=index, status=result['status'],
+                               message=('因子明细 · ' if has_plan else '育成完成通知 · ')+result['message'])
+        except Exception:
+            return
 
 
 def unfinished(folder):

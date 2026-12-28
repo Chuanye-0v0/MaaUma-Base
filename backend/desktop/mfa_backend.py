@@ -92,6 +92,12 @@ def release_retryable_attempt(root, endpoint, *, request_task=None, request_opti
             result = json.loads((output / 'adapter_result.json').read_text(encoding='utf8'))
             if result.get('kind', attempt['task']) != attempt['task']:
                 return False
+            if attempt['task'] == 'monthly_match':
+                from desktop.mfa_monthly_match import classify
+                proof = classify(result, endpoint, validate_options('monthly_match', attempt['options']))
+                if not proof['ok'] or not (result.get('game_task_complete') is proof['game_task_complete']
+                                          and result.get('skip_verified') is proof['skip_verified']):
+                    return False
             # A crash can fall between writing the terminal receipt and
             # removing the marker. Retire only an unambiguous final result.
             if (result.get('ok') is True and result.get('pending') is not True
@@ -120,7 +126,7 @@ def release_retryable_attempt(root, endpoint, *, request_task=None, request_opti
             return True
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
-TASK_OPTIONS = {'free_gacha': {'scope': 'auto'}, 'racing_carnival': {}, 'strongest_team': {}, 'story_event': {}, 'daily_rewards': {}, 'cleanup': {}, 'plant': {'trainee': 'scarlet'}, 'harvest': {'learn_skills': True, 'update_team': True, 'return_home': False, 'refine_skills': False, 'skill_recheck_min_pt': 60, 'skill_evolution': 'branch_1'}, 'jjc': {'prefer_rematch': True, 'prefer_gift': False}, 'activities': {'races': True}, 'daily_legend': {'opponent_number': 0}, 'limited_legend': {'skip_when_unavailable': True}, 'loh': {'max_entries': None, 'fill_empty_team': False}, 'champions_registration': {'division': None}, 'champions_race': {'rounds': 4, 'normal_only': False, 'allow_final_jewels': False, 'allow_jewels': False, 'division': None}, 'guild_daily': {'donate': True, 'request_item': 'short'}}
+TASK_OPTIONS = {'free_gacha': {'scope': 'auto'}, 'racing_carnival': {}, 'monthly_match': {}, 'strongest_team': {}, 'story_event': {}, 'daily_rewards': {}, 'cleanup': {}, 'plant': {'trainee': 'scarlet'}, 'harvest': {'learn_skills': True, 'update_team': True, 'return_home': False, 'refine_skills': False, 'skill_recheck_min_pt': 60, 'skill_evolution': 'branch_1'}, 'jjc': {'prefer_rematch': True, 'prefer_gift': False}, 'activities': {'races': True}, 'daily_legend': {'opponent_number': 0}, 'limited_legend': {'skip_when_unavailable': True}, 'loh': {'max_entries': None, 'fill_empty_team': False}, 'champions_registration': {'division': None}, 'champions_race': {'rounds': 4, 'normal_only': False, 'allow_final_jewels': False, 'allow_jewels': False, 'division': None}, 'guild_daily': {'donate': True, 'request_item': 'short'}}
 
 
 def evolution_policy_from_mode(mode='branch_1'):
@@ -142,6 +148,9 @@ def resolve_daily_legend_options(options, account_number=None):
 
 
 def validate_options(task, options):
+    if task == 'monthly_match':
+        from desktop.mfa_monthly_match import validate_options as validate_monthly
+        return validate_monthly(options)
     if task == 'racing_carnival':
         from desktop.mfa_racing_carnival import validate_options as validate_carnival
         return validate_carnival(options)
@@ -226,7 +235,7 @@ def validate_options(task, options):
 def execute_current(task, options, **kwargs):
     if kwargs.get('resume_deferred_harvest'):
         raise RuntimeError('public_private_deferred_harvest_not_supported')
-    if task in {'loh', 'guild_daily', 'strongest_team', 'racing_carnival'}:
+    if task in {'loh', 'guild_daily', 'strongest_team', 'racing_carnival', 'monthly_match'}:
         return _execute_current(task, options, **kwargs)
     if task == 'champions_race' and kwargs.get('resume_champions_race_from') == kwargs.get('output') and kwargs.get('output') is not None:
         # An explicit retry only finishes an existing round. No stall-restart
@@ -277,7 +286,7 @@ def execute_current(task, options, **kwargs):
                 result['session_recovery'] = dict(ok=False, reason=str(error))
     return result
 
-def _execute_current(task, options, *, endpoint, adb_path, output, skill_database, emit, stop, resume_finish_result=None, resume_harvest_summary=None, resume_harvest_from=None, resume_deferred_harvest=False, resume_activities_from=None, resume_plant_from=None, resume_plant_setup_from=None, recovery_harvest_options=None, resume_jjc_from=None, resume_story_event_from=None, resume_settlement_from=None, resume_legend_from=None, resume_registration_from=None, resume_limited_from=None, resume_champions_race_from=None, recover_connection=None, auto_restart_game=True, verify_limited_account=None, verify_restart_account=None, verify_resume_owner=None, restart_from=None, restart_account_verified=False, resume_factor_choice_proof=None, resume_loh_from=None, resume_guild_from=None, resume_strongest_team_from=None, resume_racing_carnival_from=None):
+def _execute_current(task, options, *, endpoint, adb_path, output, skill_database, emit, stop, resume_finish_result=None, resume_harvest_summary=None, resume_harvest_from=None, resume_deferred_harvest=False, resume_activities_from=None, resume_plant_from=None, resume_plant_setup_from=None, recovery_harvest_options=None, resume_jjc_from=None, resume_story_event_from=None, resume_settlement_from=None, resume_legend_from=None, resume_registration_from=None, resume_limited_from=None, resume_champions_race_from=None, recover_connection=None, auto_restart_game=True, verify_limited_account=None, verify_restart_account=None, verify_resume_owner=None, restart_from=None, restart_account_verified=False, resume_factor_choice_proof=None, resume_loh_from=None, resume_guild_from=None, resume_strongest_team_from=None, resume_racing_carnival_from=None, resume_monthly_match_from=None):
     if resume_deferred_harvest:
         raise RuntimeError('public_private_deferred_harvest_not_supported')
     if resume_factor_choice_proof is not None:
@@ -557,6 +566,9 @@ def _execute_current(task, options, *, endpoint, adb_path, output, skill_databas
     elif task == 'racing_carnival':
         from desktop.mfa_racing_carnival import execute as execute_carnival
         return execute_carnival(options, endpoint=endpoint, adb_path=adb_path, output=output, emit=emit, stop=stop, resume_from=resume_racing_carnival_from)
+    elif task == 'monthly_match':
+        from desktop.mfa_monthly_match import execute as execute_monthly
+        return execute_monthly(options, endpoint=endpoint, adb_path=adb_path, output=output, emit=emit, stop=stop, resume_from=resume_monthly_match_from)
     elif task == 'free_gacha':
         from core.free_gacha.live import FreeGachaDevice
         from core.free_gacha.runner import FreeGachaRunner
@@ -630,9 +642,12 @@ class CurrentAccountBackend:
             with scope, ScreenshotSession() as screenshots:
                 result = self._run(task, options, emit, stop, execute=execute)
                 screenshots.finish(result, complete=result.get('game_task_complete') is True)
-                return result
         except DeviceBusy as error:
             return dict(kind=task, ok=False, game_task_complete=False, reason='device_busy', device_actions=0, device_owner=error.owner)
+        if task == 'harvest' and execute and result.get('game_task_complete') is True:
+            from desktop.umaa_seed_cycle import notify_harvest_factors
+            notify_harvest_factors(result, options.get('preset'))
+        return result
 
     def _run(self, task, options, emit, stop, *, execute=False):
         base = dict(kind=task, ok=False, game_task_complete=False, current_account_only=True)
@@ -690,6 +705,10 @@ class CurrentAccountBackend:
             if task == 'racing_carnival':
                 from desktop.mfa_racing_carnival import active_source as carnival_active_source
                 carnival_source = carnival_active_source(self.root, options, self.endpoint)
+            monthly_source = None
+            if task == 'monthly_match':
+                from desktop.mfa_monthly_match import active_source as monthly_active_source
+                monthly_source = monthly_active_source(self.root, options, self.endpoint)
             guild_source = None
             if task == 'guild_daily':
                 from desktop.mfa_guild_daily import active_source as guild_active_source
@@ -699,7 +718,7 @@ class CurrentAccountBackend:
                 return {**base, **blocked(self.root), 'pending': True, 'resume_reason': str(error)}
             return {**base, 'reason': str(error), 'pending': True, 'device_actions': 0}
         race_source = champions_source(self.root, options, self.endpoint, validate_options) if task == 'champions_race' else None
-        owner_source = race_source or carnival_source or strongest_source or loh_source or guild_source
+        owner_source = race_source or carnival_source or monthly_source or strongest_source or loh_source or guild_source
         output = owner_source or self.root / str(time.time_ns()) / task
         active = self.root / 'active.json'
         if owner_source is None:
@@ -711,7 +730,7 @@ class CurrentAccountBackend:
         elif (output / 'backend_result.json').is_file():
             (output / ('previous-result-' + str(time.time_ns()) + '.json')).write_bytes((output / 'backend_result.json').read_bytes())
         output.mkdir(parents=True, exist_ok=owner_source is not None)
-        if race_source is not None and (output/'adapter_result.json').is_file():
+        if (race_source is not None or monthly_source is not None) and (output/'adapter_result.json').is_file():
             (output / ('previous-adapter-' + str(time.time_ns()) + '.json')).write_bytes((output/'adapter_result.json').read_bytes())
         from contextlib import nullcontext
         from core.passive_popup_runtime import PassivePopupSession
@@ -723,6 +742,8 @@ class CurrentAccountBackend:
                     resume_options['resume_strongest_team_from']=strongest_source
                 if carnival_source is not None:
                     resume_options['resume_racing_carnival_from'] = carnival_source
+                if monthly_source is not None:
+                    resume_options['resume_monthly_match_from'] = monthly_source
                 if guild_source is not None:
                     resume_options['resume_guild_from'] = guild_source
                 if race_source is not None:
@@ -795,6 +816,15 @@ class CurrentAccountBackend:
                 complete = complete and proof['game_task_complete']
                 accepted_skip = proof['skip_verified']
                 result.update(proof)
+            elif task == 'monthly_match':
+                from desktop.mfa_monthly_match import classify as classify_monthly
+                proof = classify_monthly(result, self.endpoint, options)
+                accepted_skip = complete and proof['skip_verified']
+                complete = complete and proof['game_task_complete']
+                result['kind'] = task
+                result['skipped'] = accepted_skip
+                if not (complete or accepted_skip) and result.get('ok') is True:
+                    result.update(reason='monthly_match_receipt_invalid', pending=True)
             elif task == 'free_gacha':
                 observed = result.get('last_observation', {})
                 complete = complete and not result.get('pending') and (observed.get('page') == 'home') and (observed.get('endpoint') == self.endpoint)
@@ -859,7 +889,7 @@ class CurrentAccountBackend:
                 result['pending'] = True
             else:
                 result.setdefault('pending', True)
-        if task in {'loh', 'guild_daily', 'strongest_team', 'racing_carnival'}:
+        if task in {'loh', 'guild_daily', 'strongest_team', 'racing_carnival', 'monthly_match'}:
             result.setdefault('pending', True)
             if result.get('pending') or result.get('account_conflict') or stop.is_set():
                 result['queue_continue'] = False

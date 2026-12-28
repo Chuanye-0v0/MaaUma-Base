@@ -1,5 +1,6 @@
 """Common free finish and optionally delegated parent-factor settlement."""
 from .screen import Hold, bright_green, home_portal
+from .notices import ManualHandoff
 
 
 def free_finish_button(p):
@@ -79,7 +80,11 @@ class FreeFinish:
             want_designation = bool(
                 ((self.plan.get('factor_plan') or {}).get('factor_profile') or {}).get('designated_factor')
             )
-            if want_designation and not self.state.get('designation_action'):
+            if want_designation:
+                # The previous action was saved before input. It cannot prove
+                # success or authorize discarding the requested factor.
+                if self.state.get('designation_action'):
+                    raise Hold('指定因子尚未生效，请核对当前页面。不会直接完成或重复指定')
                 if pos := p.point('^取消$', 775, 915, 55, 355):
                     self.save(exit_training=False)
                     self.tap('cancel-unassigned-factor', pos, limit=2)
@@ -104,7 +109,8 @@ class FreeFinish:
         if p.has('^养成结束确认$',0,89) and p.has('养成结束',954,1165,341,697):
             if self.plan.get('finish')=='manual' and not self.state.get('manual_handoff'):
                 self.save(manual_handoff=True)
-                raise Hold('请手动学技。回到养成结束确认页后点继续，将直接收尾')
+                raise ManualHandoff('请手动学技。回到养成结束确认页后点继续，将直接收尾',
+                                    point='terminal',turn=self.state.get('turn'))
             if self.state.get('exit_training'):
                 return False
             if self.terminal_list() and not self.state.get('skills_done'):

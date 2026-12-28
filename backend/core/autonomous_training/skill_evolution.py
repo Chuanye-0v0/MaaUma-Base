@@ -77,7 +77,13 @@ def resolve_skill_evolution_page(
             or str(evolution_policy.get("default_branch", "original")) not in {"original", "branch_1"}
         )
     )
-    if not policy_active:
+    # A legacy harvest with no policy may already have the original option
+    # selected. Verify it with the same group and radio checks as a named
+    # choice. Never use this fallback to select a different option.
+    confirm_only = evolution_policy is None and not awakening and confirm_bright
+    if confirm_only:
+        evolution_policy = {}
+    elif not policy_active:
         return None
 
     overrides_norm = {
@@ -214,6 +220,8 @@ def resolve_skill_evolution_page(
     skipped_tail = False
 
     def result(reason=None):
+        if confirm_only and "confirm_skill_evolution_selection" not in actions:
+            return None
         value = {"page": "skill_evolution_select", "actions": actions,
                  "evolution_sections": sections_report}
         if reason:
@@ -319,6 +327,8 @@ def resolve_skill_evolution_page(
                 return reveal(sec_y0, base_skill)
             return result("target_not_visible")
         report.update(matched=desired["title"], selected=desired["selected"])
+        if confirm_only and not sec_skip:
+            return None  # the bottom of this group is not visible
         if not desired["selected"]:
             actions["select_skill_evolution"] = {
                 "point": [desired["radio_x"], desired["radio_y"]],

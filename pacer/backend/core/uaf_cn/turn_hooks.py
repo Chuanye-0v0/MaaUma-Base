@@ -3,6 +3,7 @@ from ..career_runtime.services import date_for_turn,visit_turn
 from ..career_runtime.races import race_home
 from .vision import parse_turn, numeric_stats, SLOTS
 from .device import Hold
+from .policy import ryoka_unlocked
 
 
 def race_stats(image):
@@ -70,7 +71,7 @@ class TurnHooks:
                 row.update(bond_min=max(0,observed-5),bond_max=100)
             rows.append(row)
         facts=dict(stats={k:numbers.get(k)for k in SLOTS},skill_pt=numbers.get('skill_pt'),
-                   friend_outing_unlocked=bool(self.state.get('unlocked') or (hud or {}).get('friend_badge')),
+                   friend_outing_unlocked=ryoka_unlocked(self.state,hud),
                    supports=rows,support_profile_complete=len(rows)==6)
         return visit_turn(self,page,turn,facts,race_day=race_day)
 

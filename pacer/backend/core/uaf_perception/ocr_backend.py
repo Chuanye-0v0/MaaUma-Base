@@ -10,6 +10,8 @@ from typing import Protocol
 
 import cv2
 
+from ..career_runtime.timing import timed
+
 
 class OcrBackend(Protocol):
     def __call__(self, crop) -> tuple[str, float]:
@@ -49,12 +51,15 @@ class RapidOcrBackend:
                 self._executor = ThreadPoolExecutor(max_workers=self._max_workers)
             return self._recognizers[:count]
 
+    @timed('ocr.line')
     def __call__(self, crop):
         rec = self._get_recognizers(1)[0]
         scaled = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
         lines, _ = rec([scaled])
         return lines[0] if lines else ("", 0.0)
 
+    # Measure the caller's elapsed time once, including parallel workers.
+    @timed('ocr.batch')
     def read_batch(self, crops) -> list[tuple[str, float]]:
         if not crops:
             return []

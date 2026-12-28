@@ -377,7 +377,10 @@ class Finish(Skills,FreeFinish):
 
     def evolve(self,p):
         if p.has('^(?:觉醒)?技能进化选择$',0,115):
+            from .plan import outfit_evolution
             policy=self.plan.get('evolution_policy') or dict(enabled=True,default_branch='original')
+            # Older frozen plans still store the editor's per-outfit IDs.
+            policy=outfit_evolution(policy,self.plan.get('uma_id'))
             decision=resolve_skill_evolution_page(p.im,p.info.get('tokens',[]),policy,
                 evolution_anchor=self.state.get('evolution_anchor'),
                 awakening=p.has('^觉醒技能进化选择$',0,115)) or {}

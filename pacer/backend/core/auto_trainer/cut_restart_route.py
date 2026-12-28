@@ -149,6 +149,24 @@ def menu_icon_center(image):
     return None
 
 
+def _setup_ocr(image, reader):
+    """Keep lower-confidence safety labels for the guide, never for setup actions."""
+    from core.auto_trainer.cut_condition_probe import _default_ocr_reader
+    from core.career_runtime.screen import boxed_ocr_rows
+
+    rows = []
+
+    def capture(frame):
+        current = reader or _default_ocr_reader().read_regions
+        rows.extend((current(frame) if callable(current) else current.read_regions(frame)) or ())
+        return rows
+
+    tokens = ocr_tokens(image, capture)
+    guide_tokens = [dict(text=text, confidence=score, bbox=box)
+                    for text, score, box in boxed_ocr_rows(image, rows)]
+    return tokens, guide_tokens or tokens
+
+
 def analyze_restart_frame(path, *, config, phase, references=None, reader=None, ordinary_start_verified=False,support_start_verified=False,remaining_resources=None,selected_resource_kind=None,borrow_target=None,check_start_tp=True,support_preparation=None,abandon_pending=False,refill_selection=None,unavailable_resources=(),parent_picker=None):
     image=cv2.imread(str(path));result={'state':'unknown','reason':'restart_page_unrecognized','source':str(path)}
     if image is None or image.shape[1::-1] not in {(720,1280),(1440,2560)}:
@@ -170,7 +188,12 @@ def analyze_restart_frame(path, *, config, phase, references=None, reader=None, 
         if refill is not None:
             if refill.get('center'):refill['center']=[round(v*scale) for v in refill['center']]
             return {**result,**refill}
-    tokens=ocr_tokens(image,reader);text=''.join(t['text'] for t in tokens);boxes=button_boxes(image)
+    guide_allowed = phase == 'setup' and not abandon_pending and not refill_entry_verified
+    if guide_allowed:
+        tokens, guide_tokens = _setup_ocr(image, reader)
+    else:
+        tokens = ocr_tokens(image, reader)
+    text=''.join(t['text'] for t in tokens);boxes=button_boxes(image)
     result['ocr_text']=text[:400]
     if SafeAdvancePlanner._is_account_login_conflict_text(text):
         return {**result,'reason':'account_login_conflict'}
@@ -198,6 +221,19 @@ def analyze_restart_frame(path, *, config, phase, references=None, reader=None, 
             loading_caption=str(caption).replace(' ','')=='加载中' and confidence>=.9
         if loading_caption:
             return {**result,'state':'wait','reason':'restart_loading_tips','next_phase':phase}
+
+    # The foreground pager may cover both the inheritance page and the deck.
+    # Read it before any of the stateful pickers inspect the illustration.
+    if guide_allowed:
+        from core.career_runtime.modals import passive_guide
+        guide = passive_guide(image, guide_tokens)
+        if guide:
+            return {**result, 'state': 'dismiss_passive_tutorial', 'reason': guide['content_key'],
+                    'guide': guide, 'center': [round(v * scale) for v in guide['point']],
+                    'next_phase': phase}
+        from bridges.skills.backend.core.passive_tutorial import pager_identity
+        if pager_identity(image):
+            return {**result, 'reason':'tutorial_footer_unreadable'}
 
     def action(state,labels,next_phase,**extra):
         center=visible_control(tokens,boxes,set(labels))
@@ -515,6 +551,8 @@ class CutRestartRoute:
         setup_navigation_states={'continue_scenario','continue_trainee','continue_inheritance'}
         navigation_budget=TransitionBudget(clock=self.clock,idle_seconds=30.,total_seconds=30.)
         navigation_reads=0;setup_unreadable_reads=0
+        last_guide = None
+        guide_deadline = None
         for step in range(512):
             source=output/f'frame_{step:02d}.png';image=frames.screenshot(str(source))
             if image is None:return {'ok':False,'reason':'restart_capture_failed'}
@@ -551,6 +589,34 @@ class CutRestartRoute:
                         **({'support_preparation':support_preparation} if support_preparation is not None else {}),
                         refill_selection=refill_selection,unavailable_resources=unavailable_resources,
                         **({'abandon_pending':True} if abandon_pending else {}))
+            guide = observed.get('guide') if observed.get('state') == 'dismiss_passive_tutorial' else None
+            if last_guide and captured_at < guide_deadline and (
+                    guide and guide['content_key'] == last_guide['content_key']
+                    or not navigation_pending and observed.get('reason') == 'restart_page_unrecognized'):
+                atomic_json(source.with_suffix('.json'), {**observed, 'state': 'wait',
+                            'reason': 'passive_tutorial_transition'})
+                self.sleep(.25)
+                continue
+            if guide:
+                # A help page is not a receipt for the step underneath. Keep
+                # the original navigation deadline, pending pickers and ledger.
+                atomic_json(source.with_suffix('.json'), observed)
+                if last_guide and (guide['page_count'] != last_guide['page_count']
+                                   or guide['page_index'] != last_guide['page_index'] + 1):
+                    return {'ok': False, 'reason': 'passive_tutorial_progress_unverified',
+                            'observation': observed}
+                try:
+                    with input_guard(frames.adb):
+                        succeeded = frames.tap(*observed['center'], scaled=False)
+                except Reobserve:
+                    continue
+                if succeeded is not True:
+                    return {'ok': False, 'reason': 'restart_input_unconfirmed', 'observation': observed}
+                last_guide, guide_deadline = guide, self.clock() + 5
+                self.sleep(.5)
+                continue
+            if observed.get('state') not in {'wait', 'unknown'}:
+                last_guide = None
             if (phase in {'setup','starting'} and observed.get('state')=='unknown'
                     and observed.get('reason') in SETUP_UNREADABLE_REASONS
                     and last_action_state not in {'confirm_tp_refill','confirm_ordinary_start','confirm_career_start'}):

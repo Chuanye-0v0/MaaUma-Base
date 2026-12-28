@@ -5,7 +5,17 @@ import unicodedata
 
 NAMES = {'legend': {'传奇赛事', '限时传奇赛'}, 'champions': {'群英联赛', '英联赛'},
          'loh': {'限时英雄赛', '英雄联赛', '限时群英联赛', '英杰集结战', 'LEAGUEOFHEROES'},
-         'carnival': {'竞速嘉年华'}}
+         'carnival': {'竞速嘉年华'}, 'monthly_match': {'月度对抗赛'}}
+
+
+def races_menu_visible(tokens):
+    """Stable labels on the four-tile races menu, even with a moving presenter."""
+    def inside(label, left, top, right, bottom):
+        return any(t.get('confidence', 0) >= .8 and t['text'].replace(' ', '') == label
+                   and left <= t['bbox'][0] < t['bbox'][2] <= right
+                   and top <= t['bbox'][1] < t['bbox'][3] <= bottom for t in tokens)
+    return (inside('赛事', 0, 125, 300, 246) and inside('团队竞技场', 35, 834, 351, 988)
+            and inside('赛事活动', 366, 832, 693, 993))
 
 
 def menu_entries(image, tokens):

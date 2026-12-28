@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from ..auto_trainer.training_current_stats import read_training_current_stats
+from ..career_runtime.timing import measure, timed
 from ..lightweight_gain_reader import LightweightGainReader
 from ..uaf_capture.cn_probe import _CN_TRAINING, analyze_frame, build_ocr
 from ..uaf_perception.color_classifier import classify_color
@@ -57,6 +58,7 @@ def parse_turn(text, remaining=None, *, expected=None, countdown=None):
     return None
 
 
+@timed('ocr.stats')
 def numeric_stats(frame):
     raw = read_training_current_stats(frame)['values']
     return [raw.get(k) for k in (*SLOTS, 'skill_pt')]
@@ -199,6 +201,7 @@ class Vision:
         values = self.ocr.read_batch([im[y:b,x:r] for x,y,r,b in boxes])
         return [norm(text) if score >= threshold else '' for text,score in values]
 
+    @timed('ocr.screen')
     def scan(self, im):
         return analyze_frame(im, ocr=self.engine)
 
@@ -298,7 +301,8 @@ class Vision:
             if hits >= 2 or (len(candidates) == 1 and any(v.startswith('+') for v in vals[4:7])):
                 inc = value
         level = int_token(vals[7], 100, r'LV\.?', low=1)
-        raw = self.gains.read_gains(im)
+        with measure('ocr.gains'):
+            raw = self.gains.read_gains(im)
         ceilings = self.read(im,[(77+113*j,882,134+113*j,904) for j in range(5)],.86)
         caps = [int_token(v,2500,r'/?',low=1200) for v in ceilings]
         hp, cap, cost = vitality(im)

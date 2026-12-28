@@ -10,6 +10,37 @@ from test_shared_factor_pacer import (pacer, d1, playback, plan, result, TAIL, c
 ROOT=Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize("previous",[None,"open_designation","change_designation","pick_designation",
+                                     "apply_designation","use_designation"])
+def test_portrait_unassigned_warning_never_discards_a_requested_factor(previous):
+    from unittest.mock import Mock
+    import numpy as np
+    with backend_imports(ROOT/"pacer/backend"):
+        from core.career_runtime.finish import FreeFinish
+        from core.career_runtime.screen import Page, Hold
+        image=np.zeros((1280,720,3),np.uint8)
+        image[800:900,390:625]=(40,210,110)
+        labels=[("指定因子确认",360,420),("尚未指定因子，直接完成养成？",360,645),
+                ("取消",150,851),("确定",518,851)]
+        page=Page(image,dict(tokens=[dict(confidence=.98,text=t,bbox=[x-40,y-15,x+40,y+15])
+                                     for t,x,y in labels]))
+        pilot=SimpleNamespace(plan=dict(factor_plan=dict(factor_profile=dict(designated_factor="blue:速度"))),
+            state=dict(finishing=True,designation_action=previous,exit_training=previous=="use_designation"),
+            save=Mock(),tap=Mock(),log=Mock())
+        if previous:
+            with pytest.raises(Hold,match="指定因子尚未生效"):
+                FreeFinish.terminal(pilot,page)
+            pilot.tap.assert_not_called()
+            pilot.save.assert_not_called()
+        else:
+            assert FreeFinish.terminal(pilot,page)
+            pilot.tap.assert_called_once_with("cancel-unassigned-factor",(150,851),limit=2)
+            pilot.tap.reset_mock()
+            pilot.plan={}
+            assert FreeFinish.terminal(pilot,page)
+            pilot.tap.assert_called_once_with("confirm-unassigned-factor",(518,851),limit=1)
+
+
 def observation(api, ctx, *labels):
     frame=dict(page="unknown", endpoint=ENDPOINT, actions={})
     tokens=[dict(text=word,confidence=1,bbox=[120,200+40*i,320,230+40*i]) for i,word in enumerate(labels)]

@@ -12,6 +12,7 @@ from desktop.receipts import TASK_NAMES
 from desktop.umaa_public_context import TASKS, lock_root, normalize_endpoint
 
 RESUME_HINT = '请确认游戏仍是原账号和原场次，单独启动相同设置的大赛可尝试收尾。'
+MONTHLY_RESUME_HINT = '请确认仍是原账号，按原赛道和 RP 上限单独启动月度对抗赛常规赛，可继续原任务。'
 MANUAL_HINT = '如已手动完成或确认放弃，请先核对游戏结果和消耗，再解除占用。'
 
 
@@ -65,11 +66,16 @@ def _load(root):
                      and isinstance(book.get('active_round'), dict)
                      and pending is not False and not (result or {}).get('account_conflict')
                      and reason != 'account_connection_conflict')
+    watched = ['adapter_result.json', 'active.json', 'context.json']
+    if task == 'monthly_match':
+        from desktop.mfa_monthly_match import STATE_FILE, resumable as monthly_resumable
+        watched.append(STATE_FILE)
+        resumable = monthly_resumable(output, marker, result or {})
     token = hashlib.sha256(raw)
     token.update(str(stat.st_mtime_ns).encode())
     # An open review dialog never authorizes clearing a retried attempt.
     if output:
-        for key in ('adapter_result.json', 'active.json', 'context.json'):
+        for key in watched:
             try:
                 info = (output / key).stat()
                 token.update(f'{key} {info.st_size} {info.st_mtime_ns}'.encode())
@@ -135,7 +141,8 @@ def review(app, request):
             return _status('changed', '请重新查看占用并确认已处理原任务。')
         with review_guard(lock_root(), view['endpoint'], acquire=archive):
             if not archive:
-                hint = (RESUME_HINT if view['can_resume'] else '') + MANUAL_HINT
+                resume_hint = MONTHLY_RESUME_HINT if view['task'] == 'monthly_match' else RESUME_HINT
+                hint = (resume_hint if view['can_resume'] else '') + MANUAL_HINT
                 return _status('active', hint, view)
             with retry_cleanup_guard(root) as acquired:
                 if not acquired:

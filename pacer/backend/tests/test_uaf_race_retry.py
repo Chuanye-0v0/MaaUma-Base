@@ -600,6 +600,73 @@ def test_fan_shortfall_list_prefers_suitable_covering_alternative(tmp_path):
     assert not h.state["pending"]
 
 
+def _scheduled_shortfall(tmp_path):
+    h=_shortfall_host(tmp_path)
+    h.plan['schedule']={'22':'race.1022.junior.12.first'}
+    sheet=_shortfall_list(suitable=True)
+    replacements={'1,679人':'679人','1,321人':'9,321人','获得3000名粉丝':'获得10000名粉丝'}
+    sheet.labels=[(replacements.get(t,t),x,y) for t,x,y in sheet.labels]
+    sheet.text='|'.join(t for t,_,_ in sheet.labels)
+    return h,sheet
+
+
+@pytest.mark.parametrize('warning',[False,True])
+def test_fan_shortfall_honors_suitable_schedule_over_recommendation(tmp_path,warning):
+    h,sheet=_scheduled_shortfall(tmp_path)
+    if warning:
+        dialog=frame(('目标粉丝数不足',361,330),('距离目标期限还剩3回合',358,410),
+                     ('通过参赛获得粉丝吧。',238,796),('取消',201,919),('前往赛事',519,919))
+        dialog.im[880:956,377:659]=(64,209,73)
+        assert h.race_screen(dialog)
+    assert h.race_screen(sheet)
+    title='朝日杯未来锦标赛'
+    assert names(h)[-1]=='select-planned' and h.state['race']['name']==title
+    assert h._clock_category()=='g1' and h.state['pending'] is None
+    sheet.labels=[(title if t=='石楠花奖' and y<400 else t,x,y) for t,x,y in sheet.labels]
+    assert h.race_screen(sheet) and names(h)[-1]=='review-race'
+    confirm=frame(('参赛确认',360,310),(title,361,541),('是否参赛',300,701),('参赛',518,919))
+    confirm.im[880:956,377:659]=(64,209,73)
+    assert h.race_screen(confirm) and names(h)[-1]=='confirm-race'
+    assert h.state['pending']==dict(turn=22,action='race:'+title)
+    assert h.plan['schedule']=={'22':'race.1022.junior.12.first'}
+
+
+@pytest.mark.parametrize('reason',['unsuitable','short','locked','removed','other_day'])
+def test_fan_shortfall_schedule_priority_requires_current_eligible_cover(tmp_path,reason):
+    h,sheet=_scheduled_shortfall(tmp_path)
+    if reason=='unsuitable':
+        sheet.labels=[('英里' if t=='★英里' else t,x,y) for t,x,y in sheet.labels]
+    elif reason=='short':
+        sheet.labels=[('+500人' if t=='+7,000人' else t,x,y) for t,x,y in sheet.labels]
+    elif reason=='locked':
+        sheet.labels.append(('无法参赛',529,930))
+    elif reason=='removed':
+        h.state.update(uaf_schedule={},uaf_fixed=[])
+    else:
+        h.plan['schedule']={'32':'race.1007.classic.05.first'}
+    assert h.race_screen(sheet)
+    assert h.state['race']['name']=='石楠花奖' and names(h)==['review-race']
+    assert h.state['pending'] is None
+
+
+@pytest.mark.parametrize('found',[False,True])
+def test_fan_shortfall_scans_for_scheduled_cover_and_keeps_first_fallback(tmp_path,found):
+    h=_shortfall_host(tmp_path)
+    h.plan['schedule']={'22':'race.1022.junior.12.first'}
+    first=_shortfall_list(scroll=True,recommended_reward=2000)
+    first.labels=[('其他赛事' if t=='朝日杯' else t,x,y) for t,x,y in first.labels]
+    assert h.race_screen(first) and names(h)==['scan-fan-races']
+    assert not h.state.get('race') and h.state['pending'] is None
+    second=_shortfall_list(suitable=True)
+    second.labels=[('另一场赛事' if t=='石楠花奖' else t,x,y) for t,x,y in second.labels]
+    if not found:
+        second.labels=[('未排赛事' if t=='朝日杯' else t,x,y) for t,x,y in second.labels]
+    assert h.race_screen(second)
+    assert h.state['race']['name']==('朝日杯未来锦标赛' if found else '石楠花奖')
+    assert names(h)[-1]==('select-planned' if found else 'scroll-races-up')
+    assert not h.state.get('fan_search') and h.state['pending'] is None
+
+
 def test_fan_shortfall_scrolls_before_fallback_and_does_not_steal_other_lists(tmp_path):
     h=_shortfall_host(tmp_path)
     assert not h.race_screen(_shortfall_list(goal=False)) and not h.tap.called
@@ -1246,6 +1313,50 @@ def test_resume_after_manual_derby_advances_without_replaying_race(tmp_path):
     assert h.state['pending'] is None and h.state['actions'] == []
     assert h.state['manual_intervals'] == [dict(from_turn=33, to_turn=34, previous_pending=None)]
     assert not h._resumed_race_menu
+
+
+@pytest.mark.parametrize('phase',['menu','ready'])
+@pytest.mark.parametrize('lineup_first',[True,False])
+def test_resume_manual_race_result_drops_only_unsubmitted_menu(tmp_path,phase,lineup_first):
+    from core.career_runtime.flow import REOBSERVE
+    h,home=_resume_derby_home(tmp_path,phase,34)
+    h.plan['race_retry']['rules']['g1']='clock'
+    if lineup_first:
+        assert h.route(frame(('查看结果',254,1174),('前往赛事',468,1175)))
+        assert names(h)==['view-race-result']
+    assert h.route(result())
+    assert names(h)==(['view-race-result'] if lineup_first else [])+['rank-next']
+    assert h.state['race'] is None and not h._resumed_race_menu
+    assert h.state['turn']==33 and h.state['pending'] is None and not h.state['actions']
+    assert 'clock_budget' not in h.state
+    assert h._active_turn(home) is REOBSERVE
+    assert h.state['manual_intervals']==[dict(from_turn=33,to_turn=34,previous_pending=None)]
+    assert h.state['turn']==34 and not h.state['actions']
+
+
+@pytest.mark.parametrize('guard',['pending','no_resume','different_turn','prompt','purchase','incomplete'])
+def test_resume_manual_race_result_preserves_unresolved_state(tmp_path,guard):
+    h,_=_resume_derby_home(tmp_path,'ready',34)
+    page=frame(('查看结果',254,1174),('前往赛事',468,1175))
+    if guard=='pending':
+        h.state['pending']=dict(turn=33,action='race:'+h.state['race']['name'])
+    elif guard=='no_resume':
+        h._resumed_race_menu=False
+    elif guard=='different_turn':
+        h.state['race']['turn']=32
+    elif guard=='prompt':
+        page=modal()
+    elif guard=='purchase':
+        page.labels.append(('是否支付',352,435))
+    else:
+        page=frame(('查看结果',254,1174))
+    before=json.loads(json.dumps(h.state))
+    if guard=='prompt':
+        with pytest.raises(Hold,match='重试'):
+            h.race_screen(page)
+    else:
+        assert not h.race_screen(page)
+    assert not names(h) and h.state==before
 
 
 def test_resume_after_leaving_derby_on_same_turn_clears_unsubmitted_menu(tmp_path):

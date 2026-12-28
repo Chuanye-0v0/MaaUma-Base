@@ -5,16 +5,33 @@ import cv2
 import numpy as np
 from . import session_landing
 from core.page_identity import PageIdentity
+from core.event_menu import menu_entries, races_menu_visible
 
 def read_tokens(image, ocr):
     tokens = session_landing.read_tokens(image, ocr)
+    return with_home_label(image, tokens, ocr)
+
+def with_home_label(image, tokens, ocr):
+    """Keep the caller's OCR; re-read only a missing bottom tab."""
     navigation = {t['text'] for t in tokens if t['confidence'] >= 0.9 and t['bbox'][1] > 1180}
-    if '主页' not in navigation and {'强化编成', '剧情', '招募'} <= navigation:
-        rows, _ = ocr(cv2.resize(image[1220:1280, 290:440], None, fx=3, fy=3))
-        matches = [(box, confidence) for box, text, confidence in rows or [] if text == '主页' and confidence >= 0.9]
-        if len(matches) == 1:
-            box, confidence = matches[0]
-            tokens.append(dict(text='主页', confidence=float(confidence), bbox=[int(min((p[0] for p in box)) / 3) + 290, int(min((p[1] for p in box)) / 3) + 1220, int(max((p[0] for p in box)) / 3) + 290, int(max((p[1] for p in box)) / 3) + 1220]))
+    if '主页' in navigation:
+        return tokens
+    # On the races menu the caption alone can be blurred. Include the full
+    # tab to retain its contrast, but only accept the caption in the footer.
+    if races_menu_visible(tokens):
+        x, y, r, b = 279, 1160, 445, 1278
+    elif {'强化编成', '剧情', '招募'} <= navigation:
+        x, y, r, b = 290, 1220, 440, 1280
+    else:
+        return tokens
+    rows, _ = ocr(cv2.resize(image[y:b, x:r], None, fx=3, fy=3))
+    matches = [(box, confidence) for box, text, confidence in rows or [] if text == '主页' and confidence >= 0.9]
+    if len(matches) == 1:
+        box, confidence = matches[0]
+        xs, ys = zip(*box)
+        bounds = [int(min(xs)/3)+x, int(min(ys)/3)+y, int(max(xs)/3)+x, int(max(ys)/3)+y]
+        if bounds[1] >= 1180:
+            return [*tokens, dict(text='主页', confidence=float(confidence), bbox=bounds)]
     return tokens
 
 def _within(token, box):
@@ -263,7 +280,8 @@ def observe(raw, tokens):
             result.update(page='arena_pending', actions={})
             action('back_home', home)
             return result
-        if arena['page'] == 'races':
+        menu = menu_entries(image, tokens)
+        if arena['page'] == 'races' or races_menu_visible(tokens) or (menu and menu['menu_content_verified']):
             result.update(page='races')
             action('back_home', home)
             return result

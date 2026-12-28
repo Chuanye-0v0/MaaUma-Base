@@ -96,6 +96,96 @@ def test_cart_retry_needs_an_unspent_same_turn_receipt(session,tmp_path):
     with pytest.raises(ValueError):retry()
 
 
+@pytest.mark.parametrize("case",["success","fails_again","missing_report","unknown","charged","wrong_identity","low_pt","pending"])
+def test_uaf_resume_rescans_only_one_verified_cleared_cart(session,tmp_path,monkeypatch,case):
+    from core.auto_trainer import larc_target_skills as policy
+    from core.career_runtime import skills
+    from core.career_runtime.screen import Hold
+    from unittest.mock import Mock
+    root=tmp_path/"learn"
+    folder=root/"s2/batch_004"
+    reason="ValueError:race_skill_confirmation_not_opened:planned_row_identity_mismatch:cn:技能"
+    worker_path=folder/"worker_report.json"
+    original=folder.parent/"report.json"
+    state_path=root/"session/terminal_skills.json"
+    def write(path,row):
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(json.dumps(row),encoding="utf8")
+    write(root/"progress.json",dict(scenario_id="uaf",run_session_id="learn",device=ENDPOINT,next_turn=77))
+    shared=dict(run_session_id="learn",device=ENDPOINT,turn_index=77,report_path=str(original))
+    state=dict(shared,status="pending" if case=="pending" else "ready",worker_report_path=str(worker_path))
+    worker=dict(ok=False,stage="learning_pending",turn_id="learn_turn77_terminal_batch_004",
+        turn_index=77,endpoint=ENDPOINT,run_session_id=root.name,run_root=str(root),output_dir=str(folder),
+        reason=reason,purchase_executed=False,confirmation_opened=False,returned_after_unconfirmed_selection=True,
+        finish_identity=IDENTITY,before=dict(current_skill_points=525),after_return_points=525)
+    if case=="unknown":
+        worker.pop("purchase_executed")
+    if case=="charged":
+        worker["after_return_points"]=425
+    if case=="pending":
+        worker["confirmation_opened"]=True
+    write(worker_path,worker)
+    saved=dict(shared,scenario="uaf",finish_identity=IDENTITY,final_worker_report_path=str(worker_path),
+        batches=[str(folder.parent/f"batch_{n:03d}/worker_report.json") for n in range(1,5)],
+        ready_reason="degraded_terminal_skill_selection_skipped",degraded_reason=reason,
+        remaining_skill_points=525,ready_to_finish=True,unconfirmed_retry_available=True)
+    if case=="low_pt":
+        saved["ready_reason"]="degraded_terminal_skill_prepare_low_pt_skipped"
+    write(original,saved)
+    write(state_path,state)
+
+    for filename in ("cn_skill_resolver_catalog.json","cn_skill_planner_catalog.json","skill_database.json"):
+        write(tmp_path/filename,{})
+    monkeypatch.setattr(policy,"scenario_skill_catalog",lambda *_:tmp_path)
+    monkeypatch.setattr(policy,"policy_from_run",lambda *_:{})
+    monkeypatch.setattr(policy,"list_only_policy",lambda *a,**k:dict(enabled=True))
+    monkeypatch.setattr(policy,"summarize_run_skill_pt",lambda *a,**k:{})
+    def process(argv,**kwargs):
+        assert argv[argv.index("--expected-unspent-points")+1]=="525"
+        assert json.loads(argv[argv.index("--prior-identity-json")+1])==IDENTITY
+        batch=Path(argv[argv.index("--output-dir")+1])
+        assert not batch.exists() and batch!=folder
+        if case=="missing_report":
+            return SimpleNamespace(returncode=2,stdout="",stderr="")
+        new=dict(worker,turn_id=argv[argv.index("--turn-id")+1],output_dir=str(batch))
+        if case=="success":
+            proof=batch/"verified.json"
+            write(proof,{})
+            new.update(ok=True,stage="complete",reason="no_purchase_return_verified",
+                       after=dict(current_skill_points=525),return_proof_path=str(proof))
+        write(batch/"worker_report.json",new)
+        return SimpleNamespace(returncode=int(not new["ok"]),stdout="",stderr="")
+    worker_process=Mock(side_effect=process)
+    observed=None if case=="wrong_identity" else IDENTITY
+    def run(*args,retry_unconfirmed=False,**kwargs):
+        return session.run_terminal_skills(run_root=root,output_dir=root/"skills",d1_root=tmp_path/"d1",
+            external_skill_db_path=tmp_path/"skill_database.json",adb_port=17491,scenario="uaf",
+            process_runner=worker_process,resolve_runtime=lambda:SimpleNamespace(executable="offline"),
+            ocr_environment=lambda *a,**k:{},observed_identity=observed,retry_unconfirmed=retry_unconfirmed)
+    monkeypatch.setattr(session,"run_listed_terminal",run)
+    monkeypatch.setattr(skills,"terminal_identity",lambda *a:observed)
+    pilot=SimpleNamespace(scenario="uaf",log=Mock(root=tmp_path),dev=Mock(serial=ENDPOINT,adb=None),
+        eyes=None,terminal_list=lambda:{},skill_target=lambda:{},skill_rules=lambda:{},
+        plan=dict(name=IDENTITY["name"]),state=dict(turn=77,skills_started=True))
+    pilot.save=pilot.state.update
+    eligible=case in ("success","fails_again","missing_report")
+    with pytest.raises(Hold) as stop:
+        skills.TerminalSkills.run_terminal_session(pilot,None)
+    assert ("继续原局" in str(stop.value)) == eligible
+    worker_process.assert_not_called()
+    pilot.retry_unconfirmed=True
+    for _ in range(2):
+        if case=="success":
+            assert skills.TerminalSkills.run_terminal_session(pilot,None)
+            assert pilot.state.get("skills_done") and pilot.state["remaining_pt"]==525
+        else:
+            with pytest.raises(Hold) as stop:
+                skills.TerminalSkills.run_terminal_session(pilot,None)
+            assert "继续原局" not in str(stop.value) and not pilot.state.get("skills_done")
+    assert worker_process.call_count==int(eligible)
+    assert json.loads(original.read_bytes())==saved
+
+
 def test_scroll_shift_has_direction_but_cannot_authorize_buy():
     with backend_imports(ROOT/'bridges/skills/backend'):
         from core.skill_scroll import reviewed_list_displacement as shift

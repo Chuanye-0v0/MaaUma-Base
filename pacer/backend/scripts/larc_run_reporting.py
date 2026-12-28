@@ -11,9 +11,9 @@ def _notify_career_outcome(hooks, ctx, summary):
     """Report confirmed outcomes once; notifications never change game results."""
     if (summary.get('career_complete') is True and summary.get('status') == 'completed'
             and summary.get('completion_scope') == 'normal_settlement'):
-        event, title, content = 'career_completed', 'MaaUma 育成完成', '本局已正常结算，请查看面板记录。'
+        event = 'career_completed'
     elif summary.get('status') == 'stopped' and not summary.get('stopped_by_control'):
-        event, title, content = 'career_stopped', 'MaaUma 育成异常停止', '育成遇到技术停点，已保留现场，请查看面板。'
+        event = 'career_stopped'
     else:
         return
     path = ctx.root/'session/larc_career_outcome_notifications.json'
@@ -26,9 +26,10 @@ def _notify_career_outcome(hooks, ctx, summary):
             return
         record['events'][key] = {'status': 'attempted'}
         hooks._atomic_write_json(path, record)  # Mark before I/O, including unsuccessful attempts.
-        from desktop.notifications import send_event
-        result = send_event(event_id=event, title=title, content=content,
-            dedupe_key=f'career:{ctx.run_id}:{key}')
+        from core.career_runtime.notices import send_outcome
+        settlement = summary.get('terminal_settlement') or {}
+        result = send_outcome(event,scenario='larc',dedupe_key=f'career:{ctx.run_id}:{key}',
+            selection=settlement.get('factor_selection') if settlement.get('ok') is True else None)
         result = {field: result[field] for field in ('ok', 'status') if field in result}
         record['events'][key] = result
         hooks._atomic_write_json(path, record)

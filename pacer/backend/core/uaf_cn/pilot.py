@@ -6,7 +6,7 @@ from ..career_runtime.presentation import training_visible
 from ..career_runtime.races import race_home
 from .device import Hold, vivid
 from .opening import auto_plan_dismiss_action, bright_green, final_trainee_matches, normal_tab_action, setup_action, ready_to_spend
-from .policy import Policy, pending_conversion
+from .policy import Policy, pending_conversion, ryoka_available
 from .presets import ExistingDeck, deck_page
 from .vision import Vision, clinic_point, in_summer_camp
 from .training import Training,visible_uaf_home
@@ -491,10 +491,8 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             self.open_race(p,turn,race)
             return True
         if hud.get('clinic_bright'):
-            in_camp = in_summer_camp(turn)
-            if (self.state.get('outings', 0) == 2 and hud.get('friend_badge')
-                    and self.state.get('no_friend_outing_turn') != turn
-                    and not in_camp and p.has('外出', 1090, 1210)):
+            if (self.state.get('outings', 0) == 2 and ryoka_available(self.state, hud)
+                    and p.has('外出', 1090, 1210)):
                 self.log.event('decision', turn=turn, raw='ryoka_outing', chosen='ryoka_outing',
                                message=f"第 {turn+1} 回合 · {hud['date']} · 体力 {hud['vital']} · ryoka_outing（负面状态优先凉花第 3 次外出治疗）")
                 self.save(bad_skin=True, outing_requested=turn)
@@ -579,10 +577,14 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 )
                 if bad_list:
                     if cancel := p.point('^(取消|关闭)$', 960, 1265, 180, 540):
+                        # A manual fifth outing can finish the chain between runs.
+                        completed = self.state.get('outings', 0)
+                        if count == 5 and number is None and p.has('都留岐[凉涼]花', 365, 498):
+                            completed = 5
                         self.save(
                             outing_requested=None,
                             no_friend_outing_turn=self.state['turn'],
-                            unlocked=bool(self.state.get('outings', 0) > 0),
+                            outings=completed, unlocked=completed > 0,
                         )
                         self.log.event(
                             'outing-list-fallback-cancel',

@@ -593,6 +593,11 @@ def _next_factor_action(observed, context):
     score = result['score']
     original = state.get('retained')
     goals = context.get('factor_goal')
+    # Record the new group while it is still on screen. Once the older
+    # two-choice UI returns to the winner, the rejected rows are gone.
+    if state.get('needs_comparison') and (not state['history'] or state['history'][-1]['roll'] != state['rolls']):
+        state['history'].append(dict(roll=state['rolls'], **result, rows=rows,
+            screenshot_path=observed.get('screenshot_path'), frame_sha256=observed.get('frame_sha256')))
     if state.get('needs_comparison'):
         if not {'select_original_factors', 'select_new_factors'} <= set(observed['actions']):
             if 'select_original_factors' in observed['actions']:
@@ -613,6 +618,7 @@ def _next_factor_action(observed, context):
         state['comparison_decision'] = dict(action=selected, original_score=original['score'], new_score=score,
                                              reason=reason, original_rank=list(old_rank), new_rank=list(new_rank))
         if selected == 'select_new_factors':
+            state['best_roll'] = state['rolls']
             state['retained'] = dict(rows=rows, score=score, screenshot_path=observed.get('screenshot_path'), frame_sha256=observed.get('frame_sha256'))
         state['needs_comparison'] = False
         state['await_selection'] = True

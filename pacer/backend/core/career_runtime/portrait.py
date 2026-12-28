@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 
 from .flow import NEXT_HANDLER, REOBSERVE, PageRoute, save_consumption
+from .notices import ManualHandoff
 from .screen import Page, Hold, Halt, bright_green
 from .races import manual_retry_prompt, race_home, race_transition_wait
 from .support import advance_support, prepare_support, SupportRequest
@@ -20,6 +21,34 @@ from .support import advance_support, prepare_support, SupportRequest
 BLOCK = re.compile(r'确认支付|购买确认|购买宝石|确定购买|是否购买|购买通行证|确认充值|立即充值|前往充值|宝石充值|请充值|确认放弃|删除确认|'
                    r'转移账号|[帐账]号.*(别处|其他设备|异地)|密码登录|登录过期|重新登录|'
                    r'确认出售|回复训练值|使用道具确认|训练值不足|借用确认')
+
+
+def _guard_connection(p, in_story):
+    """Classify the overlay before the story or setup behind it can receive input."""
+    text = p.text.replace('|', '').replace('登陆', '登录')
+    if not re.search('登录|连接|通信|网络', text):
+        return
+    from core.session_recovery import conflict_button, disconnect_button
+    tokens = p.info.get('tokens', ())
+    return_button = p.has('^重试$|^返回标题(页面|界面)?$', 610, 1100)
+    if '登录' in text:
+        from ..auto_trainer.advance.handlers.setup_and_home import is_account_login_conflict_text
+        # CN uses the same 连接冲突错误 heading for a network interruption.
+        # Only the body can establish that another device logged in.
+        conflict = is_account_login_conflict_text(text.replace('连接冲突', ''))
+        if conflict_button(p.im, tokens) or (conflict and (
+                not in_story or return_button or '连接冲突' in text
+                or re.search('已在(其他设备|别的设备|其他终端|别处)登录', text)
+                or p.has('其他设备登录|其他终端登录|别的设备登录|别处登录', 250, 750))):
+            raise Halt('检测到账号在其他设备登录，已暂停，未重登或重试')
+    # The story toolbar often remains visible underneath a modal. Its text
+    # alone must not override a native error title or a retry/return button.
+    network = r'网络连接错误|网络错误|通信错误|连接已断开|连接冲突错误'
+    heading = ''.join(s for s, _, y in p.labels if 290 <= y <= 500)
+    if (disconnect_button(p.im, tokens) or (re.search(network, text) and (
+            not in_story or return_button or re.fullmatch(network, heading)
+            or p.has('^(' + network + ')$', 250, 750)))):
+        raise Hold('检测到网络连接异常，已暂停并保留现场，请在游戏内重试后点继续')
 
 
 def opening_tp_cost(p):
@@ -97,11 +126,10 @@ class PortraitCareer:
                 raise Hold('开局 TP 不足或不允许补给，已暂停，未重复消费')
             raise Halt('出现账号、资源或需要人工确认的页面，未继续操作')
         in_story = p.has('跳过|缩短版|记录', 1180)
+        _guard_connection(p, in_story)
         if '充值' in protected and (not in_story or p.has('宝石|购买|支付|商城|商店|余额|不足')):
             raise Halt('出现账号、资源或需要人工确认的页面，未继续操作')
         if not in_story:
-            if re.search(r'网络连接错误|通信错误|连接已断开', protected):
-                raise Hold('检测到网络连接异常，已暂停并保留现场，请在游戏内重试后点继续')
             if re.search(r'育成失败|养成失败', protected):
                 raise Hold('检测到本局养成目标未达成，已暂停并保留现场')
         return p
@@ -219,11 +247,13 @@ class PortraitCareer:
                 return ctx._acted() if fn(ctx,page) else NEXT_HANDLER
             return dispatch
         cls=type(self)
-        from .modals import dismiss_date_change, dismiss_unowned_reversible_modal, resume_interrupted_career
+        from .modals import (dismiss_date_change, handle_passive_guide,
+                             dismiss_unowned_reversible_modal, resume_interrupted_career)
         return PageRoute(
             checkpoint=lambda ctx: ctx.log.check(),
             observe=lambda ctx,index:ctx.page(),limit=max_steps,
-            handlers=(cls._loading, handler(dismiss_date_change), cls._opening, cls._mid_visit, cls._finish,
+            handlers=(handle_passive_guide, cls._loading, handler(dismiss_date_change),
+                      cls._opening, cls._mid_visit, cls._finish,
                       cls._active_turn, handler(cls.route),
                       handler(dismiss_unowned_reversible_modal),
                       handler(resume_interrupted_career),
@@ -271,7 +301,8 @@ class PortraitCareer:
             if decline_disabled_retry(self, p):
                 return self._acted()
             if getattr(self, '_manual_retry_seen', False):
-                raise Hold('请手动确认或取消重赛，再点继续原局')
+                raise ManualHandoff('请手动确认或取消重赛，再点继续原局',
+                                    point='retry',turn=self.state.get('turn'))
             self._manual_retry_seen = True
             self.log.wait(.28)
             return REOBSERVE
@@ -289,6 +320,23 @@ class PortraitCareer:
         self.log.event('entered', message='已识别局内画面，直接接管当前 ' + self.scenario.upper())
         return True
 
+    def return_from_lobby(self, p):
+        """Allow daily navigation only before the first start/refill submission."""
+        if any(self.state.get(k) for k in ('entered','entry_pending','spent_tp','refill_flow',
+                                          'pending','actions','turn','finishing','done','support_settings')):
+            return False
+        from .home_entry import return_to_home
+        def capture():
+            fresh = self.page(.12)
+            return fresh.im, fresh.info['tokens']
+        def report(page,action):
+            self.log.event('opening-navigation',page=page,action=action,
+                           message='正在从局外页面返回主页，继续开局')
+        return return_to_home(p.im,p.info.get('tokens',()),capture=capture,
+                              tap=lambda action,point:self.tap('setup-'+action,point),
+                              wait=self.log.wait,checkpoint=self.log.check,endpoint=self.dev.serial,
+                              report=report,ocr=getattr(self.eyes,'engine',None))
+
     def _opening(self,p):
         if not self.state['entered']:
             if self.in_career_screen(p) and self.adopt_active_career(p):
@@ -300,6 +348,8 @@ class PortraitCareer:
             if result:
                 return self._acted()
             if result is None:
+                if self.allow_start and self.return_from_lobby(p):
+                    return self._acted()
                 return self._wait('开局页面未识别，请检查当前页面',5,.5)
         return NEXT_HANDLER
 
@@ -341,7 +391,8 @@ class PortraitCareer:
                 or turn in self.state.get('handoffs',())):
             return
         self.save(handoffs=[*self.state.get('handoffs',[]),turn])
-        raise Hold('已到人工交接日期。请在当前回合处理，完成后回到此页继续。')
+        raise ManualHandoff('已到人工交接日期。请在当前回合处理，完成后回到此页继续。',
+                            point='date',turn=turn)
 
     def _settle_turn(self,turn):
         old=self.state['turn']

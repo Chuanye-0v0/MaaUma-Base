@@ -71,7 +71,11 @@ class TerminalSkills:
             self.log.event('skill-block',reason=msg)
             raise Hold('共用学技暂未完成，已保留现场和购买回执')
         if report.get('ready_reason')=='degraded_terminal_skill_selection_skipped':
-            raise Hold('技能行定位未通过，已撤销本批勾选并保留 Pt，等待核对')
+            if report.get('unconfirmed_retry_available') is True:
+                raise Hold('已撤销勾选且 Pt 未扣。点「继续原局」或「继续本轮」可核对余额并重扫一次')
+            if report.get('unconfirmed_recoveries'):
+                raise Hold('重扫后仍未确认技能行，请人工核对，不再重扫')
+            raise Hold('技能行定位未通过，无法核实本批撤销与余额，请人工核对，不会重买')
         if report.get('degraded_reason') or (report.get('diagnostics') and not _previous_pt_reading_only(report)):
             raise Hold('技能结算出现不一致，留在当前页面核对，不自动作废点数')
         if report.get('diagnostics'):

@@ -616,5 +616,11 @@ class Events:
         dialog_lines = [s for s, _, yy in p.labels if 880 <= yy <= 1140]
         sig = hashlib.blake2s('|'.join([title, *names, *dialog_lines]).encode('utf-8'), digest_size=3).hexdigest()
         self.tap(f'event-{points[idx][1]}-{sig}', points[idx], limit=3)
+        # CN support 10104 / 30188, 射中的是……: option 1 opens the chain.
+        # Record the actual selection (including overrides), never just seeing
+        # the event or an intended tap that failed.
+        if (idx == 0 and (str((known or {}).get('story_id')) == '809044004'
+                or ('攻击BOSS' in names[idx] and any(re.search('都留岐[凉涼]花', name) for name in names)))):
+            self.save(unlocked=True)
         self.log.wait(.37)
         return True

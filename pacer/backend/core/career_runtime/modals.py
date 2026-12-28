@@ -1,11 +1,56 @@
 """Shared non-consuming reversible modal dismissal and interrupted-career re-entry."""
 from __future__ import annotations
 
+import re
+
 from .screen import Hold, bright_green, continue_career_modal_point, home_portal, sibling_home_tab_portal
 
 _SPEND_OR_ERROR = (
     '购买|支付|宝石|萝卜|训练值不足|回复训练值|使用闹钟|闹钟|网络错误|返回标题|标题画面'
 )
+
+
+def passive_guide(image, tokens, *, ocr=None):
+    """Return only a verified guide control, never a button in the illustration."""
+    from bridges.skills.backend.core.passive_tutorial import detect
+    guide = detect(image, tokens, ocr=ocr)
+    if not guide:
+        return None
+    # The illustration can describe purchases or ask a question. Block actual
+    # confirmation controls and account dialogs, not ordinary explanatory text.
+    for t in tokens:
+        if t.get('confidence', 0) < .56:
+            continue
+        word = re.sub(r'\s+', '', t['text'])
+        if (re.fullmatch(r'取消|确认|确定|支付|购买|充值|重试|验证码|密码|登录|回复训练值|使用道具确认|借用确认', word)
+                or re.search(r'确认支付|是否购买|账号在.*登录|重新登录|网络连接错误|连接已断开', word)):
+            return None
+    return guide
+
+
+def handle_passive_guide(career, p):
+    """Run before setup recognition, including a guide covering the deck."""
+    from .flow import NEXT_HANDLER
+    from bridges.skills.backend.core.passive_tutorial import pager_identity
+    guide = passive_guide(p.im, p.info.get('tokens', ()),
+                          ocr=getattr(getattr(career, 'eyes', None), 'engine', None))
+    if not guide:
+        if pager_identity(p.im):
+            # No click through a partially visible or contradictory footer.
+            return career._unrecognized(p)
+        career._last_guide = None
+        return NEXT_HANDLER
+    key = guide['content_key']
+    if getattr(career, '_last_guide', None) == key and career._guide_waits < 5:
+        # Don't re-tap during the slide/fade or reuse this frame for setup.
+        career._guide_waits += 1
+        career.log.wait(.25)
+        return career._acted()
+    career.tap(guide['action_id'], tuple(guide['point']), limit=max(3,guide['page_count']))
+    career._last_guide, career._guide_waits = key, 0
+    career.log.event('tutorial', page=guide['page_index'], pages=guide['page_count'],
+                     message=f"功能说明 {guide['page_index']}/{guide['page_count']} · {guide['button']}")
+    return career._acted()
 
 
 def dismiss_date_change(career, p):

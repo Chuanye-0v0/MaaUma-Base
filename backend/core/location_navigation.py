@@ -15,6 +15,14 @@ TASK_OWNERS = {page: 'harvest' for page in ('finish_ready', 'finish_confirm', 'f
 TASK_OWNERS.update({f'jjc_{page}': 'jjc' for page in ('race_ready', 'results', 'summary', 'rewards')})
 MODAL_ROUTES = {**SETTLEMENT_ROUTES, 'notice': 'close_notice', 'story_unlock': 'close_story', 'profile_help': 'continue_profile_help', 'profile_support_help': 'close_profile_help', 'daily_legend_help': 'close_legend_help', 'event_bingo': 'dismiss_event_result', 'event_notice': 'dismiss_event_result', 'event_story_playing': 'open_event_story_menu', 'event_story_menu': 'skip_event_story', 'event_story_skip_confirm': 'confirm_event_story_skip'}
 
+# Daily-task subpages that are not all visible to the profile observer.
+DAILY_HOME_ROUTES = dict.fromkeys(
+    ('missions', 'limited_shop', 'shop_menu', 'arena', 'daily_races', 'selection', 'races', 'schedule'),
+    'return_home',
+)
+DAILY_HOME_ROUTES.update(daily_details='close_details', gifts='close_gifts', limited_sale='cancel_limited_sale')
+
+
 def inventory_routes(destination):
     routes = dict(HOME_ROUTES, **MODAL_ROUTES)
     if destination == 'profile':

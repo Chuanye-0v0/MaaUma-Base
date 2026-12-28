@@ -1,7 +1,7 @@
 {
   "interface_version": 2,
   "name": "MaaUma 普通版",
-  "version": "0.8.29",
+  "version": "0.8.30",
   "rid": "umaa-public",
   "mirrorchyan_rid": "MaaUma-Base",
   "mirrorchyan_multiplatform": true,
@@ -152,6 +152,16 @@
         "嘉年华选择对手",
         "嘉年华出现隐藏先打",
         "嘉年华参赛次数"
+      ]
+    },
+    {
+      "name": "月度对抗赛",
+      "entry": "UmaMonthlyMatch",
+      "default_check": false,
+      "description": "仅参加常规赛。按评价降序选择场地 B 以上、距离 A 或 S 的选手（月赛距离 A 可提升至 S）。优先用完免费次数，默认不消耗 RP。只用现有 RP，不补充、不使用道具。周末挑战和最终战请手动参加。",
+      "option": [
+        "对抗赛赛道",
+        "对抗赛额外 RP 上限"
       ]
     },
     {
@@ -3941,6 +3951,140 @@
             "UmaHarvest": {
               "custom_action_param": {
                 "skill_evolution": "skip"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "对抗赛赛道": {
+      "type": "select",
+      "default_case": "最高段位",
+      "description": "默认选择当前段位最高的赛道，也可以指定一条赛道。",
+      "cases": [
+        {
+          "name": "最高段位",
+          "pipeline_override": {
+            "UmaMonthlyMatch": {
+              "custom_action_param": {
+                "track": "highest"
+              }
+            }
+          }
+        },
+        {
+          "name": "短距离",
+          "pipeline_override": {
+            "UmaMonthlyMatch": {
+              "custom_action_param": {
+                "track": "sprint"
+              }
+            }
+          }
+        },
+        {
+          "name": "英里",
+          "pipeline_override": {
+            "UmaMonthlyMatch": {
+              "custom_action_param": {
+                "track": "mile"
+              }
+            }
+          }
+        },
+        {
+          "name": "中距离",
+          "pipeline_override": {
+            "UmaMonthlyMatch": {
+              "custom_action_param": {
+                "track": "medium"
+              }
+            }
+          }
+        },
+        {
+          "name": "长距离",
+          "pipeline_override": {
+            "UmaMonthlyMatch": {
+              "custom_action_param": {
+                "track": "long"
+              }
+            }
+          }
+        },
+        {
+          "name": "泥地",
+          "pipeline_override": {
+            "UmaMonthlyMatch": {
+              "custom_action_param": {
+                "track": "dirt"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "对抗赛额外 RP 上限": {
+      "type": "select",
+      "default_case": "0 RP（仅免费场次）",
+      "description": "免费次数用完后，最多可消耗的现有 RP。RP 不足时停止参赛，不使用道具补充。",
+      "cases": [
+        {
+          "name": "0 RP（仅免费场次）",
+          "pipeline_override": {
+            "UmaMonthlyMatch": {
+              "custom_action_param": {
+                "max_rp": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "1 RP",
+          "pipeline_override": {
+            "UmaMonthlyMatch": {
+              "custom_action_param": {
+                "max_rp": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "2 RP",
+          "pipeline_override": {
+            "UmaMonthlyMatch": {
+              "custom_action_param": {
+                "max_rp": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "3 RP",
+          "pipeline_override": {
+            "UmaMonthlyMatch": {
+              "custom_action_param": {
+                "max_rp": 3
+              }
+            }
+          }
+        },
+        {
+          "name": "4 RP",
+          "pipeline_override": {
+            "UmaMonthlyMatch": {
+              "custom_action_param": {
+                "max_rp": 4
+              }
+            }
+          }
+        },
+        {
+          "name": "5 RP",
+          "pipeline_override": {
+            "UmaMonthlyMatch": {
+              "custom_action_param": {
+                "max_rp": 5
               }
             }
           }

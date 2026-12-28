@@ -7,10 +7,23 @@ from copy import deepcopy
 from pathlib import Path
 from time import perf_counter
 
+from ..career_runtime.timing import timed
 from ..uaf.feature_encoder import build_legal_mask
 from .assets import DIGESTS, load_strategy
 from .projection import Forecast, BASE_CAPS, cumulative_wins
-from .vision import COLORS, CLOCKS
+from .vision import COLORS, CLOCKS, in_summer_camp
+
+
+def ryoka_unlocked(state, hud=None):
+    """This career's unlock choice or a completed outing survives a missing badge."""
+    return bool(state.get('outings', 0) > 0 or state.get('unlocked')
+                or (hud or {}).get('friend_badge'))
+
+
+def ryoka_available(state, hud):
+    turn = hud['turn']
+    return (ryoka_unlocked(state, hud) and state.get('outings', 0) < 5
+            and state.get('no_friend_outing_turn') != turn and not in_summer_camp(turn))
 
 
 def _consensus(candidates):
@@ -101,14 +114,10 @@ def assemble_board(plan, state, hud, tabs, grid):
                 card['shining_trainings'].append(i)
     uses = state.get('outings', 0)
     has_ryoka = any(c['card_id'] in (10104, 30188) for c in cards)
-    no_friend_turn = (state.get('no_friend_outing_turn') == turn)
-    friend_badge = bool(hud.get('friend_badge')) and not no_friend_turn
-    persisted_unlocked = bool(state.get('unlocked')) and (uses > 0 or not no_friend_turn)
-    unlocked = bool(has_ryoka and (friend_badge or persisted_unlocked))
-    # Index 51 only represents Ryoka while an available friend marker is
-    # actually visible. In camp that control is replaced by a joint rest.
-    available = bool(unlocked and uses < 5 and friend_badge
-                     and not (36 <= turn <= 39 or 60 <= turn <= 63))
+    unlocked = has_ryoka and ryoka_unlocked(state, hud)
+    # The outing list still owns node selection and confirmation. A negative
+    # list observation excludes this turn, not the rest of the chain.
+    available = has_ryoka and ryoka_available(state, hud)
     board = dict(turn=turn, uma_id=plan['uma_id'], goal_turns=sorted(plan['goals']),
                  stats=stats[:5], skill_pt=stats[5], vital=hud['vital'], max_vital=hud['max_vital'],
                  mood=mood, race_streak=state.get('race_streak', 0),
@@ -217,6 +226,7 @@ class Policy:
                    **{k:self.profile[k] for k in ('target','floor','weights')})
         return obs
 
+    @timed('strategy.uaf')
     def decide(self,board,wins=()):
         # The scorer recommends an index only. The host still owns the visible menu,
         # action budget, race routing, control recognition and dispatch.

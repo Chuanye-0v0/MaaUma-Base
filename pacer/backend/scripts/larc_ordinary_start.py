@@ -84,6 +84,10 @@ def start_preselected_ordinary_career(ctx, output_dir, *, trainee_name, trainee_
             else:
                 tokens=ocr_tokens(canonical,base_reader)
                 base=analyze_restart_frame(source,reader=base_reader,**kwargs)
+            # Background setup labels must not trigger an outfit backtrack
+            # while the route is dismissing a foreground help page.
+            if base.get('state') == 'dismiss_passive_tutorial' or base.get('reason') == 'tutorial_footer_unreadable':
+                return base
             text=''.join(token['text'] for token in tokens)
             tp_terms=('回复训练值','恢复训练值','训练值不足','TP不足','恢复TP','回复TP','能量饮料')
             lines_text='\n'.join(token.get('text','') for token in tokens)

@@ -7,6 +7,7 @@ import sys
 from time import time_ns
 from core.auto_trainer import larc_continuation as rules
 from .screen import Hold
+from .notices import ManualHandoff
 from .services import date_index
 from .mid_skills import BACKEND, D1, skill_inputs
 
@@ -114,5 +115,6 @@ def monitor(runner,page,date,facts,*,race_day):
     message=f"第 {date['year_index']} 年 {date['month']} 月{'下' if date['half']=='second' else '上'} · {text}"
     runner.log.event('checkpoint',turn=turn,status=status,results=results,notify=bool(failed and cfg.get('notify')),message=('检查点通知 · ' if failed and cfg.get('notify') else '')+message)
     if failed:
-        raise Hold(message+'，已保留本局。继续后跳过本次检查，不会自动放弃。')
+        raise ManualHandoff(message+'，已保留本局。继续后跳过本次检查，不会自动放弃。',
+                            point='checkpoint',turn=turn,notify=bool(cfg.get('notify')))
     return opened

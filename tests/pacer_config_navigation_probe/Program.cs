@@ -78,6 +78,131 @@ File.WriteAllText(Path.Combine(runs, "shared-skill-lists.json"), """
 """);
 
 var bridge = new OfflineBridge();
+if(args.Contains("--review-history"))
+{
+    var historyRoot=Path.Combine(root,"pacer");
+    {
+        var folder=Path.Combine(historyRoot,"runs","uaf-cn","65535-20261228-135554-136");
+        Directory.CreateDirectory(Path.Combine(folder,"round-0002"));
+        var plan="""{"name":"测试角色","outfit":"初始装","strategy_id":"uaf.r61.gauge_ue"}""";
+        File.WriteAllText(Path.Combine(folder,"plan.json"),plan);
+        File.WriteAllText(Path.Combine(folder,"round-0002","plan.json"),plan);
+        File.WriteAllText(Path.Combine(folder,"series.json"),"""{"career_batch":{"max_careers":2,"runs":[{"run_id":"65535-20261228-135554-136","status":"completed"},{"run_id":"round-0002","status":"stopped"}]}}""");
+        File.WriteAllText(Path.Combine(folder,"state.json"),"""{"done":true,"factor_submitted":true,"factor_result":{"rolls":1,"done":true,"history":[{"roll":0,"rows":[{"key":"blue:速度","stars":1}],"score":0},{"roll":1,"rows":[{"key":"white:直线恢复","stars":3}],"score":73.6,"contributions":[{"key":"white:直线恢复","score":73.6}]}],"best_roll":1,"retained":{"rows":[{"key":"white:直线恢复","stars":3}],"score":73.6}}}""");
+        File.WriteAllLines(Path.Combine(folder,"trace.jsonl"),[
+            """{"at":"2026-12-28 13:56:03","kind":"decision","turn":0}""",
+            """{"at":"2026-12-28 13:56:04","kind":"input","purpose":"execute-speed"}""",
+            """{"at":"2026-12-28 13:56:05","kind":"event","title":"测试事件","options":["训练","回家"],"chosen":2}""",
+            """{"at":"2026-12-28 13:56:06","kind":"input","purpose":"event-2"}""",
+            """{"kind":"complete"}""",
+            """{"kind":"input","purpose":"execute-power"}"""]);
+        var learn=Path.Combine(folder,"learn","skills","batch_001");
+        Directory.CreateDirectory(learn);
+        File.WriteAllText(Path.Combine(learn,"worker_report.json"),
+             """{"ok":true,"stage":"complete","reason":"race_skill_learning_verified","before":{"current_skill_points":130},"remaining_skill_points":10,"selected_action_ids":["cn:弯道恢复○"],"selected_skills":[{"skill_id":"cn:弯道恢复○","display_cost":120}]}""");
+        File.WriteAllText(Path.Combine(folder,"complete.json"),"""{"career_complete":true,"final_page":"home"}""");
+    }
+    var reviewType=typeof(UmaPacerView).Assembly.GetType("UmaCutPanel.ReviewExportView",true)!;
+    var serviceType=typeof(UmaPacerView).Assembly.GetType("UmaCutPanel.CutServiceClient");
+    var service=serviceType==null?null:Activator.CreateInstance(serviceType,[root,null,null,null]);
+    var view=(Control)Activator.CreateInstance(reviewType,[bridge,null,service,historyRoot,true,null])!;
+    var frame=new Window{Width=1220,Height=820,Content=view};
+    void Update(){
+        Dispatcher.UIThread.RunJobs();frame.UpdateLayout();Dispatcher.UIThread.RunJobs();
+    }
+    T? Part<T>(string id) where T:Control=>view.GetLogicalDescendants().OfType<T>().FirstOrDefault(c=>c.Name==id);
+    void Pump(Func<bool> ready,string message){
+        for(int i=0;i<250;i++){Update();if(ready()){Console.WriteLine("PASS "+message);return;} Thread.Sleep(12);}
+        throw new InvalidOperationException(message+" not ready");
+    }
+    void Select(string id){
+        var target=Part<Button>(id)??throw new InvalidOperationException("Missing "+id);
+        target.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Update();
+    }
+    void Shot(string name){
+        if(!args.Contains("--render"))return;
+        Update();AvaloniaHeadlessPlatform.ForceRenderTimerTick(2);Update();
+        using var bmp=frame.CaptureRenderedFrame()!;
+        bmp.Save(Path.Combine(output,"review-"+name+".png"));
+    }
+    frame.Show();
+    Pump(()=>Part<Control>("ReviewDetailBody")!=null,"history opened");
+    var historyList=Part<ListBox>("ReviewRuns")!;
+    Check(historyList.ItemCount>=2,"Multiple rounds listed");
+    {
+        historyList.SelectedItem=historyList.Items.Cast<object>().First(item=>item.GetType().GetProperty("Index")?.GetValue(item) is 1);
+        Pump(()=>Part<Button>("ReviewTabFactors")?.Content?.ToString()?.Contains("2")==true,"two factor groups");
+    }
+    Shot("turns");
+    {
+        Check(Part<ListBox>("ReviewTurnRows")?.ItemCount==2,"Exclude sibling career actions");
+        var notes=view.GetVisualDescendants().OfType<TextBlock>().Select(c=>c.Text??"");
+        Check(notes.Any(x=>x.Contains("回家")),"Read the chosen event option");
+    }
+    Select("ReviewTabSkills");Shot("skills");
+    Check(view.GetLogicalDescendants().OfType<TextBlock>().Any(t=>t.Text=="120 Pt"),"Actual purchased skill cost");
+    Select("ReviewTabFactors");Shot("factors");
+    var words=view.GetLogicalDescendants().OfType<TextBlock>().Select(c=>c.Text??"").ToArray();
+    Check(words.Contains("保留")&&words.Contains("放弃")&&words.Contains("73.6 分"),"Kept and rejected groups with scores");
+    Select("FactorJump0");
+    Check(Part<Button>("FactorJump0")!=null,"Factor switch");
+    var deliveries=new List<JObject>();
+    Func<JObject,Task<JObject>> receive=request=>{
+        deliveries.Add((JObject)request.DeepClone());
+        return Task.FromResult(deliveries.Count==1?new JObject{["ok"]=false}:
+            new JObject{["ok"]=true,["submission_confirmed"]=true,["feedback_id"]="BF-12345678-1234-1234-1234-123456789abc"});
+    };
+    reviewType.GetField("sendReview",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(view,receive);
+    Select("PrepareFeedback");
+    var report=Part<TextBlock>("FeedbackOutcome")!.Text!;
+    Check(report.Contains("放弃")&&report.Contains("弯道恢复○")&&report.Contains("73.6 分")&&
+        Part<TextBlock>("FeedbackSteps")!.Text!.Contains("回家"),"Preview selected run only");
+    Check(!Part<Button>("SubmitFeedback")!.IsEnabled&&deliveries.Count==0,"Preview is local and opt in");
+    Shot("submission");
+    Part<CheckBox>("ConfirmFeedback")!.IsChecked=true;
+    Part<TextBox>("FeedbackDescription")!.Text="请核对第二组";
+    Update();
+    Check(!Part<Button>("SubmitFeedback")!.IsEnabled,"Editing resets consent");
+    Part<CheckBox>("ConfirmFeedback")!.IsChecked=true;
+    Select("SubmitFeedback");
+    Check(deliveries.Count==1&&!Part<Button>("SubmitFeedback")!.IsEnabled,"No automatic retry");
+    Part<CheckBox>("ConfirmFeedback")!.IsChecked=true;
+    Select("SubmitFeedback");
+    Check(deliveries.Count==2&&JToken.DeepEquals(deliveries[0],deliveries[1])&&
+        deliveries[0].Count==6&&(string?)deliveries[0]["actual"]==report&&
+        (string?)deliveries[0]["expected"]=="请核对第二组"&&
+        !deliveries[0].ToString().Contains("16384")&&Part<TextBox>("ReviewFeedbackId")!=null,
+        "Confirmed text only, stable retry identity and receipt");
+    Select("CancelFeedback");
+    Select("PrepareFeedback");
+    var prior=Part<Button>("SubmitFeedback")!;
+    Part<CheckBox>("ConfirmFeedback")!.IsChecked=true;
+    historyList.SelectedItem=historyList.Items.Cast<object>().First(item=>item.GetType().GetProperty("Index")?.GetValue(item) is 2);
+    Pump(()=>Part<Button>("PrepareFeedback")!=null,"Switched to sibling");
+    prior.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    Check(deliveries.Count==2&&Part<Button>("SubmitFeedback")==null,"Changing runs invalidates preview");
+    historyList.SelectedItem=historyList.Items.Cast<object>().First(item=>item.GetType().GetProperty("Index")?.GetValue(item) is 1);
+    Pump(()=>Part<Button>("ReviewTabFactors")?.Content?.ToString()?.Contains("2")==true,"Back to selected career");
+    Select("ReviewTabTools");Shot("tools");
+    {
+        Select("ExportReview");
+        Pump(()=>Part<TextBox>("ReviewOutput")?.IsVisible==true,"Local export ready");
+        var exported=File.ReadAllText(Part<TextBox>("ReviewOutput")!.Text!);
+        Check(new[]{"回家","弯道恢复○","73.6 分","放弃"}.All(exported.Contains),"Export spans the selected run");
+    }
+    Select("ReviewTabTurns");
+    frame.Width=706;Update();Shot("compact");
+    Select("ReviewBack");Check(Part<Control>("ReviewBrowser")!.IsEffectivelyVisible,"Narrow record browser");
+    frame.Width=1160;Update();
+    Select("ReviewTabTools");Select("ReviewTabFactors");
+    if(Part<Button>("ReviewFeedback")!=null){
+        Select("ReviewFeedback");
+        Check(Part<Control>("ReviewFeedbackScroll")!.IsEffectivelyVisible,"Feedback opens");
+        Select("ReviewFeedback");
+    }
+    frame.Close();
+    return;
+}
 var runtime = new UmaPacerView(bridge, () => new UmaPacerContext("offline", false, false),
     standaloneCutProfiles: true, pacerCenter: true);
 var preferences = new EventPreferenceEditor(root, bridge, _ => { }, collapseAfterSave: false);
@@ -145,6 +270,77 @@ var scenarioPicker=Find<ComboBox>("WorkflowScenario");
 Check(!Find<Control>("WorkflowLibraryMode").IsEffectivelyVisible && scenarioPicker.ItemCount==2
     && planPicker.SelectedItem?.ToString()?.Contains("常规")==true,"Three selectors with plan type");
 var original=library.ReadLibraryDraft();
+if (args.Contains("--review-fit"))
+{
+    var doc=(JObject)original.DeepClone();
+    var item=doc["builds"]![1]!;
+    doc["selected_build_id"]=item["id"]!.DeepClone();
+    doc["selected_mode_id"]="parent_career";
+    item["scenario_id"]="uaf";
+    var recipe=item["recipe"]!;
+    recipe["setup"]!["character_id"]=sourceArg>=0?"106801":"100601";
+    recipe["setup"]!["character_name"]="北部玄驹（锦绣·溢彩盛典）";
+    recipe["setup"]!["support_deck"]=0;
+    recipe["targets"]=JObject.Parse("""{"speed":1500,"stamina":1100,"power":1100,"guts":700,"wisdom":1100}""");
+    recipe["extra_options"]=JObject.Parse("""{"tp_refill":{"tp_items_enabled":true,"max_tp_items":3,"carrots_enabled":false,"max_carrots":0}}""");
+    library.LoadLibrary(doc,new JObject());
+    Flush();
+    Click("PacerConfigTabCycle");
+
+    void CheckRows(ScrollViewer host,bool scroll)
+    {
+        Check(host.IsEffectivelyVisible && (host.Extent.Height>host.Viewport.Height)==scroll,
+            $"Review viewport {host.Bounds.Size}, scrolling={scroll}");
+        var rows=host.GetLogicalDescendants().OfType<Button>().Select(button=>button.Content)
+            .OfType<Grid>().Where(g=>g.Children.Count==2 && g.Children[0] is TextBlock && g.Children[1] is TextBlock)
+            .ToDictionary(g=>((TextBlock)g.Children[0]).Text!,g=>(TextBlock)g.Children[1]);
+        Check(rows["目标属性"].Text!.EndsWith("1100",StringComparison.Ordinal) &&
+            rows["整轮补给"].Text!.Contains("3 瓶"),"Plan and resources visible");
+        var name=rows["因子方案"];
+        var saved=name.Text;
+        name.Text=string.Concat(Enumerable.Repeat("长距离种马因子清单",5));
+        Flush();
+        Check(name.TextLayout.TextLines.Count>=3,"Long review value wraps beyond two lines");
+        foreach(var (title,value) in rows)
+        {
+            var button=value.GetLogicalAncestors().OfType<Button>().First();
+            var end=value.TranslatePoint(new Point(value.Bounds.Width,value.Bounds.Height),button);
+            if (end is not Point point || Math.Abs(point.X-button.Bounds.Width)>.5 || point.Y>button.Bounds.Height+.5 ||
+                value.Bounds.Width<=0 || value.TextLayout.Height>value.Bounds.Height+1 ||
+                value.TextAlignment!=Avalonia.Media.TextAlignment.Right || value.TextLayout.TextLines.Any(line=>line.HasCollapsed))
+                throw new InvalidOperationException($"Review row {title} ends at {end}, button {button.Bounds.Size}");
+        }
+        name.Text=saved;
+        Flush();
+    }
+    var rail=Find<ScrollViewer>("PlanReviewRail");
+    window.Width=1792; window.Height=978; Flush();
+    CheckRows(rail,true);
+    rail.ScrollToEnd(); Flush();
+    RenderReview("rail-window.png");
+    if (args.Contains("--render"))
+    {
+        var content=(Panel)rail.Content!;
+        PacerPolishTheme.Bind(content,Panel.BackgroundProperty,PacerPolishTheme.Bg);
+        using var shot=new Avalonia.Media.Imaging.RenderTargetBitmap(
+            new PixelSize((int)Math.Ceiling(content.Bounds.Width*1.5),(int)Math.Ceiling(content.Bounds.Height*1.5)),
+            new Vector(144,144));
+        shot.Render(content);
+        shot.Save(Path.Combine(output,"rail-detail.png"));
+    }
+    window.Height=1500; Flush();
+    CheckRows(rail,false);
+    window.Width=910; window.Height=720; Flush();
+    Check(!rail.IsEffectivelyVisible && Find<Border>("PlanReviewStrip").IsVisible,"Compact checklist available");
+    var open=Find<Button>("OpenPlanReview");
+    var flyout=(Flyout)open.Flyout!;
+    flyout.ShowAt(open); Flush();
+    CheckRows((ScrollViewer)flyout.Content!,true);
+    flyout.Hide();
+    window.Close();
+    return;
+}
+
 string[] ToolTabs() => Find<Control>("PacerStrategyTabBar").GetLogicalDescendants()
     .OfType<Button>().Select(b=>b.Name??"").Where(n=>n.StartsWith("Pacer", StringComparison.Ordinal)).ToArray();
 string[] expectedTools = ["PacerStrategyTabWeights","PacerStrategyTabFlow","PacerStrategyTabAi","PacerUafReferenceTab"];

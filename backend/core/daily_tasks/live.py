@@ -13,10 +13,19 @@ from core.observation_timing import observation_freshness
 from core.action_recovery import action_boundary, await_candidate, require_fresh_observation, ReobserveRequired, ObservationTimeout
 from core.navigation_wait import same_controls, wait_transition
 from core.passive_popup_runtime import without_passive_popup
+from core.location_navigation import DAILY_HOME_ROUTES
+from core.passive_tutorial import detect as detect_tutorial, pager_identity
 PAGES = {'open_shop': 'home', 'open_sale_from_menu': 'shop_menu', 'scroll_shop_menu': 'shop_menu', 'open_missions': 'home', 'open_gifts': 'home', 'open_races': 'home', 'skip_mission_dialog': 'mission_dialog', 'claim_missions': 'missions', 'close_claim': 'claim_success', 'claim_gifts': 'gifts', 'close_gifts': 'gifts', 'open_schedule': 'races', 'open_daily_races': 'schedule', 'close_race_help': 'race_help', 'open_daily_details': 'daily_races', 'enable_multi': 'daily_details', 'open_moon_course': 'daily_races', 'scroll_courses': 'daily_races', 'scroll_lineup_top': 'race_grid', 'resume_race': 'race_resume', 'open_selection': 'daily_details', 'confirm_selected': 'selection', 'continue_lineup': 'lineup', 'enter_race': 'items', 'start_race': 'race_ready', 'select_portrait': 'orientation', 'confirm_portrait': 'orientation', 'run_race': 'race_grid', 'skip_race': 'animation', 'next_result': 'race_result', 'next_rewards': 'race_rewards', 'increase_count': 'multi_confirm', 'enter_multi': 'multi_confirm', 'close_multi_rewards': 'multi_rewards', 'open_limited_shop': 'limited_sale', 'cancel_limited_sale': 'limited_sale', 'select_all_shop': 'limited_shop', 'confirm_shop': 'limited_shop', 'exchange_shop': 'shop_confirm', 'close_shop_success': 'shop_success', 'close_shop_bloom': 'shop_bloom', 'close_details': 'daily_details', 'close_shop_unavailable': 'shop_unavailable'}
 SELECTION_ACTIONS = {'open_sort', 'sort_evaluation', 'apply_sort', 'descending', 'scroll_top', 'scroll_next'}
 SAFE_DISMISS_ACTIONS = {'close_multi_rewards', 'next_rewards', 'close_claim', 'close_gifts', 'close_details', 'close_shop_success', 'close_shop_bloom', 'close_race_help', 'close_shop_unavailable'}
 NEUTRAL_REPLAN_ACTIONS = {'return_home', 'cancel_limited_sale', 'close_details', 'close_gifts', 'close_race_help', 'close_shop_unavailable', 'open_races', 'open_schedule', 'open_daily_races'}
+GUIDE_NAVIGATION = NEUTRAL_REPLAN_ACTIONS | {
+    'open_missions', 'open_gifts', 'open_shop', 'open_sale_from_menu', 'scroll_shop_menu',
+    'open_moon_course', 'scroll_courses', 'open_daily_details', 'open_selection',
+    'course_简单', 'course_普通', 'course_困难', 'tab_日常', 'tab_主要', 'tab_称号', 'tab_限定',
+}
+GUIDE_PAGES = {'unknown', 'loading', 'home', 'missions', 'gifts', 'shop_menu', 'limited_shop',
+               'arena', 'races', 'schedule', 'race_help', 'daily_races', 'daily_details', 'selection'}
 
 def authorize(action, current, expected, context):
     if current.get('endpoint') != expected.get('endpoint') or current.get('endpoint') != _public_endpoint():
@@ -34,7 +43,7 @@ def authorize(action, current, expected, context):
     candidate = current.get('actions', {}).get(action)
     page = current.get('page')
     if action == 'return_home':
-        allowed = page in {'missions', 'limited_shop', 'shop_menu', 'arena', 'daily_races', 'selection', 'races', 'schedule'}
+        allowed = DAILY_HOME_ROUTES.get(page) == action
     elif action.startswith('tab_'):
         allowed = page == 'missions' and action[4:] in current.get('claimable_tabs', [])
     elif action.startswith('course_'):
@@ -143,6 +152,12 @@ class DailyDevice(SupportDevice):
             supplemented = supplement_missing_fields(image, tokens, observed, self.ocr)
             if supplemented != tokens:
                 observed = observe(raw, supplemented)
+        if (getattr(self, '_guide_navigation', False) and observed.get('page') in GUIDE_PAGES
+                and pager_identity(image)):
+            # An illustration can look like the source page. Suppress its controls and
+            # leave all input and transition checks to the outer popup session.
+            guide = detect_tutorial(image, observed.get('tokens', []), ocr=self.ocr)
+            observed.update(page='daily_navigation_guide' if guide else 'loading', actions={})
         if observed.get('selection_read') != 'reused_grid':
             remember_roster(self, image, observed)
         path = self.output_dir / (str(time.time_ns()) + '.png')
@@ -191,6 +206,13 @@ class DailyDevice(SupportDevice):
     @action_boundary
     @without_passive_popup
     def step(self, action, stop, expected):
+        self._guide_navigation = action in GUIDE_NAVIGATION
+        try:
+            return self._step(action, stop, expected)
+        finally:
+            self._guide_navigation = False
+
+    def _step(self, action, stop, expected):
         if stop.is_set():
             raise RuntimeError('operator_stop')
         before = self.capture()

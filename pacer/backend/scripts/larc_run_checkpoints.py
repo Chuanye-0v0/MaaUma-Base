@@ -160,11 +160,6 @@ def _manual_race_checkpoint(hooks, ctx, context, report):
 
 
 def _notify_manual_handoff(payload):
-    from desktop.notifications import send_event
-    value = payload.get('current_date') or {}
-    grade = {1: '初级', 2: '经典', 3: '高级'}.get(value.get('year_index'))
-    half = {'first': '上半月', 'second': '下半月'}.get(value.get('half'))
-    label = (f"{grade}年{value['month']}月{half}" if grade and half and value.get('month') else '指定节点')
-    return send_event(event_id='manual_takeover', title='MaaUma 需要人工处理',
-        content=f'已到育成停点（{label}），请查看面板并确认安全暂停后接管。',
-        dedupe_key=f"career:{payload['run_session_id']}:{payload['pause_id']}:manual")
+    from core.career_runtime.notices import send_handoff
+    return send_handoff(payload.get('current_date') or {},
+        f"career:{payload['run_session_id']}:{payload['pause_id']}:manual")

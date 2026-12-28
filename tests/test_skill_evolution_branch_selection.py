@@ -130,6 +130,40 @@ def test_outfit_specific_settings_freeze_before_d1_without_buying_gold(card, exp
         assert frozen["overrides"]["大胃王"] == expected
 
 
+@pytest.mark.parametrize("branch,y", [("100601121",585), ("skip",735), ("100602111",735)])
+def test_uaf_freezes_outfit_and_honors_old_plans_in_awakening(monkeypatch, branch, y):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from core.uaf_cn import plan
+    from core.uaf_cn.finish import Finish
+    from core.career_runtime.screen import Page
+
+    key = ("100601", "201351")
+    monkeypatch.setattr(skill_evolution, "_catalog", lambda _: (
+        {key:"大胃王"}, {(key, "100601121"):"饥饿的怪物"}))
+    monkeypatch.setattr(plan, "race_map", lambda: {})
+    tables = {"roster.json":[dict(card_id=100601, name="小栗帽", outfit="原版")],
+              "goals.json":[dict(card_id=100601, goals=[dict(type="debut",turn=11)])],
+              "supports.json":[]}
+    monkeypatch.setattr(plan, "read", lambda path: dict(entries=tables[path.name]))
+    options = dict(enabled=True, default_branch="original",
+                   by_card={"100601":{"201351":branch}},overrides={"全神贯注":"skip"})
+    original = deepcopy(options)
+    frozen = plan.compile_request(dict(schema="maauma.uaf.request.v1", character_id="100601",
+        mode="regular", strategy_id="uaf.r3.reserve", evolution_policy=options))
+    assert frozen["evolution_policy"]["overrides"] == {
+        "大胃王":"饥饿的怪物" if branch=="100601121" else "skip", "全神贯注":"skip"}
+    assert "by_card" not in frozen["evolution_policy"]
+    raw, tokens = _make_dual_branch_evo_frame()
+    tokens[0]["text"]="觉醒技能进化选择"
+    page = Page(cv2.imdecode(np.frombuffer(raw,np.uint8),cv2.IMREAD_COLOR),dict(tokens=tokens))
+    for policy in (options,frozen["evolution_policy"]):
+        actor = SimpleNamespace(plan=dict(uma_id=100601,evolution_policy=policy),state={},log=Mock(),tap=Mock())
+        assert Finish.evolve(actor,page)
+        actor.tap.assert_called_once_with("pick-awakening",[64,y],limit=3)
+    assert options == original
+
+
 def test_card_specific_default_supersedes_legacy_override_only_for_that_card():
     policy = {"enabled":True, "overrides":{"大胃王":"skip"}, "by_card":{"100601":{"201351":"default"}}}
     assert skill_evolution.freeze_evolution(policy, "100601")["overrides"] == {}
@@ -210,6 +244,17 @@ def test_dual_branch_evolution_skip_and_scroll_for_offscreen_override():
     raw_leg, toks_leg = _make_dual_branch_evo_frame(selected="branch_1", confirm_bright=True)
     obs_leg = ho.observe_harvest(raw_leg, toks_leg, evolution_policy=None)
     assert "confirm_skill_evolution_selection" in obs_leg["actions"]
+
+
+@pytest.mark.parametrize("selected,bright,partial", [
+    ("branch_2", True, False), ("skip", True, False),
+    ("branch_1", False, False), ("branch_1", True, True),
+])
+def test_legacy_confirmation_cannot_switch_options_or_approve_partial_groups(selected,bright,partial):
+    raw,tokens=_make_dual_branch_evo_frame(selected=selected,confirm_bright=bright,
+                                          with_bottom_header_only=partial)
+    obs=_load_bridge_harvest_observer().observe_harvest(raw,tokens,evolution_policy=None)
+    assert not {"confirm_skill_evolution_selection","select_skill_evolution"} & obs["actions"].keys()
 
 
 def _numbered_policy(target="branch_2"):

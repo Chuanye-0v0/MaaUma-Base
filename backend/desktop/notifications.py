@@ -413,6 +413,101 @@ def send_event(root=None, *, event_id, title, content, dedupe_key=None,
         return _result('failed')
 
 
+def factor_result_message(selection, *, scenario, index=None, total=None, finished_at=None):
+    """Format only the recorded outcome; never rank again or include the run document."""
+    import math
+    import re
+    if not isinstance(selection, dict) or selection.get('done') is not True or selection.get('pending'):
+        return None
+
+    def points(n):
+        if type(n) not in (int, float) or not math.isfinite(n):
+            return '未评分'
+        return f'{n:.4f}'.rstrip('0').rstrip('.')
+
+    def number(n):
+        return n if type(n) is int and n >= 0 else 0
+
+    def factors(group):
+        return tuple((r.get('key'), r.get('stars')) for r in group.get('rows', []) if isinstance(r, dict))
+
+    def describe(row):
+        key, stars = row
+        color, _, label = str(key).partition(':')
+        if color not in {'blue','pink','green','white','custom'} or not label or stars not in (1,2,3):
+            return '未识别因子'
+        return f'{stars}★' + re.sub(r'\s+', ' ', label).strip()[:60]
+
+    cards = {r['roll']:r for r in selection.get('history', []) if isinstance(r, dict)
+             and type(r.get('roll')) is int and 0 <= r['roll'] <= 12}
+    retained = selection.get('retained') or {}
+    best = selection.get('best_roll')
+    if best not in cards or factors(cards[best]) != factors(retained):
+        # The old comparison screen only recorded the winning rows. An
+        # identical earlier group wins ties; never substitute the highest score.
+        best = next((i for i in sorted(cards) if factors(cards[i]) == factors(retained) and factors(retained)), None)
+    last = max([number(selection.get('rolls')), number(selection.get('picker_last')), *cards])
+    if last > 12:
+        return None
+    if not last and not cards and not factors(retained) and not selection.get('unrecognized_factor_evidence'):
+        return None
+    if best is None and factors(retained) and last == 0:
+        best = 0
+        cards[0] = retained
+
+    def group_text(i, keep):
+        card = cards.get(i) if i is not None else retained
+        which = '原因子' if i == 0 else f'第 {i} 次重抽' if i is not None else '组次未记录'
+        tag = '保留' if keep else '放弃' if best is not None else '记录'
+        head = f'【{tag}】{which}'
+        if not card or not factors(card):
+            return head + '\n未读全或缺少记录，未评分'
+        scores = {t['key']:t.get('score') for t in card.get('contributions',[]) if isinstance(t,dict) and t.get('key')}
+        names = []
+        for key, stars in factors(card):
+            item = describe((key,stars))
+            if key in scores:
+                item += '=' + points(scores[key])
+            names.append(item)
+        score = points(card.get('score'))
+        return head + ' · ' + ('总分 ' + score if score != '未评分' else score) + '\n' + '，'.join(names)
+
+    top = [describe(r) for r in factors(retained) if str(r[0]).startswith(('blue:', 'pink:'))]
+    title = ('，'.join(top[:2]) or 'MaaUma') + ' 育成完成'
+    label = {'uaf':'UAF', 'larc':'凯旋门', 'harvest':'日活收菜'}.get(scenario, '育成')
+    if number(index):
+        label += f' · 第 {index}' + (f'/{total}' if number(total) else '') + ' 局'
+    if selection.get('picker_last') and not selection.get('rolls'):
+        note = f'接管选卡，共 {last + 1} 组'
+    else:
+        note = f"重抽 {number(selection.get('rolls'))} 次"
+        if 'free_rolls' in selection:
+            note += f"（免费 {number(selection['free_rolls'])} 次）"
+        note += f" · TP {number(selection.get('tp_spent'))} · 萝卜 {number(selection.get('jewel_spent'))}"
+    if selection.get('target_met') is True:
+        note += ' · 目标达成'
+    elif selection.get('limit_reason') == 'reroll_cost_not_authorized':
+        note += ' · 费用未确认，已停止重抽'
+    blocks = [label + ' · ' + note]
+    if best is not None or factors(retained):
+        blocks.append(group_text(best, True))
+    blocks.extend(group_text(i, False) for i in range(last+1) if i != best)
+    blocks.append('结束时间 ' + time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(finished_at)))
+    return title, '\n\n'.join(blocks)
+
+
+def send_factor_result(selection, *, scenario, dedupe_key, index=None, total=None, finished_at=None):
+    """Use the existing completion opt-in and durable attempt ledger."""
+    try:
+        message = factor_result_message(selection, scenario=scenario, index=index, total=total,
+                                        finished_at=finished_at)
+        if not message:
+            return None
+        return send_event(event_id='career_completed', title=message[0], content=message[1], dedupe_key=dedupe_key)
+    except Exception:
+        return _result('failed')
+
+
 def test_notification(root=None, *, opener=None):
     """Called only by an explicit UI/CLI test action; never at save/startup."""
     try:

@@ -300,7 +300,7 @@ public static class UmaPublicRuntime
             "UmaDailyLegendBackend", "UmaStoryEventBackend", "UmaGuildDailyBackend", "UmaDailyRewardsBackend",
             "UmaLimitedLegendBackend", "UmaChampionsRegistrationBackend", "UmaChampionsRaceBackend",
             "UmaLohBackend", "UmaStrongestTeamBackend", "UmaRacingCarnivalBackend",
-            "UmaSeedCycleBackend", "UmaCleanupBackend"
+            "UmaMonthlyMatchBackend", "UmaSeedCycleBackend", "UmaCleanupBackend"
         }, StringComparer.Ordinal);
         void Check(JToken? token)
         {
