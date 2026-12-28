@@ -320,3 +320,162 @@ def test_verified_recovery_does_not_start_new_owner_if_first_input_replans(backe
     result = setup.resume(device, source, options, lambda _: None, Stop())
     assert result['reason'] == ('seed_scenario_observation_unverified' if page == 'home' else 'operator_stop')
     assert selected == (['scenario'] if page == 'home' else ['scenario', 'exam_mode'])
+
+
+def navigation_attempt(tmp_path, backend, action):
+    from core.autonomous_training.live import ACTION_PAGES
+    directory, source, options, prior, state = old_attempt(tmp_path, backend)
+    context = json.loads((source / 'context.json').read_text(encoding='utf8'))
+    context.update(verified_scenario='masters', verified_trainee=context['required_trainee'],
+                   verified_variant=context['required_variant'])
+    before = prior['last_observation']
+    before.update(page=ACTION_PAGES[action], actions={action: {'point': [350, 1070]}})
+    if action == 'continue_trainee':
+        before.update(selected_variant=context.pop('verified_variant'),
+                      selected_trainee_name=context.pop('verified_trainee'))
+    if action == 'continue_inheritance':
+        before['inheritance_full'] = True
+    if action in ('confirm_mode', 'close_exams'):
+        context.update(exam_selected=True, selected_course_name='短距离课程')
+        before['course_name'] = '短距离课程'
+    if action in ('continue_support', 'support_filter_tab'):
+        options.update(support_deck=3)
+        context['support_options'] = {'support_deck': 3}
+        before.update(support_full=True, owned_support_full=True, support_deck_index=3)
+    if action in ('support_settings', 'support_open_friend'):
+        options.update(support_deck=3, borrow_card_id=30188)
+        context['support_options'] = dict(support_deck=3, borrow_card_id=30188,
+                                          borrow_min_level=1, borrow_min_break=0)
+        if action == 'support_open_friend':
+            before.update(owned_support_full=True, support_deck_index=3,
+                          support_full=False, support_friend_slot_basis='empty')
+    if action == 'open_training':
+        for k in ('verified_scenario', 'verified_trainee', 'verified_variant'):
+            context.pop(k)
+    outcome = prior['action_outcome']
+    outcome.update(action_id=action, source_page=before['page'])
+    path = source / '310-receipt.json'
+    receipt = json.loads(path.read_text(encoding='utf8'))
+    put(path, dict(receipt, action_id=action))
+    put(source / '300.json', before)
+    put(source / 'context.json', context)
+    put(source / 'adapter_result.json', prior)
+    put(source / 'backend_result.json', prior)
+    put(source / 'recovery/last-action.json', outcome)
+    return directory, source, options, prior, state
+
+
+@pytest.mark.parametrize(('action', 'target', 'next_action'), [
+    ('open_training', 'scenario', 'continue_scenario'),
+    ('close_notice', 'scenario', 'continue_scenario'),
+    ('continue_scenario', 'exam_mode_choice', 'confirm_exam_challenge'),
+    ('continue_trainee', 'inheritance', 'continue_inheritance'),
+    ('change_exam', 'exam_list', 'exam_list_home'),
+    ('open_exam_event_home', 'exam_tutorial', 'continue_exam_tutorial'),
+    ('continue_exam_tutorial', 'exam_unlock_notice', 'continue_exam_unlock'),
+    ('continue_exam_unlock', 'exam_list', 'exam_list_home'),
+    ('support_open_friend', 'support_friend', 'support_settings'),
+    ('support_settings', 'support_settings', 'support_filter_tab'),
+    ('close_exams', 'exam_mode', 'confirm_mode'),
+    ('confirm_mode', 'trainee', 'continue_trainee'),
+    ('support_filter_tab', 'support_filter', 'support_filter_reset'),
+    ('continue_autonomous_tutorial', 'final_confirm', 'select_autonomous'),
+    ('continue_inheritance', 'support_deck', 'continue_support'),
+    ('continue_support', 'final_confirm', 'select_autonomous'),
+])
+def test_resume_arrived_setup_never_replays_navigation(backend, tmp_path, monkeypatch, action, target, next_action):
+    seed, setup, runner = backend
+    if action in ('support_settings', 'support_open_friend'):
+        from core.autonomous_training import plant_support
+        monkeypatch.setattr(plant_support, 'catalog', lambda: {30188: {'type': next(iter(plant_support.TYPE_LABELS))}})
+    directory, source, options, prior, state = navigation_attempt(tmp_path, backend, action)
+    assert setup.uncertain_setup_proven(source, ENDPOINT)
+    assert setup.uncertain_scenario_proven(source, ENDPOINT) == (action == 'continue_scenario')
+    original = (source / '310-receipt.json').read_bytes()
+    fresh = dict(observed(target), actions={next_action: {'point': [330, 1100]}},
+                 support_full=True, inheritance_full=True)
+    if target == 'exam_mode':
+        fresh['course_name'] = '短距离课程'
+    if target == 'trainee':
+        fresh.update(selected_variant=json.loads((source / 'context.json').read_bytes())['required_variant'])
+    device = ReadDevice([observed('loading'), fresh, fresh])
+    calls = []
+
+    def step(chosen, stop):
+        calls.append(chosen)
+        raise RuntimeError('operator_stop')
+
+    device.step = step
+    engine = object.__new__(seed.SeedCycle)
+    engine.endpoint, engine.adb_path, engine.skill_database = ENDPOINT, '', None
+
+    def execute(task, options, **kwargs):
+        assert task == 'plant' and kwargs['resume_plant_setup_from'] == source
+        return setup.resume(device, source, options, lambda _: None, kwargs['stop'])
+
+    engine.executor = execute
+    result = engine._attempt(state, directory, 'plant', options, source, prior, lambda _: None, Stop())
+    assert result['reason'] == 'operator_stop' and result['records'] == []
+    assert calls == [next_action] and result['seed_scenario_reconciliation']['action_id'] == action
+    assert (source / '310-receipt.json').read_bytes() == original
+    if action == 'continue_trainee':
+        assert device.context['verified_variant'] == device.context['required_variant']
+        assert device.context['verified_trainee'] == device.context['required_trainee']
+    if action == 'continue_support':
+        assert device.context['verified_support']['deck'] == 3
+    if action == 'open_training':
+        assert 'verified_scenario' not in device.context
+
+
+@pytest.mark.parametrize('page', ['support_deck', 'unknown', 'home', 'purchase_confirm',
+                                  'connection_conflict', 'final_autonomous'])
+def test_setup_must_arrive_at_bound_target(backend, tmp_path, page):
+    _, setup, _ = backend
+    _, source, options, _, _ = navigation_attempt(tmp_path, backend, 'continue_support')
+    fresh = dict(observed(page, scenario='arc'), actions={'continue_support': {}})
+    device = ReadDevice([fresh] * 5)
+    result = setup.resume(device, source, options, lambda _: None, Stop())
+    assert result['seed_scenario_reconcile_pending'] and result['records'] == []
+    assert result['account_paused'] == (page == 'connection_conflict')
+    assert 'verified_support' not in device.context
+
+
+@pytest.mark.parametrize(('action', 'change'), [
+    ('continue_support', {'support_deck_index': 5}),
+    ('continue_trainee', {'selected_variant': 'wrong'}),
+    ('continue_inheritance', {'inheritance_full': False}),
+    ('start_autonomous', {}), ('confirm_autonomous_start', {}), ('auto_inheritance', {}),
+])
+def test_unverified_setup_or_transaction_keeps_owner(backend, tmp_path, action, change):
+    seed, setup, _ = backend
+    directory, source, options, prior, state = navigation_attempt(tmp_path, backend, action)
+    put(source / '300.json', dict(prior['last_observation'], **change))
+    assert not setup.uncertain_setup_proven(source, ENDPOINT)
+    engine = object.__new__(seed.SeedCycle)
+    engine.endpoint = ENDPOINT
+    with pytest.raises(RuntimeError, match='seed_input_unconfirmed'):
+        engine._attempt(state, directory, 'plant', options, source, prior, lambda _: None, Stop())
+    assert state['current']['attempt']['output'] == str(source)
+    prior['account_paused'] = True
+    with pytest.raises(RuntimeError, match='seed_account_requires_user'):
+        engine._attempt(state, directory, 'plant', options, source, prior, lambda _: None, Stop())
+
+
+def test_delayed_arrival_cannot_replan_into_another_start(backend, tmp_path):
+    from core.action_recovery import ReobserveRequired
+    _, setup, _ = backend
+    _, source, options, _, _ = navigation_attempt(tmp_path, backend, 'continue_inheritance')
+    deck = dict(observed('support_deck'), actions={'continue_support': {}}, support_full=True)
+    device = ReadDevice([observed('inheritance'), deck, deck])
+    calls = []
+
+    def step(action, stop):
+        calls.append(action)
+        error = ReobserveRequired(action, dict(observed('home'), actions={'open_training': {}}))
+        error.action_outcome = {'execution_status': 'not_executed'}
+        raise error
+
+    device.step = step
+    result = setup.resume(device, source, options, lambda _: None, Stop())
+    assert result['reason'] == 'seed_scenario_observation_unverified'
+    assert calls == ['continue_support'] and not result['records']

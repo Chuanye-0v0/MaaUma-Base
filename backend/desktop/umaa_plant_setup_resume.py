@@ -3,12 +3,25 @@ import json
 import hashlib
 from pathlib import Path
 
-def _scenario_uncertainty(source, endpoint):
-    """Bind ONLY the interrupted, acknowledged, pre-cost scenario navigation.
+# Only page changes. Selection, toggles, overwrites, start and confirmations
+# with side effects must never gain retry permission from an arrival page.
+_FORWARD_SETUP = {
+    'open_training', 'close_notice', 'continue_scenario', 'change_exam',
+    'close_exams', 'confirm_mode', 'continue_trainee', 'continue_inheritance',
+    'support_open_friend', 'support_settings', 'support_filter_tab', 'continue_support',
+    'open_exam_event_home', 'continue_exam_tutorial', 'continue_exam_unlock',
+    'continue_autonomous_tutorial',
+}
+
+
+def _setup_uncertainty(source, endpoint):
+    """Bind one interrupted, acknowledged, pre-cost page change.
 
     The old uncertain receipt remains unchanged. This is a resume-only proof,
     not a permission to abandon the owner or to replay an unknown transaction.
     """
+    from core.autonomous_training.live import ACTION_PAGES, authorize_action
+    from core.autonomous_training.runner import NEXT_PAGES
     from core.autonomous_training.plant_plan import effective_scenario
     source = Path(source).resolve()
     if source.name != 'plant' or source.parent.parent.name != 'tasks' or not source.parent.name.isdigit():
@@ -17,6 +30,10 @@ def _scenario_uncertainty(source, endpoint):
         result = json.loads((source / 'adapter_result.json').read_text(encoding='utf8'))
         context = json.loads((source / 'context.json').read_text(encoding='utf8'))
         outcome = json.loads((source / 'recovery/last-action.json').read_text(encoding='utf8'))
+        action = outcome.get('action_id')
+        if action not in _FORWARD_SETUP:
+            return None
+        origin = ACTION_PAGES[action]
         blocked = ('start_submitted', 'start_confirmed', 'request_id', 'start_cost',
                    'pending', 'prior_submission', 'account_conflict', 'account_paused',
                    'tp_refill', 'passive_popup_receipts', 'account_held', 'pending_purchase',
@@ -30,12 +47,13 @@ def _scenario_uncertainty(source, endpoint):
                 or any(value.get(key) for value in (result, context) for key in blocked)
                 or result.get('reason') == 'account_connection_conflict'
                 or result.get('action_outcome') != outcome
-                or outcome.get('action_id') != 'continue_scenario'
+                or context.get('endpoint', endpoint) != endpoint
+                or context.get('plan_switching') or context.get('plan_restart')
                 or outcome.get('execution_status') != 'uncertain'
                 or type(outcome.get('input_attempts')) is not int or outcome['input_attempts'] != 1
                 or type(outcome.get('acknowledged_inputs')) is not int or outcome['acknowledged_inputs'] != 1
-                or outcome.get('source_page') != 'scenario'
-                or outcome.get('observed_page') not in {'unknown', 'loading', 'scenario', 'exam_mode', 'trainee'}
+                or outcome.get('source_page') != origin
+                or outcome.get('observed_page') not in NEXT_PAGES[action] | {'unknown', 'loading', origin}
                 or outcome.get('decision') not in {'stop', 'reconcile_original_progress'}):
             return None
         other_result = source / 'backend_result.json'
@@ -48,17 +66,14 @@ def _scenario_uncertainty(source, endpoint):
         if (any(source.rglob('*-submitted.json')) or any(source.rglob('*.intent.json'))
                 or any(source.rglob('popup-actions/*.json')) or (source / 'tp-refill').exists()):
             return None
-        # At this early preparation stage, accept only previously verified
-        # navigation receipts; no plan edit, submission, or consumption can be
-        # hidden among the records of the interrupted click.
-        allowed = {'open_training', 'close_notice', 'scenario_next', 'continue_scenario'}
+        # Earlier successful, bound preparation steps are not retried.
         paths = set()
         for row in result['records']:
             path = Path(row.get('receipt_path', '')).resolve()
             if path.parent != source or path in paths:
                 return None
             actual = json.loads(path.read_text(encoding='utf8'))
-            if (actual.get('action_id') not in allowed or actual.get('performed') is not True
+            if (setup_action_kind(actual.get('action_id')) not in ('navigation', 'selection') or actual.get('performed') is not True
                     or actual.get('endpoint') != endpoint or not actual.get('source_frame_sha256')
                     or any(actual.get(k) != row.get(k) for k in ('action_id', 'performed', 'endpoint', 'source_frame_sha256'))):
                 return None
@@ -71,7 +86,7 @@ def _scenario_uncertainty(source, endpoint):
             return None
         receipt = json.loads(receipt_path.read_text(encoding='utf8'))
         frame_sha = outcome.get('source_frame_sha256')
-        if (receipt.get('action_id') != 'continue_scenario' or receipt.get('endpoint') != endpoint
+        if (receipt.get('action_id') != action or receipt.get('endpoint') != endpoint
                 or receipt.get('status') != 'dispatch_intent' or receipt.get('performed') is not None
                 or Path(receipt.get('receipt_path', '')).resolve() != receipt_path
                 or not isinstance(frame_sha, str) or len(frame_sha) != 64
@@ -79,15 +94,23 @@ def _scenario_uncertainty(source, endpoint):
                 or receipt.get('source_frame_sha256') != frame_sha):
             return None
         scenario = effective_scenario(context)
+        if origin not in {'home', 'new_scenario', 'scenario'} and context.get('verified_scenario') != scenario:
+            return None
+        if origin in {'inheritance', 'support_deck', 'support_friend', 'support_settings', 'autonomous_tutorial'}:
+            if (context.get('verified_trainee') != context.get('required_trainee')
+                    or context.get('verified_variant') != context.get('required_variant')):
+                return None
         observations = [json.loads(path.read_text(encoding='utf8')) for path in source.glob('*.json')
                         if not path.name.endswith('-receipt.json')]
         sources = [observed for observed in observations if isinstance(observed, dict)
                    and observed.get('frame_sha256') == frame_sha and observed.get('endpoint') == endpoint
-                   and observed.get('page') == 'scenario' and observed.get('scenario_id') == scenario
-                   and 'continue_scenario' in observed.get('actions', {})]
+                   and observed.get('page') == origin and action in observed.get('actions', {})]
         if not sources:
             return None
         for observed in sources:
+            # Reuse the dispatcher's source checks, including selected variant,
+            # full inheritance and the requested borrowed card / deck.
+            authorize_action(action, observed, context)
             # Ordinary screenshot retention may have already removed the old
             # PNG. If still present, it must agree with its saved frame digest.
             if observed.get('screenshot_path'):
@@ -98,16 +121,24 @@ def _scenario_uncertainty(source, endpoint):
         # unverified acknowledgement. An observed arrival may still resume.
         earlier = result.get('seed_scenario_reconciliation') or {}
         return dict(scenario=scenario, source=str(source), receipt_path=str(receipt_path),
-                    source_frame_sha256=frame_sha, retry_used=earlier.get('retry_used') is True)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    action_id=action, before=sources[0], source_frame_sha256=frame_sha,
+                    retry_used=earlier.get('retry_used') is True)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
         return None
 
-def uncertain_scenario_proven(source, endpoint):
-    return _scenario_uncertainty(source, endpoint) is not None
+def uncertain_setup_proven(source, endpoint):
+    return _setup_uncertainty(source, endpoint) is not None
 
-def _reobserve_scenario(device, proof, stop):
+def uncertain_scenario_proven(source, endpoint):
+    proof = _setup_uncertainty(source, endpoint)
+    return proof is not None and proof['action_id'] == 'continue_scenario'
+
+def _reobserve_setup(device, proof, stop):
     """Two matching fresh page readings, with no passive popup inputs."""
     from core.passive_popup_runtime import without_passive_popup
+    from core.autonomous_training.runner import NEXT_PAGES
+    action = proof['action_id']
+    arrivals = NEXT_PAGES[action] - {proof['before']['page'], 'home'}
     capture = without_passive_popup(device.capture)
     prior_page = None
     observed = {}
@@ -120,19 +151,23 @@ def _reobserve_scenario(device, proof, stop):
         if observed.get('endpoint') != device.endpoint:
             break
         page = observed.get('page')
-        if page in {'unknown', 'loading'}:
+        # A fading source page is not permission to repeat a tap.
+        if page in {'unknown', 'loading'} or (action != 'continue_scenario' and page == proof['before']['page']):
             prior_page = None
             continue
-        if page == 'scenario':
+        if action == 'continue_scenario' and page == 'scenario':
             if (proof['retry_used'] or observed.get('scenario_id') != proof['scenario']
                     or 'continue_scenario' not in observed.get('actions', {})):
                 break
             decision = 'retry_original'
-        elif page in {'exam_mode', 'trainee'}:
+        elif page in arrivals:
+            if (page in {'final_confirm', 'final_autonomous'}
+                    and observed.get('scenario_id') not in (None, proof['scenario'])):
+                break
             decision = 'observed_arrival'
         else:
             break
-        if not observed.get('actions'):
+        if not observed.get('actions') and not (page == 'training_status' and type(observed.get('remaining_seconds')) is int):
             prior_page = None
             continue
         if prior_page == page:
@@ -194,8 +229,8 @@ def resume(device, source, options, emit, stop):
     from core.autonomous_training.plant_catalog import trainee_name, INITIAL_VARIANTS
     from core.autonomous_training.runner import AutonomousRunner
     source = Path(source).resolve()
-    scenario_proof = _scenario_uncertainty(source, device.endpoint)
-    if scenario_proof is None and not proven(source, device.endpoint):
+    proof = _setup_uncertainty(source, device.endpoint)
+    if proof is None and not proven(source, device.endpoint):
         raise RuntimeError('seed_unsubmitted_setup_not_proven')
     context = json.loads((source / 'context.json').read_text(encoding='utf8'))
 
@@ -209,9 +244,9 @@ def resume(device, source, options, emit, stop):
     original = json.loads((source / 'adapter_result.json').read_text(encoding='utf8'))
     device.context.update(context)
     device.context['inheritance_options'] = inheritance(context.get('inheritance_options', {}))
-    if scenario_proof is not None:
-        emit(dict(type='progress', message='核实上次剧本导航；未提交开种，不重复消耗'))
-        observed, decision = _reobserve_scenario(device, scenario_proof, stop)
+    if proof is not None:
+        emit(dict(type='progress', message='核实上次开种页面跳转；未提交开种，不重复消耗'))
+        observed, decision = _reobserve_setup(device, proof, stop)
         if decision is None:
             page = observed.get('page')
             blocked = page in {'connection_conflict', 'auth_blocked', 'password', 'recent', 'records'}
@@ -220,13 +255,16 @@ def resume(device, source, options, emit, stop):
                         reason='operator_stop' if stop.is_set() else 'seed_scenario_observation_unverified',
                         last_observation=observed, account_paused=blocked,
                         seed_scenario_reconcile_pending=True, seed_resume_setup_from=str(source))
+        before = proof.pop('before')
         if decision == 'observed_arrival':
-            # Same context update as a successful continue_scenario receipt.
-            device.context['verified_scenario'] = scenario_proof['scenario']
-        reconciliation = {**scenario_proof, 'decision': decision, 'observed_page': observed['page'],
+            from core.autonomous_training import plant_support
+            from core.autonomous_training.runner import record_setup_selection
+            plant_support.after_action(proof['action_id'], before, observed, device.context)
+            record_setup_selection(proof['action_id'], before, device.context)
+        reconciliation = {**proof, 'decision': decision, 'observed_page': observed['page'],
                           'observed_frame_sha256': observed.get('frame_sha256'),
-                          'retry_used': scenario_proof['retry_used'] or decision == 'retry_original'}
-        emit(dict(type='progress', message='剧本导航已重新核实，继续当前育成准备阶段'))
+                          'retry_used': proof['retry_used'] or decision == 'retry_original'}
+        emit(dict(type='progress', message='开种页面已重新核实，继续原准备流程'))
         result = AutonomousRunner(device, emit, stop).run('start', initial_observation=observed)
         # Old uncertain/verified receipts remain attached to the original
         # child; only this child's receipts can authorize a later resume.

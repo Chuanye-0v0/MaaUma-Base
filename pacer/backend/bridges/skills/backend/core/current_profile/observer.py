@@ -294,17 +294,15 @@ def observe(raw, tokens):
             action('back_home', home)
             return result
     if landing['page'] == 'home':
-        hsv = cv2.cvtColor(image[1230:1270, 280:460], cv2.COLOR_BGR2HSV)
-        selected = ((hsv[:, :, 0] >= 80) & (hsv[:, :, 0] <= 115) & (hsv[:, :, 1] > 80) & (hsv[:, :, 2] > 150)).mean() > 0.25
-        if selected:
-            result.update(page='home', resources={})
-            ui = PageIdentity(image)
-            action('open_enhance', find('强化编成', (0, 1180, 160, 1280)) or ui.find('强化编成'))
-            action('open_menu', find('菜单', (580, 25, 715, 105)) or ui.find('菜单'))
-            for field, box, pattern in [('coins', (210, 85, 365, 125), '\\d[\\d,]*'), ('jewels', (410, 85, 530, 125), '\\d[\\d,]*'), ('team_score', (20, 108, 170, 150), '\\d+'), ('team_grade', (20, 45, 170, 116), '[A-Z]+\\d?')]:
-                values = [t['text'] for t in good if t['confidence'] >= 0.95 and _within(t, box) and re.fullmatch(pattern, t['text'])]
-                if len(values) == 1:
-                    result['resources'][field] = values[0] if field == 'team_grade' else int(values[0].replace(',', ''))
+        # session_landing already verified the active home tab on this frame.
+        result.update(page='home', resources={})
+        ui = PageIdentity(image)
+        action('open_enhance', find('强化编成', (0, 1180, 160, 1280)) or ui.find('强化编成'))
+        action('open_menu', find('菜单', (580, 25, 715, 105)) or ui.find('菜单'))
+        for field, box, pattern in [('coins', (210, 85, 365, 125), '\\d[\\d,]*'), ('jewels', (410, 85, 530, 125), '\\d[\\d,]*'), ('team_score', (20, 108, 170, 150), '\\d+'), ('team_grade', (20, 45, 170, 116), '[A-Z]+\\d?')]:
+            values = [t['text'] for t in good if t['confidence'] >= 0.95 and _within(t, box) and re.fullmatch(pattern, t['text'])]
+            if len(values) == 1:
+                result['resources'][field] = values[0] if field == 'team_grade' else int(values[0].replace(',', ''))
     if result['page'] == 'unknown' and event['page'] == 'other_event' and ('leave_other' in event['actions']):
         result.update(page='other_event', actions={'back_home': event['actions']['leave_other']})
     return result

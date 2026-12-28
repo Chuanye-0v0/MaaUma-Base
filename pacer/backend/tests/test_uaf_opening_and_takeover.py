@@ -1295,3 +1295,43 @@ def test_rollover_route_only_owns_a_verified_transition(tmp_path,monkeypatch):
     assert not dismiss_date_change(h,_opening_screen(('选择剧本',368,52)))
     assert not dismiss_date_change(h,title)
     assert not h.state.get('entry_pending')
+
+
+def test_story_nudge_never_targets_camp_rest(tmp_path, monkeypatch):
+    from core.uaf_cn import pilot as module
+    actor = _make_pilot(tmp_path)
+    monkeypatch.setattr(module, 'skip_button_state', lambda _: 'double')
+    story = _opening_screen(('养成', 50, 26), ('体力回复', 350, 703), ('跳过', 233, 1244))
+    for _ in range(7):
+        assert actor.story(story)
+    assert actor.taps == [('story-nudge-3', (360, 600)), ('story-nudge-6', (360, 600))]
+    actor.taps.clear()
+    fading = _opening_screen(('养成', 50, 26), ('休息＆', 110, 991), ('外出', 107, 1020),
+                             ('跳过', 233, 1244))
+    for _ in range(7):
+        assert actor.story(fading)
+    assert actor.taps == []
+
+
+def test_camp_rest_confirmation_bound_to_pending_turn(tmp_path):
+    from core.career_runtime.modals import dismiss_unowned_reversible_modal
+    actor = _make_pilot(tmp_path)
+    actor.state.update(turn=61, pending={'turn': 61, 'action': 'rest'})
+    dialog = _opening_screen(('休息确认', 360, 410), ('是否休息', 360, 570),
+                             ('取消', 202, 835), ('确定', 518, 835))
+    dialog.im[775:895,380:660] = (20,210,100)
+    assert actor.route(dialog)
+    assert actor.state['pending']['rest_confirmed']
+    assert actor.route(dialog)  # fading original
+    assert actor.taps == [('rest-confirm', (518, 835))]
+    actor.prev = 'story-nudge-3'
+    assert not actor.route(dialog)
+    assert dismiss_unowned_reversible_modal(actor, dialog)
+    assert actor.taps[-1] == ('rest-cancel', (202, 835))
+    resumed = _make_pilot(tmp_path, state=actor.state.copy())
+    assert not resumed.route(dialog)
+    assert dismiss_unowned_reversible_modal(resumed, dialog)
+    assert resumed.taps == [('rest-cancel', (202, 835))]
+    resumed.state.update(turn=62, pending={'turn': 62, 'action': 'rest'})
+    assert resumed.route(dialog)
+    assert resumed.taps[-1] == ('rest-confirm', (518, 835))

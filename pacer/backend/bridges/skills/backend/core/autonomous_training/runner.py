@@ -301,6 +301,17 @@ NEXT_PAGES.update(PLAN_NEXT_PAGES)
 from core.autonomous_training.plant_support import NEXT_PAGES as SUPPORT_NEXT_PAGES, SEARCH_ACTION_LIMITS
 NEXT_PAGES.update(SUPPORT_NEXT_PAGES)
 
+def record_setup_selection(action, before, context):
+    """Update only setup choices established at the source of a forward transition."""
+    if action == 'continue_scenario' and context.get('plant_options'):
+        from core.autonomous_training.plant_plan import effective_scenario
+        context['verified_scenario'] = effective_scenario(context)
+    if action == 'continue_trainee' and context.get('required_trainee'):
+        context['verified_trainee'] = before.get('selected_trainee_name')
+        if context.get('required_variant'):
+            context['verified_variant'] = before.get('selected_variant')
+
+
 class AutonomousRunner:
 
     def __init__(self, device, emit, stop_event):
@@ -337,12 +348,14 @@ class AutonomousRunner:
             page = observed.get('page')
             if observed.get('endpoint') != self.device.endpoint:
                 raise RuntimeError('seed_scenario_observation_unverified')
-            if page in {'exam_mode', 'trainee'} and context.get('plant_options'):
-                from core.autonomous_training.plant_plan import effective_scenario
-                context['verified_scenario'] = effective_scenario(context)
+            initial = initial_observation.get('page')
+            if initial == 'scenario' and page in NEXT_PAGES['continue_scenario']:
+                record_setup_selection('continue_scenario', initial_observation, context)
                 return
-            if (page == initial_observation.get('page') == 'scenario'
-                    and observed.get('scenario_id') == initial_observation.get('scenario_id')):
+            if initial in {'exam_mode_choice', 'exam_mode'} and page in {'exam_mode', 'trainee'}:
+                return
+            if page == initial and (page not in {'scenario', 'final_confirm', 'final_autonomous'}
+                                    or observed.get('scenario_id') == initial_observation.get('scenario_id')):
                 return
             raise RuntimeError('seed_scenario_observation_unverified')
         try:
@@ -465,16 +478,15 @@ class AutonomousRunner:
                     settled['device_actions'] = len(report['records']) + settled.get('device_actions', 0)
                     return settled
                 if context.get('plant_options'):
-                    from core.autonomous_training.plant_plan import after_action, effective_scenario, reobserve_once
+                    from core.autonomous_training.plant_plan import after_action, reobserve_once
                     if self.stop.is_set():
                         raise RuntimeError('operator_stop')
                     receipt['observation'] = reobserve_once(receipt['observation'], context, self.device.capture, action)
                     after_action(action, receipt['observation'], context)
-                    if action == 'continue_scenario':
-                        context['verified_scenario'] = effective_scenario(context)
                     if context.get('plan_empty') and (not context.get('plan_empty_reported')):
                         self.emit(dict(type='progress', message='账号计划槽位为空，保留当前剧本默认赛程继续'))
                         context['plan_empty_reported'] = True
+                record_setup_selection(action, observed, context)
                 if context.get('required_variant'):
                     if action.startswith('inspect_trainee_'):
                         candidate = observed['actions'][action]
@@ -521,10 +533,6 @@ class AutonomousRunner:
                     context['pending_exam_course'] = exam_course_name(selected[0].get('course_name'))
                 if action == 'confirm_exam':
                     context.update(exam_selected=True, selected_course_name=checked_exam_course(observed, context))
-                if action == 'continue_trainee' and context.get('required_trainee'):
-                    context['verified_trainee'] = observed.get('selected_trainee_name')
-                    if context.get('required_variant'):
-                        context['verified_variant'] = observed.get('selected_variant')
                 if action == 'start_autonomous':
                     context['start_submitted'] = True
                 if action == 'confirm_autonomous_start':

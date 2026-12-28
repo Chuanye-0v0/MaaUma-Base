@@ -364,8 +364,11 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                     self.unchanged_story += 1
                     if self.unchanged_story > 9:
                         raise Hold('剧情画面没有推进，保留现场')
-                    if self.unchanged_story in (3, 6):
-                        self.tap(f'story-nudge-{self.unchanged_story}', (110, 960), limit=2)
+                    # The next home grid can appear between capture and tap.
+                    # Keep the nudge over the character, clear of both rows of actions.
+                    if (self.unchanged_story in (3, 6)
+                            and not p.has('休息|休养|外出|技能|商量|医务室|保健室|赛事|训练', 930, 1190)):
+                        self.tap(f'story-nudge-{self.unchanged_story}', (360, 600), limit=2)
                     self.log.wait(.24)
                     return True
                 self.last_story = signature
@@ -644,8 +647,19 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 self.tap('infirmary-confirm', confirm_pos, limit=1)
                 self.log.wait(.55)
                 return True
-        if self.state.get('pending',{} ) and self.state['pending']['action']=='rest' and p.has('休息确认|是否休息') and bright_green(p.im,518,835):
-            self.tap('rest-confirm',(518,835))
+        pending = self.state.get('pending') or {}
+        if (pending.get('action') == 'rest' and pending.get('turn') == self.state['turn']
+                and p.has('休息确认|是否休息') and bright_green(p.im,518,835)):
+            if pending.get('rest_confirmed'):
+                # Let the original dialog fade. A reopened dialog is unowned.
+                if getattr(self, 'prev', None) == 'rest-confirm' and getattr(self, '_rest_waits', 0) < 3:
+                    self._rest_waits = getattr(self, '_rest_waits', 0) + 1
+                    self.log.wait(.35)
+                    return True
+                return False
+            self._rest_waits = 0
+            self.save(pending={**pending, 'rest_confirmed': True})
+            self.tap('rest-confirm',(518,835),limit=1)
             self.log.wait(.55)
             return True
         return False

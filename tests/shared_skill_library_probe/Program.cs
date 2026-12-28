@@ -1067,7 +1067,7 @@ void CheckDailySeedRecovery()
     var count=0;
     Func<JObject> select=()=>new JObject {["endpoint"]="127.0.0.1:65535",["adb_path"]="offline-only"};
     var recovery=typeof(UmaSeedCycle).GetMethod("RecoveryPanel",flags)!;
-    void Render(string title, int width, bool dark)
+    void Render(string title, int width, bool dark, string? expectedHint=null)
     {
         File.WriteAllText(statePath,probeState.ToString(),new System.Text.UTF8Encoding(true));
         var pane=(Control)recovery.Invoke(null,[(Func<bool>)(()=>false),(Action)(()=>count++),select,null])!;
@@ -1079,6 +1079,8 @@ void CheckDailySeedRecovery()
             using var warm=win.CaptureRenderedFrame();}
         T Item<T>(string name) where T:Control=>pane.GetLogicalDescendants().OfType<T>().Single(x=>x.Name=="SeedRecovery"+name);
         var pending=(string?)probeState["status"]=="paused";
+        if(expectedHint!=null)
+            Check(Item<TextBlock>("Hint").Text!.Contains(expectedHint), "recovery hint "+title);
         var summary=Item<TextBlock>("Summary").Text!;
         Check(summary.Contains("2 / 5") && summary.Contains("60 TP") && summary.Contains("3 萝卜"),"resume summary and counters "+title);
         Check(Item<Button>("Resume").IsVisible==pending && Item<Button>("Inspect").IsVisible &&
@@ -1098,7 +1100,12 @@ void CheckDailySeedRecovery()
     probeState["reason"]="operator_stop";
     probeState["current"]!["phase"]="plant";
     Render("narrow",330,false);
+    probeState["reason"]="seed_scenario_observation_unverified";
+    Render("setup-wait",330,false,"继续原任务");
+    probeState["reason"]="seed_input_unconfirmed";
+    Render("input-uncertain",330,false,"未重复点击");
     probeState["reason"]="seed_account_requires_user";
+    Render("plant-account",330,true,"恢复原账号");
     probeState["current"]!["phase"]="harvest";
     Render("conflict",490,true);
     probeState["status"]="completed";

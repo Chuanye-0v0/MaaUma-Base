@@ -7,6 +7,10 @@ from .screen import Hold, Page, home_portal, sibling_home_tab_portal
 from .timing import measure
 
 
+# Share only reversible lobby controls. Other settlement actions belong to harvest.
+_LOBBY_MODALS = ('profile_help','profile_support_help','daily_legend_help','trained_detail')
+
+
 def _location(image, tokens, endpoint, ocr):
     """Project only the observed route control. No profile data or other actions."""
     def location(name, action=None, point=None):
@@ -46,7 +50,10 @@ def _location(image, tokens, endpoint, ocr):
     if observed.get('task_owner') or name.startswith('training_'):
         return location('handoff')
     action = HOME_ROUTES.get(name)
-    if name in ('profile_help','profile_support_help','daily_legend_help'):
+    if name == 'trained_detail' and (not page.has('^优俊少女详情$',20,110,220,500)
+                                     or page.has('自主训练优俊少女',160,260,250,620)):
+        return location('handoff')
+    if name in _LOBBY_MODALS:
         action = MODAL_ROUTES[name]
     if name == 'unknown':
         from core.daily_tasks.observer import observe as observe_daily
@@ -73,7 +80,7 @@ def return_to_home(image, tokens, *, capture, tap, wait, checkpoint, endpoint, r
                                           NavigationFailure, navigate_location)
     routes = {k:v for k,v in HOME_ROUTES.items() if not k.startswith('training_')}
     routes.update({'daily:'+k:v for k,v in DAILY_HOME_ROUTES.items()})
-    routes.update({k:MODAL_ROUTES[k] for k in ('profile_help','profile_support_help','daily_legend_help')})
+    routes.update({k:MODAL_ROUTES[k] for k in _LOBBY_MODALS})
     routes['sibling_tab']='back_home'
     first = _location(image,tokens,endpoint,ocr)
     if routes.get(first['page']) not in first['actions']:

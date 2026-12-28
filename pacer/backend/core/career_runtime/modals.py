@@ -133,7 +133,8 @@ def dismiss_unowned_reversible_modal(career, p) -> bool:
         career.log.wait(.55)
         return True
 
-    if p.has('^休息确认$|是否休息') and p.has('消耗回合数|休息') and p_act != 'rest':
+    if (p.has('^休息确认$|是否休息') and p.has('消耗回合数|休息')
+            and (p_act != 'rest' or pending.get('rest_confirmed'))):
         if cancel := p.point('^取消$', 740, 930, 50, 360):
             career.log.event(
                 'modal-cancel-rest',

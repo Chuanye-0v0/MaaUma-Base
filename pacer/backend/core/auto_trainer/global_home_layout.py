@@ -6,6 +6,8 @@ from typing import Sequence
 import cv2
 import numpy as np
 
+from ..page_identity import tp_rp_status_hud as _tp_rp_status_hud
+
 
 def _canonical(image: np.ndarray | None) -> np.ndarray | None:
     if image is None or image.ndim != 3 or image.shape[2] != 3:
@@ -34,20 +36,6 @@ def _gold_rank_hud(hsv: np.ndarray) -> bool:
     red = (((ribbon[:, :, 0] <= 10) | (ribbon[:, :, 0] >= 170))
            & (ribbon[:, :, 1] >= 100) & (ribbon[:, :, 2] >= 120))
     return bool(aligned_sides and float(np.mean(red)) > .25)
-
-
-def _tp_rp_status_hud(hsv: np.ndarray) -> bool:
-    """The fixed status controls also identify homes with a silver rank badge."""
-    tp = hsv[27:66, 162:207]
-    rp = hsv[27:66, 405:453]
-    orange_tp = np.mean((tp[:, :, 0] >= 5) & (tp[:, :, 0] <= 38)
-                       & (tp[:, :, 1] > 70) & (tp[:, :, 2] > 100))
-    blue_rp = np.mean((rp[:, :, 0] >= 90) & (rp[:, :, 0] <= 125)
-                     & (rp[:, :, 1] > 55) & (rp[:, :, 2] > 120))
-    plus = [hsv[45:78, 365:395], hsv[44:78, 570:601]]
-    green_plus = [np.mean((roi[:, :, 0] >= 38) & (roi[:, :, 0] <= 92)
-                         & (roi[:, :, 1] > 70) & (roi[:, :, 2] > 80)) for roi in plus]
-    return bool(orange_tp > .15 and blue_rp > .15 and min(green_plus) > .35)
 
 
 def home_layout_anchors(image: np.ndarray | None) -> tuple[bool, bool, bool]:

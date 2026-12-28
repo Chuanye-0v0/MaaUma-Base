@@ -15,6 +15,20 @@ def _template(name, scale=1):
     image = cv2.imread(str(ASSETS / name))
     return cv2.resize(image, None, fx=scale, fy=scale) if image is not None and scale != 1 else image
 
+def tp_rp_status_hud(hsv: np.ndarray) -> bool:
+    """The fixed status controls also identify homes with a silver rank badge."""
+    tp = hsv[27:66, 162:207]
+    rp = hsv[27:66, 405:453]
+    orange_tp = np.mean((tp[:, :, 0] >= 5) & (tp[:, :, 0] <= 38)
+                       & (tp[:, :, 1] > 70) & (tp[:, :, 2] > 100))
+    blue_rp = np.mean((rp[:, :, 0] >= 90) & (rp[:, :, 0] <= 125)
+                     & (rp[:, :, 1] > 55) & (rp[:, :, 2] > 120))
+    plus = [hsv[45:78, 365:395], hsv[44:78, 570:601]]
+    green_plus = [np.mean((roi[:, :, 0] >= 38) & (roi[:, :, 0] <= 92)
+                         & (roi[:, :, 1] > 70) & (roi[:, :, 2] > 80)) for roi in plus]
+    return bool(orange_tp > .15 and blue_rp > .15 and min(green_plus) > .35)
+
+
 class PageIdentity:
     """Per-frame, lazy visual fallback. A match never authorizes a click itself."""
 
@@ -94,11 +108,27 @@ class PageIdentity:
             x0, y0, x1, y1 = box
             return any(txt == text and x0 <= b[0] < b[2] <= x1 and y0 <= b[1] < b[3] <= y1 for txt, b in good)
 
-        modal_words = {'取消', '关闭', '确定', '继续', '跳过', '购买', '支付', '前往养成'}
-        if any(40 <= b[0] < b[2] <= 680 and 480 <= b[1] < b[3] <= 1020 and (txt in modal_words or '删除数据' in txt) for txt, b in good):
+        modal_words = {'取消', '关闭', '确定', '确认', '继续', '跳过', '购买', '支付', '前往养成',
+                       '登录', '重试', '验证码', '密码', '充值', '消耗', '返回标题页面'}
+        if any(40 <= b[0] < b[2] <= 680 and 480 <= b[1] < b[3] <= 1020
+               and (txt in modal_words or '删除数据' in txt or '其他设备' in txt
+                    or txt.startswith('是否') or '确认购买' in txt) for txt, b in good):
             return False
-        sibling_nav = any(has_box(tab, (0, 1215, 720, 1278)) for tab in ('强化编成', '剧情', '赛事', '招募'))
-        return bool(has_box('团队等级', (5, 15, 190, 80)) and has_box('社团', (5, 1080, 145, 1165)) and has_box('主页', (280, 1215, 440, 1278)) and sibling_nav)
+        # The club shortcut and menu can both be covered. Preserve the original
+        # OCR route; otherwise require evidence on both sides of the active tab.
+        siblings = ('强化编成', '剧情', '赛事', '招募')
+        tabs = {tab for tab in siblings if has_box(tab, (0, 1215, 720, 1278))}
+        named_home = has_box('团队等级', (5, 15, 190, 80)) and has_box('主页', (280, 1215, 440, 1278))
+        if named_home and tabs and has_box('社团', (5, 1080, 145, 1165)):
+            return True
+
+        if not self.find('养成', (380, 1000, 720, 1170)):
+            return False
+        left = bool(tabs.intersection(('强化编成', '剧情')) or self.find('强化编成', (0, 1180, 160, 1280)))
+        right = bool(tabs.intersection(('赛事', '招募')) or self.find('赛事', (460, 1180, 580, 1280))
+                     or self.find('招募', (580, 1180, 710, 1280)))
+        # The event carousel also checks fresh frames without running OCR.
+        return left and right and (named_home or tp_rp_status_hud(cv2.cvtColor(image[:80], cv2.COLOR_BGR2HSV)))
 
     def races(self):
         return bool(self.find('赛事', (0, 130, 300, 230)) and (self.find('日常安排', (70, 1010, 360, 1140)) or self.find('团队竞技场', (70, 850, 360, 990))))

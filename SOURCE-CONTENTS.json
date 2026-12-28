@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.30",
+  "based_on_version": "0.8.31",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -3216,6 +3216,7 @@
     "tests/test_shared_factor_pacer.py",
     "tests/test_shared_factor_profiles_daily.py",
     "tests/test_shared_factor_reroll_daily.py",
+    "tests/test_shared_home_0831.py",
     "tests/test_shared_pacer_schedule.py",
     "tests/test_shared_pacer_skills.py",
     "tests/test_shared_skill_executor.py",
@@ -6789,8 +6790,8 @@
   "latest_ordinary_source_revision": "main",
   "edition": "community",
   "local_preparation_only": false,
-  "based_on_tag": "v0.8.24",
-  "source_tag": "v0.8.25",
+  "based_on_tag": "v0.8.30",
+  "source_tag": "v0.8.31",
   "source_repository": "https://github.com/Chuanye-0v0/MaaUma-Base",
-  "parent_source_commit": "e5b4ac9d612ac8a484ab8f191d4991619d6cd20a"
+  "parent_source_commit": "6f2d00f500ca47d4f716d4fd3ee99503618f9994"
 }

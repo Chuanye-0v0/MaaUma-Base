@@ -80,7 +80,7 @@ def _matches_limited_legend_header(image) -> bool:
     return gold_ratio >= 0.15
 
 
-def observe_banner(raw):
+def observe_banner(raw, tokens=()):
     result = dict(page='unknown', actions={}, frame_sha256=hashlib.sha256(raw).hexdigest())
     image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
     if image is None or image.shape[:2] != (1280, 720):
@@ -94,7 +94,7 @@ def observe_banner(raw):
         return float(cv2.minMaxLoc(cv2.matchTemplate(image[b:d, a:c], source,
                                                     cv2.TM_CCOEFF_NORMED))[1])
 
-    if not PageIdentity(image).home():
+    if not PageIdentity(image).home(tokens):
         return result
     result['page'] = 'home'
     dots = carousel_identity(image)

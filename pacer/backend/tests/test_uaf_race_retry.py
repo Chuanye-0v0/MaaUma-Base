@@ -1486,3 +1486,33 @@ def test_missing_glyph_needs_exact_marked_row_and_course(tmp_path,change):
     h.plan.update(schedule={'56':'race.1008.senior.05.first'})
     h.state.update(turn=56,pending=None,race=dict(turn=56,name=name,goal=False,phase='menu',scroll=0))
     assert not h.selected_race_visible(_senior_mile_page(**change),name)
+
+
+@pytest.mark.parametrize('visible', [True, False])
+def test_race_review_waits_for_fading_course_without_resubmitting(tmp_path, visible):
+    h = host(tmp_path)
+    name = '英里冠军南部杯'
+    h.state.update(turn=66, pending=None, race=dict(turn=66, name=name, phase='ready', goal=False))
+    common = [('参赛确认',360,329), ('GI',70,392), ('英里冠军',364,496), ('南都杯',395,572),
+              ('要参加比赛吗?',357,845), ('取消',201,919), ('参赛',518,919)]
+    early = frame(*common)
+    early.im[880:957,376:660]=(47,207,69)
+    for _ in range(2):
+        assert h.race_screen(early)
+        assert not names(h) and h.state['pending'] is None and h.state['race']['phase']=='ready'
+    course = '盛冈泥地1600米(英里)逆' if visible else '东京草地1600米(英里)逆'
+    fresh = frame(*common, (course,188,686))
+    fresh.im[880:957,376:660]=(47,207,69)
+    row = dict(grade='G1',distance_m=1600,surface_zh='泥地',venue_zh='盛冈',
+               name_zh_cn=name,ocr_names=[name],race_id='race.1110.senior.10.first',
+               venue='morioka',surface='dirt')
+    with patch.object(h,'_planned_race_row',return_value=row), patch(
+            'core.uaf_cn.plan.race_map',return_value={row['race_id']:(66,row)}):
+        if visible:
+            assert h.race_screen(fresh)
+            assert names(h)==['confirm-race']
+            assert h.state['pending']==dict(turn=66,action='race:'+name)
+        else:
+            with pytest.raises(Hold,match='比赛名称与赛程不一致'):
+                h.race_screen(fresh)
+            assert not names(h) and h.state['pending'] is None

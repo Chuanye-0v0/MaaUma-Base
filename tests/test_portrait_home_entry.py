@@ -120,3 +120,18 @@ def test_unacknowledged_input_is_not_repeated(app):
     with pytest.raises(app.Hold,match='lost response'):
         route(app,PROFILE,PROFILE)
     assert app.pilot.tap.call_count==1
+
+
+def test_lobby_trained_detail_uses_verified_close_and_never_advances_settlement(app, monkeypatch):
+    detail = [token('优俊少女详情',300,50),token('场地适应性',45,405),token('跑法适应性',45,492),
+              token('继承',320,535),token('养成信息',535,535),CLOSE]
+    monkeypatch.setattr(app.nav,'home_portal',lambda p:(580,1080) if p.info['tokens']==[HOME] else None)
+    assert not route(app,detail)  # Disabled Close on a dim transition frame.
+    app.frame[1125:1220,210:510] = 250
+    assert route(app,detail,detail,[HOME])
+    assert app.pilot.tap.call_args_list == [call('setup-close_trained_detail',(360,1172))]
+    app.pilot.tap.reset_mock()
+    assert not route(app,detail[:-1])
+    assert not route(app,detail+[token('自主训练优俊少女',300,205)])
+    assert not route(app,detail+[token('选择继承',275,120)])
+    app.pilot.tap.assert_not_called()

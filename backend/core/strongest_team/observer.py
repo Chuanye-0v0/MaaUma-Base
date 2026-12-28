@@ -438,9 +438,9 @@ def observe(image, tokens, context=None):
         if actions:
             return finish('st_race_detail','owned_entered_race_detail',actions)
 
-    if PageIdentity(image).home():
+    if PageIdentity(image).home(page.tokens):
         raw=cv2.imencode('.png',image)[1].tobytes()
-        banner=observe_banner(raw)
+        banner=observe_banner(raw, page.tokens)
         actions=page.tab('open_races','赛事',(430,1200,580,1280))
         if not actions:
             target=PageIdentity(image).find('赛事',(430,1200,580,1280))

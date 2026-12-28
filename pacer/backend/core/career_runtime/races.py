@@ -313,7 +313,18 @@ class RaceControls:
             if r['phase'] not in ('menu','ready'):
                 raise Hold('比赛已经提交，不重复确认')
             if name and not self.confirmed_race_title(p,r):
+                # Artwork and course details fade in separately. Keep the same
+                # unsubmitted selection and let the normal loop read a fresh frame.
+                if r['phase']=='ready' and turn==self.state['turn'] and not self.state.get('pending'):
+                    key = (turn,name)
+                    previous,reads = getattr(self,'_race_review_miss',(None,0))
+                    reads = reads + 1 if previous == key else 1
+                    self._race_review_miss = (key,reads)
+                    if reads <= 2:
+                        self.log.wait(.35)
+                        return True
                 raise Hold('比赛名称与赛程不一致')
+            self._race_review_miss = (None,0)
             pos=p.point('^参赛$|^出赛$',742,1078,361)
             if not pos or not bright_green(p.im,*pos):
                 return False

@@ -187,7 +187,13 @@ public static class UmaSeedCycle
             "seed_already_collected" => "已确认空仓，未多计收菜次数。可以按本次设置开始。",
             "operator_abandon_preparation" => "已放弃未提交的准备，原记录已保留。",
             _ when !Pending => "按本次设置开始时会先检查游戏里是否已有育成。",
+            "seed_account_requires_user" or "account_connection_conflict" when Phase=="plant" =>
+                "账号连接中断。请先恢复原账号，核对游戏进度后再继续。",
             "seed_account_requires_user" or "account_connection_conflict" => "请先恢复原账号。收菜入口中断可核实账号冲突。",
+            "seed_scenario_observation_unverified" =>
+                "开种页面尚未切换到预期步骤。等画面稳定后点「继续原任务」，原进度已保留。",
+            "seed_input_unconfirmed" =>
+                "上次点击结果未确认，未重复点击。请核对游戏进度和消耗，已手动处理完才归档。",
             "seed_uncertain_input_or_account_pause" or "tp_refill_result_unverified" =>
                 "有操作尚未核实。请检查实际消耗，已手动处理完才归档。",
             "seed_crop_missing_not_a_completed_cycle" => "未找到原育成。若已手动收完，请回主页后归档。",

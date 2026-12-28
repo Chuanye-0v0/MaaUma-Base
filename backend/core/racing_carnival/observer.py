@@ -372,7 +372,7 @@ def _shared_navigation(page, image, home, raw_buf, finish):
         )
 
     # Races & Home (shared identity & navigation)
-    if PageIdentity(image).home():
+    if PageIdentity(image).home(page.tokens):
         actions = page.tab('open_races', '赛事', (430, 1200, 580, 1280))
         if not actions:
             target = PageIdentity(image).find('赛事', (430, 1200, 580, 1280))

@@ -360,7 +360,7 @@ def observe(raw, tokens):
         add('home', find('主页', (280, 1180, 440, 1280)))
     elif PageIdentity(image).home(tokens):
         result['page'] = 'home'
-        banner = observe_banner(raw)
+        banner = observe_banner(raw, tokens)
         if banner['page'] == 'home':
             result.update(banner)
     elif (find('主页', (280, 1180, 440, 1280)) and find('返回', (0, 1000, 180, 1160))

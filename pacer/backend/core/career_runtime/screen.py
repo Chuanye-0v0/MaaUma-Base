@@ -5,7 +5,7 @@ import re
 import unicodedata
 import cv2
 import numpy as np
-from ..auto_trainer.global_home_layout import home_layout_anchors, has_blocking_home_overlay
+from ..auto_trainer.global_home_layout import global_home_portal_point, home_layout_anchors, has_blocking_home_overlay
 
 
 class Hold(RuntimeError):
@@ -92,10 +92,15 @@ def home_portal(p):
         return None
     if p.has(r'消耗|领取确认|是否|支付|训练值回复|回复训练值|购买|放弃'):
         return None
-    _,nav,selected = home_layout_anchors(p.im)
-    if not (nav and selected) or has_blocking_home_overlay(p.im):
+    point = p.point('^(养成|育成)$', 993,1150,394,684)
+    if point:
+        _,nav,selected = home_layout_anchors(p.im)
+        return point if nav and selected and not has_blocking_home_overlay(p.im) else None
+    # A badge can merge into the OCR label. Reuse L'Arc's actual green portal
+    # location only on a clear lobby, never a modal's button or setup screen.
+    if p.has('确认|取消|确定|关闭|登录|验证码|密码|其他设备|连接中|加载中|选择剧本|继续养成|养成中断|开始养成'):
         return None
-    return p.point('^(养成|育成)$', 993,1150,394,684)
+    return global_home_portal_point(p.im)
 
 
 def sibling_home_tab_portal(p):
