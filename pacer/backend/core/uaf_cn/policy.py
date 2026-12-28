@@ -9,7 +9,7 @@ from time import perf_counter
 
 from ..career_runtime.timing import timed
 from ..uaf.feature_encoder import build_legal_mask
-from .assets import DIGESTS, load_strategy
+from .assets import DIGESTS, is_versioned_strategy, load_strategy
 from .projection import Forecast, BASE_CAPS, cumulative_wins
 from .vision import COLORS, CLOCKS, in_summer_camp
 
@@ -163,7 +163,7 @@ class Policy:
         self.engine,rule,self.digest=load_strategy(self.branch,self.strategy_id)
         self.purpose=rule['purpose']
         self.variant=rule['variant']
-        self.local_version=rule.get('version') if self.strategy_id.startswith(('uaf.r5.', 'uaf.r6.', 'uaf.r61.')) else None
+        self.local_version=rule.get('version') if is_versioned_strategy(self.strategy_id) else None
         if self.local_version and plan.get('strategy_version', self.local_version)!=self.local_version:
             raise ValueError('UAF 方案中的权重版本不匹配')
         self.dynamic_risk=plan.get('dynamic_risk',True) if self.local_version else True
@@ -213,7 +213,7 @@ class Policy:
             level=self.initial_unique+sum(turn>day for day in (49,53,70))
             obs.update(fixed=sorted(fixed),elective=sorted(elective),skill_pt=board['skill_pt'],
                        unique=170*level)
-        elif self.version in ('R3','R3-Local','R5','R5-L','R6','R6.1'):
+        elif self.local_version or self.version in ('R3','R3-Local'):
             level=self.initial_unique+sum(turn>day for day in (49,53,70))
             obs.update(skill_pt=board['skill_pt'],unique=170*level)
         levels = board['discipline_levels']
@@ -232,7 +232,7 @@ class Policy:
         # action budget, race routing, control recognition and dispatch.
         start=perf_counter()
         obs=self.current_menu(board,wins)
-        if self.version in ('R3','R3-Local','R5','R5-L','R6','R6.1'):
+        if self.local_version or self.version in ('R3','R3-Local'):
             scores=self.engine.decide(
                 obs,
                 role='parent' if self.parent else 'ace',

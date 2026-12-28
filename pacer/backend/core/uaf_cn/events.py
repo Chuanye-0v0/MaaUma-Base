@@ -563,6 +563,7 @@ class Events:
                 self.save(learned_events=learned)
                 _store_cached_event(self.log.root.parent,ckey,opts)
         scores=[]
+        meal=None
         idx=0
         if forced:
             idx,source=forced-1,'针灸 · 默认拒绝' if forced==5 and acupuncture_title([title]) else '方案指定'
@@ -607,12 +608,24 @@ class Events:
                                       turn=self.state.get('turn'),race_turns=race_turns,
                                       bonuses=bonuses,distance_type=distance_type)
             source=resolved_source or '游戏内选项效果'
+            # A forced choice, extra training and unlock events take precedence above.
+            if self.plan.get('mode')=='parent' and self.plan.get('strategy_id')=='uaf.r65.gauge_ue':
+                meal=self.policy.engine.choose_meal(
+                    story_id=(known or {}).get('story_id'), effects=opts, vitality=hp, capacity=cap,
+                    turn=self.state.get('turn'), pending=self.state.get('pending'), race_turns=race_turns,
+                    tracked_grid=self.state.get('tracked_grid'), pending_grid=self.state.get('pending_grid'),
+                    mood=self.state.get('mood'))
+                if meal and meal['choice'] in (1,2):
+                    meal['previous_choice']=idx+1
+                    idx=meal['choice']-1
+                    source='R6.5 吃饭 · '+source
         elif len(points)>1:
             raise Hold('选项和收益没有逐项对应，已停止跳过')
         self.log.event('event',title=title,story_id=known and known['story_id'],options=names,
                        visible_effects=[] if resolved_source else opts,local_effects=opts if resolved_source else from_library,
                        scores=scores,chosen=idx+1,source=source,
-                       message=f'事件 {title[:19]} · 第 {idx+1} 项 · {source}')
+                       message=f'事件 {title[:19]} · 第 {idx+1} 项 · {source}',
+                       **({'meal':meal} if meal is not None else {}))
         dialog_lines = [s for s, _, yy in p.labels if 880 <= yy <= 1140]
         sig = hashlib.blake2s('|'.join([title, *names, *dialog_lines]).encode('utf-8'), digest_size=3).hexdigest()
         self.tap(f'event-{points[idx][1]}-{sig}', points[idx], limit=3)

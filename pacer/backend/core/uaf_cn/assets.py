@@ -58,7 +58,17 @@ LOCAL_R6_STRATEGIES = {
         'module': 'uaf_r61_parent', 'version': 'UAF-R6.1-Parent-Lab-20261227',
         'tree_sha256': '6ed30f21d26428bda2c785e62ba66028568998fe93b56b0d8b19c6c136721276',
     },
+    'uaf.r65.gauge_ue': {
+        'id': 'uaf.r65.gauge_ue', 'mode': 'parent', 'name': 'R6.5', 'purpose': 'parent',
+        'variant': 'GaugeUE', 'label': 'R6.5 · 历战种马',
+        'module': 'uaf_r65_parent', 'version': 'UAF-R6.5-Parent-Lab-20261228',
+        'tree_sha256': '7f7361c937a4e33de5183adb3047970edb4309165d31c3d0af1c5fe753ffafc7',
+    },
 }
+
+
+def is_versioned_strategy(strategy_id):
+    return strategy_id in LOCAL_R5_STRATEGIES or strategy_id in LOCAL_R6_STRATEGIES
 
 
 def strategy_catalog():
@@ -78,7 +88,7 @@ def resolve_strategy_spec(mode, strategy_id):
 
 
 def load_strategy(mode, strategy_id):
-    if strategy_id in LOCAL_R5_STRATEGIES or strategy_id in LOCAL_R6_STRATEGIES:
+    if is_versioned_strategy(strategy_id):
         spec = resolve_strategy_spec(mode, strategy_id)
         folder = Path(__file__).resolve().parents[1] / spec['module']
         files = {f.relative_to(folder).as_posix(): sha256(f.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
@@ -88,6 +98,8 @@ def load_strategy(mode, strategy_id):
             raise ValueError('UAF 策略文件不完整或版本混用')
         if spec['module'] == 'uaf_r5_single_link':
             from .. import uaf_r5_single_link as engine
+        elif spec['module'] == 'uaf_r65_parent':
+            from .. import uaf_r65_parent as engine
         elif spec['module'] == 'uaf_r61_parent':
             from .. import uaf_r61_parent as engine
         elif spec['module'] == 'uaf_r6_parent':

@@ -54,7 +54,7 @@ public sealed partial class UmaWorkflowLibraryView
             var activeId=UafRunOptions.StrategyId(modeId==ParentPlan,optObj);
             var update=UafRunOptions.StrategyUpdateHint(modeId==ParentPlan,activeId);
             uafStrategyBadge.Text=UafRunOptions.StrategyTitle(modeId==ParentPlan,optObj)
-                +(update.Length==0?"":"  ·  可试 R5");
+                +(update.Length==0?"":modeId==ParentPlan?"  ·  可试 R6.5":"  ·  可试 R5");
             ToolTip.SetTip(uafStrategyBadge,update.Length==0?activeId:
                 activeId+Environment.NewLine+"育成配置 → 目标与策略 → 基础策略");
         }

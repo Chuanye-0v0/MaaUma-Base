@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from .assets import REFERENCE, resolve_strategy_spec
+from .assets import REFERENCE, is_versioned_strategy, resolve_strategy_spec
 from .device import Hold
 
 CATALOG = Path(__file__).resolve().parents[1]/'auto_trainer/assets/cn_larc_custom_races_v1.json'
@@ -189,10 +189,11 @@ def compile_request(request,reference=REFERENCE):
     from ..career_runtime.tp import freeze
     budget=freeze(request.get("tp_refill"))
     local={}
-    if strategy['id'].startswith(('uaf.r5.', 'uaf.r6.', 'uaf.r61.')):
+    if is_versioned_strategy(strategy['id']):
         if type(request.get('dynamic_risk',True)) is not bool:
             raise Hold('动态风险开关无效')
         local.update(strategy_version=strategy['version'],dynamic_risk=request.get('dynamic_risk',True))
+    default_risk = 28 if local or strategy['name'] in ('R3', 'R3-Local') or mode=='regular' else 9
     return dict(**freeze_services(request),**local,schema='maauma.uaf.plan.v1',uma_id=int(cid),name=row['name'],outfit=row['outfit'],mode=mode,
                 strategy=strategy['name'],strategy_id=strategy['id'],variant=strategy['variant'],
                 profile=profile_for(mode,request),
@@ -200,7 +201,7 @@ def compile_request(request,reference=REFERENCE):
                 support_deck=support,borrow_card_id=borrowed,owned_ids=owned,
                 borrow_min_level=number(request.get('borrow_min_level') or 1,1,50,'好友卡等级'),
                 borrow_min_break=number(request.get('borrow_min_break',0),0,4,'好友卡突破'),
-                max_risk=number(request.get('max_risk',28 if strategy['name'] in ('R3','R3-Local','R5','R5-L','R6','R6.1') else (9 if mode=='parent' else 28)),0,100,'失败率'),
+                max_risk=number(request.get('max_risk',default_risk),0,100,'失败率'),
                 tp_limit=30,tp_budget=budget,use_items=any(budget.values()),finish=finish,skill_list=learn,
                 spend_down=finish=='list' and request.get('spend_down',True),
                 **({'uaf_parent_ue_finish':True} if use_chase else {}),

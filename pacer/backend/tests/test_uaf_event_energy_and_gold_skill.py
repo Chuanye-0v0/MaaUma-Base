@@ -75,6 +75,50 @@ def _make_host(plan: dict, state: dict | None = None, weights=None):
 
 
 class TestUafEventEnergyAndGoldSkill(unittest.TestCase):
+    def test_r65_standard_meals_keep_explicit_choices_and_other_strategies(self):
+        from core.uaf_cn.assets import load_strategy
+
+        story = '501068516'
+        page = _make_page('普通吃饭', '就这样', '再来一份')
+        effects = ['体力+10 技能点+5', '体力+30 技能点+10 可能长胖']
+        engine = load_strategy('parent', 'uaf.r65.gauge_ue')[0]
+        cases = [
+            ('uaf.r65.gauge_ue', 74, 16, None, story, 2),
+            ('uaf.r65.gauge_ue', 28, 16, None, story, 2),
+            ('uaf.r65.gauge_ue', 90, 16, None, story, 1),
+            ('uaf.r65.gauge_ue', 74, 37, None, story, 1),
+            ('uaf.r65.gauge_ue', 74, 16, 1, story, 1),
+            ('uaf.r65.gauge_ue', 74, 16, None, '500001234', 1),
+            ('uaf.r61.gauge_ue', 74, 16, None, story, 1),
+        ]
+        for sid, hp, turn, forced, event_id, expected in cases:
+            choices = {event_id: forced} if forced else {}
+            plan = dict(uma_id=106801, mode='parent', strategy_id=sid, event_choices=choices)
+            actor = _make_host(plan, dict(turn=turn, hp=hp, mood=5))
+            actor.policy.engine = load_strategy('parent', sid)[0]
+            with (
+                self.subTest(sid=sid, hp=hp, turn=turn, forced=forced, event_id=event_id),
+                patch.object(ev, 'lookup', return_value=dict(story_id=event_id, name='普通吃饭')),
+                patch.object(ev, 'button_points', return_value=[(310, 710), (310, 830)]),
+                patch.object(ev, 'local_effects', return_value=effects),
+                patch.object(ev, 'vitality', return_value=(hp, 118, None)),
+                patch.object(engine, 'choose_meal', wraps=engine.choose_meal) as meal,
+            ):
+                self.assertTrue(ev.Events.handle_options(actor, page))
+                data = actor.log.event.call_args.kwargs
+                self.assertEqual(data['chosen'], expected)
+                self.assertEqual(actor.tap.call_args.args[1], (310, 710 if expected == 1 else 830))
+                if forced or sid != 'uaf.r65.gauge_ue':
+                    meal.assert_not_called()
+                else:
+                    meal.assert_called_once()
+                if event_id == story and not forced and sid == 'uaf.r65.gauge_ue':
+                    self.assertIn('R6.5 吃饭', data['source'])
+                    self.assertEqual(data['meal']['choice'], expected)
+                else:
+                    self.assertNotIn('meal', data)
+
+
     def test_el_condor_pasa_830161003_conserve_mid_hp_and_regular_full_hp(self) -> None:
         page = _make_page("飞往世界", "你居然把目光投向凯旋门奖之后了", "我深刻体会到了充分准备的重要性")
         with (
