@@ -5,7 +5,7 @@ MaaUma 是面向《闪耀！优俊少女》国服的 Windows 桌面工具，支�
 **UAF 育成**　日活「开种」使用游戏内自主训练。要选择育成策略，请打开「育成中心 → 育成配置 → 目标与策略」。
 
 <!-- stable-downloads -->
-**社区版 v0.8.37**　[国内完整包](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.37/maauma-community-0.8.37-windows-x64.zip) · [GitHub 完整包](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.37/maauma-community-0.8.37-windows-x64.zip) · [更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.37) · [SHA-256 校验](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.37/SHA256SUMS.txt)
+**社区版 v0.8.38**　[国内完整包](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.38/maauma-community-0.8.38-windows-x64.zip) · [GitHub 完整包](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.38/maauma-community-0.8.38-windows-x64.zip) · [更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.38) · [SHA-256 校验](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.38/SHA256SUMS.txt)
 <!-- /stable-downloads -->
 
 ## 安装与更新
