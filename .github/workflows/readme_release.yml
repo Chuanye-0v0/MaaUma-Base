@@ -1,0 +1,38 @@
+name: Sync release downloads in README
+on:
+  release:
+    types: [published]
+  push:
+    branches: [main]
+    paths: ['release/baselines.json']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: maauma-readme-stable
+  cancel-in-progress: false
+jobs:
+  downloads:
+    if: github.repository == 'Chuanye-0v0/MaaUma-Base' && ((github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease) || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: main
+          sparse-checkout: |
+            scripts
+            release
+      - name: Check the latest stable package and update the download block
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB scripts/prepare_github_draft.py sync-readme
+      - name: Commit only the download links
+        run: |
+          if git diff --quiet -- README.md; then exit 0; fi
+          git diff --check -- README.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "docs: sync stable release downloads" -- README.md
+          git push origin HEAD:main

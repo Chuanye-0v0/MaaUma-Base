@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import time
+from urllib.request import Request, urlopen
 
 REPO = 'Chuanye-0v0/MaaUma-Base'
 COS_ORIGIN = 'https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com'
@@ -26,13 +27,71 @@ def _read_json(path: Path):
     return json.loads(path.read_text(encoding='utf-8-sig'))
 
 
+def _download_urls(version: str, base_file: str, repo: str = REPO) -> dict[str, str]:
+    releases = f'https://github.com/{repo}/releases'
+    return {
+        'domestic': f'{COS_ORIGIN}/public/{version}/{base_file}',
+        'github': f'{releases}/download/v{version}/{base_file}',
+        'notes': f'{releases}/tag/v{version}',
+        'checksums': f'{releases}/download/v{version}/SHA256SUMS.txt',
+    }
+
+
+def _domestic_size(url: str) -> int:
+    with urlopen(Request(url, method='HEAD'), timeout=15) as response:
+        return int(response.headers['Content-Length'])
+
+
+def sync_readme(root: Path, release: dict) -> dict:
+    """Only advertise a published stable release with both download sources ready."""
+    tag = release['tag_name']
+    if (release['draft'] or release['prerelease'] or not release['published_at']
+            or not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag)):
+        return {'changed': False, 'reason': 'not_stable'}
+    version = tag[1:]
+    # The post-release baseline commit can arrive after the publication event.
+    baseline = _read_json(root / 'release/baselines.json')['versions'].get(version)
+    if baseline is None:
+        return {'changed': False, 'reason': 'waiting_for_baseline', 'tag': tag}
+    path = root / 'README.md'
+    text = path.read_text(encoding='utf-8')
+    block = r'(?ms)^<!-- stable-downloads -->\n(.*?)\n<!-- /stable-downloads -->$'
+    matches = list(re.finditer(block, text))
+    if len(matches) != 1:
+        raise ValueError('readme_download_block_missing_or_duplicate')
+    current = re.match(r'\*\*社区版 v([0-9]+\.[0-9]+\.[0-9]+)\*\*', matches[0][1])
+    if not current:
+        raise ValueError('readme_download_version_missing')
+    if tuple(map(int, version.split('.'))) < tuple(map(int, current[1].split('.'))):
+        return {'changed': False, 'reason': 'older_version', 'tag': tag}
+    name = f'maauma-community-{version}-windows-x64.zip'
+    assets = {a['name']: a for a in release['assets'] if a['state'] == 'uploaded' and a['size'] > 0}
+    if name not in assets or 'SHA256SUMS.txt' not in assets:
+        raise ValueError('release_download_assets_missing')
+    if assets[name]['digest'] != 'sha256:' + baseline['source_sha256']:
+        raise ValueError('release_package_baseline_mismatch')
+    urls = _download_urls(version, name)
+    if _domestic_size(urls['domestic']) != assets[name]['size']:
+        raise ValueError('domestic_package_size_mismatch')
+    links = (
+        f"**社区版 {tag}**　[国内完整包]({urls['domestic']}) · [GitHub 完整包]({urls['github']})"
+        f" · [更新说明]({urls['notes']}) · [SHA-256 校验]({urls['checksums']})"
+    )
+    start, end = matches[0].span(1)
+    changed = text[start:end] != links
+    if changed:
+        path.write_text(text[:start] + links + text[end:], encoding='utf-8', newline='\n')
+    return {'changed': changed, 'tag': tag}
+
+
 def _render_release_notes(version: str, tag: str, base_file: str, notes: list[str], repo: str = REPO) -> str:
+    urls = _download_urls(version, base_file, repo)
     bullets = '\n'.join('- ' + n for n in notes)
     return (
         f'# MaaUma {tag}\n\n'
-        f'[Windows x64 完整包](https://github.com/{repo}/releases/download/{tag}/{base_file})'
-        f' · [国内完整包]({COS_ORIGIN}/public/{version}/{base_file})'
-        f' · [SHA-256 校验](https://github.com/{repo}/releases/download/{tag}/SHA256SUMS.txt)\n\n'
+        f"[Windows x64 完整包]({urls['github']})"
+        f" · [国内完整包]({urls['domestic']})"
+        f" · [SHA-256 校验]({urls['checksums']})\n\n"
         f'## 更新与反馈\n\n'
         f'{bullets}\n\n'
         '镜像首次同步需要一些时间。CDK 可留空，MaaUma 免费使用。'
@@ -218,6 +277,7 @@ def main() -> None:
     pub.add_argument('--version', required=True)
     pub.add_argument('--repo', default=REPO)
 
+    sub.add_parser('sync-readme', help='Sync the README with the published stable release')
     args = parser.parse_args()
     if args.action == 'stage':
         res = stage_assets(
@@ -229,6 +289,9 @@ def main() -> None:
             stage_dir=args.stage_dir,
             repo=args.repo,
         )
+    elif args.action == 'sync-readme':
+        latest = json.loads(_gh('api', f'repos/{REPO}/releases/latest', timeout=30))
+        res = sync_readme(Path(__file__).resolve().parents[1], latest)
     else:
         res = publish_draft(stage_dir=args.stage_dir, version=args.version, repo=args.repo)
     print(json.dumps(res, ensure_ascii=False, indent=2))
