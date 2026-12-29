@@ -42,6 +42,9 @@ _ABANDON_MESSAGES = {
     'seed_abandon_read_failed': '未能核实上次准备或游戏页面，原记录未放弃；请继续原任务或重试。',
 }
 
+REASONS['ordinary_career_in_progress'] = '已返回主页并保留普通育成，不计收菜或开种次数。请先完成原局。'
+
+
 def _save(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + '.tmp')
@@ -914,6 +917,13 @@ class SeedCycle:
                         save()
                         progress('检测到已有育成已进入结算页，直接转入收菜与因子阶段')
                         continue
+                if result.get('ordinary_career_preserved'):
+                    from core.autonomous_training.runner import ordinary_skip_verified
+                    if ordinary_skip_verified(result, self.endpoint):
+                        state.update(status='ended', reason='ordinary_career_in_progress', target_met=False)
+                        save()
+                        progress(REASONS[state['reason']])
+                        return self._summary(state, directory)
                 if task == 'plant' and self._verified(task, result) and (not collected_during_plant):
                     adopting = result.get('skipped') is True and cycle['adopt_existing'] and current['number'] == 1
                     if cycle['integrated'] and cycle['max_cycles'] == 1 and not adopting:
@@ -1255,7 +1265,7 @@ class SeedCycle:
     @staticmethod
     def _summary(state, directory):
         complete = state['status'] == 'completed'
-        empty = state['status'] == 'ended' and state.get('reason') == 'seed_already_collected'
+        empty = state['status'] == 'ended' and state.get('reason') in ('seed_already_collected', 'ordinary_career_in_progress')
         cycle = state['config']['cycle']
         single_adopted = complete and cycle['integrated'] and cycle['max_cycles'] == 1 and state['current'].get('adopted_existing') is True
         return dict(kind='seed_cycle', ok=complete or empty, skipped=empty, game_task_complete=complete,

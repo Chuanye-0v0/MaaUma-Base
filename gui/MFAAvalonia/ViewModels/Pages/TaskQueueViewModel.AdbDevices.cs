@@ -18,58 +18,37 @@ namespace MFAAvalonia.ViewModels.Pages;
 public partial class TaskQueueViewModel
 {
     internal static bool IsAdbExecutableAvailable(string? configuredAdbPath = null, string? pathEnvOverride = null, bool checkCommonDirs = true)
+        => MaaUmaAdbDiscovery.Resolve(configuredAdbPath, pathEnvOverride, checkCommonDirs) != null;
+
+    private IList<AdbDeviceInfo> FindAdbDevices(AdbDeviceInfo? saved = null, bool warn = false)
     {
-        if (!string.IsNullOrWhiteSpace(configuredAdbPath)
-            && !string.Equals(configuredAdbPath.Trim(), "adb", StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(configuredAdbPath.Trim(), "adb.exe", StringComparison.OrdinalIgnoreCase))
+        var sw = Stopwatch.StartNew();
+        var devices = MaaProcessor.Toolkit.AdbDevice.Find();
+        if (devices.Count != 0) return devices;
+
+        saved ??= CurrentDevice as AdbDeviceInfo;
+        if (saved == null && Processor.InstanceConfiguration.GetValue(ConfigurationKeys.RememberAdb, true))
+            Processor.InstanceConfiguration.TryGetValue(ConfigurationKeys.AdbDevice, out saved,
+                new UniversalEnumConverter<AdbInputMethods>(), new UniversalEnumConverter<AdbScreencapMethods>());
+
+        var configured = Processor.Config.AdbDevice.AdbPath;
+        var path = MaaUmaAdbDiscovery.Resolve(configured, "", false)
+            ?? MaaUmaAdbDiscovery.Resolve(saved?.AdbPath, "")
+            ?? MaaUmaAdbDiscovery.Resolve(null);
+        if (path == null)
         {
-            if (File.Exists(configuredAdbPath.Trim()))
-                return true;
+            if (warn) ShowMissingAdbWarning();
+            return devices;
         }
-        if (checkCommonDirs)
-        {
-            var baseDir = AppContext.BaseDirectory;
-            string[] candidates =
-            {
-                Path.Combine(baseDir, "adb.exe"),
-                Path.Combine(baseDir, "platform-tools", "adb.exe"),
-                @"C:\Program Files\Netease\MuMuPlayer-12.0\shell\adb.exe",
-                @"C:\Program Files\Netease\MuMu Player 12\shell\adb.exe",
-                @"D:\Program Files\Netease\MuMuPlayer-12.0\shell\adb.exe",
-                @"D:\Program Files\Netease\MuMu Player 12\shell\adb.exe",
-                @"C:\Program Files\Netease\MuMuPlayerGlobal-12.0\shell\adb.exe",
-            };
-            // File.Exists 对无效或不可访问的候选路径返回 false。
-            foreach (var candidate in candidates)
-            {
-                if (File.Exists(candidate))
-                    return true;
-            }
-        }
-        var pathEnv = pathEnvOverride ?? Environment.GetEnvironmentVariable("PATH");
-        if (!string.IsNullOrWhiteSpace(pathEnv))
-        {
-            var exeName = OperatingSystem.IsWindows() ? "adb.exe" : "adb";
-            foreach (var segment in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                if (File.Exists(Path.Combine(segment, exeName)))
-                    return true;
-            }
-        }
-        return false;
+        // Do not select another instance when the recorded one has gone offline.
+        var online = MaaUmaAdbDiscovery.Fallback(path, saved);
+        LoggerHelper.Info($"原生枚举为空，已从本机模拟器与 ADB 找到 {online.Count} 个设备，耗时 {sw.ElapsedMilliseconds}ms");
+        return online;
     }
 
     private (ObservableCollection<object> devices, int index) DetectAdbDevices(bool strictLaunchTarget = false)
     {
-        var sw = Stopwatch.StartNew();
-        var devices = MaaProcessor.Toolkit.AdbDevice.Find();
-        sw.Stop();
-        LoggerHelper.Info($"ADB 设备枚举完成：数量={devices.Count}，耗时={sw.ElapsedMilliseconds}ms");
-        if (devices.Count == 0 && !IsAdbExecutableAvailable(Processor.Config.AdbDevice.AdbPath))
-        {
-            LoggerHelper.Warning($"未找到可用的 ADB 程序（耗时={sw.ElapsedMilliseconds}ms，配置路径={Processor.Config.AdbDevice.AdbPath}）。");
-            ShowMissingAdbWarning();
-        }
+        var devices = FindAdbDevices(warn: true);
         var index = CalculateAdbDeviceIndex(devices, strictLaunchTarget);
         return (new(devices), index);
     }
@@ -78,7 +57,7 @@ public partial class TaskQueueViewModel
     {
         try
         {
-            ToastHelper.Warn("未找到 ADB 程序", "未检测到 adb.exe，请确认已安装/启动模拟器或在设置中指定 ADB 路径。");
+            ToastHelper.Warn("未找到 ADB 程序", "请在「手动配置」选择模拟器目录下的 adb.exe。新版 MuMu 通常位于 nx_main 文件夹。");
         }
         catch (Exception ex)
         {
@@ -277,16 +256,7 @@ public partial class TaskQueueViewModel
             LoggerHelper.Info($"已保存设备的指纹：{savedDevice1.GenerateDeviceFingerprint()}");
 
             // 搜索当前可用的设备
-            var adbSw = Stopwatch.StartNew();
-            var currentDevices = MaaProcessor.Toolkit.AdbDevice.Find();
-            adbSw.Stop();
-            LoggerHelper.Info($"指纹匹配ADB设备枚举完成：数量={currentDevices.Count}，耗时={adbSw.ElapsedMilliseconds}ms");
-            if (currentDevices.Count == 0 && !IsAdbExecutableAvailable(Processor.Config.AdbDevice.AdbPath))
-            {
-                LoggerHelper.Warning($"指纹匹配时未找到可用的 ADB 程序（耗时={adbSw.ElapsedMilliseconds}ms，配置路径={Processor.Config.AdbDevice.AdbPath}）。");
-                ShowMissingAdbWarning();
-            }
-
+            var currentDevices = FindAdbDevices(savedDevice1);
             var preferredDeviceIndex = FindPreferredAdbDeviceIndexByLaunchConfig(currentDevices);
             if (preferredDeviceIndex >= 0)
             {

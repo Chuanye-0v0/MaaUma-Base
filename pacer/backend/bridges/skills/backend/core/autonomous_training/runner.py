@@ -119,6 +119,44 @@ def auto_free_course_available(observed, options):
     )
 
 
+def preserve_ordinary_career(device, observed, report, emit, stop):
+    """Leave a manually played career intact. This is never a harvest or start."""
+    from core.location_navigation import wait_for_transition
+    endpoint = device.endpoint
+    context = device.context
+    if (observed.get('endpoint') != endpoint or stop.is_set()
+            or any(context.get(k) for k in ('formation_only', 'start_submitted', 'prior_submission',
+                                            'pending', 'finish_submitted', 'completion_submitted',
+                                            'factor_selection', 'harvest_skill_attempted'))
+            or any(r.get('action_id') not in ('open_training', 'close_notice') for r in report['records'])):
+        raise RuntimeError('ordinary_career_scope_changed')
+    receipt = device.step('cancel_ordinary_career', stop)
+    report['records'].append({k: v for k, v in receipt.items() if k != 'observation'})
+    if receipt.get('performed') is not True or receipt.get('action_id') != 'cancel_ordinary_career':
+        raise RuntimeError('ordinary_career_cancel_unverified')
+    if 'device_actions' in report:
+        report['device_actions'] += 1
+    home = wait_for_transition(device, stop, receipt['observation'],
+                               lambda state: state.get('page') == 'home',
+                               waiting_pages={'ordinary_career', 'loading', 'unknown'}, endpoint=endpoint)
+    emit(dict(type='progress', message='已取消并返回主页，保留普通育成存档，跳过本次收菜或开种。'))
+    return {**report, 'ok': True, 'last_observation': home, 'skipped': True, 'skip_verified': True,
+            'ordinary_career_preserved': True, 'game_task_complete': False, 'settlement_verified': False,
+            'reason': 'ordinary_career_in_progress', 'skip_reason': 'ordinary_career_in_progress'}
+
+
+def ordinary_skip_verified(result, endpoint):
+    last = result.get('last_observation') or {}
+    records = result.get('records') or []
+    return bool(result.get('ok') is True and result.get('skipped') is True
+                and result.get('ordinary_career_preserved') is True and result.get('skip_verified') is True
+                and result.get('reason') == result.get('skip_reason') == 'ordinary_career_in_progress'
+                and not any(result.get(k) for k in ('dry_run', 'pending', 'start_submitted', 'settlement_verified'))
+                and last.get('page') == 'home' and last.get('endpoint') == endpoint
+                and records and records[-1].get('action_id') == 'cancel_ordinary_career'
+                and records[-1].get('performed') is True)
+
+
 def choose_action(mode, observed, context):
     page, actions = (observed['page'], observed['actions'])
     if mode == 'start':
@@ -295,6 +333,7 @@ def choose_action(mode, observed, context):
         raise RuntimeError('no_safe_action:' + page)
     return action
 NEXT_PAGES = {'open_training': {'training_status', 'new_scenario', 'scenario'}, 'close_notice': {'new_scenario', 'scenario'}, 'forward_harvest': {'history', 'history_summary', 'history_races', 'finish_ready', 'training_rating', 'factor_result'}, 'confirm_history': {'finish_ready'}, 'history_next': {'history_races'}, 'history_scroll': {'history_races'}, 'continue_skill_tutorial': {'skill_tutorial', 'skills'}, 'open_skills': {'skills', 'skill_tutorial'}, 'continue_scenario': {'exam_mode_choice', 'exam_mode', 'trainee'}, 'scenario_next': {'scenario'}, 'confirm_exam_challenge': {'exam_event_notice', 'exam_mode', 'exam_list', 'trainee'}, 'open_exam_event_home': {'exam_tutorial', 'exam_unlock_notice', 'exam_list'}, 'continue_exam_tutorial': {'exam_tutorial', 'exam_unlock_notice', 'exam_list'}, 'continue_exam_unlock': {'exam_list', 'home'}, 'exam_list_home': {'home'}, 'change_exam': {'exam_list'}, 'scroll_exams': {'exam_list'}, 'scroll_exams_up': {'exam_list'}, 'confirm_exam': {'exam_mode', 'exam_detail'}, 'close_exam_detail': {'exam_list', 'exam_mode'}, 'close_exams': {'exam_mode'}, 'confirm_mode': {'trainee'}, 'continue_trainee': {'inheritance'}, 'select_bakushin': {'trainee'}, 'select_scarlet': {'trainee'}, 'select_gold_ship': {'trainee'}, 'select_vodka': {'trainee'}, 'select_urara': {'trainee'}, 'scroll_trainees_up': {'trainee'}, 'scroll_trainees': {'trainee'}, 'auto_inheritance': {'inherit_confirm'}, 'toggle_borrow': {'inherit_confirm'}, 'confirm_inheritance': {'inheritance'}, 'continue_inheritance': {'support_deck'}, 'auto_support': {'auto_support_confirm'}, 'confirm_auto_support': {'support_deck'}, 'continue_support': {'final_confirm', 'final_autonomous', 'autonomous_tutorial'}, 'toggle_event_boost': set(EVENT_BOOST_FINAL_PAGES), 'select_autonomous': {'final_autonomous', 'autonomous_tutorial'}, 'continue_autonomous_tutorial': {'autonomous_tutorial', 'final_confirm', 'final_autonomous'}, 'start_autonomous': {'autonomous_start_notice', 'autonomous_running', 'training_status'}, 'confirm_autonomous_start': {'autonomous_running', 'training_status'}, 'open_training_menu': {'training_menu', 'autonomous_running'}, 'return_home': {'home', 'training_menu'}, 'cancel_training_status': {'home'}}
+NEXT_PAGES['open_training'].add('ordinary_career')
 NEXT_PAGES.update({'inspect_trainee_' + str(i): {'trainee'} for i in range(15)})
 from core.autonomous_training.plant_plan import NEXT_PAGES as PLAN_NEXT_PAGES
 NEXT_PAGES.update(PLAN_NEXT_PAGES)
@@ -401,6 +440,8 @@ class AutonomousRunner:
                     allowed = {'exam_detail'} if previous.startswith('course_') else NEXT_PAGES[previous]
                     if page not in allowed:
                         raise RuntimeError('unexpected_transition:' + previous + '->' + page)
+                if page == 'ordinary_career':
+                    return preserve_ordinary_career(self.device, observed, report, self.emit, self.stop)
                 if mode == 'start' and page == 'exam_detail' and (observed.get('exam_selection_applied') is True):
                     course_name = checked_exam_course(observed, context)
                     if not course_name or not eligible_exam_status(

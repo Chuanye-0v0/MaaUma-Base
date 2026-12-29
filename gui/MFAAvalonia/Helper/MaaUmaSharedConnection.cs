@@ -26,18 +26,8 @@ public sealed record MaaUmaSharedConnection(string AdbPath, string Endpoint)
         if (!string.Equals(path, "adb", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(path, "adb.exe", StringComparison.OrdinalIgnoreCase))
             return Path.GetFullPath(path);
-        var executable = OperatingSystem.IsWindows() ? "adb.exe" : path;
-        var local = Path.Combine(AppContext.BaseDirectory, executable);
-        if (File.Exists(local)) return local;
-        var search = Environment.GetEnvironmentVariable("PATH") ?? "";
-        foreach (var part in search.Split(Path.PathSeparator, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-        {
-            var folder = part.Trim('"');
-            if (!Path.IsPathFullyQualified(folder)) continue;
-            var candidate = Path.Combine(folder, executable);
-            if (File.Exists(candidate)) return Path.GetFullPath(candidate);
-        }
-        return local;
+        return MaaUmaAdbDiscovery.Resolve(path) ?? Path.Combine(AppContext.BaseDirectory,
+            OperatingSystem.IsWindows() ? "adb.exe" : path);
     }
 
     public static MaaUmaSharedConnection FromValues(string adbPath, string address)

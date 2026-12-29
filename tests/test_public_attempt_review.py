@@ -142,3 +142,53 @@ def test_no_fresh_run_from_account_conflict(ctx):
     save(ctx.output/'adapter_result.json',dict(ctx.report,reason='account_connection_conflict'))
     assert not ctx.show()['can_resume']
     assert ctx.invoke('champions_race',ctx.opts)['device_actions']==0 and not ctx.executor.called
+
+
+@pytest.mark.parametrize('task,reason', [('activities', 'daily_races_home_verified'),
+                                        ('daily_rewards', 'daily_rewards_home_verified')])
+def test_daily_runner_receipt_is_scoped_to_its_task_and_original_device(ctx, task, reason):
+    output = ctx.root/'1234567890'/task
+    save(ctx.active, dict(ctx.marker, task=task, output=str(output)))
+    report = dict(kind='daily_activities', ok=True, game_task_complete=True, reason=reason,
+                  pending_race=False, pending_exchange=False, last_observation=dict(page='home', endpoint=TCP))
+    for change in [dict(pending_race=True), dict(pending_exchange=True), dict(pending=True),
+                   dict(reason='daily_rewards_home_verified' if task=='activities' else 'daily_races_home_verified'),
+                   dict(last_observation=dict(page='home', endpoint='127.0.0.1:16416')),
+                   dict(action_outcome=dict(execution_status='uncertain'))]:
+        save(output/'adapter_result.json', dict(report, **change))
+        assert not ctx.b.release_retryable_attempt(ctx.root, TCP)
+    save(output/'adapter_result.json', report)
+    assert ctx.b.release_retryable_attempt(ctx.root, TCP)
+    assert (output/'completed-released.json').exists()
+
+
+def test_stopped_on_races_menu_releases_only_proven_navigation(ctx):
+    output = ctx.root/'1234567890/activities'
+    marker = dict(ctx.marker, task='activities', output=str(output))
+    save(ctx.active, marker)
+    obs = dict(page='races', endpoint=TCP)
+    report = dict(kind='daily_activities', ok=False, game_task_complete=False, reason='operator_stop',
+                  device_actions=1, pending_race=False, pending_exchange=False, last_observation=obs)
+    save(output/'adapter_result.json', report)
+    assert not ctx.b.release_retryable_attempt(ctx.root, TCP)
+    receipt = dict(action_id='open_races', performed=True, endpoint=TCP, source_page='home',
+                   source_frame_sha256='old', observation=obs)
+    journal = dict(action_id='open_races', source_frame_sha256='old', execution_status='executed',
+                   decision='verify_postcondition', observed_page='races')
+    save(output/'1-receipt.json', receipt)
+    save(output/'recovery/last-action.json', dict(journal, execution_status='uncertain'))
+    assert not ctx.b.release_retryable_attempt(ctx.root, TCP)
+    save(output/'recovery/last-action.json', journal)
+    for change in [dict(performed=False), dict(action_id='exchange'), dict(endpoint='127.0.0.1:16416')]:
+        save(output/'1-receipt.json', dict(receipt, **change))
+        assert not ctx.b.release_retryable_attempt(ctx.root, TCP)
+    save(output/'1-receipt.json', receipt)
+    for change in [dict(pending_race=True), dict(pending_exchange=None), dict(device_actions=2),
+                   dict(action_outcome=dict(decision='pause_account')), dict(kind='daily_rewards')]:
+        save(output/'adapter_result.json', dict(report, **change))
+        assert not ctx.b.release_retryable_attempt(ctx.root, TCP)
+    save(output/'adapter_result.json', report)
+    assert ctx.b.release_retryable_attempt(ctx.root, TCP)
+    assert json.loads((output/'retry-released.json').read_bytes()) == marker
+    assert json.loads((output/'adapter_result.json').read_bytes()) == report
+    assert not ctx.executor.called

@@ -73,7 +73,7 @@ public partial class TaskQueueViewModel
 
         if (matchedDevice == null)
         {
-            var currentDevices = MaaProcessor.Toolkit.AdbDevice.Find();
+            var currentDevices = FindAdbDevices(selected.Info);
             matchedDevice = currentDevices.FirstOrDefault(SameTarget);
 
             if (matchedDevice != null)

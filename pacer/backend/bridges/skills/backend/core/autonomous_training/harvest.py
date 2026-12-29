@@ -445,6 +445,7 @@ HARVEST_ACTION_PAGES.update(delete_expired_training='maintenance_expired',
                             close_expired_training='maintenance_cleared')
 for _entry in ('forward_harvest','open_training','close_notice'):
     NEXT_PAGES[_entry] = set(NEXT_PAGES.get(_entry,())) | {'maintenance_expired'}
+NEXT_PAGES['open_training'].add('ordinary_career')
 NEXT_PAGES.update(delete_expired_training={'maintenance_cleared','home','scenario'},
                   close_expired_training={'home','scenario'})
 
@@ -1060,6 +1061,9 @@ class HarvestRunner:
                         observed = self.device.capture()
                         if observed['actions'] or (observed['page'] not in {'team_rank_update', 'team_rank_reward', 'history_summary', 'training_rating', 'factor_confirm', 'skill_evolution_select', 'skill_evolution_confirm'} and (not (observed['page'] in {'unknown', 'loading'} and context.get('formation_save_confirmed') is True))):
                             break
+                if observed.get('page') == 'ordinary_career':
+                    from core.autonomous_training.runner import preserve_ordinary_career
+                    return preserve_ordinary_career(self.device, observed, report, self.emit, self.stop)
                 if observed.get('page') in ('maintenance_expired','maintenance_cleared'):
                     if observed.get('endpoint')!=self.device.endpoint:
                         raise RuntimeError('expired_training_endpoint_changed')

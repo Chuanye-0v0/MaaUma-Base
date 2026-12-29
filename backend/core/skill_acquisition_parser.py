@@ -213,17 +213,21 @@ else:
     def _read_name_rapidocr(crop: np.ndarray) -> dict[str, Any]:
         candidates: list[dict[str, Any]] = []
         saw_badge = False
+        exam_badge = False
         for upscale in (2, 3):
             items = _rapidocr_ocr_data(crop, upscale=upscale)
             text, confidence = _rapidocr_join_text(items)
-            saw_badge |= "进化条件" in text or "可进化" in text
+            exam_badge |= "考试加成" in "".join(text.split())
+            saw_badge |= "进化条件" in text or "可进化" in text or exam_badge
             normalized = _normalize_ocr_text(text)
             if normalized:
                 candidates.append({'variant': f'rapidocr_up{upscale}', 'text': normalized, 'confidence': round(min(1.0, confidence), 4)})
                 if active_harvest_ocr() is not None and confidence >= 0.94 and not saw_badge and len(normalized) >= 2 and re.search('[\\u3400-\\u9fff]', normalized):
                     break
         if saw_badge and crop.shape[0] >= 24 and crop.shape[1] > 48:
-            inset = crop[min(10, crop.shape[0] // 4):48, 32:]
+            # The exam label sits above the name. Keep the leading glyph when clearing it.
+            left = 0 if exam_badge else 32
+            inset = crop[min(10, crop.shape[0] // 4):48, left:]
             for upscale in (2, 3):
                 text, confidence = _rapidocr_join_text(_rapidocr_ocr_data(inset, upscale=upscale))
                 normalized = _normalize_ocr_text(text)
@@ -272,7 +276,7 @@ else:
         compact = re.sub(r"\s+", "", text).strip("|_-")
         # Stickers can merge with either end of the name during skill collection.
         compact = re.sub(r"[〇○◎，,。．.!！?？:：;；<>（）()]+$", "", compact)
-        compact = re.sub(r"^(?:(?:达成)?进化条件|可进化)+|(?:(?:达成)?进化条件|可进化)+$", "", compact)
+        compact = re.sub(r"^(?:(?:达成)?进化条件|可进化|考试加成)+|(?:(?:达成)?进化条件|可进化|考试加成)+$", "", compact)
         return compact.rstrip("，,。．.!！?？:：;；")
 
 

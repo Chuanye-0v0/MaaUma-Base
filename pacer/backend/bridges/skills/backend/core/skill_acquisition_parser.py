@@ -268,7 +268,7 @@ else:
     def _strip_evolution_badge_noise(text: str) -> str:
         cleaned = str(text or '')
         for _ in range(3):
-            updated = re.sub(r'^(?:达成)?进化条件|^可进化|(?:达成)?进化条件$|可进化$', '', cleaned)
+            updated = re.sub(r'^(?:达成)?进化条件|^可进化|^考试加成|(?:达成)?进化条件$|可进化$|考试加成$', '', cleaned)
             if updated == cleaned:
                 break
             cleaned = updated
@@ -277,10 +277,12 @@ else:
     def _read_name_rapidocr(crop: np.ndarray) -> dict[str, Any]:
         candidates: list[dict[str, Any]] = []
         saw_badge_noise = False
+        exam_badge = False
         for upscale in (2, 3):
             items = _rapidocr_ocr_data(crop, upscale=upscale)
             text, confidence = _rapidocr_join_text(items)
-            if any(badge in text for badge in ('进化条件', '达成进化条件', '可进化')):
+            exam_badge |= "考试加成" in "".join(text.split())
+            if exam_badge or any(badge in text for badge in ('进化条件', '达成进化条件', '可进化')):
                 saw_badge_noise = True
             normalized = _strip_evolution_badge_noise(_normalize_ocr_text(text))
             if normalized:
@@ -288,7 +290,9 @@ else:
                 if active_harvest_ocr() is not None and confidence >= 0.94 and not saw_badge_noise and len(normalized) >= 2 and re.search('[\\u3400-\\u9fff]', normalized):
                     break
         if (not candidates or saw_badge_noise) and (crop.shape[0] >= 24) and (crop.shape[1] > 48):
-            badge_cleared = crop[min(10, crop.shape[0] // 4):min(48, crop.shape[0]), 32:]
+            # The exam label sits above the name. Keep the leading glyph when clearing it.
+            left = 0 if exam_badge else 32
+            badge_cleared = crop[min(10, crop.shape[0] // 4):min(48, crop.shape[0]), left:]
             if badge_cleared.size:
                 for upscale in (2, 3):
                     text, confidence = _rapidocr_join_text(_rapidocr_ocr_data(badge_cleared, upscale=upscale))

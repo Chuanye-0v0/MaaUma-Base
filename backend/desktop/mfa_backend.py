@@ -67,6 +67,43 @@ def failed_checkpoint_retry(options, result, endpoint):
     """A current-account task cannot retry a named batch checkpoint."""
     return False
 
+def _settled_daily_output(task, result, output, endpoint):
+    # Both daily buttons share one runner kind. Never infer settlement from
+    # that label alone, and never turn a stopped run into a successful run.
+    done = {'activities': 'daily_races_home_verified', 'daily_rewards': 'daily_rewards_home_verified'}
+    observed = result.get('last_observation') or {}
+    outcome = result.get('action_outcome') or {}
+    if (task not in done or result.get('pending_race') is not False
+            or result.get('pending_exchange') is not False or result.get('pending')
+            or result.get('dry_run') or result.get('account_conflict')
+            or result.get('reason') in {'account_connection_conflict', 'daily_previous_run_unsettled'}
+            or not same_endpoint(observed.get('endpoint'), endpoint)):
+        return False
+    last = output / 'recovery/last-action.json'
+    journal = json.loads(last.read_bytes()) if last.exists() else {}
+    if any(row.get('execution_status') == 'uncertain' or row.get('decision') == 'pause_account'
+           for row in (outcome, journal)):
+        return False
+    if observed.get('page') == 'home':
+        return ((result.get('ok') is True and result.get('game_task_complete') is True
+                 and result.get('reason') == done[task])
+                or (result.get('ok') is False and result.get('game_task_complete') is False
+                    and result.get('recovered_home') is True))
+    # Stopped after opening the races menu. Check the sole input against
+    # the matching journal, not just the last visible page.
+    receipts = list(output.glob('*-receipt.json'))
+    if (task != 'activities' or result.get('ok') is not False or result.get('game_task_complete') is not False
+            or observed.get('page') != 'races' or result.get('device_actions') != 1 or len(receipts) != 1):
+        return False
+    receipt = json.loads(receipts[0].read_bytes())
+    after = receipt.get('observation') or {}
+    return (receipt.get('performed') is True and receipt.get('source_page') == 'home'
+            and receipt.get('action_id') == journal.get('action_id') == 'open_races'
+            and journal.get('execution_status') == 'executed' and journal.get('decision') == 'verify_postcondition'
+            and receipt.get('source_frame_sha256') and receipt['source_frame_sha256'] == journal.get('source_frame_sha256')
+            and journal.get('observed_page') == after.get('page') == 'races'
+            and same_endpoint(receipt.get('endpoint'), endpoint) and same_endpoint(after.get('endpoint'), endpoint))
+
 def release_retryable_attempt(root, endpoint, *, request_task=None, request_options=None):
     """Archive a finished failed attempt's occupancy marker, preserving evidence.
 
@@ -90,7 +127,10 @@ def release_retryable_attempt(root, endpoint, *, request_task=None, request_opti
             if len(relative.parts) != 2 or relative.parts[-1] != attempt.get('task') or not same_endpoint(attempt.get('endpoint'), endpoint):
                 return False
             result = json.loads((output / 'adapter_result.json').read_text(encoding='utf8'))
-            if result.get('kind', attempt['task']) != attempt['task']:
+            if result.get('kind') == 'daily_activities':
+                if not _settled_daily_output(attempt['task'], result, output, endpoint):
+                    return False
+            elif result.get('kind', attempt['task']) != attempt['task']:
                 return False
             if attempt['task'] == 'monthly_match':
                 from desktop.mfa_monthly_match import classify
@@ -851,6 +891,10 @@ class CurrentAccountBackend:
                 accepted_skip = skipped_result_verified(result, task, self.endpoint)
                 if task == 'limited_legend':
                     accepted_skip = accepted_skip and bool(options.get('skip_when_unavailable', True))
+            if task in ('harvest', 'plant') and result.get('ordinary_career_preserved'):
+                from core.autonomous_training.runner import ordinary_skip_verified
+                complete = False
+                accepted_skip = not stop.is_set() and ordinary_skip_verified(result, self.endpoint)
             result = {**base, **result, 'ok': bool(complete or accepted_skip), 'game_task_complete': bool(complete), 'skip_verified': bool(accepted_skip), 'output_dir': str(output)}
             if stop.is_set():
                 result['reason'] = 'operator_stop'

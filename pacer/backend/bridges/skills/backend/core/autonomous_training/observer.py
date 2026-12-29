@@ -275,16 +275,28 @@ def observe(raw, tokens, required_variant=None, *, image=None, evolution_policy=
         found = detect_running_menu(image)
         return found['point'] if found else None
 
-    def seconds():
+    def countdowns(source):
         matches = []
-        for token in good:
+        for token in source:
             match = re.fullmatch('(?:还有)?(\\d+):(\\d\\d):(\\d\\d)', token['text'])
             chinese = re.fullmatch('还有(\\d+):(\\d\\d)分(\\d\\d)', token['text'])
             marked = re.fullmatch('[①D]还有(\\d+):(\\d\\d)[：:](\\d\\d)', token['text']) if token['text'].startswith('①') or within(token, (300, 1080, 500, 1150)) else None
             if match or chinese or marked:
                 hours, minutes, value = map(int, (match or chinese or marked).groups())
                 matches.append(hours * 3600 + minutes * 60 + value)
+        return matches
+
+    def seconds():
+        matches = countdowns(good)
         return matches[0] if len(matches) == 1 else None
+
+    def ordinary_career_conflict():
+        # Weak or duplicate timers can veto Cancel, never authorize a timed action.
+        words = ('自主训练', '前往养成', '剩余时间', '连接已断开', '即将返回游戏标题页面',
+                 '是否删除', '是否要删除', '删除确认', '确认删除', '确定删除')
+        modal = [dict(t, text=t['text'].replace(' ', '').replace('：', ':'))
+                 for t in tokens if t.get('text') and t.get('bbox')]
+        return any(word in t['text'] for t in modal for word in words) or bool(countdowns(modal))
 
     def aptitude(label):
         label_token = find(label)
@@ -310,6 +322,18 @@ def observe(raw, tokens, required_variant=None, *, image=None, evolution_policy=
     disconnected = disconnect_button(image, tokens)
     if disconnected:
         result.update(page='connection_interrupted', actions={'return_title_after_disconnect': disconnected})
+        return result
+    # Race days and finales can omit the turn count. Require the save dialog
+    # and its controls independently of the goal text. Expose only Cancel.
+    if (find('继续养成', (180, 220, 540, 470))
+            and find('删除数据', (430, 320, 700, 550))
+            and find('继续', (360, 750, 700, 1060))
+            and (has('养成目标') or has('养成中优俊少女'))
+            and not ordinary_career_conflict()):
+        cancel = find('取消', (20, 750, 350, 1060))
+        if cancel and _control_enabled(image, cancel):
+            result['page'] = 'ordinary_career'
+            action('cancel_ordinary_career', cancel)
         return result
     running_menu = menu_icon_point()
     tutorial_button = find('继续', (220, 1140, 500, 1260)) or find('关闭', (220, 1140, 500, 1260))

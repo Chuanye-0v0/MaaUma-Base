@@ -700,6 +700,10 @@ class CurrentAccountBackend:
                 accepted_skip = skipped_result_verified(result, task, self.endpoint)
                 if task == 'limited_legend':
                     accepted_skip = accepted_skip and bool(options.get('skip_when_unavailable', True))
+            if task in ('harvest', 'plant') and result.get('ordinary_career_preserved'):
+                from core.autonomous_training.runner import ordinary_skip_verified
+                complete = False
+                accepted_skip = not stop.is_set() and ordinary_skip_verified(result, self.endpoint)
             result = {**base, **result, 'ok': bool(complete or accepted_skip), 'game_task_complete': bool(complete), 'skip_verified': bool(accepted_skip), 'output_dir': str(output)}
             if stop.is_set():
                 result['reason'] = 'operator_stop'

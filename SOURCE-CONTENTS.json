@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.33",
+  "based_on_version": "0.8.34",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -645,6 +645,7 @@
     "gui/MFAAvalonia/Helper/MaaUmaActivationView.PublicAttempts.cs",
     "gui/MFAAvalonia/Helper/MaaUmaActivationView.Updates.cs",
     "gui/MFAAvalonia/Helper/MaaUmaActivationView.cs",
+    "gui/MFAAvalonia/Helper/MaaUmaAdbDiscovery.cs",
     "gui/MFAAvalonia/Helper/MaaUmaConnectionSettingsView.cs",
     "gui/MFAAvalonia/Helper/MaaUmaDailyScreenshotPolicy.cs",
     "gui/MFAAvalonia/Helper/MaaUmaErrorFeedbackPanel.cs",
@@ -3167,6 +3168,7 @@
     "tests/test_daily_launch_reports.py",
     "tests/test_daily_legend_epithet_086.py",
     "tests/test_daily_navigation_guides.py",
+    "tests/test_daily_ordinary_career.py",
     "tests/test_daily_queue_stop_signal.py",
     "tests/test_daily_runtime_permission_feedback.py",
     "tests/test_daily_selection_refactor.py",

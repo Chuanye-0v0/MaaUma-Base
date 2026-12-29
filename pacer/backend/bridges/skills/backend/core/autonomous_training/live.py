@@ -35,6 +35,9 @@ ACTION_PAGES.update(plant_support.ACTION_PAGES)
 ACTION_PAGES.update({'inspect_trainee_' + str(i): 'trainee' for i in range(15)})
 HARVEST_ACTIONS.update(HARVEST_ACTION_PAGES)
 START_ACTIONS = set(ACTION_PAGES) - (HARVEST_ACTIONS - {'open_training', 'close_notice'})
+ACTION_PAGES['cancel_ordinary_career'] = 'ordinary_career'
+HARVEST_ACTIONS.add('cancel_ordinary_career')
+START_ACTIONS.add('cancel_ordinary_career')
 FAST_NAVIGATION = {'return_home', 'cancel_training_status', 'close_exam_detail', 'close_exams', 'close_trained_detail', 'formation_home'}
 SETTLEMENT_FAST_WAIT = frozenset({
     'select_skill_evolution', 'scroll_skill_evolution',
@@ -217,6 +220,11 @@ def authorize_action(action, observed, context):
         raise RuntimeError('event_boost_adjustment_not_required')
     if action in ('select_autonomous', 'start_autonomous') and event_boost_change_required(observed, context):
         raise RuntimeError('event_boost_adjustment_required')
+    if action == 'cancel_ordinary_career':
+        point = observed.get('actions', {}).get(action, {}).get('point')
+        if (not point or not (20 <= point[0] < 350 and 750 <= point[1] < 1060)
+                or context.get('start_submitted') or context.get('pending')):
+            raise RuntimeError('ordinary_career_cancel_unverified')
     if action == 'forward_harvest' and (mode != 'harvest' or observed.get('remaining_seconds') != 0):
         raise RuntimeError('training_not_finished')
     if action == 'return_harvest_skills':

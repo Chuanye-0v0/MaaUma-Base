@@ -138,3 +138,48 @@ def test_selected_rows_and_green_button_settle_without_double_tap(
     assert result.stop_reason == expected
     count = int(expected == "confirmation_opened")
     assert adapter.tap_plus.call_count == adapter.open_confirmation.call_count == count
+
+
+def test_exam_badge_survives_scroll_with_same_name_price_and_description(monkeypatch):
+    from core import skill_acquisition_parser as parser
+    from core import skill_purchase_live_adapter as adapter
+
+    assert parser._normalize_ocr_text("考试加成") == ""
+    assert parser._normalize_ocr_text("考试 加成 保持步伐") == "保持步伐"
+    assert parser._normalize_ocr_text("达成进化条件 全神贯注 考试加成") == "全神贯注"
+    assert parser._normalize_ocr_text("考试加成全神贯注可进化") == "全神贯注"
+    assert parser._normalize_ocr_text("保考试加成持") == "保考试加成持"
+    assert parser._normalize_ocr_text("考试加速") == "考试加速"
+
+    # The same row shifts up in the list between planning and selection.
+    # The first crop contains the pink exam bonus label, the second does not.
+    monkeypatch.setattr(parser, "_rapidocr_ocr_data", lambda crop, **kw: (
+        "全神贯注 考试加成" if crop.shape[0] == 50 else
+        "全神贯注" if crop.shape[1] == 370 else "神贯注", .99))
+    monkeypatch.setattr(parser, "_rapidocr_join_text", lambda data: data)
+    monkeypatch.setattr(parser, "active_harvest_ocr", lambda: {})
+    first = parser._read_name_rapidocr(np.zeros((50, 370, 3), dtype=np.uint8))
+    assert first["text"] == "全神贯注"
+    assert all(item["text"] == first["text"] for item in first["candidates"])
+    assert any("badge_cleared" in item["variant"] for item in first["candidates"])
+    review = dict(
+        item_id="cn:全神贯注", observed_name=first["text"], required_description_token="在最后冲刺阶段的关键时刻速度提升",
+        observed_final_cost=323, rarity_or_icon_type="gold", discount_percent=10, hint_level=1,
+        current_run_scope_only=True, source_report_sha256="a"*64)
+    live = dict(
+        name="全神贯注", cost=323, rarity="gold", discount_percent=10, hint_level=1,
+        acquired=False, plus_available=True, description="在最后冲刺阶段的关键时刻速度提升",
+        field_confidence={"cost": .95}, unknown_reason=[],
+        ocr_raw={"name_candidates": [{"text": "全神贯注", "confidence": .99}]})
+
+    def match(**override):
+        return adapter._semantic_review_match_confidence(
+            {**live, **override}, review, allow_partial=False)
+
+    assert match() == .99
+    assert match(cost=324) is None
+    assert match(name="最后冲刺") is None
+    assert match(discount_percent=20) is None
+    assert match(unknown_reason=["row_partially_visible"]) is None
+    assert match(description="其他说明") is None
+    assert match(acquired=True) is None
