@@ -74,3 +74,9 @@ python -m pip install -r requirements.txt
 - **空目录组装**：`python -IB scripts/build.py build --skill-assets <skill-assets.zip> --work .build/compile` 后执行 `python -IB scripts/build.py assemble-release --work .build/compile --runtime-base <runtime-base.zip> --output .build/assembled --zip-output ... --source-zip-output ...`。
 - **增量补丁与离线门禁**：使用 `scripts/build_release_patches.py build-and-rehearse` 基于 `release/baselines.json` 生成近 12 版双通道增量包，并用上一版完整包实演升级、保留用户数据、回滚与窗口外全包回退。
 - **小尺寸 PNG 审核准入**：受白名单目录约束的小型 `.png` 资产需在 `release/approved-png-assets.json` 登记来源、尺寸、字节数与 SHA-256；`gui/MFAAvalonia/Assets/SkillLibrary/` 图标库继续独立打包注入。
+
+### 正式版下载入口
+
+GitHub 正式版公开和 main 分支更新 release/baselines.json 时，readme_release.yml 都会检查最新正式版。两步顺序不限。只有完整包摘要与基线相符、校验文件已上传且国内包大小一致，才会更新 README 的 stable-downloads 区域。请保留两行注释，使用说明写在区域外。
+
+如国内镜像尚未就绪，待文件可用后在 Actions 中重新运行「Sync release downloads in README」。同一版本链接未变时不会产生提交。下次发版前先同步 main，以带上自动生成的下载入口。

@@ -2,9 +2,11 @@
 
 MaaUma 是面向《闪耀！优俊少女》国服的 Windows 桌面工具，支持日常任务、常规育成和历战种马。
 
-**UAF 育成**　日活「开种」可选 UAF，使用游戏内自主训练。需要 W2 时请使用育成中心。
+**UAF 育成**　日活「开种」使用游戏内自主训练。要选择育成策略，请打开「育成中心 → 育成配置 → 目标与策略」。
 
-**社区版 v0.8.15**　[国内完整包](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.15/maauma-community-0.8.15-windows-x64.zip) · [GitHub 完整包](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.15/maauma-community-0.8.15-windows-x64.zip) · [更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.15) · [SHA-256 校验](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.15/SHA256SUMS.txt)
+<!-- stable-downloads -->
+**社区版 v0.8.33**　[国内完整包](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.33/maauma-community-0.8.33-windows-x64.zip) · [GitHub 完整包](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.33/maauma-community-0.8.33-windows-x64.zip) · [更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.33) · [SHA-256 校验](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.33/SHA256SUMS.txt)
+<!-- /stable-downloads -->
 
 ## 安装与更新
 
@@ -14,7 +16,7 @@ GitHub 和国内下载继续免费提供。Mirror 酱下载加速为可选项（
 | --- | --- |
 | 第一次使用，或版本早于 0.8.0 | 下载 Windows x64 完整包，解压到新的可写目录，双击 `打开MaaUma.cmd`。迁移前请保留旧目录。 |
 | 已安装 0.8 系列社区版 | 停止任务，在「系统设置 → 更新与反馈」检查更新，再点「安装并重开」。可先检查目标版本和本次下载方式。 |
-| 无法在线更新 | 请从上方下载相同版本的 Windows 完整包，解压到新目录后导入本地设置。 |
+| 无法在线更新 | 请从[最新正式版](https://github.com/Chuanye-0v0/MaaUma-Base/releases/latest)下载 Windows x64 完整包，解压到新目录后导入本地设置。 |
 
 从旧目录迁移时，在「系统设置 → 更新与反馈」选择「从旧版导入本地设置…」，先预览再导入。升级后核对模拟器、当前方案和资源使用设置。请勿将源码包或增量包直接解压覆盖安装目录。
 
@@ -24,7 +26,7 @@ GitHub 和国内下载继续免费提供。Mirror 酱下载加速为可选项（
 - **育成配置**　选择剧本与方案，设置马娘、卡组、继承、赛程和目标。凯旋门支持[内置策略与权重](docs/LARC-OPEN.md)。旧方案如暂时不可用，原数据会保留，可切换或新建方案。
 - **学技与收尾**　先保存技能清单，再按日期选择档位、折扣、数量和 Pt 预算。终局学习单独设置。没有可用清单时跳过购买。
 - **历战种马**　可与日活收菜共用因子方案。免费、体力和萝卜重抽分别设置，开局前请核对授权。详见[技能清单与因子方案](docs/pacer-skill-routes.md)。
-- **UAF**　选好方案后点击「核对并启动 UAF」。常规育成使用 W2（`uaf.w2.regular`），历战种马使用 W2-Parent（`uaf.w2.parent`）。可指定五维目标、最高失败率、马娘和衣装，并按个人目标添加赛程。
+- **UAF**　选好方案后点击「核对并启动 UAF」。新方案的常规育成默认用 R3 Reserve，历战种马默认用 R3 GaugeUE，也可试用 R6.5 历战种马。已有方案保留原选择。可指定五维目标、最高失败率、马娘和衣装，并按个人目标添加赛程。
   - 缺 TP 时可按需启用 TP 药或萝卜。两项默认关闭，开局补给上限按整轮累计，续跑不重置，独立于因子重抽。
   - 「育成条件」可设连续局数、人工交接和条件检查点。监控不达标或关键证据不足时保留本局，等待手动确认。只有结算返回主页才计入完成数。暂停时保留当前局，也可选择本局结束后不再开下一局。
   - 「学技与收尾」可按育成日期指定技能清单、最低折扣、数量和每次预算。人工交接优先，同一天不重复购买。终局清单单独设置。
@@ -32,7 +34,9 @@ GitHub 和国内下载继续免费提供。Mirror 酱下载加速为可选项（
 
 ## 问题反馈
 
-从 0.8.18 起，日活和 Pacer 可以直接提交停机报告。
+**提交复盘**　在公版「育成中心 → 复盘与反馈」选择本机的一局记录，点「提交复盘」。预览文字并勾选同意提交后，点「确认提交」。成功后会显示 BF 单号。复盘不附带截图、配置或原始日志。
+
+**提交停机报告**
 
 1. 日活在日志旁点「查看并提交失败报告」。Pacer 在「运行总览」里点「查看并提交停止报告」。
 2. 先在本机核对文字和游戏画面。默认只发脱敏文字。要附图，请先检查昵称、账号等信息，再勾选「附带这张停机截图」。图片不会自动打码。没有本次截图时仍可发文字，不会补截当前屏幕。

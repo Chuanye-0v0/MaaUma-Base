@@ -212,6 +212,49 @@ class TagReleasePipelineTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'refusing_to_modify_published_release'):
                     pgd.publish_draft(stage_dir=stage_dir, version='0.8.16')
 
+    def test_readme_sync_only_updates_latest_verified_stable_links(self):
+        with TemporaryDirectory() as tmp, patch.object(pgd, '_domestic_size', return_value=42) as size:
+            root = Path(tmp)
+            (root / 'release').mkdir()
+            baseline = root / 'release/baselines.json'
+            path = root / 'README.md'
+            original = ('# MaaUma\n\n<!-- stable-downloads -->\n**社区版 v0.8.9**　old\n'
+                        '<!-- /stable-downloads -->\n\nHistory v0.8.9\n')
+            path.write_text(original, encoding='utf-8')
+            name = 'maauma-community-0.8.10-windows-x64.zip'
+            release = dict(tag_name='v0.8.10', draft=False, prerelease=False, published_at='2026-12-01',
+                           assets=[dict(name=name, size=42, state='uploaded', digest='sha256:abc'),
+                                   dict(name='SHA256SUMS.txt', size=32, state='uploaded')])
+            for fields in (dict(draft=True), dict(prerelease=True), dict(published_at=None),
+                           dict(tag_name='v0.8.10-beta.1')):
+                self.assertFalse(pgd.sync_readme(root, dict(release, **fields))['changed'])
+            baseline.write_text('{"versions":{}}')
+            self.assertEqual(pgd.sync_readme(root, release)['reason'], 'waiting_for_baseline')
+            baseline.write_text('{"versions":{"0.8.10":{"source_sha256":"abc"},"0.8.9":{}}}')
+            with self.assertRaisesRegex(ValueError, 'assets_missing'):
+                pgd.sync_readme(root, dict(release, assets=release['assets'][:1]))
+            with self.assertRaisesRegex(ValueError, 'baseline_mismatch'):
+                pgd.sync_readme(root, dict(release, assets=release['assets'] + [dict(release['assets'][0], digest='bad')]))
+            size.assert_not_called()
+            size.return_value = 41
+            with self.assertRaisesRegex(ValueError, 'size_mismatch'):
+                pgd.sync_readme(root, release)
+            self.assertEqual(path.read_text(encoding='utf-8'), original)
+            size.return_value = 42
+            self.assertTrue(pgd.sync_readme(root, release)['changed'])
+            updated = path.read_text(encoding='utf-8')
+            self.assertTrue(updated.endswith('History v0.8.9\n'))
+            self.assertIn('**社区版 v0.8.10**', updated)
+            for url in pgd._download_urls('0.8.10', name).values():
+                self.assertIn(url, updated)
+            self.assertFalse(pgd.sync_readme(root, release)['changed'])
+            self.assertEqual(pgd.sync_readme(root, dict(release, tag_name='v0.8.9'))['reason'], 'older_version')
+            for broken in (updated + updated, '# Missing'):
+                path.write_text(broken, encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'block_missing_or_duplicate'):
+                    pgd.sync_readme(root, release)
+                self.assertEqual(path.read_text(encoding='utf-8'), broken)
+
     def test_workflow_brake_guards_present(self):
         draft_wf = (ROOT / '.github/workflows/maauma_draft_release.yml').read_text(encoding='utf-8')
         self.assertIn("tags:\n      - 'v*'", draft_wf)

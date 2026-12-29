@@ -9,6 +9,7 @@
     ".github/ISSUE_TEMPLATE/config.yml",
     ".github/workflows/maauma_draft_release.yml",
     ".github/workflows/mirrorchyan_release.yml",
+    ".github/workflows/readme_release.yml",
     ".gitignore",
     "LICENSE",
     "MaaUma.Entry.deps.json",
