@@ -263,6 +263,10 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                 }}));
                 if(parent && kind=="career")
                 {
+                    Children.Add(SettingsCard(prefix+"LastBetCard",new UafLastBet(options,prefix,value=>{
+                        options[UafLastBet.Key]=value;
+                        Emit();
+                    })));
                     var chase=new CheckBox {
                         Name=prefix+"UafParentUeFinish",
                         Content="种马终局冲 UE",

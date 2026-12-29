@@ -47,7 +47,7 @@ internal sealed class UafRunOptions
     internal static string StrategyUpdateHint(bool parent,string id)
     {
         if(parent)return id=="uaf.n1p0.gauge_ue"
-            ? "N1 根据体力、赛程和项目等级选择训练与相谈，遵守方案的失败率上限。"
+            ? "N1 根据体力、赛程和项目等级选择训练与相谈，平时遵守方案的失败率上限。"
             : "当前方案保留旧版策略。如需更换，请选择历战种马 N1 并保存方案。";
         return id=="uaf.n1l.reserve" ? ""
             : "可在上方选择战马 N1，沿用方案的失败率上限。未切换时保持原策略。";
@@ -75,6 +75,7 @@ internal sealed class UafRunOptions
         strategyPicker.SelectedIndex>=0&&strategyPicker.SelectedIndex<strategyChoices.Length
             ?strategyChoices[strategyPicker.SelectedIndex]:strategyChoices[0];
     private readonly JObject config, setup;
+    private readonly UafLastBet? lastBet;
     private readonly bool parent;
     private int careers=1;
     private readonly TextBlock summary=Text("");
@@ -184,6 +185,11 @@ internal sealed class UafRunOptions
         Panel.Children.Add(stratRow);
         Panel.Children.Add(strategyLabel);
         Panel.Children.Add(updateHint);
+        if(parent)
+        {
+            lastBet=new UafLastBet(config,"Run");
+            Panel.Children.Add(lastBet);
+        }
         Panel.Children.Add(Text("目标属性    "+GoalLine(config,parent)));
         if(config.SelectToken("manual_handoff.dates") is JArray stops){
             var times=stops.OfType<JObject>().Where(d=>(bool?)d["enabled"]!=false)
@@ -371,6 +377,7 @@ internal sealed class UafRunOptions
             ["evolution_policy"]=config.SelectToken("arc_policy.evolution_policy")?.DeepClone(),
             ["skill_target"]=config.SelectToken("arc_policy.final_target")?.DeepClone()
         };
+        if(parent && lastBet?.Value is string mode)request[UafLastBet.Key]=mode;
         if(proposedFanRace!=null&&selected.ContainsValue(proposedFanRace))request["fan_race"]=proposedFanRace;
         if(finish.SelectedIndex==2){
             request["skill_list"]=list?.DeepClone();
@@ -392,5 +399,49 @@ internal sealed class UafRunOptions
         request["target"]=new JArray(TargetValues(config,parent));
         CareerRunSettings.Apply(config,request,careers);
         return request;
+    }
+}
+
+// Shared by the parent strategy editor and the request form. A missing setting
+// displays as off, but opening an old plan must not add fields to it.
+internal sealed class UafLastBet : StackPanel
+{
+    internal const string Key="uaf_parent_last_bet";
+    private static readonly (string Id,string Caption,string Note)[] Modes=[
+        ("off","关","最后一练也遵守平时的训练失败率上限。"),
+        ("ue","只冲 UE","仅决赛前最后一练原本只能休息，且预计成功后能跨过 UE 线时，才允许尝试失败率最高 50% 的训练。"),
+        ("ue_or_color","冲 UE 或补色","仅决赛前最后一练原本只能休息时，才可放宽至 50% 失败率，争取跨过 UE 线或让第二个颜色达到 400。可能跌出 UE 时优先保分。")
+    ];
+    internal string? Value { get; private set; }
+
+    internal static string? EnabledCaption(JObject? options) =>
+        Modes.FirstOrDefault(m=>m.Id!="off" && m.Id==options.Str(Key)).Caption;
+
+    internal UafLastBet(JObject options,string prefix,Action<string>? changed=null)
+    {
+        Name=prefix+"UafLastBet";
+        Spacing=6;
+        Value=Modes.FirstOrDefault(m=>m.Id==options.Str(Key)).Id;
+        var group=Guid.NewGuid().ToString("N");
+        var row=new WrapPanel();
+        var note=new TextBlock { TextWrapping=TextWrapping.Wrap };
+        Children.Add(new TextBlock {Text="末练冒险",FontWeight=FontWeight.SemiBold});
+        foreach(var mode in Modes)
+        {
+            var button=new RadioButton {
+                Name=prefix+"LastBet_"+mode.Id,GroupName=group,Content=mode.Caption,
+                Margin=new Thickness(0,0,16,0),MinHeight=32,IsChecked=mode.Id==(Value??"off")
+            };
+            if(button.IsChecked==true)note.Text=mode.Note;
+            button.IsCheckedChanged+=(_,_)=>{
+                if(button.IsChecked!=true)return;
+                Value=mode.Id;
+                note.Text=mode.Note;
+                changed?.Invoke(mode.Id);
+            };
+            row.Children.Add(button);
+        }
+        Children.Add(row);
+        Children.Add(note);
     }
 }

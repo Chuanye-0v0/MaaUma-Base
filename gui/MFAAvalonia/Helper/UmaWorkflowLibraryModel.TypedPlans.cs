@@ -15,6 +15,10 @@ public static partial class UmaWorkflowLibraryModel
         var recipe=build["recipe"] as JObject??new JObject();
         if(build["recipe"] is not JObject)build["recipe"]=recipe;
         var previous=build.Str("purpose_id");
+        // Never carry a training risk exception across purposes or scenarios.
+        if(newPlan || scenario!="uaf" || purpose!="parent_career" ||
+            (previous!=null && previous!=purpose) || (build.Str("scenario_id") is string prior && prior!=scenario))
+            (recipe["extra_options"] as JObject)?.Remove(UafLastBet.Key);
         // New UAF parents opt in explicitly. Retain old same-purpose imports and copies, even without an ID.
         if(scenario=="uaf" && (newPlan || (previous!=null && previous!=purpose)))
         {

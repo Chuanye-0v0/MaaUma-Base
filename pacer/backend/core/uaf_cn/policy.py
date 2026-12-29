@@ -9,6 +9,7 @@ from time import perf_counter
 
 from ..career_runtime.timing import timed
 from ..uaf.feature_encoder import build_legal_mask
+from . import final_ue
 from .assets import DIGESTS, is_versioned_strategy, load_strategy
 from .projection import Forecast, BASE_CAPS, cumulative_wins
 from .vision import COLORS, CLOCKS, in_summer_camp
@@ -163,6 +164,8 @@ def assemble_board(plan, state, hud, tabs, grid):
     board['ryoka_contacted'] = bool(state.get('ryoka_contacted') or unlocked)
     if len(wins) == sum(turn >= t for t in CLOCKS) and all(n == 15 for n in wins):
         board['tournament_color_wins'] = [5*len(wins)]*3
+    if turn == final_ue.TURN and final_ue.choice(plan) != final_ue.OFF:
+        board['last_bet_info'] = final_ue.prep(plan, state, None)
     return board
 
 
@@ -186,6 +189,7 @@ class Policy:
             raise ValueError('策略名称或分支与运行记录不一致')
         self.parent=self.branch=='parent'
         self.max_risk=plan['max_risk']
+        self.last_mode = final_ue.choice(plan)
         self.profile=dict(plan['profile'],name=self.strategy_id,mode='parent' if self.parent else 'cm')
         self.rule=self.version+'/'+self.variant
         self.parent_goals=sorted(plan['goals'])
@@ -196,6 +200,9 @@ class Policy:
     def snapshot(self):
         identity = dict(strategy_version=self.local_version,dynamic_risk=self.dynamic_risk,
                         module=self.engine.__name__.rsplit('.',1)[-1]) if self.local_version else {}
+        if self.last_mode != final_ue.OFF:
+            identity.update(uaf_parent_last_bet=self.last_mode, last_bet_turn=final_ue.TURN,
+                            last_bet_cap=final_ue.MAX_RISK)
         return dict(**identity,model=self.version,strategy_id=self.strategy_id,variant=self.variant,
                     sha256=self.digest,rule=self.rule,branch=self.branch,max_risk=self.max_risk,
                     profile=deepcopy(self.profile),inputs=dict(DIGESTS),
@@ -270,6 +277,26 @@ class Policy:
             z=obs['options'].get(i)
             if (not z or z.get('fail',101)>self.max_risk or z.get('cost',0)>obs['consults']):
                 raise ValueError('UAF 动作超过本回合风险上限或商量余量')
+        # Keep the original board, recommendation and its risk mask intact.
+        # Only a forced rest can open a second, turn-local menu.
+        original = i
+        bet = {}
+        if (self.last_mode != final_ue.OFF and i == 50 and sum(obs['mask']) == 1
+                and (slots := final_ue.extra_slots(board, self.max_risk))):
+            alternate = dict(board, legal_controls=dict(board['legal_controls'], train=slots))
+            menu = self.current_menu(alternate, wins)
+            info = board.get('last_bet_info')
+            review = final_ue.pick(menu, self.max_risk, self.last_mode, info)
+            bet['last_bet_review'] = review
+            if review['selected'] is not None:
+                i = review['selected']
+                obs = menu
+                bet.update(final_bet=True, regular_limit=self.max_risk, risk_limit=final_ue.MAX_RISK,
+                           final_bet_reason=review['reason'],
+                           last_bet_basis={'plan': final_ue.forecast(menu, info)})
+                scores = dict(scores, pick=i, action=obs['actions'][i], choices=review.pop('choices'),
+                              final_bet=True, regular_limit=self.max_risk, risk_limit=final_ue.MAX_RISK,
+                              reason=review['reason'])
         names = obs['actions']
         estimates = dict(board['estimated_fields'],training_cost='按卡片效果及联动数推算，失败率使用画面值')
         if 'stat_caps' not in board:
@@ -285,7 +312,8 @@ class Policy:
                         support_types=[v['typ'] for v in obs['people']],
                         link_source='cardDB.charaId + scenario_link_chara_ids',
                         consults_before=obs['consults'],vital_before=obs['vital'],skill_pt_before=obs['skill_pt'])
-        return dict(**detail,turn=board['turn'],index=i,action=names[i],raw_index=i,raw_action=names[i],
+        detail.update(bet)
+        return dict(**detail,turn=board['turn'],index=i,action=names[i],raw_index=original,raw_action=names[original],
                     strategy_id=self.strategy_id,variant=self.variant,applied_rule=self.rule,
                     legal=[j for j,ok in enumerate(obs['mask']) if ok],
                     top3=[(x['action'],x['total']) for x in scores['choices'][:3]],

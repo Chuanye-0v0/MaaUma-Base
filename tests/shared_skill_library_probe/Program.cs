@@ -598,6 +598,39 @@ void CheckRaceSettings()
     var newEditor=new UmaWorkflowRunConfigurationEditor(newDoc,v=>newDoc=v,section:"strategy_targets");
     Check((string?)newDoc.SelectToken(strategyPath)==n1 && StrategyField(newEditor).ItemCount==1 &&
         (string?)StrategyField(newEditor).SelectedItem==n1Label,"clean UAF parent selects N1 alone");
+    const string betKey="uaf_parent_last_bet",betPath="policies.default.career_options."+betKey;
+    RadioButton[] Bets(Control panel)=>panel.GetLogicalDescendants().OfType<RadioButton>()
+        .Where(r=>r.Name?.Contains("LastBet_")==true).ToArray();
+    var choicesBet=Bets(newEditor);
+    Check(choicesBet.Select(r=>r.Content?.ToString()).SequenceEqual(["关","只冲 UE","冲 UE 或补色"])
+        && choicesBet[0].IsChecked==true && newDoc.SelectToken(betPath)==null,"last training defaults off without modifying the plan");
+    Check(Bets(regularEditor).Length==0,"no last training modes for regular UAF");
+    var regularCopy=(JObject)regularDoc.DeepClone();
+    regularCopy["scenario_id"]="larc";regularCopy["purpose_id"]="parent_career";
+    Check(Bets(new UmaWorkflowRunConfigurationEditor(regularCopy,_=>{},section:"strategy_targets")).Length==0,
+        "no UAF exception for L'Arc parents");
+    var betHost=new Window{Content=new ScrollViewer{Content=newEditor},Width=900,Height=750};
+    betHost.Show();
+    Dispatcher.UIThread.RunJobs();
+    foreach(var entry in new[]{(1,"ue"),(2,"ue_or_color"),(0,"off")})
+    {
+        choicesBet[entry.Item1].IsChecked=true;
+        Check(choicesBet.Count(r=>r.IsChecked==true)==1 && (string?)newDoc.SelectToken(betPath)==entry.Item2,
+            "explicit last training choice "+entry.Item2);
+        var draft=(JObject)newParent.DeepClone();
+        UmaWorkflowLibraryModel.CaptureV2(draft,"parent_career",newDoc);
+        var loaded=UmaWorkflowLibraryModel.CompileV2(JObject.Parse(draft.ToString()),"parent_career");
+        var reopenedEditor=new UmaWorkflowRunConfigurationEditor(loaded,v=>loaded=v,section:"strategy_targets");
+        Check(Bets(reopenedEditor)[entry.Item1].IsChecked==true && (string?)loaded.SelectToken(betPath)==entry.Item2 &&
+            (string?)loaded.SelectToken(strategyPath)==n1 && loaded.SelectToken("policies.default.career_options.uaf_parent_ue_finish")==null,
+            "last training mode reopens independently of skill buying "+entry.Item2);
+        Check(reopenedEditor.GetLogicalDescendants().OfType<TextBlock>().Any(t=>t.Text?.Contains(
+            entry.Item1==0?"最后一练也遵守平时的训练失败率上限":"50%")==true),"last training risk note "+entry.Item2);
+        setType.Invoke(null,[draft,"uaf","direct_career",true,false]);
+        Check(UmaWorkflowLibraryModel.CompileV2(draft,"direct_career").SelectToken(betPath)==null,
+            "no last training transfer to regular UAF "+entry.Item2);
+    }
+    betHost.Close();
     setType.Invoke(null,[newParent,"uaf","direct_career",true,false]);
     Check(UmaWorkflowLibraryModel.CompileV2(newParent,"direct_career").SelectToken(strategyPath)==null,
         "copy to regular does not carry parent ID");
@@ -705,6 +738,8 @@ void CheckRaceSettings()
                 var oldPicker=StrategyField(previous);
                 var effective=id??"uaf.r3.gauge_ue";
                 var oldId=(string?)runType.GetMethod("StrategyId",flags)!.Invoke(null,[true,prev.SelectToken(opts)]);
+                Check(Bets(previous)[0].IsChecked==true && prev.SelectToken(betPath)==null,
+                    "legacy parent keeps implicit off "+effective);
                 Check(oldId==effective && oldPicker.ItemCount==2 && oldPicker.SelectedIndex==1 &&
                     oldPicker.SelectedItem!.ToString()!.Contains("兼容"),"only selected legacy and N1 "+(id??"implicit R3"));
                 var saved=(JObject)build.DeepClone();
@@ -779,6 +814,15 @@ void CheckRaceSettings()
                     var strict=Build();
                     Check((int)strict["max_risk"]! == 10 && (string?)strict["mode"]==(entry.Item1?"parent":"regular") &&
                           (string?)strict["strategy_id"]==entry.Item2,"explicit cap 10 and mode "+entry.Item2);
+                    Check(strict[betKey]==null,"unconfigured request has no last training field "+entry.Item2);
+                    foreach(var mode in new[]{"ue","ue_or_color","off","unknown"})
+                    {
+                        config2[betKey]=mode;
+                        var withBet=Build();
+                        var expected=(JObject)strict.DeepClone();
+                        if(entry.Item1 && mode!="unknown")expected[betKey]=mode;
+                        Check(JToken.DeepEquals(expected,withBet),"only last training field changes "+entry.Item2+" "+mode);
+                    }
                     File.WriteAllText(Path.Combine(output,entry.Item2+".json"),strict.ToString());
                 }
             }

@@ -559,7 +559,10 @@ public sealed partial class UmaPacerView
             career.IsVisible = true;
             career.Text = $"UAF · {planObj["name"]} {planObj["outfit"]} · {UafRunOptions.DisplayStrategy(stratId, string.IsNullOrEmpty(strat) ? stratId : strat)}";
             overviewEquipment.IsVisible = true;
-            overviewEquipment.Text = $"失败率上限 {planObj["max_risk"]}% · {planObj["label"]}";
+            var lastBet = planObj.Str("mode") == "parent" ? UafLastBet.EnabledCaption(planObj) : null;
+            overviewEquipment.Text = lastBet == null
+                ? $"失败率上限 {planObj["max_risk"]}% · {planObj["label"]}"
+                : $"平时失败率上限 {planObj["max_risk"]}% · 末练{lastBet}，最高 50% · {planObj["label"]}";
         }
         else
         {

@@ -39,7 +39,9 @@ public sealed partial class UmaWorkflowLibraryView
             items.Add(new("策略",UafRunOptions.StrategyTitle(parent,opt),1,[UafRunOptions.StrategyId(parent,opt)]));
             items.Add(new("目标属性",string.Join("\u2009/\u2009",UafRunOptions.TargetValues(opt,parent)),1));
             var defRisk=UafRunOptions.DefaultRisk(parent,UafRunOptions.StrategyId(parent,opt)).ToString();
-            items.Add(new("训练失败率",((string?)opt["failure_limit"]??defRisk)+"% 以内",2));
+            var lastBet=parent ? UafLastBet.EnabledCaption(opt) : null;
+            items.Add(new(lastBet==null?"训练失败率":"平时失败率",((string?)opt["failure_limit"]??defRisk)+"% 以内",2));
+            if(lastBet!=null)items.Add(new("末练冒险",lastBet+" · 最高 50%",2));
         }
         var eq=EquipmentText(setup);
         var pos=eq.LastIndexOf(" · ",StringComparison.Ordinal);

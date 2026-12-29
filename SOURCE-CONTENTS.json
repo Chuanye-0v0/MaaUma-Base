@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.35",
+  "based_on_version": "0.8.37",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2577,6 +2577,7 @@
     "pacer/backend/core/uaf_cn/assets.py",
     "pacer/backend/core/uaf_cn/device.py",
     "pacer/backend/core/uaf_cn/events.py",
+    "pacer/backend/core/uaf_cn/final_ue.py",
     "pacer/backend/core/uaf_cn/finish.py",
     "pacer/backend/core/uaf_cn/opening.py",
     "pacer/backend/core/uaf_cn/parent_ue.py",
@@ -3338,6 +3339,7 @@
     "tests/test_training_failure_race_day_and_partial_arc.py",
     "tests/test_uaf_35th_0816_regressions.py",
     "tests/test_uaf_archive_run.py",
+    "tests/test_uaf_last_bet.py",
     "tests/test_uaf_n1l_ace.py",
     "tests/test_uaf_n1p0_public.py",
     "tests/test_uaf_restricted_policy.py",

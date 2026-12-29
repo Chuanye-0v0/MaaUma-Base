@@ -8,6 +8,7 @@ import numpy as np
 from ..uaf_perception.color_classifier import classify_color
 from ..uaf_capture.cn_probe import _CN_TRAINING, _STAT_NAMES
 from ..uaf.actions import decode_action
+from . import final_ue
 from .device import Hold, Page, vivid
 from .opening import bright_green
 from .policy import assemble_board, pending_conversion
@@ -280,7 +281,11 @@ class Training:
         board=assemble_board(self.plan,self.state,hud,tabs,grid)
         if 'uaf_fixed' in self.state:
             board['goal_turns']=list(self.state['uaf_fixed'])
+        if 'last_bet_info' in board and self.state.get('mid_ledger'):
+            board['last_bet_info'] = final_ue.prep(self.plan, self.state, self.log.root)
         choice=self.policy.decide(board,self.state.get('wins',[]))
+        if review := choice.get('last_bet_review'):
+            self.log.event('last-bet-review', turn=turn, message=final_ue.explain(review), **review)
         entry=dict(hud=hud,tabs=tabs,board=board,decision=choice)
         self.log.save(f'board-{turn:02d}.json',entry)
         self.log.event('decision',turn=turn,raw=choice['raw_action'],chosen=choice['action'],
@@ -423,6 +428,12 @@ class Training:
             return
         if action.kind!='train':
             raise Hold('当前动作不属于训练或休息')
+        cap = self.plan.get('max_risk', 28)
+        if decision.get('final_bet'):
+            try:
+                cap = final_ue.execution_limit(self.plan, self.state.get('turn'), entry)
+            except ValueError as error:
+                raise Hold(str(error)) from error
         slot = action.slot
         restricted = any(t.get('restricted') for t in entry['tabs'])
         if restricted and (entry['tabs'][slot].get('restricted') or current['slot'] != slot
@@ -439,8 +450,19 @@ class Training:
         im,tab=self.wait_preview(slot,wait=.35,proof=expected)
         if restricted and (tab.get('slot') != slot or not tab.get('selected')):
             raise Hold('未确认受限回合的训练选择，未执行')
-        if tab['risk']>self.plan.get('max_risk',28):
+        if decision.get('final_bet') and (type(tab.get('risk')) is not int or tab['risk'] < 0):
+            raise Hold('末练失败率未核实，未执行')
+        if tab['risk'] > cap:
             raise Hold('训练失败率超过上限，未执行')
+        if decision.get('final_bet'):
+            if self.state.get('turn') != turn or tab.get('slot') != slot or not tab.get('selected'):
+                raise Hold('末练项目未核实，未执行')
+            if not final_ue.recheck(board, decision, tab):
+                self.log.event('last-bet-cancel', turn=turn, action=decision['action'],
+                               message='末练复读未满足所选目标，回到休息')
+                self.tap('leave-train', (83, 1230))
+                self.rest_or_out(self.page(.49), turn, 'rest', next_grid=board['discipline_levels'])
+                return
         self.log.shot(im,f'target-{turn:02d}')
         self.log.event('training-verified',turn=turn,slot=slot,gain=tab['gain'],risk=tab['risk'],
                        color=tab['color'],level_gain=tab['level_gain'],consults=tab['consults'])

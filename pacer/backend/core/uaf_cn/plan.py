@@ -189,6 +189,13 @@ def compile_request(request,reference=REFERENCE):
     from ..career_runtime.tp import freeze
     budget=freeze(request.get("tp_refill"))
     local={}
+    if 'uaf_parent_last_bet' in request:
+        from . import final_ue
+        mode_bet = request[final_ue.KEY]
+        if mode_bet not in final_ue.MODES or (mode != 'parent' and mode_bet != final_ue.OFF):
+            raise Hold('末练冒险仅适用于 UAF 历战种马，请核对档位')
+        if mode_bet != final_ue.OFF:
+            local[final_ue.KEY] = mode_bet
     if is_versioned_strategy(strategy['id']):
         if type(request.get('dynamic_risk',True)) is not bool:
             raise Hold('动态风险开关无效')
