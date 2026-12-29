@@ -249,3 +249,113 @@ def test_relayout_after_slow_close_uses_new_option_centers(api,monkeypatch,tmp_p
     assert [c.args[0] for c in calls[:3]] == ['event-effects','hide-effects','hide-effects']
     assert [c.args[1] for c in calls[1:3]] == [(253,933),(253,933)]
     assert calls[-1].args[0].startswith('event-894-') and calls[-1].args[1]==(360,894)
+
+
+def test_single_mid_animation_option_with_effects_button_waits_for_full_layout(api, monkeypatch, tmp_path):
+    partial = scene(api, ('新年祈福', 260), ('蒙眼贴五官', 605), ('选项效果', 922))
+    full = scene(api, ('新年祈福', 260), ('蒙眼贴五官', 605), ('冬泳', 717), ('新春登山', 828), ('选项效果', 922))
+    c = NS(assets=tmp_path/'uaf', plan=dict(uma_id=106801, deck=[]),
+           log=Mock(root=tmp_path/'events'), tap=Mock(), page=Mock(return_value=full),
+           state={}, policy=NS(profile={}))
+    c.save = c.state.update
+    known_full = dict(story_id='501068102', name='新年祈福', options=['体力+30', '速度+5', '技能点数+35'])
+    monkeypatch.setattr(api.events, 'lookup', lambda _a, page, _p, count: known_full if count == 3 else None)
+    monkeypatch.setattr(api.events, 'vitality', lambda *_: (50, 100, None))
+    monkeypatch.setattr(
+        api.events, 'button_points',
+        lambda page: [(360, 605), (360, 717), (365, 828)] if page is full else [(360, 605)],
+    )
+    assert api.events.Events.handle_options(c, partial)
+    c.page.assert_called_once_with(.43)
+    assert c.tap.call_count == 1
+    assert c.tap.call_args.args[1] == (360, 605)
+
+
+@pytest.mark.parametrize('partial_labels,partial_pts', [
+    ([('蒙眼贴五官', 605), ('冬泳', 717)], [(360, 605), (360, 717)]),
+    ([('冬泳', 717), ('新春登山', 828)], [(360, 717), (365, 828)]),
+])
+def test_return_from_effects_accepts_completed_option_layout_for_same_event(
+    api, monkeypatch, tmp_path, partial_labels, partial_pts,
+):
+    partial = scene(api, ('新年祈福', 260), *partial_labels, ('选项效果', 922))
+    modal = scene(api, ('选项', 322), ('关闭', 933))
+    full = scene(api, ('新年祈福', 260), ('蒙眼贴五官', 605), ('冬泳', 717), ('新春登山', 828), ('选项效果', 922))
+    c = NS(assets=tmp_path/'uaf', plan=dict(uma_id=106801, deck=[]),
+           log=Mock(root=tmp_path/'events'), tap=Mock(), page=Mock(),
+           state={}, policy=NS(profile={}))
+    c.save = c.state.update
+    c.page.side_effect = [modal, full]
+    monkeypatch.setattr(api.events, 'lookup', lambda _a, _p, _pl, count: dict(story_id='9001', name='新年祈福') if count == 3 else dict(story_id='9001', name='新年祈福'))
+    monkeypatch.setattr(api.events, 'local_effects', lambda *_: [])
+    monkeypatch.setattr(api.events, 'universal_event_effects', lambda *_: ([], ''))
+    monkeypatch.setattr(api.events, '_bar', lambda *_: None)
+    monkeypatch.setattr(api.events, 'effects', lambda *_: ['体力+5', '体力+5', '体力+40'])
+    monkeypatch.setattr(api.events, 'vitality', lambda *_: (50, 100, None))
+    monkeypatch.setattr(
+        api.events, 'button_points',
+        lambda page: [(360, 605), (360, 717), (365, 828)] if page is full else (partial_pts if page is partial else []),
+    )
+    assert api.events.Events.handle_options(c, partial)
+    assert [call.args[0] for call in c.tap.call_args_list[:2]] == ['event-effects', 'hide-effects']
+    assert c.tap.call_args_list[2].args[1] == (365, 828)
+    cached = c.state.get('learned_events') or {}
+    assert any(k.endswith(':3') for k in cached)
+
+
+@pytest.mark.parametrize('returned_labels', [
+    [('其他事件', 260), ('甲', 605), ('乙', 717), ('丙', 828)],
+    [('新年祈福', 260), ('冬泳', 605), ('蒙眼贴五官', 717), ('新春登山', 828)],
+])
+def test_return_from_effects_expanded_layout_blocks_unrelated_or_reordered_event(
+    api, monkeypatch, tmp_path, returned_labels,
+):
+    partial = scene(api, ('新年祈福', 260), ('蒙眼贴五官', 605), ('冬泳', 717), ('选项效果', 922))
+    modal = scene(api, ('选项', 322), ('关闭', 933))
+    other = scene(api, *returned_labels, ('选项效果', 922))
+    c = NS(assets=tmp_path/'uaf', plan=dict(uma_id=106801, deck=[]),
+           log=Mock(root=tmp_path/'events'), tap=Mock(), page=Mock(),
+           state={}, policy=NS(profile={}))
+    c.save = c.state.update
+    c.page.side_effect = [modal, other, other, other]
+    monkeypatch.setattr(api.events, 'lookup', lambda *_: None)
+    monkeypatch.setattr(api.events, 'universal_event_effects', lambda *_: ([], ''))
+    monkeypatch.setattr(api.events, '_bar', lambda *_: None)
+    monkeypatch.setattr(api.events, 'effects', lambda *_: ['体力+5', '体力+5', '体力+40'])
+    monkeypatch.setattr(api.events, 'vitality', lambda *_: (50, 100, None))
+    monkeypatch.setattr(
+        api.events, 'button_points',
+        lambda page: [(360, 605), (360, 717), (365, 828)] if page is other else ([(360, 605), (360, 717)] if page is partial else []),
+    )
+    with pytest.raises(api.Hold, match='标题或选项变化'):
+        api.events.Events.handle_options(c, partial)
+    assert c.tap.call_count == 2
+
+
+def test_return_from_effects_expanded_layout_enforces_acupuncture_and_forced(api, monkeypatch, tmp_path):
+    partial = scene(api, ('', 260), ('变强', 420), ('变健康', 530), ('选项效果', 922))
+    modal = scene(api, ('选项', 322), ('关闭', 933))
+    full = scene(
+        api, ('安心针灸师', 260),
+        ('变强', 420), ('变健康', 530), ('变受欢迎', 640), ('变有干劲', 750), ('不扎了', 860),
+        ('选项效果', 922),
+    )
+    c = NS(assets=tmp_path/'uaf', plan=dict(uma_id=106801, deck=[]),
+           log=Mock(root=tmp_path/'events'), tap=Mock(), page=Mock(),
+           state={}, policy=NS(profile={}))
+    c.save = c.state.update
+    c.page.side_effect = [modal, full]
+    monkeypatch.setattr(api.events, 'lookup', lambda *_: None)
+    monkeypatch.setattr(api.events, 'universal_event_effects', lambda *_: ([], ''))
+    monkeypatch.setattr(api.events, '_bar', lambda *_: None)
+    monkeypatch.setattr(api.events, 'effects', lambda *_: ['速度+20', '体力+40', '魅力+', '干劲+', '体力+10'])
+    monkeypatch.setattr(api.events, 'vitality', lambda *_: (50, 100, None))
+    monkeypatch.setattr(
+        api.events, 'button_points',
+        lambda page: [(360, 420), (360, 530), (360, 640), (360, 750), (360, 860)] if page is full else (
+            [(360, 420), (360, 530)] if page is partial else []
+        ),
+    )
+    assert api.events.Events.handle_options(c, partial)
+    assert [call.args[0] for call in c.tap.call_args_list[:2]] == ['event-effects', 'hide-effects']
+    assert c.tap.call_args_list[2].args[1] == (360, 860)

@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.39",
+  "based_on_version": "0.8.40",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",

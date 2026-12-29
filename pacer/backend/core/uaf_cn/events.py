@@ -434,6 +434,10 @@ def _event_title(labels, known):
     return str((known or {}).get('name') or '')
 
 
+def _option_row_matches(a: str, b: str) -> bool:
+    return bool(a and b and (a == b or (min(len(a), len(b)) >= 3 and (a in b or b in a))))
+
+
 class Events:
     def handle_options(self,p):
         if p.has('^选项$') and (pos:=p.point('^关闭$',670)):
@@ -442,9 +446,9 @@ class Events:
         if not (p.has('选项效果') or p.has('记录|跳过|缩短版',1180)):
             return False
         points = button_points(p)
-        if not points and p.has('选项效果'):
+        if (not points or (len(points) == 1 and callable(getattr(self, 'page', None)))) and p.has('选项效果'):
             p=self.page(.43)
-            points=button_points(p)
+            points=button_points(p) or points
         if not points:
             if p.has('选项效果'):
                 raise Hold('有事件选项但按钮位置尚未确认，已禁止跳过')
@@ -526,7 +530,8 @@ class Events:
             for attempt in range(12):
                 current = self.page(.42 if not attempt else .28)
                 fresh = button_points(current)
-                if current.has('^选项$') or len(fresh) != len(points):
+                expanded = len(opts) > len(points) and len(fresh) == len(opts)
+                if current.has('^选项$') or (len(fresh) != len(points) and not expanded):
                     if current.has('^选项$') and attempt in (4, 8) and (retry_back := current.point('^关闭$', 680)):
                         self.tap('hide-effects', retry_back, limit=3)
                     previous = None
@@ -537,20 +542,46 @@ class Events:
                 fresh_names = [_key(''.join(s for s, _, yy in current.labels if abs(yy-y)<39))
                                for _, y in fresh]
                 same_title = bool(_key(title) and _key(title) == current_title)
-                same_rows = any(a and b and (a == b or min(len(a),len(b)) >= 3 and (a in b or b in a))
-                                for a,b in zip(old_names, fresh_names))
-                moved = any(a and a in fresh_names and a != b for a,b in zip(old_names, fresh_names))
-                if not moved and (same_title or same_rows):
-                    p, points = current, fresh
-                    break
+                title_conflict = bool(current_title and _key(title) and current_title != _key(title))
+                if expanded:
+                    old_non_empty = [a for a in old_names if a]
+                    pos = 0
+                    matched_old = True
+                    for a in old_non_empty:
+                        found = next((j for j in range(pos, len(fresh_names)) if _option_row_matches(a, fresh_names[j])), None)
+                        if found is None:
+                            matched_old = False
+                            break
+                        pos = found + 1
+                    same_rows = bool(old_non_empty) and matched_old
+                    moved = bool(old_non_empty) and not matched_old
+                    if not title_conflict and not moved and (same_title or same_rows):
+                        p, points = current, fresh
+                        names = [''.join(s for s, _, yy in current.labels if abs(yy - y) < 39) for _, y in fresh]
+                        known = lookup(self.assets, current, self.plan, len(fresh)) or known
+                        title = _event_title(current.labels, known) or title
+                        extra = resolve_additional_training(title, len(fresh), {})
+                        forced = self.plan.get('event_choices', {}).get(str(known['story_id'])) if known else None
+                        if len(fresh) == 5 and (acupuncture_title([title]) or acupuncture_five_options(names)) and forced is None:
+                            forced = 5
+                        if forced is not None and (type(forced) is not int or not 1 <= forced <= len(fresh)):
+                            raise Hold('指定事件选项不在当前可选范围')
+                        ckey = _cache_key(self.plan, known, len(fresh))
+                        break
+                else:
+                    same_rows = any(_option_row_matches(a, b) for a, b in zip(old_names, fresh_names))
+                    moved = any(a and a in fresh_names and a != b for a, b in zip(old_names, fresh_names))
+                    if not moved and (same_title or same_rows):
+                        p, points = current, fresh
+                        break
                 mismatch = '返回事件后标题或选项变化'
-                changed = moved or bool(current_title and _key(title) and current_title != _key(title))
+                changed = moved or title_conflict
                 unrelated = unrelated+1 if changed else 0
                 if unrelated >= 3:
                     raise Hold(mismatch)
                 # No readable identity yet. Two stable, unobscured sets of
                 # option buttons are enough when no text contradicts them.
-                if (not changed and current.has('选项效果',790,1185)
+                if (not expanded and not changed and current.has('选项效果',790,1185)
                         and not any(a and b for a,b in zip(old_names,fresh_names))
                         and not current.has('取消|关闭|购买|支付|确认',650,1250)):
                     if previous and all(abs(x-y)<=6 for (_,x),(_,y) in zip(previous,fresh)):
