@@ -70,7 +70,7 @@ internal sealed partial class ReviewExportView
         label.Children.Add(state);
         label.Children.Add(Heading(run.Title,20));
         summary.Children.Add(label);
-        var strategy=run.Strategy?.Split('.').ElementAtOrDefault(1)?.ToUpperInvariant();
+        var strategy=UafRunOptions.DisplayStrategy(run.Strategy,run.Strategy?.Split('.').ElementAtOrDefault(1)?.ToUpperInvariant());
         if(strategy is {Length:3} && strategy.StartsWith("R6",StringComparison.Ordinal))strategy=strategy.Insert(2,".");
         var turns=data.Turns.OfType<JObject>().Select(r=>(int?)r["turn"]).Where(n=>n>0).Distinct().Count();
         var meta=new[]{run.Scenario,strategy,run.Started?.ToString("yyyy-MM-dd HH:mm"),run.Round,turns>0?$"{turns} 回合":null};

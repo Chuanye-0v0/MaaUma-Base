@@ -4,6 +4,8 @@ using System.Reflection;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
 using MFAAvalonia.Extensions.MaaFW;
 using MFAAvalonia.Helper;
 using Newtonsoft.Json.Linq;
@@ -62,6 +64,98 @@ var context = new UmaPacerContext(endpoint, false, false);
 var view = new UmaPacerView(new NoDevice(), () => context, standaloneCutProfiles:true, pacerCenter:true);
 var type = typeof(UmaPacerView);
 T Get<T>(string key) => (T)type.GetField(key,fields)!.GetValue(view)!;
+if (args is ["--uaf-manual-finish"])
+{
+    // Resolve only synthetic journals and prepare arguments. Never invoke a worker.
+    const BindingFlags methods = BindingFlags.NonPublic | BindingFlags.Static;
+    var read = type.GetMethod("ReadUafFinishTarget", methods)!;
+    var launch = type.GetMethod("UafLaunchInfo", methods)!;
+    var manual = Get<Button>("manualUafFinish");
+    var buttons = Get<WrapPanel>("footerButtons").Children;
+    Check(!manual.IsVisible && buttons.IndexOf(manual) == buttons.IndexOf(Get<Button>("resumeWorkflowSnapshot")) + 1,
+        "manual finish initially hidden next to ordinary resume");
+    var temp = Directory.CreateTempSubdirectory("manual-finish-");
+    try
+    {
+        var root = temp.CreateSubdirectory("16416-20261229-010000-000");
+        var id = root.Name;
+        var key = new string('b', 64);
+        var row = new JObject { ["status"]="stopped", ["run_id"]=id };
+        var batch = new JObject { ["max_careers"]=2, ["started"]=1, ["completed"]=0,
+            ["current_run_id"]=id, ["runs"]=new JArray(row) };
+        var series = new JObject { ["schema"]="maauma.career.series.v1", ["endpoint"]=endpoint,
+            ["plan_key"]=new string('a', 64), ["career_batch"]=batch };
+        var state = new JObject { ["key"]=key, ["scenario"]="uaf", ["entered"]=true, ["finishing"]=true, ["turn"]=77 };
+        void Write(string name, JObject obj) => File.WriteAllText(Path.Combine(root.FullName, name), obj.ToString());
+        object? Target(string device=endpoint) => read.Invoke(null, [root.FullName, device]);
+        string[] Tail(bool resume, object? approval) =>
+            ((ProcessStartInfo)launch.Invoke(null,[root.FullName, endpoint, "offline", resume, approval])!)
+                .ArgumentList.SkipWhile(x=>x!=id).Skip(1).ToArray();
+        Write("series.json",series);Write("state.json",state);
+        var first = Target() ?? throw new InvalidOperationException("missing paused round");
+        view.SeparateSettingsPages();
+        var build = UmaWorkflowLibraryModel.CreateBlankBuild("手动收尾测试", new JObject());
+        build["purpose_id"]="direct_career";build["scenario_id"]="uaf";
+        build["recipe"]!["setup"]!["character_id"]="101001";
+        Get<UmaWorkflowLibraryView>("workflowLibrary").LoadLibrary(new JObject {
+            ["schema_version"]=UmaWorkflowLibraryModel.SchemaV2, ["revision"]=0, ["builds"]=new JArray(build),
+            ["selected_build_id"]=build["id"]!.DeepClone(), ["selected_mode_id"]="direct_career"
+        }, new JObject());
+        type.GetField("submitting",fields)!.SetValue(view,true); // Suppress polling in the synthetic window.
+        var owner=new Window { Content=view, Width=1100, Height=720 };
+        owner.Show();
+        void Cancel(object target, bool ends)
+        {
+            manual.Tag=target;manual.IsVisible=manual.IsEnabled=true;
+            void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Click(manual);Click(manual);
+            var dialog=owner.OwnedWindows.Single();
+            var body=dialog.GetLogicalDescendants().OfType<TextBlock>().Single(t=>t.Text?.Contains("同一账号")==true);
+            Check(body.Text!.Contains("回到主页") && body.Text.Contains(ends?"不会再开局":"剩余 1 局")
+                && dialog.Title!.Contains("手动收尾"),"manual dialog and duplicate protection, ends="+ends);
+            Click(dialog.GetLogicalDescendants().OfType<Button>().Single(b=>(string?)b.Content=="取消"));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Check(!owner.OwnedWindows.Any() && !(bool)type.GetField("confirmingUafFinish",fields)!.GetValue(view)!
+                && Equals(target,Target()), "cancel leaves series unchanged");
+        }
+        Cancel(first,false);
+
+        Check(Tail(true,first).SequenceEqual(["--resume","--manual-finish-round","1","--manual-finish-key",key]),
+            "round 1 bound to its own key");
+        Check(Tail(true,null).SequenceEqual(["--resume"]) && Tail(false,null).SequenceEqual(["--start"]),
+            "ordinary resume and new start do not accept manual completion implicitly");
+        Check(Target("127.0.0.1:16384")==null, "different device refused");
+        foreach (var edit in new JObject { ["entered"]=false, ["finishing"]=false, ["turn"]=76, ["key"]="bad", ["done"]=true, ["scenario"]="larc" })
+        {
+            var bad = (JObject)state.DeepClone(); bad[edit.Key]=edit.Value;Write("state.json",bad);
+            Check(Target()==null,"reject mismatched "+edit.Key);
+        }
+        state["key"]=new string('c',64);Write("state.json",state);
+        Check(Target() is object changed && !first.Equals(changed), "key change invalidates confirmation");
+        var flag=Path.Combine(root.FullName,"stop-after.flag");File.WriteAllText(flag,"");
+        var stop=Target()!;
+        Check((bool)stop.GetType().GetProperty("StopAfter")!.GetValue(stop)!, "stop after current is respected");
+        Cancel(stop,true);
+        File.Delete(flag);
+        row["status"]="running";Write("series.json",series);
+        Check(Target()==null,"running row refused");
+        row["status"]="completed";
+        batch["started"]=2;batch["completed"]=1;batch["current_run_id"]="round-0002";
+        ((JArray)batch["runs"]!).Add(new JObject { ["status"]="stopped", ["run_id"]="round-0002" });
+        Write("series.json",series);
+        Check(Target()==null,"missing second round cannot reuse first state");
+        root.CreateSubdirectory("round-0002");state["key"]=new string('d',64);Write("round-0002/state.json",state);
+        var second=Target()!;
+        Check(Tail(true,second).SequenceEqual(["--resume","--manual-finish-round","2","--manual-finish-key",new string('d',64)])
+            && (int)second.GetType().GetProperty("Total")!.GetValue(second)! == 2, "final round uses child state and original limit");
+        Cancel(second,true);owner.Close();
+        File.WriteAllText(Path.Combine(root.FullName,"discarded.flag"),"");
+        Check(Target()==null,"discarded series refused");
+    }
+    finally { temp.Delete(recursive:true); }
+    return 0;
+}
+
 var start = Get<Button>("start");
 void Show(string state, string? evidence=null, double age=0, string target=endpoint,
           bool daily=false, bool pending=false, bool checkedEarlier=false)

@@ -56,6 +56,23 @@ class CardArtMatcher:
             references[card_id] = read_image(path.parent / card['image_path'])
         return cls(references, **kwargs)
 
+    def _score_band(self, patch: np.ndarray, center_y_ratio: float, half_h: int) -> list[tuple[int, float]]:
+        """Score a centered artwork band against all reference scales."""
+        scores = []
+        for card_id, variants in self.templates.items():
+            best = -1.0
+            for reference in variants:
+                # Restrict the search around the expected centre, not arbitrary patches.
+                x = (reference.shape[1] - 60) // 2
+                y = round(reference.shape[0] * center_y_ratio) - half_h
+                window = reference[max(0, y - 6):y + half_h * 2 + 6, max(0, x - 6):x + 66]
+                if window.shape[0] >= patch.shape[0] and window.shape[1] >= patch.shape[1]:
+                    score = float(cv2.matchTemplate(window, patch, cv2.TM_CCOEFF_NORMED).max())
+                    best = max(best, score)
+            scores.append((card_id, best))
+        scores.sort(key=lambda row: row[1], reverse=True)
+        return scores
+
     def match(self, crop: np.ndarray) -> CardArtMatch:
         if crop is None or crop.size == 0:
             return CardArtMatch('unknown', None, 'empty_crop')
@@ -67,19 +84,28 @@ class CardArtMatcher:
         artwork = normalized[36:98, 18:78]
         if float(artwork.std()) < 8:
             return CardArtMatch('unknown', None, 'no_artwork_detail')
-        scores = []
-        for card_id, variants in self.templates.items():
-            best = -1.0
-            for reference in variants:
-                x = (reference.shape[1] - 60) // 2
-                y = round(reference.shape[0] * (67 / 128)) - 31
-                window = reference[y - 6:y + 68, x - 6:x + 66]
-                score = float(cv2.matchTemplate(window, artwork, cv2.TM_CCOEFF_NORMED).max())
-                best = max(best, score)
-            scores.append((card_id, best))
-        scores.sort(key=lambda row: row[1], reverse=True)
+        scores = self._score_band(artwork, 67 / 128, 31)
         best_id, best_score = scores[0]
         margin = best_score - (scores[1][1] if len(scores) > 1 else 0.0)
         reason = 'low_similarity' if best_score < self.min_score else 'ambiguous_artwork' if margin < self.min_margin else 'matched_artwork'
         accepted = reason == 'matched_artwork'
         return CardArtMatch('matched' if accepted else 'unknown', best_id if accepted else None, reason, round(best_score, 4), round(margin, 4), tuple(((card_id, round(score, 4)) for card_id, score in scores[:3])))
+
+    def match_friend_slot(self, crop: np.ndarray) -> CardArtMatch:
+        """A bottom ribbon may hide the artwork. Never override a conflicting top hit."""
+        first = self.match(crop)
+        if first.reason != 'low_similarity' or not first.candidates:
+            return first
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        normal = cv2.resize(gray, (96, 128), interpolation=cv2.INTER_AREA)
+        upper = normal[36:86, 18:78]
+        if float(upper.std()) < 8:
+            return first
+        scores = self._score_band(upper, 61 / 128, 25)
+        cid, score = scores[0]
+        gap = score - (scores[1][1] if len(scores) > 1 else 0.0)
+        if (cid != first.candidates[0][0] or score < self.min_score or gap < self.min_margin):
+            return first
+        return CardArtMatch('matched', cid, 'matched_friend_artwork_above_ribbon',
+                            round(score, 4), round(gap, 4),
+                            tuple((key, round(value, 4)) for key, value in scores[:3]))

@@ -64,6 +64,12 @@ LOCAL_R6_STRATEGIES = {
         'module': 'uaf_r65_parent', 'version': 'UAF-R6.5-Parent-Lab-20261228',
         'tree_sha256': '7f7361c937a4e33de5183adb3047970edb4309165d31c3d0af1c5fe753ffafc7',
     },
+    'uaf.n1p0.gauge_ue': {
+        'id': 'uaf.n1p0.gauge_ue', 'mode': 'parent', 'name': 'N1P0', 'purpose': 'parent',
+        'variant': 'GaugeUE', 'label': '历战种马 N1',
+        'module': 'uaf_n1p0_parent', 'version': 'UAF-N1P0-Parent-Lab-20261229',
+        'tree_sha256': 'ea00f7978c522f508e052d071d07568e4c7e92d43a73b256685c5b63dc688d99',
+    },
 }
 
 
@@ -98,6 +104,8 @@ def load_strategy(mode, strategy_id):
             raise ValueError('UAF 策略文件不完整或版本混用')
         if spec['module'] == 'uaf_r5_single_link':
             from .. import uaf_r5_single_link as engine
+        elif spec['module'] == 'uaf_n1p0_parent':
+            from .. import uaf_n1p0_parent as engine
         elif spec['module'] == 'uaf_r65_parent':
             from .. import uaf_r65_parent as engine
         elif spec['module'] == 'uaf_r61_parent':

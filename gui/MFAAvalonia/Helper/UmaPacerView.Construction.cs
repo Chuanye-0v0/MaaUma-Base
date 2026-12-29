@@ -327,13 +327,13 @@ public sealed partial class UmaPacerView
         var bottom = new StackPanel { Name="PacerFooter",Margin = new Thickness(0,10,0,0),Spacing=5 };
         var buttons = footerButtons = new WrapPanel { Name="PacerFooterButtons",Orientation = Orientation.Horizontal,
             HorizontalAlignment=HorizontalAlignment.Stretch };
-        if(pacerCenter){buttons.Children.Add(resumeWorkflowSnapshot);buttons.Children.Add(discardUafRun);buttons.Children.Add(resumeRecord);buttons.Children.Add(continueFound);buttons.Children.Add(resumeManualHandoff);}
+        if(pacerCenter){buttons.Children.Add(resumeWorkflowSnapshot);buttons.Children.Add(manualUafFinish);buttons.Children.Add(resumeRecord);buttons.Children.Add(continueFound);buttons.Children.Add(resumeManualHandoff);}
         buttons.Children.Add(start); buttons.Children.Add(pause); buttons.Children.Add(stop);
         resumeRecord.Click+=async(_,_)=>await ResumeSavedCareer();
         continueFound.Click+=async(_,_)=>await ContinueFoundCareer();
         resumeManualHandoff.Click+=async(_,_)=>await ResumeManualHandoff();
         resumeWorkflowSnapshot.Click+=async(_,_)=>await ResumeWorkflowSnapshot();
-        discardUafRun.Click+=(_,_)=>DiscardPendingUafRun();
+        manualUafFinish.Click+=async(_,_)=>await ConfirmUafFinishAsync();
         newCareerAfterHandoff.IsCheckedChanged+=(_,_)=> {
             if(applying)return;
             if(newCareerAfterHandoff.IsChecked==true&&CanChooseNewCareer(context())) {

@@ -185,9 +185,45 @@ def _row_values(raw):
     return values
 
 
+def _screen_recognition_engine(engine):
+    """Give UAF page scans a private recognizer. The shared reader stays unchanged."""
+    from copy import copy
+    from ..career_runtime.timing import count
+
+    try:
+        from onnxruntime import InferenceSession
+
+        rec = engine.text_rec
+        reader = copy(rec.session)
+        original = reader.session
+        if original.get_providers() != ['CPUExecutionProvider']:
+            count('screen_rec_original')
+            return engine
+        current = original.get_session_options()
+        options = reader._init_sess_opts(dict(
+            intra_op_num_threads=current.intra_op_num_threads,
+            inter_op_num_threads=current.inter_op_num_threads,
+        ))
+        options.enable_cpu_mem_arena = True
+        options.enable_mem_pattern = False
+        reader.session = InferenceSession(original._model_path, sess_options=options,
+                                          providers=reader._get_ep_list())
+        reader._verify_providers()
+        private = copy(engine)
+        private.text_rec = copy(rec)
+        private.text_rec.session = reader
+    except Exception:
+        # If a particular runtime does not support private sessions, keep the stock engine.
+        count('screen_rec_original')
+        return engine
+    count('screen_rec_arena_v1')
+    return private
+
+
 class Vision:
     def __init__(self, deck, db_path):
         self.engine = build_ocr()
+        self._screen_engine = _screen_recognition_engine(self.engine)
         self.ocr = RapidOcrBackend(max_workers=4)
         self.gains = LightweightGainReader()
         self.matcher = None
@@ -203,7 +239,7 @@ class Vision:
 
     @timed('ocr.screen')
     def scan(self, im):
-        return analyze_frame(im, ocr=self.engine)
+        return analyze_frame(im, ocr=self._screen_engine)
 
     def hud(self, im, *, expected=None):
         blobs = _pink_blobs(im)

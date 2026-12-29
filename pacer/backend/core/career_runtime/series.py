@@ -163,6 +163,47 @@ class PortraitSeries:
     def checkpoint(self,batch):
         self.log.check()
 
+    def confirm_manual_finish(self,index,state_key,verify_home):
+        """Commit one stopped final round under the controller lock, before drive_series."""
+        self.log.check()
+        root=self._folder(index)
+        row=self.batch['runs'][-1]
+        state_path=root/'state.json'
+        if (index!=self.batch['started'] or index!=self.batch['completed']+1
+                or row['status']!='stopped' or row['run_id']!=root.name
+                or not state_path.is_file() or state_path.resolve()!=state_path):
+            raise ValueError('手动收尾只适用于当前已停止的一局，请刷新本轮记录')
+
+        def read_current():
+            # The same plan and policy legitimately yield the same state key
+            # across rounds. Check the original series and folder as well.
+            saved=self.log.load('series.json')
+            if ((self.root/'discarded.flag').exists() or (root/'complete.json').exists()
+                    or saved.get('career_batch')!=self.batch or saved.get('endpoint')!=self.serial
+                    or saved.get('plan_key')!=self.key or self.log.load('plan.json')!=self.plan
+                    or (root/'plan.json').is_file() and json.loads((root/'plan.json').read_bytes())!=self.plan):
+                raise ValueError('本轮目录、进度或方案已变化，未登记手动收尾')
+            return json.loads(state_path.read_bytes())
+
+        state=read_current()
+        if (state.get('key')!=state_key or state.get('entered') is not True
+                or state.get('finishing') is not True or state.get('done') or state.get('manual_finish')
+                or state.get('owner_plan_key',self.key)!=self.key or state.get('endpoint',self.serial)!=self.serial):
+            raise ValueError('本局记录不匹配或尚未到终局，未登记手动收尾')
+        verify_home(root,deepcopy(self.plan),state)
+        if state!=read_current():
+            raise ValueError('核对主页时本局记录已变化，请刷新后重试')
+        self.log.check()
+        # Retain the last submitted action as historical evidence only. No
+        # simulated advance, skill ledger, factor choice, or resource receipt.
+        prior=dict(source='user_confirmed_home',series_id=self.root.name,round=index,
+                   previous_pending=state.get('pending'))
+        state.update(manual_finish=prior,pending=None,done=True,final_page='home',
+                     endpoint=self.serial,owner_plan_key=self.key)
+        from .device import atomic_write,dumps
+        atomic_write(state_path,dumps(state).encode('utf8'))
+        self.finish(self._seal(root,state))
+
     def prepare(self):
         batch=self.batch
         n=batch['started']
@@ -202,6 +243,8 @@ class PortraitSeries:
         doc=dict(schema='maauma.career.completed.v1',run_session_id=root.name,endpoint=self.serial,plan_key=self.key,
                  state_key=state['key'],final_page='home',career_complete=True,stop_reason='home_verified',
                  output=str(root/'complete.json'))
+        if state.get('manual_finish'):
+            doc.update(stop_reason='manual_finish_home_verified',manual_finish=state['manual_finish'])
         atomic_write(root/'complete.json',dumps(doc).encode('utf-8'))
         return doc
 
@@ -226,9 +269,10 @@ class PortraitSeries:
         completed_once(self.batch,report)
         self._stop_after_current()
         self._save()
+        prefix='已登记手动收尾 · ' if report.get('manual_finish') else ''
         self.log.event('career-complete',completed=self.batch['completed'],total=self.limit,
-                       message=f"已完成 {self.batch['completed']}/{self.limit} 局")
-        if self.batch['completed'] != previous:
+                       message=prefix+f"已完成 {self.batch['completed']}/{self.limit} 局")
+        if self.batch['completed'] != previous and not report.get('manual_finish'):
             self._notify_completion(report)
 
     def _notify_completion(self, report):

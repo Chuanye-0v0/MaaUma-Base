@@ -183,6 +183,8 @@ def run_controlled_process(argv, **kwargs):
     startup_timeout = kwargs.pop("startup_timeout", None)
     startup_probe = kwargs.pop("startup_probe", None)
     total_timeout = kwargs.pop("total_timeout", None)
+    confirmation_probe = kwargs.pop("confirmation_probe", None)
+    confirmation_grace = False
     diagnostics_dir = kwargs.pop("diagnostics_dir", None)
 
     control = current()
@@ -267,6 +269,16 @@ def run_controlled_process(argv, **kwargs):
                                         stdout, stderr = None, None
                                     break
                     if total_timeout is not None and elapsed >= total_timeout:
+                        # Only a worker already at the final cart may finish its
+                        # receipts. Never restart the timer or the child process.
+                        if confirmation_probe is not None:
+                            try:
+                                confirmation_grace = confirmation_probe() is True
+                            except Exception as exc:
+                                _logger.debug("Skill confirmation probe failed (%s)", type(exc).__name__)
+                            confirmation_probe = None
+                        if confirmation_grace and time.monotonic() - started < total_timeout + 30.0:
+                            continue
                         timed_out = True
                         _kill_process_tree(process)
                         try:
@@ -290,6 +302,7 @@ def run_controlled_process(argv, **kwargs):
                             "elapsed_seconds": round(time.monotonic() - started, 3),
                             "startup_timeout": startup_timeout,
                             "total_timeout": total_timeout,
+                            "confirmation_grace": confirmation_grace,
                             "startup_stalled": startup_stalled,
                             "timed_out": timed_out,
                             "returncode": rc,
@@ -306,6 +319,7 @@ def run_controlled_process(argv, **kwargs):
             completed = subprocess.CompletedProcess(argv, rc, stdout, stderr)
             completed.startup_stalled = startup_stalled
             completed.timed_out = timed_out
+            completed.confirmation_grace = confirmation_grace
             completed.diagnostics_path = str(diag_path) if diag_path is not None else None
             return completed
     finally:

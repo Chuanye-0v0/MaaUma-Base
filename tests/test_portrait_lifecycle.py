@@ -112,16 +112,19 @@ def session(app,tmp_path,monkeypatch):
         monkeypatch.setenv(key,'')
     monkeypatch.setattr(app.notifications,'send_event',Mock())
     monkeypatch.setattr(app.cut_portable_lease,'hold',lambda *args:nullcontext())
-    fake=SimpleNamespace(serial=endpoint,last_frame=None,action_count=0,
+    fake=SimpleNamespace(serial=endpoint,last_frame=None,action_count=0,foreground=Mock(),
                          ensure_connected=Mock(),owner=nullcontext)
+    device_type=app.device.Device
     monkeypatch.setattr(app.device,'Device',lambda *args:fake)
     seen=[]
-    arrival=SimpleNamespace(home=False,interrupted=False)
+    arrival=SimpleNamespace(home=False,interrupted=False,im=np.zeros((1280,720,3),np.uint8))
     arrival.has=lambda *_:arrival.interrupted
     monkeypatch.setattr(app.screen,'home_portal',lambda page:page.home)
+    monkeypatch.setattr('core.career_runtime.finish.home_portal',app.screen.home_portal)
 
     class Runner(app.PortraitCareer):
         scenario='uaf'
+        final_turn=77
         page=Mock(return_value=arrival)
         return_from_lobby=Mock(return_value=False)
 
@@ -143,9 +146,9 @@ def session(app,tmp_path,monkeypatch):
                              compile_request=lambda request:dict(career_batch=dict(max_careers=2)))
     monkeypatch.setattr(app.career_session,'import_module',lambda _:scenario)
 
-    def main(mode):
+    def main(mode,*options):
         return app.career_session.main(['--scenario','uaf','--run',root.name,'--serial',endpoint,
-                                        '--adb',str(Path(__file__).resolve()),mode])
+                                        '--adb',str(Path(__file__).resolve()),mode,*options])
     return SimpleNamespace(**locals())
 
 
@@ -215,3 +218,161 @@ def test_archive_occurs_only_after_successful_series_creation(app,session,monkey
     assert (session.root/'series.json').is_file()
     assert not app.series.unfinished(old)
     assert (old/'state.json').exists()
+
+
+def stopped_finish(app,s,monkeypatch,limit=2):
+    s.scenario.compile_request=lambda request:dict(career_batch=dict(max_careers=limit),
+        tp_budget=dict(tp_items=3,carrots=0))
+    def stop(runner,*,allow_start):
+        s.seen.append((runner.log.root.name,runner.tp_left['tp_items']))
+        runner.save(entered=True,finishing=True,turn=77,skills_started=True,
+                    pending=dict(turn=77,action='race:goal'),
+                    entry_refill=dict(kind='tp_items',amount=1,verified=True))
+        raise app.screen.Hold('手动收尾测试停点')
+    monkeypatch.setattr(s.Runner,'run',stop)
+    assert s.main('--start')==2
+    s.arrival.home=True
+    app.notifications.send_event.reset_mock()
+    return ('--manual-finish-round','1','--manual-finish-key',json.loads((s.root/'state.json').read_bytes())['key'])
+
+
+def test_manual_finish_uses_only_stopped_round_and_resumes_same_budget(app,session,monkeypatch):
+    s=session
+    flags=stopped_finish(app,s,monkeypatch)
+    state0=json.loads((s.root/'state.json').read_bytes())
+    assert s.main('--resume',*flags)==2  # the fake runner stops in the second round
+    assert s.seen==[(s.root.name,3),('round-0002',2)]
+    assert [c.kwargs['event_id'] for c in app.notifications.send_event.call_args_list]==['career_stopped']
+    st=json.loads((s.root/'state.json').read_bytes())
+    assert st['done'] and not st['pending'] and st['turn']==77
+    assert st['manual_finish']['previous_pending']==state0['pending']
+    assert not {'factor_submitted','factor_result','skills_done','remaining_pt','exit_training'} & st.keys()
+    assert st['entry_refill']==state0['entry_refill']
+    first=json.loads((s.root/'complete.json').read_bytes())
+    assert first['manual_finish']==st['manual_finish']
+    assert first['stop_reason']=='manual_finish_home_verified'
+    second=s.root/'round-0002'
+    assert json.loads((second/'state.json').read_bytes())['key']==flags[-1]
+    app.notifications.send_event.reset_mock()
+    assert s.main('--resume',*flags)==2  # same frozen key, stale round
+    assert not (second/'complete.json').exists()
+    assert s.main('--resume',flags[0],'2',*flags[2:])==0
+    assert not app.series.unfinished(s.root)
+    batch=json.loads((s.root/'series.json').read_bytes())['career_batch']
+    assert batch['completed']==2 and batch['tp_items_used']==2 and batch['carrots_used']==0
+    assert not (s.root/'round-0003').exists()
+    assert s.main('--resume',flags[0],'2',*flags[2:])==2
+    assert len(s.seen)==2
+    app.notifications.send_event.assert_not_called()
+
+
+@pytest.mark.parametrize('blocked',[
+    'no_home','continue','moved','stale_key','wrong_endpoint','wrong_plan','running','turn',
+    'not_entered','not_finishing','done','discarded','pause','late_pause','late_discard','late_write',
+    'key_only','index_only','start','check','uppercase',
+])
+def test_manual_rejects_wrong_context_without_touching_progress(app,session,monkeypatch,blocked):
+    s=session
+    flags=list(stopped_finish(app,s,monkeypatch))
+    mode='--resume'
+    def change(file,**edits):
+        path=s.root/file
+        old=json.loads(path.read_bytes())
+        if file=='series.json':old['career_batch']['runs'][-1].update(edits)
+        else:old.update(edits)
+        path.write_text(json.dumps(old))
+    if blocked=='no_home':s.arrival.home=False
+    if blocked=='continue':s.arrival.interrupted=True
+    if blocked=='moved':change('series.json',run_root=str(s.root.parent/'other'))
+    if blocked=='stale_key':flags[-1]='f'*64
+    if blocked=='wrong_endpoint':change('state.json',endpoint='127.0.0.1:10000')
+    if blocked=='wrong_plan':change('state.json',owner_plan_key='bad')
+    if blocked=='running':change('series.json',status='running')
+    if blocked=='turn':change('state.json',turn=76)
+    if blocked=='not_entered':change('state.json',entered=False)
+    if blocked=='not_finishing':change('state.json',finishing=False)
+    if blocked=='done':change('state.json',done=True)
+    if blocked=='discarded':(s.root/'discarded.flag').touch()
+    if blocked=='pause':(s.root/'pause.flag').touch()
+    if blocked.startswith('late_'):
+        def changed():
+            if blocked=='late_write':change('state.json',turn=76)
+            else:(s.root/('pause.flag' if blocked=='late_pause' else 'discarded.flag')).touch()
+            return s.arrival
+        s.Runner.page.side_effect=changed
+    if blocked=='key_only':flags=flags[2:]
+    if blocked=='index_only':flags=flags[:2]
+    if blocked in ('start','check'):mode='--'+blocked
+    if blocked=='uppercase':flags[-1]=flags[-1].upper()
+    series=(s.root/'series.json').read_bytes()
+    state=(s.root/'state.json').read_bytes()
+    assert s.main(mode,*flags)==2
+    assert not (s.root/'complete.json').exists()
+    assert not (s.root/'round-0002').exists()
+    assert series==(s.root/'series.json').read_bytes()
+    if blocked!='late_write':
+        assert state==(s.root/'state.json').read_bytes()
+    assert len(s.seen)==1
+    s.Runner.return_from_lobby.assert_not_called()
+    app.notifications.send_event.assert_not_called()
+
+
+@pytest.mark.parametrize('text',['高级11月下半月','出道前','初级','总决赛','继续养成','养成中断','新手操作','技能获取','取消'])
+def test_manual_home_requires_no_resume_badge_or_overlay(app,session,text):
+    from core.career_runtime.finish import manual_finish_home
+    def page(label,y):
+        p=app.screen.Page(session.arrival.im,{'tokens':[dict(text=label,confidence=.98,bbox=[440,y-10,650,y+10])]})
+        p.home=True
+        return p
+    assert not manual_finish_home(page(text,985))
+    p=page('活动中',1137)
+    assert manual_finish_home(p)
+    p.im[967:1007,420:672]=(120,40,251)
+    assert not manual_finish_home(p)
+
+
+@pytest.mark.parametrize('cut',['state','receipt','none'])
+def test_manual_stop_after_honoured_across_storage_cut(app,session,monkeypatch,cut):
+    s=session
+    flags=stopped_finish(app,s,monkeypatch)
+    (s.root/'stop-after.flag').touch()
+    write=app.device.atomic_write
+    def fail(path,data):
+        if path.name==('complete.json' if cut=='state' else 'series.json'):
+            raise OSError('interrupted')
+        write(path,data)
+    with monkeypatch.context() as patch:
+        if cut!='none':patch.setattr(app.device,'atomic_write',fail)
+        assert s.main('--resume',*flags)==(0 if cut=='none' else 2)
+    if cut!='none':
+        assert s.main('--resume')==0
+    batch=json.loads((s.root/'series.json').read_bytes())['career_batch']
+    assert batch['stopped_after']==batch['completed']==1
+    assert batch['runs'][0]['completion']['reason']=='manual_finish_home_verified'
+    assert len(s.seen)==1 and not (s.root/'round-0002').exists()
+    app.notifications.send_event.assert_not_called()
+
+
+def test_manual_capture_blocks_landscape_skip(app,session,monkeypatch):
+    s=session
+    flags=stopped_finish(app,s,monkeypatch)
+    dev=s.device_type.__new__(s.device_type)
+    dev.size=None
+    dev.log=Mock()
+    dev._after_navigation=Mock(return_value=np.zeros((720,1280,3),np.uint8))
+    dev._skip_landscape=Mock()
+    s.fake.capture=dev.capture
+    monkeypatch.setattr(s.Runner,'page',app.PortraitCareer.page)
+    assert s.main('--resume',*flags)==2
+    dev._after_navigation.assert_called_once()
+    dev._skip_landscape.assert_not_called()
+    assert not (s.root/'complete.json').exists()
+
+
+def test_ordinary_resume_prompts_for_operator_confirmation_before_factor_worker(app,session):
+    from core.career_runtime.finish import FreeFinish
+    runner=SimpleNamespace(scenario='uaf',final_turn=77,state=dict(
+        turn=77,entered=True,finishing=True,skills_started=True,factor_worker=True))
+    session.arrival.home=True
+    with pytest.raises(app.screen.Hold,match='已手动收尾'):
+        FreeFinish.terminal(runner,session.arrival)

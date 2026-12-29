@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack
+from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -604,6 +605,17 @@ def _propagate_verified_purchase(report, output):
         return
 
 
+@cache
+def _report_io():
+    # The first receipt precedes _load_d1, and D1 subsequently owns "core".
+    # Load just the stdlib-only helper without binding either project's package.
+    source = Path(__file__).resolve().parents[1] / "core/auto_trainer/control_metadata_io.py"
+    spec = importlib.util.spec_from_file_location("_pacer_worker_metadata_io", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _write_worker_report(path: Path, report: dict) -> None:
     """Use a sibling temp so a crash cannot truncate the last usable receipt."""
     temp = None
@@ -612,7 +624,8 @@ def _write_worker_report(path: Path, report: dict) -> None:
                                         mode="w", encoding="utf-8", delete=False) as stream:
             temp = Path(stream.name)
             json.dump(report, stream, ensure_ascii=False, indent=2)
-        os.replace(temp, path)
+        io = _report_io()
+        io.permission_retry("replace", io.metadata_target(path), lambda: os.replace(temp, path))
     finally:
         if temp is not None:
             temp.unlink(missing_ok=True)
@@ -729,7 +742,6 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
                 expected_endpoint=endpoint)
             _propagate_verified_purchase(report, output)
             report.update(ok=True, stage="complete", reason=report["learning_result"]["reason"])
-            save()
             return report
         before, identity = _terminal(
             device, api, expected_endpoint=endpoint, prior_identity=prior_identity,
@@ -814,11 +826,11 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
                 cache = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(cache)
                 report["opportunity_cache"] = cache.cache_worker_skill_opportunities(root, report)
-                save()
             except Exception as exc:
                 report["opportunity_cache"] = {"status": "unknown", "reason": type(exc).__name__}
+        # Publish completion once, including optional cache diagnostics. An
+        # exhausted replace must propagate, leaving the last checkpoint intact.
         save()
-    save()
     return report
 
 

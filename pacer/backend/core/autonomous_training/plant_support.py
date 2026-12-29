@@ -297,7 +297,9 @@ def card_details(image, box, tokens, ocr=None, *, friend_slot=False):
     import cv2
     x, y, right, bottom = box
     crop = image[y:bottom, x:right]
-    identity = matcher().match(crop)
+    art = matcher()
+    lookup = getattr(art, 'match_friend_slot', art.match) if friend_slot else art.match
+    identity = lookup(crop)
     result = dict(card_id=identity.card_id, match=identity.to_dict(), level=None, limit_break=None)
     if identity.card_id is None:
         return result
@@ -505,6 +507,11 @@ def choose(observed, context):
         return 'support_filter_apply'
     if page == 'support_friend':
         if not context.get('support_filters_applied'):
+            # The game may retain a previous filter. Trust only a visible,
+            # selectable match, without claiming the current filter is known.
+            card = (actions.get('support_select_friend') or {}).get('card') or {}
+            if options.get('borrow_card_id') and card.get('selectable') is True and matches(card, options):
+                return 'support_select_friend'
             return 'support_settings'
         if 'support_select_friend' in actions:
             return 'support_select_friend'

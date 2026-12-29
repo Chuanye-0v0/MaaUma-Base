@@ -118,3 +118,22 @@ class CardArtMatcher:
         return CardArtMatch('matched' if accepted else 'unknown', best_id if accepted else None,
                             reason, round(best_score, 4), round(margin, 4),
                             tuple((card_id, round(score, 4)) for card_id, score in scores[:3]))
+
+    def match_friend_slot(self, crop: np.ndarray) -> CardArtMatch:
+        """A bottom ribbon may hide the artwork. Never override a conflicting top hit."""
+        first = self.match(crop)
+        if first.reason != 'low_similarity' or not first.candidates:
+            return first
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        normal = cv2.resize(gray, (96, 128), interpolation=cv2.INTER_AREA)
+        upper = normal[36:86, 18:78]
+        if float(upper.std()) < 8:
+            return first
+        scores = self._score_band(upper, 61 / 128, 25)
+        cid, score = scores[0]
+        gap = score - (scores[1][1] if len(scores) > 1 else 0.0)
+        if (cid != first.candidates[0][0] or score < self.min_score or gap < self.min_margin):
+            return first
+        return CardArtMatch('matched', cid, 'matched_friend_artwork_above_ribbon',
+                            round(score, 4), round(gap, 4),
+                            tuple((key, round(value, 4)) for key, value in scores[:3]))

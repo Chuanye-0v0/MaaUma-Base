@@ -3,6 +3,21 @@ from .screen import Hold, bright_green, home_portal
 from .notices import ManualHandoff
 
 
+def manual_finish_home(page):
+    """A career date can replace the resume text above the lobby portal."""
+    if (not home_portal(page)
+            or page.has('继续|中断|[养育]成中|删除数据|新手操作|新手教程|新手引导|点击屏幕|'
+                        '账号登录|登录确认|确认|确定|取消|关闭|重试|连接中|加载中|'
+                        '选择剧本|选择[养育]成|开始[养育]成|[养育]成结束|技能获取|因子获取')
+            or page.has('[0-9０-９]{1,2}月|[上下]半月|出道前|出道战|初级|经典|高级|资深|'
+                        '总决赛|决赛周|预选赛|半决赛|剩余.*回合|比赛日',925,1055,385,705)):
+        return False
+    # The bright pink date bubble may survive even when OCR misses its text.
+    # Keep clear of the ordinary 活动中 ribbon below the green portal.
+    from .screen import vivid
+    return vivid(page.im,(436,972,658,998),157,179,sat=110,val=170)<.45
+
+
 def free_finish_button(p):
     # Require both distinct paths. The left option consumes a pass or jewels.
     if (p.has('^养成结束确认$',235,460) and p.has('确定要结束|确定结束|结束养成',350,600)
@@ -60,6 +75,10 @@ def _designation_step(pilot, page):
 class FreeFinish:
     def terminal(self,p):
         from .takeover import picker_page
+        if (getattr(self,'scenario',None)=='uaf' and self.state.get('finishing') and self.state.get('entered')
+                and self.state.get('turn')==self.final_turn and not self.state.get('factor_submitted')
+                and manual_finish_home(p)):
+            raise Hold('当前已在主页。若本局已由你结算，请点「已手动收尾」核对本局并接续本轮')
         if (self.plan.get('factor_plan') and not self.state.get('factor_submitted')
                 and not self.state.get('factor_worker') and picker_page(p)):
             # Already inside the free carousel: do not synthesize skill, TP,

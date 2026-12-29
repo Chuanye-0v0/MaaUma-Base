@@ -15,6 +15,8 @@ from ..auto_trainer.larc_scenario_events import (
 from .device import Hold, norm
 from .vision import numeric_stats, vitality
 
+_MEAL_STRATEGIES = {'uaf.r65.gauge_ue': 'R6.5', 'uaf.n1p0.gauge_ue': 'N1'}
+
 
 @lru_cache(maxsize=2)
 def _index(path):
@@ -611,7 +613,8 @@ class Events:
                                       bonuses=bonuses,distance_type=distance_type)
             source=resolved_source or '游戏内选项效果'
             # A forced choice, extra training and unlock events take precedence above.
-            if self.plan.get('mode')=='parent' and self.plan.get('strategy_id')=='uaf.r65.gauge_ue':
+            meal_strategy = _MEAL_STRATEGIES.get(self.plan.get('strategy_id'))
+            if self.plan.get('mode')=='parent' and meal_strategy:
                 meal=self.policy.engine.choose_meal(
                     story_id=(known or {}).get('story_id'), effects=opts, vitality=hp, capacity=cap,
                     turn=self.state.get('turn'), pending=self.state.get('pending'), race_turns=race_turns,
@@ -620,7 +623,7 @@ class Events:
                 if meal and meal['choice'] in (1,2):
                     meal['previous_choice']=idx+1
                     idx=meal['choice']-1
-                    source='R6.5 吃饭 · '+source
+                    source=meal_strategy+' 吃饭 · '+source
         elif len(points)>1:
             raise Hold('选项和收益没有逐项对应，已停止跳过')
         self.log.event('event',title=title,story_id=known and known['story_id'],options=names,

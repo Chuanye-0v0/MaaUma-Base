@@ -207,6 +207,35 @@ def _mark_terminal_skip(report, reason):
     report.setdefault("remaining_skill_points", None)
 
 
+def _terminal_confirmation_open(root, batch, turn_id, endpoint):
+    """One read at the worker deadline. An open cart is not a purchase receipt."""
+    def read(path):
+        if not path.is_file() or path.resolve() != path:
+            return {}
+        value = json.loads(path.read_bytes())
+        return value if isinstance(value, dict) else {}
+
+    worker = read(batch / "worker_report.json")
+    if (worker.get("run_root") != str(root) or worker.get("run_session_id") != root.name
+            or worker.get("output_dir") != str(batch) or worker.get("turn_id") != turn_id
+            or worker.get("endpoint") != endpoint
+            or worker.get("stage") not in ("learning_pending", "verify_terminal", "complete")):
+        return False
+    for name in ("selection", "selection_forward"):
+        cart = batch / "transaction" / name
+        receipt = read(cart / "purchase_preflight.json")
+        if (receipt.get("mode") == "live" and receipt.get("execute") is True
+                and receipt.get("confirmation_opened") is True
+                and receipt.get("stop_reason") == "confirmation_opened"):
+            review = read(cart / "promotion_review.json")
+            if (str(review.get("session_id")).startswith(f"race-terminal-{turn_id}-")
+                    and receipt.get("plan_sha256") and receipt["plan_sha256"] == review.get("batch_plan_sha256")
+                    and receipt.get("inventory_sha256")
+                    and receipt["inventory_sha256"] == review.get("inventory_packet_sha256")):
+                return True
+    return False
+
+
 def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path, adb_port,
                         adb_path=None, scenario, process_runner=None, resolve_runtime=None,
                         ocr_environment=None, observed_identity=None, on_batch=None, retry_unconfirmed=False):
@@ -401,6 +430,9 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                     total_timeout=360.0,
                     diagnostics_dir=output,
                 )
+                if pending_return is None and not batch.exists() and process_runner is run_controlled_process:
+                    child_kwargs["confirmation_probe"] = lambda: _terminal_confirmation_open(
+                        root, batch, turn_id, report["device"])
                 child = process_runner(argv, **child_kwargs)
                 child_code = child.returncode
                 proc_payload = {
@@ -409,6 +441,7 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                     "stderr": child.stderr,
                     "startup_stalled": bool(getattr(child, "startup_stalled", False)),
                     "timed_out": bool(getattr(child, "timed_out", False)),
+                    "confirmation_grace": bool(getattr(child, "confirmation_grace", False)),
                     "diagnostics_path": getattr(child, "diagnostics_path", None),
                 }
                 _atomic_write_json(output / f"{batch.name}_process.json", proc_payload)
@@ -423,6 +456,7 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                         "stderr": child.stderr,
                         "startup_stalled": bool(getattr(child, "startup_stalled", False)),
                         "timed_out": bool(getattr(child, "timed_out", False)),
+                        "confirmation_grace": bool(getattr(child, "confirmation_grace", False)),
                         "diagnostics_path": getattr(child, "diagnostics_path", None),
                     }
                     _atomic_write_json(output / f"{batch.name}_process.json", proc_payload)

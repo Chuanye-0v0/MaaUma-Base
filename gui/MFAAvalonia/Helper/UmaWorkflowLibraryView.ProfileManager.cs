@@ -234,7 +234,7 @@ public sealed partial class UmaWorkflowLibraryView
             var name=stem;
             for(var idx=2;BuildNameUsed(name);idx++)name=stem+" "+idx;
             var blank=UmaWorkflowLibraryModel.CreateBlankBuild(name,IsUaf?null:newPolicyDefaultsByMode);
-            UmaWorkflowLibraryModel.SetPlanType(blank,ScenarioId,type);
+            UmaWorkflowLibraryModel.SetPlanType(blank,ScenarioId,type,newPlan:true);
             // Only newly created parent plans adopt the shared automatic-finish budget.
             if(type==ParentPlan && blank["recipe"] is JObject recipe)recipe["terminal_skills"]??=true;
             var blankId=(string)blank["id"]!;

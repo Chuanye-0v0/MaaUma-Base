@@ -229,7 +229,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
             if((string?)document["scenario_id"]=="uaf")
             {
                 var parent=(string?)document["purpose_id"]=="parent_career";
-                var choices=UafRunOptions.StrategyChoices(parent);
+                var choices=UafRunOptions.PlanStrategies(parent,options);
                 var currentId=UafRunOptions.StrategyId(parent,options);
                 var strategyCombo=new ComboBox{
                     Name=prefix+"UafStrategyCombo",
@@ -238,7 +238,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                     HorizontalAlignment=HorizontalAlignment.Stretch,
                     MinHeight=34
                 };
-                var strategyNote=Note((parent?"历战种马":"常规育成")+"   ·   "+currentId+"   ·   随方案类型切换");
+                var strategyNote=Note(parent ? "" : "常规育成   ·   "+currentId+"   ·   随方案类型切换");
+                strategyNote.IsVisible=!parent;
                 var updateNote=Note(UafRunOptions.StrategyUpdateHint(parent,currentId));
                 updateNote.Name=prefix+"UafNewStrategyNote";
                 updateNote.IsVisible=!string.IsNullOrEmpty(updateNote.Text);
@@ -248,7 +249,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                     updateNote.Text=UafRunOptions.StrategyUpdateHint(parent,picked.Id);
                     updateNote.IsVisible=!string.IsNullOrEmpty(updateNote.Text);
                     options["uaf_strategy_id"]=picked.Id;
-                    strategyNote.Text=(parent?"历战种马":"常规育成")+"   ·   "+picked.Id+"   ·   保存后下次开局生效";
+                    strategyNote.IsVisible=true;
+                    strategyNote.Text=(parent?"":"常规育成   ·   "+picked.Id+"   ·   ")+"保存后下次开局生效";
                     Emit();
                 };
                 Children.Add(SettingsCard(prefix+"GoalsCard",AttributeGoals(options,settings,kind,prefix,compactCards:true)));

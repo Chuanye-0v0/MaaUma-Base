@@ -171,6 +171,7 @@ public sealed partial class UmaPacerView
 
     private void Render(UmaPacerContext current)
     {
+        if (!IsUafScenario) manualUafFinish.IsVisible = false;
         if(pacerCenter && !IsUafScenario)RenderRealtimeLuck(snapshot);
         if(pacerCenter && !IsUafScenario)RenderCaptureLatency(current, snapshot);
         if (snapshot == null) {

@@ -211,12 +211,48 @@ def _complete_entries_agree(parser, entries: list[dict[str, Any]]) -> bool:
     return all((parser._partial_agrees_with_complete(entry, canonical) and parser._partial_agrees_with_complete(canonical, entry) for entry in entries[1:]))
 
 
-def _prefer_clear_reobservations(parser, entries, paths):
+def _footer_row_matches(parser, old, new, boxes, images, shift):
+    """Compare only the unobscured pixels at the measured scroll offset.
+
+    A floating toolbar can cover the discount even when the title and the
+    first line of the hint are visible. Never combine values across pages.
+    """
+    from core.skill_scroll import SKILL_LIST_VISIBLE_BOTTOM
+    prev, full = boxes
+    if (type(shift) not in (int, float) or not 1 <= shift <= parser.MAX_SKILL_OVERLAP_SHIFT
+            or prev[3] != parser.LIST_VIEWPORT[3] or 'row_partially_visible' not in old['unknown_reason']
+            or prev[1] + 44 <= SKILL_LIST_VISIBLE_BOTTOM
+            or abs(prev[1] - full[1] - shift) > 10):
+        return False
+    y = prev[1] + 2
+    end = SKILL_LIST_VISIBLE_BOTTOM
+    if end - y < 16:
+        return False
+    dy = round(shift)
+
+    def matches(x1, x2):
+        crops = [cv2.cvtColor(img[y-offset:end-offset, x1:x2], cv2.COLOR_BGR2GRAY)
+                 for img, offset in zip(images, (0, dy))]
+        return (min(crop.std() for crop in crops) > 12
+                and cv2.matchTemplate(crops[1], crops[0], cv2.TM_CCOEFF_NORMED)[0, 0] >= .95)
+
+    if not matches(140, 382):
+        return False
+    if old.get('discount_percent') == new.get('discount_percent'):
+        return True
+    # A clean conflicting discount is not removable. Require positive evidence
+    # that the toolbar actually covered this lower row, not just similar text.
+    return (type(new.get('hint_level')) is int and type(new.get('discount_percent')) is int
+            and prev[1] + 28 >= end and matches(522, 650)
+            and any(label in old.get('description', '') for label in ('默认', '升序', '显示说明')))
+
+
+def _prefer_clear_reobservations(parser, entries, paths, shifts=None):
     """Use a fully verified row on the next page when the footer obscured its price.
 
     No values are spliced between observations. Require an exact name and
     tier, matching title pixels, consistent controls and independent price
-    evidence. Never discard contradictory prices, hints or complete rows.
+    evidence. Retain conflicting visible prices, hints or complete rows.
     """
     if len(paths)<2:
         return entries
@@ -237,7 +273,7 @@ def _prefer_clear_reobservations(parser, entries, paths):
                 or new.get('acquired') is not False or new.get('plus_available') is not True
                 or new.get('minus_state')!='disabled'
                 or any(old.get(k)!=new.get(k) for k in ('name','rarity','frame','acquired','plus_available',
-                                                          'minus_state','hint_level','discount_percent'))):
+                                                          'minus_state','hint_level'))):
             continue
         desc=''.join((old.get('description') or '').split())
         if (not desc or not new.get('description') or
@@ -268,6 +304,11 @@ def _prefer_clear_reobservations(parser, entries, paths):
         # Read the two declared capture paths, never a path supplied by OCR.
         images=[parser._normalize_image(parser._read_image(paths[k]))[0] for k in (p,p+1)]
         if any(img.shape[:2]!=(1280,720) for img in images):
+            continue
+        if _footer_row_matches(parser, old, new, boxes, images, (shifts or {}).get(p+1)):
+            omitted.add(i)
+            continue
+        if old.get('discount_percent') != new.get('discount_percent'):
             continue
         title=cv2.cvtColor(images[0][prev[1]+8:prev[1]+44,140:382],cv2.COLOR_BGR2GRAY)
         area=cv2.cvtColor(images[1][full[1]-6:full[1]+58,138:384],cv2.COLOR_BGR2GRAY)
@@ -596,7 +637,7 @@ def parse_skill_acquisition_pages(parser, page_paths: Iterable[str | Path], *, o
     current_skill_points = point_counts.most_common(1)[0][0] if point_counts else None
     if len(point_counts) > 1:
         warnings.append('current_skill_points_inconsistent_across_pages')
-    skills = parser.deduplicate_skill_entries(_prefer_clear_reobservations(parser,all_entries,paths))
+    skills = parser.deduplicate_skill_entries(_prefer_clear_reobservations(parser,all_entries,paths,shift_by_page_index))
     manifest = {'schema_version': parser.SCHEMA_VERSION, 'parser_mode': 'offline_review_only', 'ocr_backend': effective_backend, 'requested_ocr_backend': ocr_backend, 'ocr_runtime': {'executable': str(runtime.executable) if runtime is not None else None, 'tessdata_dir': str(runtime.tessdata_dir) if runtime is not None else None, 'available_languages': sorted(runtime.available_languages) if runtime is not None else [], 'missing_requested_languages': [language for language in ('chi_sim', 'eng') if runtime is None or language not in runtime.available_languages], 'tesseract': None if runtime is None else {'executable': str(runtime.executable), 'tessdata_dir': str(runtime.tessdata_dir)}, 'rapidocr': {'available': rapidocr_available, 'used_for_names': effective_backend == 'rapidocr'}}, 'assume_continuous_scroll': assume_continuous_scroll, 'current_skill_points': current_skill_points, 'pages': page_results, 'skills': skills, 'warnings': warnings, 'planner_interface': {'available_skills_source': 'skills', 'adapter': 'build_skill_planner_observation', 'requires_manual_name_to_skill_id_mapping': True, 'purchase_execution_allowed': False}}
     if destination is not None:
         parser._write_review_pack(manifest, destination)

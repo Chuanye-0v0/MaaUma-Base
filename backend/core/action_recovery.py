@@ -7,6 +7,7 @@ import functools
 import json
 import os
 from pathlib import Path
+import tempfile
 import time
 
 class ReobserveRequired(RuntimeError):
@@ -129,6 +130,39 @@ def receipt_replan(receipt, budget):
     error.action_outcome = receipt['action_outcome']
     return budget.accept(error)
 
+class _CheckpointBusy(RuntimeError):
+    """An action journal could not be published even after a bounded wait."""
+
+
+def _write_checkpoint(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Keep our own immutable payload across retries. Never rerun the step,
+    # authorization, command or serialization when a Windows reader is active.
+    temporary = tempfile.NamedTemporaryFile(mode='w', encoding='utf8', dir=path.parent,
+                                           prefix='.last-action-', suffix='.tmp', delete=False)
+    try:
+        with temporary:
+            json.dump(payload, temporary, ensure_ascii=False)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        for attempt, delay in enumerate((.02, .05, .10, .20, .40, None)):
+            try:
+                os.replace(temporary.name, path)
+                return attempt > 0
+            except OSError as error:
+                if getattr(error, 'winerror', None) not in (5, 32, 33):
+                    raise
+                if delay is None:
+                    raise _CheckpointBusy('动作记录文件被占用或拒绝写入，已暂停。请解除占用并核对游戏画面，未重发操作') from error
+                time.sleep(delay)
+    except BaseException:
+        try:
+            Path(temporary.name).unlink(missing_ok=True)
+        except OSError:
+            pass  # Keep the original failure if the temporary file is also locked.
+        raise
+
+
 def action_boundary(method):
     """Record input intent before transport; keep the legacy receipt contract.
 
@@ -150,15 +184,15 @@ No command arguments, OCR text, account names or credentials are persisted.
         directory = getattr(device, 'output_dir', None)
         path = Path(directory) / 'recovery' / 'last-action.json' if directory is not None else None
 
-        def checkpoint():
+        write_failed = False
+
+        def checkpoint(payload=state):
+            nonlocal write_failed
             if path is not None:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = path.with_suffix('.tmp')
-                with temporary.open('w', encoding='utf8') as stream:
-                    json.dump(state, stream, ensure_ascii=False)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(temporary, path)
+                write_failed = True
+                delayed = _write_checkpoint(path, payload)
+                write_failed = False
+                return delayed
 
         def capture(*values, **options):
             nonlocal latest
@@ -168,8 +202,15 @@ No command arguments, OCR text, account names or credentials are persisted.
         def command(*values, **options):
             mutation = 'shell' in values and (not any((name in values for name in ('dumpsys', 'resolve-activity', 'pidof'))))
             if mutation:
-                state.update(execution_status='uncertain', input_attempts=state['input_attempts'] + 1, source_page=latest.get('page'), source_frame_sha256=latest.get('frame_sha256'))
-                checkpoint()
+                state.update(source_page=latest.get('page'), source_frame_sha256=latest.get('frame_sha256'))
+                intent = dict(state, execution_status='uncertain', input_attempts=state['input_attempts'] + 1)
+                if checkpoint(intent):
+                    stop = args[0] if args else kwargs.get('stop_event', kwargs.get('stop'))
+                    if stop is not None and callable(getattr(stop, 'is_set', None)) and stop.is_set():
+                        raise RuntimeError('operator_stop')
+                    if latest.get('captured_monotonic') is not None:
+                        require_fresh_observation(latest, action)
+                state.update(intent)
             result = original_command(*values, **options)
             if mutation:
                 state['acknowledged_inputs'] += 1
@@ -202,10 +243,11 @@ No command arguments, OCR text, account names or credentials are persisted.
             if state['decision'] == 'reobserve' and (not isinstance(error, ReobserveRequired)):
                 state['decision'] = 'wait_exhausted' if isinstance(error, ObservationTimeout) else 'stop'
             device.last_action_outcome = dict(state)
-            try:
-                checkpoint()
-            except OSError:
-                pass
+            if not write_failed:
+                try:
+                    checkpoint()
+                except (OSError, _CheckpointBusy):
+                    pass
             if isinstance(error, ReobserveRequired) and state['input_attempts']:
                 error = RuntimeError(str(error))
             error.action_outcome = dict(state)

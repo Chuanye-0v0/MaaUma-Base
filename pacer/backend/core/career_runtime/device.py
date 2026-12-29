@@ -741,7 +741,7 @@ class Device:
         return frame
 
     @timed('capture.prepare')
-    def capture(self, delay=0.0):
+    def capture(self, delay=0.0, *, allow_landscape_skip=True):
         if delay:
             self.log.wait(delay)
         for attempt in range(3):
@@ -750,6 +750,8 @@ class Device:
                 wh = (frame.shape[1], frame.shape[0])
                 if (wh[0] > wh[1] and abs(wh[0]*720 - wh[1]*1280) <= 1280
                         and (self.size is None or wh == (self.size[1], self.size[0]))):
+                    if not allow_landscape_skip:
+                        raise Halt('核对手动收尾时仍在横屏，请先回游戏主页')
                     frame = self._skip_landscape(frame)
                     wh = (frame.shape[1], frame.shape[0])
                 if self.size and self.size != wh:

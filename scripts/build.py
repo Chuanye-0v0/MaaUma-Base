@@ -539,11 +539,17 @@ def uaf_release_metadata():
                 registry[key] = entry['mode']
                 if 'version' in entry:
                     versions[key] = entry['version']
-    if (len(ids) != 2 or not all(ids.values()) or sum(map(len, ids.values())) != len(registry)
-            or {key: mode for mode, keys in ids.items() for key in keys} != registry):
+    # Retired IDs remain loadable for existing plans but are not new-plan options.
+    legacy = body.split('LegacyParentStrategies =', 1)[1].split(';', 1)[0]
+    compat = re.findall(r'"(uaf\.[a-z0-9_.]+)"', legacy)
+    all_ids = {**ids, 'parent': ids.get('parent', []) + compat}
+    if (len(ids) != 2 or not all(ids.values()) or not compat
+            or sum(map(len, all_ids.values())) != len(registry)
+            or {key: mode for mode, keys in all_ids.items() for key in keys} != registry):
         raise ValueError('uaf_strategy_inventory_mismatch')
     return dict(uaf_strategy_ids={mode: keys[0] for mode, keys in ids.items()},
-                uaf_strategy_options=ids, uaf_strategy_versions=versions)
+                uaf_strategy_options=ids, uaf_strategy_compatibility={'parent': compat},
+                uaf_strategy_versions=versions)
 
 
 def assemble_release(

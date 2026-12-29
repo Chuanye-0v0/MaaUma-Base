@@ -504,7 +504,14 @@ class AutonomousDevice(SupportDevice):
             return dict(action_id=action_id, performed=False, status='target_identified', endpoint=self.endpoint, source_frame_sha256=before['frame_sha256'], observation=before)
         if action_id.startswith('select_') and before.get('page') == 'trainee' and self.context.get('required_trainee') and (before.get('selected_trainee_name') == self.context['required_trainee']):
             return dict(action_id=action_id, performed=False, status='target_identified', endpoint=self.endpoint, source_frame_sha256=before['frame_sha256'], observation=before)
-        if action_id in ('support_scroll', 'support_refresh') and before.get('page') == 'support_friend' and self.context.get('support_options') and (plant_support.choose(before, self.context) != action_id):
+        # A target can appear or disappear while the first page settles.
+        # Replan on the fresh observation instead of sending a stale gesture.
+        first_page = (action_id in ('support_settings', 'support_select_friend')
+                      and (self.context.get('support_options') or {}).get('borrow_card_id')
+                      and not self.context.get('support_filters_applied'))
+        if ((first_page or action_id in ('support_scroll', 'support_refresh'))
+                and before.get('page') == 'support_friend' and self.context.get('support_options')
+                and plant_support.choose(before, self.context) != action_id):
             return dict(action_id=action_id, performed=False, status='support_search_changed', endpoint=self.endpoint, source_frame_sha256=before['frame_sha256'], observation=before)
         if action_id == 'toggle_borrow' and before.get('page') == 'inherit_confirm' and (plant_inheritance.choose(before, self.context) == 'confirm_inheritance'):
             return dict(action_id=action_id, performed=False, status='inheritance_borrow_ready', endpoint=self.endpoint, source_frame_sha256=before['frame_sha256'], observation=before)

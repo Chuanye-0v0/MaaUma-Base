@@ -21,7 +21,9 @@ public sealed partial class UmaPacerView
     private string uafLiveLine = "";
     private bool uafPauseRequested;
     private bool uafStopRequested;
-    private readonly Button discardUafRun = new() { Name = "PacerDiscardUafRun", Content = "放弃本轮重配", IsVisible = false };
+    private readonly Button manualUafFinish = new() { Name = "PacerManualUafFinish", Content = "已手动收尾", IsVisible = false };
+    private bool confirmingUafFinish;
+    private sealed record UafFinishTarget(string Root, string Device, int Round, int Total, string Key, string PlanKey, bool StopAfter);
 
     internal bool IsUafScenario => pacerCenter && (uafProcess != null || workflowLibrary?.IsUaf == true);
 
@@ -177,9 +179,9 @@ public sealed partial class UmaPacerView
         LaunchUafProcess(runDir, device, adb, resume: false);
     }
 
-    private Task ResumeUafFromOverviewAsync()
+    private Task ResumeUafFromOverviewAsync(UafFinishTarget? approved = null)
     {
-        if (uafProcess != null) return Task.CompletedTask;
+        if (uafProcess != null || (confirmingUafFinish && approved == null)) return Task.CompletedTask;
         var current = context();
         var (device, adb, connErr) = ReadUafConnection(current);
         if (connErr != null || device == null || adb == null)
@@ -196,6 +198,9 @@ public sealed partial class UmaPacerView
             return Task.CompletedTask;
         }
         var dir = FindUafRun(device, out var hasPending);
+        if (approved != null && (!IsUafScenario || submitting || presetBusy || !endpointAllowed(device)
+            || !hasPending || dir == null || ReadUafFinishTarget(dir, device) != approved))
+            throw new InvalidOperationException("设备或暂停记录已变化，请重新核对当前局。");
         if (!hasPending || dir == null) return Task.CompletedTask;
         if (!File.Exists(adb) || !File.Exists(UafPythonPath) || !File.Exists(UafScriptPath))
         {
@@ -205,11 +210,11 @@ public sealed partial class UmaPacerView
         }
         var flag = Path.Combine(dir, "pause.flag");
         if (File.Exists(flag)) File.Delete(flag);
-        LaunchUafProcess(dir, device, adb, resume: true);
+        LaunchUafProcess(dir, device, adb, resume: true, approved: approved);
         return Task.CompletedTask;
     }
 
-    private void LaunchUafProcess(string runDir, string device, string adb, bool resume)
+    private static ProcessStartInfo UafLaunchInfo(string runDir, string device, string adb, bool resume, UafFinishTarget? approved)
     {
         var args = new ProcessStartInfo(UafPythonPath)
         {
@@ -224,6 +229,21 @@ public sealed partial class UmaPacerView
         foreach (var arg in new[] { "-B", "-u", "-X", "utf8", UafScriptPath, "--scenario", "uaf", "--adb", adb, "--serial", device, "--run", Path.GetFileName(runDir)!, resume ? "--resume" : "--start" })
             args.ArgumentList.Add(arg);
 
+        if (approved != null)
+        {
+            if (!resume || approved.Root != runDir || approved.Device != device)
+                throw new InvalidOperationException("手动收尾只能用于原设备的当前局。");
+            args.ArgumentList.Add("--manual-finish-round");
+            args.ArgumentList.Add(approved.Round.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            args.ArgumentList.Add("--manual-finish-key");
+            args.ArgumentList.Add(approved.Key);
+        }
+        return args;
+    }
+
+    private void LaunchUafProcess(string runDir, string device, string adb, bool resume, UafFinishTarget? approved = null)
+    {
+        var args = UafLaunchInfo(runDir, device, adb, resume, approved);
         var proc = new Process { StartInfo = args, EnableRaisingEvents = true };
         proc.OutputDataReceived += (_, e) =>
         {
@@ -328,25 +348,60 @@ public sealed partial class UmaPacerView
         catch (System.ComponentModel.Win32Exception) { }
     }
 
-    private void DiscardPendingUafRun()
+    private static UafFinishTarget? ReadUafFinishTarget(string dir, string endpoint)
     {
-        if (uafProcess != null) return;
-        var dir = FindUafRun(context().Endpoint, out var hasPending);
-        if (!hasPending || dir == null || !Directory.Exists(dir)) return;
+        // Use the owner's round folder, never a path supplied in a journal.
         try
         {
-            // Mark in-place instead of Directory.Move so open Explorer/analysis handles never throw IOException.
-            File.WriteAllText(Path.Combine(dir, "discarded.flag"), DateTime.Now.ToString("O"), Encoding.UTF8);
-            uafActiveRun = null;
-            uafLiveLine = "";
-            hint.Text = "已归档未完成的 UAF 记录（原目录保留供复盘），现在可按当前配置开始新一轮。";
-            Render(context());
+            if (File.Exists(Path.Combine(dir, "discarded.flag"))) return null;
+            var (folder, round, total) = CareerRunProgress.Location(dir);
+            var series = ReadJsonShared(Path.Combine(dir, "series.json"));
+            var batch = series.Obj("career_batch");
+            var id = Path.GetFileName(folder);
+            if (series.Str("schema") != "maauma.career.series.v1" || series.Str("endpoint") is not string serial
+                || !MaaUmaSharedConnection.SameSerial(serial, endpoint)
+                || series.Str("plan_key") is not string planKey || batch.Arr("runs") is not JArray rows
+                || rows.Count != round || batch.Str("current_run_id") != id || rows[round - 1].Str("run_id") != id
+                || rows[round - 1].Str("status") != "stopped" || (int?)batch["completed"] != round - 1
+                || batch.Val("stopped_after") != null || File.Exists(Path.Combine(folder, "complete.json")))
+                return null;
+            var state = ReadJsonShared(Path.Combine(folder, "state.json"));
+            if (state == null || state.Str("scenario") != "uaf" || state["entered"] is not JValue { Value: true }
+                || state["finishing"] is not JValue { Value: true } || state["done"] is JValue { Value: true }
+                || state["turn"]?.Type != JTokenType.Integer || (int?)state["turn"] != 77
+                || state["key"] is not JValue { Value: string key } || !Regex.IsMatch(key, @"\A[0-9a-f]{64}\z"))
+                return null;
+            return new(dir, serial, round, total, key, planKey, File.Exists(Path.Combine(dir, "stop-after.flag")));
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
+            or Newtonsoft.Json.JsonException or FormatException or InvalidCastException or OverflowException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private async Task ConfirmUafFinishAsync()
+    {
+        if (confirmingUafFinish || !IsUafScenario || uafProcess != null || !manualUafFinish.IsEnabled
+            || manualUafFinish.Tag is not UafFinishTarget target || TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+        confirmingUafFinish = true;
+        try
+        {
+            var last = target.Round == target.Total || target.StopAfter;
+            var next = last ? "核对后仅标记本局完成，本轮结束，不会再开局。"
+                : $"核对后标记本局完成，按原方案继续剩余 {target.Total - target.Round} 局，沿用本轮剩余额度，不重置预算。";
+            if (await SharedSkillWorkspace.Confirm(owner, $"UAF · 第 {target.Round} / {target.Total} 局手动收尾",
+                $"请确认设备 {target.Device} 仍是同一账号，已在游戏内手动完成本局的因子选择和奖励结算，并已回到主页。\n\n{next}",
+                last ? "核对并结束本轮" : "核对并继续本轮"))
+                await ResumeUafFromOverviewAsync(target);
         }
         catch (Exception ex)
         {
-            commandError = ex.Message;
-            hint.Text = "归档失败：" + ex.Message;
+            hint.Text = "手动收尾未能启动，请核对本轮记录。" + ex.Message;
+            DisplayStartReason(hint.Text);
         }
+        finally { confirmingUafFinish = false; }
     }
 
     private void ApplyUafOverviewRender(UmaPacerContext current)
@@ -392,7 +447,7 @@ public sealed partial class UmaPacerView
             var strat = (string?)planObj["strategy"] ?? "";
             var stratId = (string?)planObj["strategy_id"] ?? "";
             career.IsVisible = true;
-            career.Text = $"UAF · {planObj["name"]} {planObj["outfit"]} · {(string.IsNullOrEmpty(strat) ? stratId : strat)}";
+            career.Text = $"UAF · {planObj["name"]} {planObj["outfit"]} · {UafRunOptions.DisplayStrategy(stratId, string.IsNullOrEmpty(strat) ? stratId : strat)}";
             overviewEquipment.IsVisible = true;
             overviewEquipment.Text = $"失败率上限 {planObj["max_risk"]}% · {planObj["label"]}";
         }
@@ -489,8 +544,10 @@ public sealed partial class UmaPacerView
         resumeWorkflowSnapshot.IsEnabled = canOperate && hasPending && !running;
         ToolTip.SetTip(resumeWorkflowSnapshot, "沿用当前未完成 UAF 记录的原方案与进度继续运行。");
 
-        discardUafRun.IsVisible = false;
-        discardUafRun.IsEnabled = false;
+        manualUafFinish.Tag = hasPending && !running && finishing && !done && !discarded && dir != null
+            ? ReadUafFinishTarget(dir, current.Endpoint) : null;
+        manualUafFinish.IsVisible = manualUafFinish.Tag != null;
+        manualUafFinish.IsEnabled = manualUafFinish.IsVisible && canOperate && snapshot?["device_owner"] is not JObject;
 
         start.Content = "开始新一轮";
         start.IsVisible = true;
@@ -502,7 +559,9 @@ public sealed partial class UmaPacerView
 
         UpdateOverviewStatus(current, uafState, running, foreignBusy, dailyPending, workflowLibrary?.LibraryReady == true);
         if (hasPending && !running && canOperate)
-            DisplayStartReason("可点「继续原局」接着跑，或直接点「开始新一轮」按当前配置重开（自动归档旧记录）");
+            DisplayStartReason(manualUafFinish.IsVisible
+                ? $"仍在结算中请点「{resumeWorkflowSnapshot.Content}」。已手动结算并回到主页，请点「已手动收尾」。"
+                : "可点「继续原局」接着跑，或直接点「开始新一轮」按当前配置重开（自动归档旧记录）");
         PrimaryRunStateChanged?.Invoke(start.Content?.ToString() ?? "开始新一轮", start.IsEnabled, running);
     }
 

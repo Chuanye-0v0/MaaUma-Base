@@ -32,6 +32,44 @@ def _tokens_from(rows, offset=(0, 0), scale=1):
     return result
 
 
+def _finish_points_conflict(tokens, value):
+    # A broken OCR line can read as a complete prefix and a separate numeric tail.
+    for token in tokens:
+        x0, y0, x1, y1 = token['bbox']
+        if token.get('confidence', 0) < 0.9 or not (90 <= x0 < x1 <= 350 and 1040 <= y0 < y1 <= 1130):
+            continue
+        match = re.fullmatch(r'(?:技能点数)?([0-9]+)', token['text'].replace(' ', ''))
+        if match and int(match[1]) != value:
+            return True
+    return False
+
+
+def _finish_points_line(image, tokens, ocr):
+    """Retry an unreadable balance on this frame only, independent of token spacing."""
+    def read(left, top, right, bottom, pattern):
+        crop = cv2.resize(image[top:bottom, left:right], None, fx=4, fy=4,
+                          interpolation=cv2.INTER_CUBIC)
+        rows, _ = ocr(crop, use_det=False, use_cls=False)
+        if not rows or len(rows) != 1:
+            return None
+        text, confidence = rows[0]
+        match = re.fullmatch(pattern, text.replace(' ', ''))
+        if match and float(confidence) >= 0.95:
+            return match[1], float(confidence)
+
+    # A number on its own is insufficient. Require the skill label in the same row.
+    line = read(104, 1072, 302, 1106, r'技能点数(0|[1-9][0-9]{0,4})')
+    if not line:
+        return None
+    number = read(229, 1077, 296, 1104, r'([0-9]{1,5})')
+    if not number or number[0] != line[0]:
+        return None
+    if _finish_points_conflict(tokens, int(line[0])):
+        return None
+    return dict(text='技能点数' + line[0], confidence=min(line[1], number[1]),
+                bbox=[104, 1072, 302, 1106], source='finish_points_line')
+
+
 def read_tokens(image, ocr):
     """Read OCR tokens in native 720x1280 coordinates."""
     rows, _ = ocr(image, use_cls=False)
@@ -134,6 +172,10 @@ def read_tokens(image, ocr):
             elif local['confidence'] > tokens[duplicate]['confidence']:
                 tokens[duplicate] = local
         parsed = observe(raw, tokens)
+    if parsed['page'] == 'finish_ready' and parsed.get('current_skill_points') is None:
+        line = _finish_points_line(image, tokens, ocr)
+        if line:
+            tokens.append(line)
     return tokens
 
 def read_start_notice_tokens(image, ocr):
@@ -380,7 +422,8 @@ def observe(raw, tokens, required_variant=None, *, image=None, evolution_policy=
         label = find('技能点数', (90, 1040, 350, 1130))
         if label:
             points.extend((int(token['text']) for token in good if re.fullmatch('\\d+', token['text']) and within(token, (90, 1040, 350, 1130)) and (-12 <= token['bbox'][0] - label['bbox'][2] <= (45 if len(token['text']) <= 2 and within(token, (240, 1075, 285, 1110)) else 25)) and (abs(sum(token['bbox'][1::2]) - sum(label['bbox'][1::2])) <= 12)))
-        if len(points) == 1:
+        if (points and (len(points) == 1 or any(t.get('source') == 'finish_points_line' for t in good))
+                and not _finish_points_conflict(good, points[0])):
             result['current_skill_points'] = points[0]
         result['finish_summary'] = dict(name=next((token['text'] for token in good if token['bbox'][0] < 200 and 761 <= token['bbox'][1] <= 810 and re.fullmatch('[\\u4e00-\\u9fff·]{2,12}', token['text'])), None), long_distance=aptitude('长距离'), run_styles={label: aptitude(label) for label in ('领跑', '跟前', '居中', '后追')})
         action('open_skills', find('技能', (40, 900, 350, 1220)))

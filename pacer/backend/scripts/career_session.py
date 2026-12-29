@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sys
 from importlib import import_module
+from types import SimpleNamespace
 
 BACKEND=Path(__file__).resolve().parents[1]
 PACER=BACKEND.parent
@@ -115,12 +116,19 @@ def main(argv=None):
     parser.add_argument('--serial',required=True)
     parser.add_argument('--adb',type=Path)
     parser.add_argument('--run',required=True)
+    parser.add_argument('--manual-finish-round',type=int)
+    parser.add_argument('--manual-finish-key')
     mode=parser.add_mutually_exclusive_group(required=True)
     for option in ('start','resume','check'):
         mode.add_argument('--'+option,action='store_true')
     args=parser.parse_args(argv)
     log=device=owner=runner=None
+    checking_manual=args.manual_finish_round is not None or args.manual_finish_key is not None
     try:
+        if checking_manual and (not args.resume or args.scenario!='uaf'
+                or not args.manual_finish_round or args.manual_finish_round<1
+                or not re.fullmatch('[0-9a-f]{64}',args.manual_finish_key or '')):
+            raise ValueError('已手动收尾仅可在继续本轮时使用，请同时确认局号和本局记录')
         mod,folder=SCENARIOS[args.scenario]
         port=target(args.serial)
         root=run_path(args.run,port,PACER/'runs'/folder)
@@ -151,6 +159,24 @@ def main(argv=None):
             raise Hold('请先在面板选择有效的 ADB')
         log=Log(root)
         device=Device(args.adb,args.serial,log)
+        def verify_manual_home(directory,frozen,state):
+            from core.career_runtime.finish import manual_finish_home
+            # Binding a legacy snapshot may normalize deck fields. Neither
+            # that normalization nor a landscape skip belongs to this check.
+            snapshot=SimpleNamespace(root=directory,load=lambda name:dict(state),save=lambda *args:None)
+            readonly=SimpleNamespace(serial=device.serial,
+                                     capture=lambda delay:device.capture(delay,allow_landscape_skip=False))
+            check=scenario.build(frozen,snapshot,readonly,fresh=False)
+            if (check.owner_plan_key!=owner.key or check.state.get('key')!=args.manual_finish_key
+                    or type(state.get('turn')) is not int or state['turn']!=check.final_turn):
+                raise Hold('本局不在最后回合或绑定已变化，请重新核对')
+            device.ensure_connected()
+            device.foreground()
+            page=check.page()
+            if not manual_finish_home(page):
+                raise Hold('未确认干净的游戏主页。请先完成本局收尾并关闭弹窗，再点「已手动收尾」')
+            device.foreground()
+
         def play(directory,frozen,fresh,index):
             nonlocal log,runner
             runner=None
@@ -174,7 +200,12 @@ def main(argv=None):
         with device.owner(),hold(root.parent,args.serial,'pacer'):
             # Retire previous runs only once the new plan and series exist,
             # under the same controller lock used to perform the handoff.
+            if args.resume and not unfinished(root):
+                raise Hold('本轮已完成或被替代，请刷新本轮记录')
             owner=PortraitSeries(log,args.serial,plan,play,resume=args.resume)
+            if checking_manual:
+                owner.confirm_manual_finish(args.manual_finish_round,args.manual_finish_key,verify_manual_home)
+                checking_manual=False
             if not args.resume:
                 for other in root.parent.glob(str(port)+'-*'):
                     if other!=root and other.is_dir() and unfinished(other):
@@ -191,7 +222,7 @@ def main(argv=None):
             frame=log.shot(device.last_frame,'hold') if (device is not None and device.last_frame is not None
                         and type(exc).__name__!='Halt') else None
             log.event('pause',message=msg,frame=frame)
-            if owner is not None:
+            if owner is not None and not checking_manual:
                 from core.career_runtime.notices import notify_paused
                 notify_paused(owner,exc,runner)
         else:

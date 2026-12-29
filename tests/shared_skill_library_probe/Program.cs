@@ -552,7 +552,25 @@ void CheckRaceSettings()
             Check((int)risk.Invoke(null,[parent,entry.Id])! == (entry.Id=="uaf.w2.parent"?9:28),"risk default "+entry.Id);
     }
     CheckRoles(false,["uaf.r3.reserve","uaf.r3.vote","uaf.w2.regular","uaf.r5.reserve"]);
-    CheckRoles(true,["uaf.r3.gauge_ue","uaf.r3.gauge_safe","uaf.r3.gauge","uaf.w2.parent","uaf.r5.gauge_ue","uaf.r5.gauge_ue_1link","uaf.r6.gauge_ue","uaf.r61.gauge_ue","uaf.r65.gauge_ue"]);
+    const string n1="uaf.n1p0.gauge_ue",n1Label="历战种马 N1";
+    CheckRoles(true,[n1]);
+    Check(Menu(true).Single().Label==n1Label,"public parent label");
+    var setType=typeof(UmaWorkflowLibraryModel).GetMethod("SetPlanType",flags)!;
+    var newParent=UmaWorkflowLibraryModel.CreateBlankBuild("种马新方案",null);
+    setType.Invoke(null,[newParent,"uaf","parent_career",true,true]);
+    var newDoc=UmaWorkflowLibraryModel.CompileV2(newParent,"parent_career");
+    const string strategyPath="policies.default.career_options.uaf_strategy_id";
+    ComboBox StrategyField(UmaWorkflowRunConfigurationEditor panel)=>panel.GetLogicalDescendants().OfType<ComboBox>()
+        .Single(z=>z.Name?.EndsWith("UafStrategyCombo",StringComparison.Ordinal)==true);
+    var newEditor=new UmaWorkflowRunConfigurationEditor(newDoc,v=>newDoc=v,section:"strategy_targets");
+    Check((string?)newDoc.SelectToken(strategyPath)==n1 && StrategyField(newEditor).ItemCount==1 &&
+        (string?)StrategyField(newEditor).SelectedItem==n1Label,"clean UAF parent selects N1 alone");
+    setType.Invoke(null,[newParent,"uaf","direct_career",true,false]);
+    Check(UmaWorkflowLibraryModel.CompileV2(newParent,"direct_career").SelectToken(strategyPath)==null,
+        "copy to regular does not carry parent ID");
+    setType.Invoke(null,[newParent,"uaf","parent_career",true,false]);
+    Check((string?)UmaWorkflowLibraryModel.CompileV2(newParent,"parent_career").SelectToken(strategyPath)==n1,
+        "copy to parent uses N1");
     foreach(var scenario in new[]{"uaf","larc"})
     {
         var build=UmaWorkflowLibraryModel.CreateBlankBuild("重赛回放",null);
@@ -640,25 +658,48 @@ void CheckRaceSettings()
                 restored["uaf_parent_ue_finish"]==null,"parent UE flag survives save/reload without mutating base");
             chase.IsChecked=false;
             Check(copy.SelectToken(opts+".uaf_parent_ue_finish")==null,"parent UE can turn back off");
-            var picker=targetView.GetLogicalDescendants().OfType<ComboBox>().Single(z=>z.Name?.EndsWith("UafStrategyCombo",StringComparison.Ordinal)==true);
-            Check(hint.IsVisible && hint.Text!.Contains("R6") && hint.Text.Contains("R5-L") && picker.SelectedIndex==0 &&
-                (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r3.gauge_ue","R6 hint preserves current plan");
-            picker.SelectedIndex=4;
-            Check(hint.IsVisible && (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r5.gauge_ue","R6 hint keeps R5 selectable");
-            picker.SelectedIndex=6;
-            Check(hint.IsVisible && hint.Text!.Contains("R6.1") && (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r6.gauge_ue","R6.1 hint retains R6");
-            picker.SelectedIndex=7;
-            Check(hint.IsVisible && hint.Text!.Contains("R6.5") && (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r61.gauge_ue","R6.5 hint retains R6.1");
-            var saved61=(JObject)build.DeepClone();
-            UmaWorkflowLibraryModel.CaptureV2(saved61,"parent_career",copy);
-            picker.SelectedIndex=8;
-            Check(!hint.IsVisible && picker.SelectedItem!.ToString()!.Contains("试用") &&
-                  (string?)copy.SelectToken(opts+".uaf_strategy_id")=="uaf.r65.gauge_ue","explicit R6.5 trial selection");
-            var saved65=(JObject)build.DeepClone();
-            UmaWorkflowLibraryModel.CaptureV2(saved65,"parent_career",copy);
-            Check((string?)UmaWorkflowLibraryModel.CompileV2(saved65,"parent_career").SelectToken(opts+".uaf_strategy_id")=="uaf.r65.gauge_ue" &&
-                  (string?)UmaWorkflowLibraryModel.CompileV2(saved61,"parent_career").SelectToken(opts+".uaf_strategy_id")=="uaf.r61.gauge_ue",
-                  "R6.5 and earlier parent plans save independently");
+            var picker=StrategyField(targetView);
+            Check(hint.IsVisible && picker.ItemCount==2 && (string?)copy.SelectToken(strategyPath)=="uaf.r3.gauge_ue",
+                "old R3 remains selected");
+            var legacy=new string?[]{null,"uaf.r3.gauge_ue","uaf.r3.gauge_safe","uaf.r3.gauge","uaf.w2.parent",
+                "uaf.r5.gauge_ue","uaf.r5.gauge_ue_1link","uaf.r6.gauge_ue","uaf.r61.gauge_ue","uaf.r65.gauge_ue"};
+            foreach(var id in legacy)
+            {
+                var prev=(JObject)back.DeepClone();
+                if(id==null)((JObject)prev.SelectToken(opts)!).Remove("uaf_strategy_id");
+                else prev.SelectToken(strategyPath)!.Replace(id);
+                var previous=new UmaWorkflowRunConfigurationEditor(prev,v=>prev=v,section:"strategy_targets");
+                var oldPicker=StrategyField(previous);
+                var effective=id??"uaf.r3.gauge_ue";
+                var oldId=(string?)runType.GetMethod("StrategyId",flags)!.Invoke(null,[true,prev.SelectToken(opts)]);
+                Check(oldId==effective && oldPicker.ItemCount==2 && oldPicker.SelectedIndex==1 &&
+                    oldPicker.SelectedItem!.ToString()!.Contains("兼容"),"only selected legacy and N1 "+(id??"implicit R3"));
+                var saved=(JObject)build.DeepClone();
+                UmaWorkflowLibraryModel.CaptureV2(saved,"parent_career",prev);
+                var reloaded=UmaWorkflowLibraryModel.CompileV2(JObject.Parse(saved.ToString()),"parent_career");
+                Check((string?)reloaded.SelectToken(strategyPath)==id,"old ID unchanged on save "+(id??"implicit R3"));
+                oldPicker.SelectedIndex=0;
+                Check((string?)oldPicker.SelectedItem==n1Label && (string?)prev.SelectToken(strategyPath)==n1,
+                    "explicit N1 selection "+(id??"implicit R3"));
+            }
+            picker.SelectedIndex=0;
+            Check(hint.IsVisible && hint.Text!.Contains("失败率上限") && (string?)copy.SelectToken(strategyPath)==n1,
+                "N1 explains risk limit");
+            var savedN1=(JObject)build.DeepClone();
+            UmaWorkflowLibraryModel.CaptureV2(savedN1,"parent_career",copy);
+            var reopened=UmaWorkflowLibraryModel.CompileV2(JObject.Parse(savedN1.ToString()),"parent_career");
+            var reopenedView=new UmaWorkflowRunConfigurationEditor(reopened,v=>reopened=v,section:"strategy_targets");
+            Check(StrategyField(reopenedView).ItemCount==1 && (string?)StrategyField(reopenedView).SelectedItem==n1Label &&
+                (string?)reopened.SelectToken(strategyPath)==n1,"N1 save and reopen");
+            try
+            {
+                runType.GetMethod("BuildRequest",flags)!.Invoke(null,[reopened,"127.0.0.1:65535",false,"离线",app]);
+                throw new InvalidOperationException("N1 unexpectedly allowed for regular UAF");
+            }
+            catch(TargetInvocationException e) when(e.InnerException is InvalidDataException failure)
+            {
+                Check(failure.Message.Contains("N1"),"regular UAF rejects N1");
+            }
             var request=new JObject { ["mode"]="parent", ["finish"]="manual" };
             send.Invoke(null,[restored,request,2]);
             Check(JToken.DeepEquals(request["race_retry"],selected) &&
@@ -668,7 +709,7 @@ void CheckRaceSettings()
                 var buildRequest=runType.GetMethod("BuildRequest",flags)!;
                 foreach(var entry in new[] {(false,"uaf.r5.reserve"),(true,"uaf.r5.gauge_ue"),
                                               (true,"uaf.r5.gauge_ue_1link"),(true,"uaf.r6.gauge_ue"),(true,"uaf.r61.gauge_ue"),
-                                              (true,"uaf.r65.gauge_ue"),(true,"uaf.w2.parent")})
+                                              (true,"uaf.r65.gauge_ue"),(true,n1),(true,"uaf.w2.parent")})
                 {
                     var testDoc=(JObject)back.DeepClone();
                     var config2=(JObject)testDoc.SelectToken(opts)!;

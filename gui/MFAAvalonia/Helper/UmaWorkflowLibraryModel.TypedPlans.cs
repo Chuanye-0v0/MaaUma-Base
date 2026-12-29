@@ -7,7 +7,7 @@ namespace MFAAvalonia.Helper;
 public static partial class UmaWorkflowLibraryModel
 {
     // New plans own a single workflow type. Old builds are split in the V2 store.
-    internal static void SetPlanType(JObject build,string scenario,string purpose,bool resetSpend=true)
+    internal static void SetPlanType(JObject build,string scenario,string purpose,bool resetSpend=true,bool newPlan=false)
     {
         if(!IsBuiltinMode(purpose) || (scenario!="larc" && (scenario!="uaf" || !IsPublicPurpose(purpose))))
             throw new InvalidOperationException("该剧本暂不支持此方案类型。");
@@ -15,6 +15,17 @@ public static partial class UmaWorkflowLibraryModel
         var recipe=build["recipe"] as JObject??new JObject();
         if(build["recipe"] is not JObject)build["recipe"]=recipe;
         var previous=build.Str("purpose_id");
+        // New UAF parents opt in explicitly. Retain old same-purpose imports and copies, even without an ID.
+        if(scenario=="uaf" && (newPlan || (previous!=null && previous!=purpose)))
+        {
+            if(purpose=="parent_career")
+            {
+                var extra=recipe["extra_options"] as JObject ?? new JObject();
+                extra["uaf_strategy_id"]=UafRunOptions.StrategyChoices(true)[0].Id;
+                recipe["extra_options"]=extra;
+            }
+            else (recipe["extra_options"] as JObject)?.Remove("uaf_strategy_id");
+        }
         var setting=previous!=null && previous!=purpose ? null : settings?[purpose] as JObject;
         setting=(JObject)(setting??DefaultModeSettings()[purpose]!).DeepClone();
         if(purpose=="parent_career" && setting["factor_plan"] is not JObject && recipe["factor_plan"] is JObject old)
