@@ -111,3 +111,97 @@ def test_pacer_unconfigured_never_uses_a_pass(playback):
     out=playback.call()
     assert out["ok"],out["reason"]
     assert playback.actions==["skip_designation","confirm_factors","confirm_factor_choice"]
+
+
+@pytest.fixture
+def finish_offer():
+    from unittest.mock import Mock
+    with backend_imports(ROOT / "pacer/backend"):
+        from core.career_runtime import portrait
+        from core.career_runtime.finish import FreeFinish
+        from core.career_runtime.screen import Page, Hold
+
+        class Pilot(FreeFinish, portrait.PortraitCareer):
+            def __init__(self):
+                self.idle = 0
+                self.plan = dict(factor_plan=dict(factor_profile=dict(designated_factor="pink:长距离")))
+                self.state = dict(finishing=True, skills_done=True)
+                self.log, self.tap = Mock(), Mock()
+
+            def save(self, **fields):
+                self.state.update(fields)
+
+        def page(*rows):
+            tokens = [dict(text=text, bbox=[x-8,y-8,x+8,y+8], confidence=score)
+                      for text,x,y,score in rows]
+            return Page(None, dict(tokens=tokens))
+
+        def offer(text="", confidence=.99, *extra):
+            return page(("养成结束确认",360,326,.99), ("确定要结束养成吗",360,422,.99),
+                        ("指定因子后结束",191,786,.99), ("完成",531,786,.99),
+                        (text,191,814,confidence), ("取消",360,920,.99), *extra)
+
+        yield Pilot(), page, offer, Hold
+
+
+def test_pass_fade_reobserves_without_saving_or_skipping(finish_offer):
+    pilot, _, offer, _ = finish_offer
+    before = deepcopy(pilot.state)
+    pilot._finish(offer("指定奥子通行证生效中", .78))
+    pilot._finish(offer("指定因子通行证生效中", .79))
+    assert pilot.idle == 2 and pilot.state == before
+    pilot.tap.assert_not_called()
+    stable = offer("指定因子通行证生效中", .80)
+    pilot._finish(stable)
+    pilot._finish(stable)
+    pilot.tap.assert_called_once_with("open-designation", (191,786), limit=1)
+    assert pilot.state["designation_action"] == "open_designation"
+
+
+def test_absent_pass_holds_after_two_read_only_rechecks(finish_offer):
+    pilot, _, offer, Hold = finish_offer
+    for _ in range(2):
+        pilot._finish(offer())
+    with pytest.raises(Hold, match="未确认指定因子通行证免费有效"):
+        pilot._finish(offer())
+    assert pilot.log.wait.call_count == 2
+    pilot.tap.assert_not_called()
+    assert "designation_action" not in pilot.state
+
+
+@pytest.mark.parametrize("caption", ["", "指定因子通行证生效中"])
+@pytest.mark.parametrize("price", ["使用因子指定券", "消耗100个宝石", "100", "通行证已过期"])
+def test_priced_offer_still_holds_immediately(finish_offer, caption, price):
+    pilot, _, offer, Hold = finish_offer
+    with pytest.raises(Hold, match="未确认指定因子通行证"):
+        pilot._finish(offer(caption, .99, (price,200,600,.99)))
+    pilot.tap.assert_not_called()
+    assert pilot.idle == 0
+
+
+@pytest.mark.parametrize("caption,after", [("", "500"), ("指定因子通行证生效中", "400")])
+def test_pass_confirmation_missing_or_not_free_still_holds(finish_offer, caption, after):
+    pilot, page, _, Hold = finish_offer
+    pilot.state["designation_action"] = "open_designation"
+    modal = page(("确认指定因子",360,350,.99), ("长距离",300,570,.99),
+                 ("变更",515,570,.99), (caption,260,630,.99), ("持有",160,700,.99),
+                 ("500",302,700,.99), (after,470,700,.99),
+                 ("取消",186,850,.99), ("使用",517,850,.99))
+    with pytest.raises(Hold, match="未确认指定因子通行证"):
+        pilot._finish(modal)
+    pilot.tap.assert_not_called()
+    assert pilot.idle == 0
+
+
+@pytest.mark.parametrize("backend", ["backend", "pacer/backend/bridges/skills/backend"])
+def test_unread_offer_does_not_authorize_dispatch(backend):
+    with backend_imports(ROOT / backend):
+        from core import factor_designation as api
+        ctx = dict(mode="harvest", harvest_active=True, finish_entry_verified=True,
+                   harvest_preset={"factor_profile": {"designated_factor": "pink:长距离"}})
+        for text, unread in [("还剩24天截止", True), ("消耗100个宝石", False)]:
+            obs = observation(api, ctx, "指定因子后结束", "完成", text)
+            assert obs["designation_pass_unread"] is unread
+            assert obs["designation_pass_valid"] is False and obs["actions"] == {}
+            with pytest.raises(RuntimeError, match="未确认因子指定通行证"):
+                api.choose(obs, ctx)

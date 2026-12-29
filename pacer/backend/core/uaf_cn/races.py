@@ -211,15 +211,45 @@ def _unique_planned_course(row, turn):
     return ids == {row['race_id']}
 
 
-def _marked_row(p):
+def _green_corners(p, y):
     # Green corners follow each list row; a yellow recommendation is not a selection.
-    if p.im is not None and p.im.shape[:2] == (1280,720):
-        for label,x,y in p.labels:
-            if (245 <= x <= 358 and 690 <= y <= 965 and _badge_grade(label)
-                    and all(vivid(p.im,(cx-17,cy-19,cx+17,cy+19),28,78,108,150)>.07
-                            for cy in (y-23,y+101) for cx in (36,683))):
-                return y
+    return (p.im is not None and p.im.shape[:2] == (1280,720)
+            and all(vivid(p.im,(cx-17,cy-19,cx+17,cy+19),28,78,108,150)>.07
+                    for cy in (y-23,y+101) for cx in (36,683)))
+
+
+def _marked_row(p):
+    for label,x,y in p.labels:
+        if 245 <= x <= 358 and 690 <= y <= 965 and _badge_grade(label) and _green_corners(p, y):
+            return y
     return None
+
+
+def _maiden_name(name):
+    return bool(re.fullmatch(r'(?:初级|经典级|高级)?(?:零胜战|未胜战)', name or ''))
+
+
+def _course_bound(card):
+    # A maiden title is shared even when the other course is off screen.
+    return card and (card.get('course_bound') or card.get('name', '').endswith(('零胜战', '未胜战')))
+
+
+def _fan_course_row(rows, card):
+    matches = [row for row in rows if _race_title(row['name']) == _race_title(card['name'])
+               and row['surface'] == card['surface'] and row['meters'] == card['meters']]
+    if len(matches) > 1:
+        raise Hold('同名补赛的场地和距离无法区分，请核对赛事')
+    if not matches:
+        return None
+    if not matches[0]['suitable']:
+        raise Hold('未核实同名补赛的场地和距离适性，请核对赛事')
+    return matches[0]
+
+
+def _visible_fan_course(p, card, name, turn):
+    if _race_title(card['name']) != _race_title(name) or _race_date_mismatch(p, turn):
+        return None
+    return _fan_course_row(fan_candidates(p, placement=card.get('reward') is None), card)
 
 
 def _marked_unique_course_matches(p, row, turn, marked):
@@ -260,14 +290,71 @@ def _listed_plaque(p, row, *, marked=None):
     return None
 
 
+def _single_heading_slip(title, heading):
+    """On the race list only, allow a lost glyph or an extra interior glyph."""
+    if len(title) < 5 or abs(len(heading) - len(title)) != 1:
+        return False
+    if len(heading) > len(title):
+        # A prefix or suffix can identify a different event.
+        return any(heading[:i] + heading[i+1:] == title for i in range(1, len(heading)-1))
+    return any(title[:i] + title[i+1:] == heading for i in range(len(title)))
+
+
 class Races(RaceControls):
+    def _record_rank(self, page, race):
+        # Capture only the accepted result, after any permitted retries. A loss
+        # permits inspecting the next menu, never replaying a race or a clock.
+        pending = self.state.get('pending') or {}
+        wanted = (self.plan.get('race_retry') or {}).get('rescue_maiden')
+        if (wanted is True and race.get('phase') != 'ranked'
+                and race.get('retry_phase') not in ('opening', 'sent')
+                and pending.get('turn') == self.state['turn'] == race['turn']
+                and pending.get('action') == 'race:' + (race.get('name') or 'goal')
+                and self._clock_category() in ('debut','maiden')):
+            from ..auto_trainer import race_clock_retry as clock
+            # A placement objective (e.g. 目标第2名以内) and popularity
+            # aren't the player's final rank. Only use the large rank glyphs.
+            header = '\n'.join(t for t, _, y in page.labels if y < 431
+                                and re.fullmatch(r'第|名|第名|第?[0-9]{1,2}(?:名第|名)?', t))
+            ranks = clock._header_text_rank(header)
+            won = page.has('首战告捷|^第?1名$',0,431)
+            lost = len(ranks) == 1 and 2 <= next(iter(ranks)) <= 18
+            if not ranks and not won:
+                _, candidate = clock.read_result_entry_and_candidate(
+                    page.im, '\n'.join(t for t, _, _ in page.labels),
+                    reader=getattr(self.eyes, 'ocr', None), ordinary=True)
+                proof = (candidate or {}).get('rank_header_ocr') or {}
+                lost = (bool(candidate) and candidate.get('rank_outcome') == 'nonwinner'
+                        and (proof.get('confidence') or 0) >= .90)
+            if lost and not won:
+                race = dict(race, check_maiden=True)
+        super()._record_rank(page,race)
+
+    def _bind_maiden(self, p, race):
+        # A fan objective can replace the explicit maiden mission. Only an
+        # actual eligible card in the current month can validate that detour.
+        if (not (self.plan.get('race_retry') or {}).get('rescue_maiden')
+                or not fan_list_visible(p) or _race_date_mismatch(p, self.state['turn'])
+                or self.state.get('pending')):
+            return False
+        rows = [r for r in fan_candidates(p) if r['suitable']
+                and _maiden_name(r['name'])]
+        choices = [r for r in rows if r['recommended']]
+        if not choices:
+            choices = [r for r in rows if _green_corners(p, r['y'] - 39)]
+        if len(choices) != 1:
+            return False
+        card = choices[0]
+        self.save(race={**race, 'name':card['name'], 'fan_card':card})
+        return True
+
     def _clock_category(self):
         from ..auto_trainer.race_retry_budget import classify_race
         race = self.state.get('race') or {}
         name, turn = race.get('name'), race.get('turn')
         event = self._planned_race_row(name) if name and name != '零胜战' else None
         return classify_race(debut=turn==11 and race.get('goal') is True,
-                             maiden=name=='零胜战', final=turn in (73,75,77),
+                             maiden=_maiden_name(name), final=turn in (73,75,77),
                              goal=race.get('goal') is True,
                              grade=(race.get('fan_card') or event or {}).get('grade'))
 
@@ -382,7 +469,10 @@ class Races(RaceControls):
         # Navigation and a race submission are separate. Only the normal
         # confirmation dialog may submit the choice and consume this turn.
         name = selected['name']
-        visible = next((c for c in candidates if c['name']==name),None)
+        if sum(_race_title(c['name']) == _race_title(name) for c in candidates) > 1:
+            selected = dict(selected, course_bound=True)
+        visible = (_fan_course_row(candidates, selected) if _course_bound(selected) else
+                   next((c for c in candidates if c['name']==name),None))
         race=dict(name=name,turn=turn,phase='menu',goal=False,fan_card=selected,
                   scroll=0 if visible else 6)
         self.save(race=race,fan_search=None,fan_check_after=None if placement else turn)
@@ -433,7 +523,13 @@ class Races(RaceControls):
                 self.log.wait(.45)
                 return True
         if (current.get('phase')=='menu' and current.get('turn')==self.state['turn']
-                and current.get('name') and current['name']!='零胜战'
+                and current.get('name')=='零胜战' and not current.get('fan_card') and fan_list_visible(p)):
+            if self._bind_maiden(p, current):
+                return super().race_screen(p)
+            if not first_win_required(''.join(s for s,_,y in p.labels if y<152)):
+                return False
+        if (current.get('phase')=='menu' and current.get('turn')==self.state['turn']
+                and current.get('name') and not _maiden_name(current['name'])
                 and p.has('赛事一览|比赛一览|赛事列表',0,100)
                 and first_win_required(''.join(s for s,_,y in p.labels if y<152))
                 and p.has('零胜战',245,473)):
@@ -482,6 +578,12 @@ class Races(RaceControls):
         return row if row and row['name_zh_cn'] == name else None
 
     def selected_race_visible(self, p, name):
+        card = (self.state.get('race') or {}).get('fan_card')
+        if _course_bound(card):
+            row = _visible_fan_course(p, card, name, self.state['turn'])
+            # fan_candidates anchors the title 18 px above the reward. The
+            # course line is 57 px above it, including for ungraded maidens.
+            return row is not None and _green_corners(p, row['y'] - 39)
         if name=='零胜战':
             from ..auto_trainer.larc_first_win import selected_first_win_candidate
             title=''.join(s for s,_,y in p.labels if y<152)
@@ -491,7 +593,6 @@ class Races(RaceControls):
             raise Hold('请核对已选零胜战的场地和距离适性，不随意替换赛事')
         if super().selected_race_visible(p, name):
             return True
-        card = (self.state.get('race') or {}).get('fan_card')
         if card and _race_title(card.get('name', '')) == _race_title(name):
             target = _race_title(name)
             if target and target in _joined_plaque_text(p.labels, 210, 493, 360, 665):
@@ -524,26 +625,34 @@ class Races(RaceControls):
                 return True
             if marked is None:
                 return False
-            if _listed_plaque(p,row,marked=marked) is None:
+            listed = _listed_plaque(p,row,marked=marked)
+            title = _race_title(name)
+            heading = _joined_plaque_text(p.labels,309,440,410,609)
+            slip = _single_heading_slip(title, heading)
+            if listed is None:
+                # Keep the course fallback for unreadable plaques and course
+                # aliases (oi / 大井). Two partial names cannot corroborate a slip.
+                if (slip and _joined_plaque_text(p.labels,marked-18,marked+93,42,240)
+                        and title_cluster(p,name,marked-18,marked+93,141) is None):
+                    return False
                 return _marked_unique_course_matches(p, row, self.state['turn'], marked)
             if (_calendar_plaque(p,row,210,493,510,corroborated=True)
                     or not any(409 < x < 610 and 309 <= y < 440 for _,x,y in p.labels)):
                 return True
-            # A decorated heading can lose one glyph. Only go to review when
-            # the marked row itself has the full title and a unique course.
-            title = _race_title(name)
-            heading = _joined_plaque_text(p.labels,309,440,410,609)
-            if (len(title) >= 5 and len(heading) == len(title)-1
-                    and title_cluster(p,name,marked-18,marked+93,141) is not None
-                    and _unique_planned_course(row,self.state['turn'])):
-                return any(heading == title[:i] + title[i+1:] for i in range(len(title)))
+            if slip and title_cluster(p,name,marked-18,marked+93,141) is not None:
+                if len(heading) > len(title):
+                    return _marked_unique_course_matches(p,row,self.state['turn'],marked)
+                return _unique_planned_course(row,self.state['turn'])
         return False
 
     def find_race_in_list(self, p, name):
+        card = (self.state.get('race') or {}).get('fan_card')
+        if _course_bound(card):
+            row = _visible_fan_course(p, card, name, self.state['turn'])
+            return (144, row['y']) if row else None
         pos = super().find_race_in_list(p, name)
         if pos is not None:
             return pos
-        card = (self.state.get('race') or {}).get('fan_card')
         if card and _race_title(card.get('name', '')) == _race_title(name):
             target = _race_title(name)
             for c in fan_candidates(p):
@@ -590,7 +699,7 @@ class Races(RaceControls):
         return None
 
     def confirmed_race_title(self,p,race):
-        if race.get('name')=='零胜战':
+        if race.get('name')=='零胜战' and not _course_bound(race.get('fan_card')):
             return (race.get('phase')=='ready' and race.get('turn')==self.state.get('turn')
                     and p.has('零胜战',340,665,100,640))
         if race.get('phase')!='ready' or race.get('turn')!=self.state.get('turn'):
@@ -599,6 +708,9 @@ class Races(RaceControls):
             card=race['fan_card']
             details=''.join(t for t,x,y in p.labels if 635<=y<=740 and x<500)
             distances={int(n) for n in re.findall(r'([0-9]{3,4})米',details)}
+            if _course_bound(card) and (_race_title(race['name']) != _race_title(card['name'])
+                    or not distances or card['surface'] not in details):
+                return False
             if (distances and distances!={card['meters']}) or any(
                     s in details and s!=card['surface'] for s in ('泥地','草地')):
                 return False

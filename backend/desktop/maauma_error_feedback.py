@@ -532,16 +532,56 @@ def _stop_preview(root,report):
     return result
 
 
+def _uaf_reason(value):
+    # Only the owner's one-line stop reason is part of the report. Trace rows,
+    # stack frames, free-form diagnostics and file locations are never joined.
+    if not isinstance(value,str) or not value.strip():
+        return '未记录'
+    reason = value.strip().splitlines()[0].encode('utf8','replace').decode('utf8')
+    if re.search(r'Traceback \(most recent call last\)|^File ["\x27]',reason):
+        return '未记录'
+    reason = _text(_URL.sub('[URL]',reason),600)
+    reason = re.sub(r'\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\b|'
+                    r'[0-9]{1,5}-[0-9]{8}-[0-9]{6}-[0-9]{3}|\b[0-9a-fA-F]{24,}\b|'
+                    r'127\.0\.0\.1:\d+|(?<![\w.])uaf\.[a-z0-9_]+\.[a-z0-9_]+\b|'
+                    r'(?<![0-9])[0-9]{5,}(?![0-9])','[已隐藏]',reason)
+    return reason or '未记录'
+
+
 def prepare_uaf_failure(root,value):
     from desktop.stop_evidence import uaf_failure
     try:
         info,reason,actions=uaf_failure(Path(root).resolve(strict=True),value.get('run_id'),value.get('round'),value.get('paused_at'))
-    except (OSError,TypeError,ValueError,UpdateError,KeyError):
+    except (OSError,TypeError,ValueError,UpdateError,KeyError,RecursionError):
         raise FeedbackError('error_feedback_stop_changed') from None
-    report_id=str(uuid.uuid5(uuid.NAMESPACE_URL,'maauma:uaf:'+info['run']+':'+info['trace_sha256']))
-    payload=_payload({'app_version':value.get('app_version','unknown'),'exception_type':'UAF 育成暂停',
+    # Two rounds may have identical short traces (even the same pause second).
+    # Honor a prior submission only when its own round also matches.
+    key='maauma:uaf:'+info['run']+':'+info['trace_sha256']
+    old_id=str(uuid.uuid5(uuid.NAMESPACE_URL,key))
+    if _path(root,old_id).is_file():
+        previous=_load(root,old_id)
+        saved=previous.get('uaf_failure')
+        ack=previous.get('acknowledgement')
+        if (isinstance(saved,dict) and all(saved.get(k)==info[k] for k in ('run','round','at','trace_sha256'))
+                and isinstance(ack,dict) and FEEDBACK_ID.fullmatch(str(ack.get('feedback_id','')))):
+            return _stop_preview(root,previous)
+    report_id=str(uuid.uuid5(uuid.NAMESPACE_URL,key+':'+str(info['round'])))
+    details=[f"第 {info['round']} 局 · {info['at']}"]
+    if info.get('strategy'):
+        details.append('策略：'+info['strategy'])
+    if info.get('turn'):
+        details.append(f"第 {info['turn']}/78 回合")
+    elif info.get('last_turn'):
+        details.append(f"最近记录：第 {info['last_turn']}/78 回合")
+    if info.get('stage'):
+        details.append('失败阶段：'+info['stage'])
+    details.append('停止原因：'+_uaf_reason(reason))
+    version=value.get('app_version')
+    if not isinstance(version,str) or not re.fullmatch(r'v?\d{1,4}(?:\.\d{1,5}){1,3}',version):
+        version='unknown'
+    payload=_payload({'app_version':version,'exception_type':'UAF 育成暂停',
         'report_context':'training','recent_actions':actions,
-        'message':f"第 {info['round']} 局 · {info['at']}\n停止原因："+(_text(reason,600) or '未记录')},report_id)
+        'message':'\n'.join(details)},report_id)
     payload['area']='Pacer 停机报告'
     report=_save_stop(root,{'schema_version':SCHEMA,'report_id':report_id,
         'created_at':datetime.now(timezone.utc).isoformat(),'payload':payload,'uaf_failure':info})

@@ -561,6 +561,47 @@ void CheckRaceSettings()
     setType.Invoke(null,[newParent,"uaf","parent_career",true,true]);
     var newDoc=UmaWorkflowLibraryModel.CompileV2(newParent,"parent_career");
     const string strategyPath="policies.default.career_options.uaf_strategy_id";
+    const string restartKey="uaf_restart_on_stall",restartPath="policies.default.career_options."+restartKey;
+    CheckBox? StallField(Control panel)=>panel.GetLogicalDescendants().OfType<CheckBox>()
+        .SingleOrDefault(z=>z.Name?.EndsWith("UafRestartOnStall",StringComparison.Ordinal)==true);
+    foreach(var purpose in new[]{"direct_career","parent_career"})
+    {
+        var plan=UmaWorkflowLibraryModel.CreateBlankBuild("卡死恢复",null);
+        setType.Invoke(null,[plan,"uaf",purpose,true,true]);
+        var document=UmaWorkflowLibraryModel.CompileV2(plan,purpose);
+        var original=document;
+        var settings=new UmaWorkflowRunConfigurationEditor(document,v=>document=v,section:"cycle");
+        var field=StallField(settings)!;
+        Check(field is {IsChecked:false} && field.Content?.ToString()=="画面卡死时重启游戏" &&
+            ReferenceEquals(original,document) && document.SelectToken(restartPath)==null,
+            "stall defaults off without editing "+purpose);
+        Check(settings.GetLogicalDescendants().OfType<TextBlock>().Any(t=>
+            t.Text?.Contains("连续 30 秒完全静止")==true && t.Text.Contains("每局最多一次")),
+            "stall limit visible "+purpose);
+        field!.IsChecked=true;
+        Check(document.SelectToken(restartPath) is JValue {Value:true} && original.SelectToken(restartPath)==null,
+            "stall explicit opt-in "+purpose);
+        UmaWorkflowLibraryModel.CaptureV2(plan,purpose,document);
+        var restored=UmaWorkflowLibraryModel.CompileV2(JObject.Parse(plan.ToString()),purpose);
+        var reopen=new UmaWorkflowRunConfigurationEditor(restored,v=>restored=v,section:"cycle");
+        var reopened=StallField(reopen)!;
+        Check(reopened.IsChecked==true && restored.SelectToken(restartPath) is JValue {Value:true},
+            "stall save and reopen "+purpose);
+        reopened.IsChecked=false;
+        var savedOff=(JObject)plan.DeepClone();
+        UmaWorkflowLibraryModel.CaptureV2(savedOff,purpose,restored);
+        Check(UmaWorkflowLibraryModel.CompileV2(savedOff,purpose).SelectToken(restartPath)==null,
+            "stall restored off "+purpose);
+        var stale=(JObject)plan.DeepClone();
+        stale["scenario_id"]="larc";
+        Check(UmaWorkflowLibraryModel.CompileV2(stale,purpose).SelectToken(restartPath)==null,
+            "stall stripped from stale L'Arc recipe "+purpose);
+        setType.Invoke(null,[plan,"larc",purpose,true,false]);
+        var other=UmaWorkflowLibraryModel.CompileV2(plan,purpose);
+        Check(StallField(new UmaWorkflowRunConfigurationEditor(other,_=>{},section:"cycle"))==null &&
+            other.SelectToken(restartPath)==null && plan.SelectToken("recipe.extra_options."+restartKey)==null,
+            "stall isolated on scenario change "+purpose);
+    }
     ComboBox StrategyField(UmaWorkflowRunConfigurationEditor panel)=>panel.GetLogicalDescendants().OfType<ComboBox>()
         .Single(z=>z.Name?.EndsWith("UafStrategyCombo",StringComparison.Ordinal)==true);
     var regular=UmaWorkflowLibraryModel.CreateBlankBuild("常规新方案",null);
@@ -659,6 +700,25 @@ void CheckRaceSettings()
         var master=FindControl<CheckBox>("RaceRetryEnabled");
         Check(master.IsChecked==(scenario=="larc"),scenario+" preserves legacy opt-in");
         Check(view.TryCommitPending() && doc.SelectToken(opts+".race_retry")==null,"opening clock settings does not dirty a draft");
+        if(scenario=="uaf")
+        {
+            var maiden=FindControl<CheckBox>("RaceRetryRescueMaiden");
+            Check(maiden.IsChecked==false && maiden.IsEffectivelyEnabled,"maiden rescue defaults off and remains available without retries");
+            maiden.IsChecked=true;
+            Check(view.TryCommitPending() && master.IsChecked==false,"maiden rescue does not enable retries");
+            var savedMaiden=(JObject)build.DeepClone();
+            UmaWorkflowLibraryModel.CaptureV2(savedMaiden,"parent_career",doc);
+            var maidenDoc=UmaWorkflowLibraryModel.CompileV2(JObject.Parse(savedMaiden.ToString()),"parent_career");
+            if(args.Length>1)
+            {
+                ((JObject)maidenDoc.SelectToken(opts)!)["setup"]=new JObject { ["character_id"]="103202" };
+                var maidenRequest=(JObject)runType.GetMethod("BuildRequest",flags)!.Invoke(null,
+                    [maidenDoc,"127.0.0.1:65535",true,"离线",args[1]])!;
+                Check((bool?)maidenRequest.SelectToken("race_retry.enabled")==false &&
+                      (bool?)maidenRequest.SelectToken("race_retry.rescue_maiden")==true,
+                      "maiden rescue survives save and UAF request with retries off");
+            }
+        }
         master.IsChecked=true;
         FindControl<NumericUpDown>("RaceRetryMaxClockUses").Value=2;
         FindControl<Button>("RaceRetryFirstWin").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -788,6 +848,18 @@ void CheckRaceSettings()
                     JObject Build()=> (JObject)buildRequest.Invoke(null,
                         [testDoc,"127.0.0.1:65535",entry.Item1,"离线",args[1]])!;
                     var snapshot=Build();
+                    Check(snapshot[restartKey]==null,"stall absent on old request "+entry.Item2);
+                    config2[restartKey]=true;
+                    var withRestart=Build();
+                    var expectedRestart=(JObject)snapshot.DeepClone();
+                    expectedRestart[restartKey]=true;
+                    Check(JToken.DeepEquals(withRestart,expectedRestart),"stall is the only opt-in request change "+entry.Item2);
+                    foreach(var bad in new JToken[]{false,1,"true",JValue.CreateNull()})
+                    {
+                        config2[restartKey]=bad;
+                        Check(JToken.DeepEquals(Build(),snapshot),"stall rejects "+bad.Type+" "+entry.Item2);
+                    }
+                    config2.Remove(restartKey);
                     {
                         var testFlags=(JObject)config2.DeepClone();
                         testFlags["uaf_parent_ue_finish"]=true;

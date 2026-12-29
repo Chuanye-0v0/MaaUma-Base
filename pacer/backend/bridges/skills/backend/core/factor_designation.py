@@ -159,7 +159,8 @@ def observe(tokens, observed, context):
         # Older offers only navigate to a second confirmation. The modern
         # finish card itself can cost 100 jewels and must show an active pass.
         modern = one('指定因子后结束') is not None or observed.get('page') == 'finish_confirm'
-        covered = (not modern or bool(PASS.search(text))) and not COST.search(text) and not _has_paid_card_badge(labels)
+        cost_visible = bool(COST.search(text)) or _has_paid_card_badge(labels)
+        covered = not cost_visible and (not modern or bool(PASS.search(text)))
         if covered:
             add('open_designation', modern_offer)
         observed.update(
@@ -167,6 +168,7 @@ def observe(tokens, observed, context):
             actions=actions,
             designation_target=wanted,
             designation_pass_valid=covered,
+            designation_pass_unread=not covered and not cost_visible,
         )
         return
 

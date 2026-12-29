@@ -1335,3 +1335,95 @@ def test_camp_rest_confirmation_bound_to_pending_turn(tmp_path):
     resumed.state.update(turn=62, pending={'turn': 62, 'action': 'rest'})
     assert resumed.route(dialog)
     assert resumed.taps[-1] == ('rest-confirm', (518, 835))
+
+
+def _current_deck_scene(tmp_path, monkeypatch):
+    from core.auto_trainer import larc_deck_inspect as reader
+    pilot = _make_pilot(tmp_path)
+    pilot.state.update(entered=True, turn=1, observed_only=True)
+    pilot.plan.update(goals=[], branch_days=[])
+    pilot.idle = 0
+    pilot.eyes.hud = lambda im, expected: dict(turn=1, race_day=False, vital=100, totals=[5,5,5])
+    pilot.eyes.matcher=None
+    pilot.eyes.ocr=lambda crop: ("",0.)
+    pilot.before_action = lambda *_: pytest.fail('must refresh home before using it')
+    pilot.inspect_home = lambda p:(p,pilot.eyes.hud(p.im,1))
+    def page(*labels):
+        return _synth_page([_tok(s,x-14,y-6,x+14,y+6) for s,x,y in labels])
+    home=page(('养成',55,26),('训练',355,1000),('技能',585,1000),('比赛',615,1140))
+    home.im[1190:1272,608:686]=255
+    for top in (1200,1211,1222):
+        home.im[top:top+4,627:667]=(40,80,110)
+    assert reader.home_menu_point(home.im)
+    menu=page(('菜单',355,332),('编成信息',194,696),('放弃养成',522,706),('关闭',359,917))
+    info=page(('编成信息',355,62),('协助卡',400,602),('关闭',359,1183))
+    rows=[dict(slot=i, card_id=str(card['card_id']), borrowed=i==5,
+               level=30 if card['limit_break']==0 else 50,
+               art_match={'status':'matched'}, limit_breaks=card['limit_break'])
+          for i,card in enumerate(LOCKED_DECK)]
+    def read(im,*,tokens,line_reader):
+        assert im is info.im and tokens==info.info['tokens'] and callable(line_reader)
+        return dict(complete=True,slots=rows)
+    monkeypatch.setattr(reader,'parse_formation_info',read)
+    return pilot,home,menu,info,rows
+
+
+@pytest.mark.parametrize('via_menu',[False,True])
+def test_actual_deck_returns_to_same_turn_before_binding(tmp_path,monkeypatch,via_menu):
+    c,home,menu,info,_=_current_deck_scene(tmp_path,monkeypatch)
+    c.state.update(locked_deck=list(reversed(LOCKED_DECK)),check_active_deck='history',observed_only=False)
+    assert c.home(home)
+    c._opening(menu)
+    c._opening(info)
+    assert c.state['locked_deck']!=LOCKED_DECK
+    if via_menu:
+        c._opening(menu)
+    c._opening(home)
+    assert c.state['locked_deck']==c.plan['deck']==LOCKED_DECK
+    assert not c.state['observed_only'] and c.state['turn']==1 and not c.state.get('pending')
+    assert not c.start_deck_inspection(home,1)
+    assert c.taps[1:]==[('inspect-deck-formation',(194,696)),('inspect-deck-close',(359,1183))]+(
+        [('inspect-deck-close-menu',(359,917))] if via_menu else [])
+
+
+@pytest.mark.parametrize('bad',[dict(card_id='30028'),dict(card_id=None),dict(limit_breaks=None),
+                               dict(art_match={'status':'unmatched'}),dict(card_id='99881')])
+def test_partial_current_deck_falls_back_to_previews_not_another_run(tmp_path,monkeypatch,bad):
+    c,home,menu,info,rows=_current_deck_scene(tmp_path,monkeypatch)
+    c.state.update(locked_deck=list(reversed(LOCKED_DECK)),check_active_deck='history')
+    rows[-1].update(bad)
+    assert c.home(home)
+    c._opening(menu)
+    c._opening(info)
+    c._opening(info)
+    c._opening(home)
+    assert c.state['observed_only'] and not c.state.get('locked_deck') and not c.plan['deck']
+    assert c.eyes.matcher is None and not c.start_deck_inspection(home,1)
+    assert [name for name,_ in c.taps]==['inspect-deck-menu','inspect-deck-formation','inspect-deck-close']
+
+
+@pytest.mark.parametrize('block',[dict(pending={'turn':1}),dict(entry_pending=True),dict(finishing=True),
+                                 dict(mid_pending={'turn':1}),dict(race={'turn':1}),dict(done=True),
+                                 dict(observed_only=False,locked_deck=LOCKED_DECK)])
+def test_no_deck_navigation_for_protected_actions_or_known_deck(tmp_path,monkeypatch,block):
+    c,home,menu,info,_=_current_deck_scene(tmp_path,monkeypatch)
+    c.state.update(**block)
+    assert not c.start_deck_inspection(home,1)
+    assert not c.taps
+
+
+def test_formation_never_hits_neighbor_and_rechecks_turn(tmp_path,monkeypatch):
+    c,home,menu,info,_=_current_deck_scene(tmp_path,monkeypatch)
+    assert not c.start_deck_inspection(info,1)
+    assert c.home(home)
+    bad=_synth_page([_tok('确认放弃',200,300,500,346)])
+    with pytest.raises(Hold):
+        c._opening(bad)
+    assert len(c.taps)==1
+    c._opening(menu)
+    c._opening(info)
+    c.eyes.hud=lambda im,expected:dict(turn=2,vital=90)
+    with pytest.raises(Hold,match='日期变化'):
+        c._opening(home)
+    assert not c.state.get('locked_deck')
+    assert c.state['turn']==1 and len(c.taps)==3

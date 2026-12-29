@@ -444,7 +444,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         if (uaf)
         {
             body.Children.Add(WithDirtyDot(rescue,BoolDirty((bool?)baseline?["rescue_maiden"]==true,rescue)));
-            body.Children.Add(Note("补赛会占用一个非目标日，只在游戏明确要求首胜且已选赛事适性匹配时参赛。补赛不授权使用闹钟。"));
+            body.Children.Add(Note("勾选后，如果出道战或零胜战失利，或育成主页提示仍未首胜，脚本会核对推荐零胜战的场地和距离适性。确认匹配后才会占用一个非目标日参赛。是否使用闹钟由重赛设置单独决定。"));
         }
         body.Children.Add(status);
         bool dirty=false, filling=false;

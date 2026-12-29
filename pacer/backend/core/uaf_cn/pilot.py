@@ -75,6 +75,8 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         return 'UAF · '+self.plan['name']+' · '+self.policy.version+' · '+self.policy.strategy_id
 
     def _opening(self, p):
+        if self.state.get('deck_inspection'):
+            return self.inspect_deck_step(p)
         # Earlier builds could mistake the pre-start race-plan popup for
         # proof of a live career. Repair only an untouched turn-zero record
         # on this exact auto tab. Never clear a start or a spending receipt.
@@ -195,7 +197,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             self.bind_team(team)
             if self.state.get('turn') == 0 and self.recovery_screen(p):
                 self._align_resume = True
-            self.save(locked_deck=team, checked_deck=True, verified_variant=self.plan['uma_id'],
+            self.save(locked_deck=team, checked_deck=True, check_active_deck="plan", verified_variant=self.plan['uma_id'],
                       entered=True, entry_pending=False)
             self.log.event('entered', message='已按方案配卡接管当前 UAF 局内进度')
             return True
@@ -206,7 +208,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             self.bind_team(deck)
             if self.state.get('turn') == 0 and self.recovery_screen(p):
                 self._align_resume = True
-            self.save(locked_deck=deck, checked_deck=True, verified_variant=self.plan['uma_id'],
+            self.save(locked_deck=deck, checked_deck=True, check_active_deck="history", verified_variant=self.plan['uma_id'],
                       entered=True, entry_pending=False)
             self.log.event('entered', message='已沿用本机最近核对的六张支援卡，本局进度独立记录')
             return True
@@ -308,6 +310,11 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         # The confirmed next date closes the preceding colour-change receipt.
         # Do not infer whether a consult succeeded from its estimated costs.
         state.pop('conversion', None)
+        state.pop('maiden_check_turn', None)
+        prior = self.state.get('race') or {}
+        if (prior.get('check_maiden') and prior.get('phase') == 'ranked'
+                and prior.get('turn') == observed_turn - 1):
+            state['maiden_check_turn'] = observed_turn
         if action['action']=='ryoka_outing':
             state.pop('outing_confirmed_turn',None)
             nxt=state.pop('outing_next')
@@ -452,6 +459,8 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 raise Hold('请核对角色目标比赛日')
             self.save(uaf_fixed=[x for x in self.state.get('uaf_fixed',self.plan['goals']) if x!=turn],
                       uaf_schedule=self.state.get('uaf_schedule',self.plan['schedule']))
+        if self.start_deck_inspection(p, turn):
+            return True
         if self.before_action(p,turn,hud):
             return True
         route=self.plan
@@ -460,12 +469,16 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         # Losing the debut can still complete the "participate" goal.
         # React to the current locked eligibility, not to a predicted result.
         from ..auto_trainer.larc_first_win import first_win_required
-        if (12 <= turn < 72 and first_win_required(''.join(s for s,_,y in p.labels if y<152))
-                and p.has('^零胜$',688,832,25,192)):
+        required = first_win_required(''.join(s for s,_,y in p.labels if y<152))
+        badge = p.has('^零胜$|^未胜$',688,832,25,192)
+        rescue = (self.plan.get('race_retry') or {}).get('rescue_maiden') is True
+        inspect = (required or badge or self.state.get('maiden_check_turn')==turn)
+        already_won = p.has('^[1-9][0-9]*胜$|^首胜$',688,832,25,192)
+        if 12 <= turn < 72 and not already_won and ((required and badge) or (rescue and inspect)):
             scheduled = due_race(route,hud,p)
-            if (self.plan.get('race_retry') or {}).get('rescue_maiden'):
+            if rescue:
                 self.log.event('maiden-required',turn=turn,blocked=scheduled,
-                               message='尚未首胜，本回合优先参加推荐零胜战，赛后重新核对资格')
+                               message='尚未首胜，优先核对本回合推荐零胜战的参赛资格和适性')
                 self.open_race(p,turn,'零胜战')
                 return True
             if scheduled:

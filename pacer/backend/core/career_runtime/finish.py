@@ -59,6 +59,11 @@ def _designation_step(pilot, page):
         action=designation.choose(obs,context)
     except RuntimeError as exc:
         if obs.get('designation_pass_valid') is False:
+            # The offer buttons can fade in ahead of the pass caption. Let
+            # PortraitCareer._finish reobserve twice without saving or tapping.
+            if (obs['page']=='designation_offer' and obs.get('designation_pass_unread')
+                    and target in designation.KEY.values() and pilot.idle<2):
+                return False
             raise Hold('未确认指定因子通行证免费有效，未消耗萝卜或指定券') from exc
         return False
     pos=tuple(obs['actions'][action]['point'])

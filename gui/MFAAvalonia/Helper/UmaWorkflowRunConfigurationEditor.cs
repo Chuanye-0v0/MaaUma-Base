@@ -425,6 +425,22 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
             }
             else cycleStack.Children.Add(CommonGroup(prefix+"ManualHandoff","人工交接",()=>"出切即停机保留",Note("此模式为刷切保留（出切即停机），无需设置后期人工交接。")));
             cycleStack.Children.Add(RaceRetry(options,settings,kind,prefix));
+            if(Uaf && kind=="career")
+            {
+                var restart=new CheckBox {
+                    Name=prefix+"UafRestartOnStall", Content="画面卡死时重启游戏",
+                    IsChecked=UafRunOptions.RestartOnStallEnabled(options)
+                };
+                restart.IsCheckedChanged+=(_,_)=>{
+                    if(restart.IsChecked==true)options[UafRunOptions.RestartOnStallKey]=true;
+                    else options.Remove(UafRunOptions.RestartOnStallKey);
+                    Emit();
+                };
+                cycleStack.Children.Add(new StackPanel { Spacing=4, Children={
+                    WithDirtyDot(restart,BoolDirty(UafRunOptions.RestartOnStallEnabled(BaselineFor(options) as JObject),restart)),
+                    Note("默认关闭。仅在局内执行非消费操作后，画面连续 30 秒完全静止，才会在原模拟器中重启游戏并尝试接回本局。每局最多一次。涉及账号、扣费或操作结果未确认时仍会暂停。")
+                }});
+            }
             if(kind=="cut")cycleStack.Children.Add(ContinuationSettings(settings,true,prefix,ordinary:true));
             else if(hasAceCycle)cycleStack.Children.Add(ContinuationSettings(options,true,prefix,ordinary:true,aceCycle:true));
             else if(kind=="career")cycleStack.Children.Add(ContinuationSettings(options,false,prefix,ordinary:true,aceCycle:false));

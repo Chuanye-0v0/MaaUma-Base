@@ -76,8 +76,6 @@ def assemble_board(plan, state, hud, tabs, grid):
         raise ValueError('最大失败率须在 0 到 100 之间')
     trainings, safe = [], []
     cards = deepcopy(plan.get('deck') or [])
-    if state.get('observed_only') and not cards:
-        estimates['support'] = '未取得卡组，使用当前训练收益；支援卡分布和羁绊未知'
     for idx, card in enumerate(cards):
         card.update(trainings=[], shining_trainings=[], hint=False)
         cached = state.get('bonds', {}).get(str(card['card_id']))
@@ -143,6 +141,9 @@ def assemble_board(plan, state, hud, tabs, grid):
                                      and turn!=state.get('converted_turn') and not pending_conversion(state, turn),
                                      rest=not available, outing=available,
                                      race=False, infirmary=False))
+    if state.get('observed_only') is True and not cards:
+        board['observed_only'] = True
+        estimates['support'] = '未取得卡组，使用当前训练收益；支援卡分布和羁绊未知'
     wins = state.get('wins', [])
     ceilings = []
     for i in range(5):
@@ -252,8 +253,19 @@ class Policy:
         start=perf_counter()
         obs=self.current_menu(board,wins)
         if self.local_version or self.version in ('R3','R3-Local'):
+            scoring = obs
+            if (self.strategy_id in ('uaf.n1l.reserve', 'uaf.n1p0.gauge_ue')
+                    and board.get('observed_only') is True
+                    and board.get('cards') == [] and obs.get('people') == []):
+                # N1 packs six slots. A zero-filled slot means speed support on speed;
+                # a non-support kind encodes type 5, skipped by both N1 encoders.
+                # Keep these placeholders out of the observed menu and decision log.
+                scoring = dict(obs, people=[
+                    dict(kind='unknown', typ=None, at=None, bond=0, hint=False,
+                         link=False, hint_bonus=[0]*6) for _ in range(6)
+                ])
             scores=self.engine.decide(
-                obs,
+                scoring,
                 role='parent' if self.parent else 'ace',
                 risk_limit=self.max_risk,
                 variant=self.variant,

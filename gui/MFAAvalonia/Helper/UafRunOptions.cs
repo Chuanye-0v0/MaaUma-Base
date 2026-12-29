@@ -13,6 +13,9 @@ namespace MFAAvalonia.Helper;
 /// <summary>Only settings supported by the single-career UAF driver cross the process boundary.</summary>
 internal sealed class UafRunOptions
 {
+    internal const string RestartOnStallKey="uaf_restart_on_stall";
+    internal static bool RestartOnStallEnabled(JObject? options) =>
+        options?[RestartOnStallKey] is JValue { Value: true };
     internal static readonly string[] StatKeys={"speed","stamina","power","guts","wisdom"};
     internal static JObject DefaultGoals(bool parent) => new(){
         ["speed"]=parent?1100:1650,["stamina"]=parent?1100:1450,["power"]=parent?1100:1250,
@@ -359,7 +362,10 @@ internal sealed class UafRunOptions
         var config = document.SelectToken("policies.default.career_options") as JObject ?? new JObject();
         var opts = new UafRunOptions(config, parent, label, directory);
         opts.BindBatch(document);
-        return opts.Request(endpoint);
+        var request = opts.Request(endpoint);
+        if (document.Str("scenario_id")=="uaf" && RestartOnStallEnabled(config))
+            request[RestartOnStallKey]=true;
+        return request;
     }
 
     internal JObject Request(string endpoint)

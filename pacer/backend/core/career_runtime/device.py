@@ -657,6 +657,10 @@ class Device:
         if getattr(self,'capture_backend',None) not in (None,'adb'):
             count('native_fallbacks')
         self.capture_backend = 'adb'
+        return self.read_adb_frame()
+
+    def read_adb_frame(self):
+        """Independent read-only screen, bypassing any native frame cache."""
         if self.raw:
             try:
                 frame = parse_adb_raw_screencap(self._run_readonly('exec-out','screencap'))[0]
@@ -669,6 +673,15 @@ class Device:
             raise Hold('没有取得截图')
         count('adb_frames')
         return frame
+
+    def restart_game(self):
+        """Only the active CN game on this Device. No ADB server or emulator reset."""
+        self.foreground()
+        self._run('shell', 'am', 'force-stop', GAME, timeout=20)
+        self.last_frame = self._before_navigation = None
+        reply = self._run('shell', 'am', 'start', '-n', GAME+'/com.uo.sdk.SplashActivity', timeout=20)
+        if b'Error' in reply or b'Exception' in reply:
+            raise Hold('游戏未能重新启动，请手动打开后继续本轮')
 
     @timed('ocr.landscape')
     def _landscape_ocr(self, land):

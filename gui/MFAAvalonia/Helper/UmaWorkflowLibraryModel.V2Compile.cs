@@ -205,6 +205,13 @@ public static partial class UmaWorkflowLibraryModel
                 grow["ace_cycle"] = (setting["ace_cycle"] as JObject ?? (JObject)defAll["ace_career_cycle"]!["ace_cycle"]!).DeepClone();
         }
 
+        // Also isolate previously imported recipes that bypassed SetPlanType.
+        if(tpl.Str("scenario_id")!="uaf")
+            foreach(var policy in policies.Properties().Select(p=>p.Value).OfType<JObject>())
+            {
+                (policy["career_options"] as JObject)?.Remove(UafRunOptions.RestartOnStallKey);
+                (policy["cut_options"] as JObject)?.Remove(UafRunOptions.RestartOnStallKey);
+            }
         if(modeId!="parent_career")
             foreach(var policy in policies.Properties().Select(p=>p.Value).OfType<JObject>())
             {

@@ -201,6 +201,10 @@ def compile_request(request,reference=REFERENCE):
             raise Hold('动态风险开关无效')
         local.update(strategy_version=strategy['version'],dynamic_risk=request.get('dynamic_risk',True))
     default_risk = 28 if local or strategy['name'] in ('R3', 'R3-Local') or mode=='regular' else 9
+    if type(request.get('uaf_restart_on_stall', False)) is not bool:
+        raise Hold('画面卡死重启开关无效')
+    if request.get('uaf_restart_on_stall'):
+        local['uaf_restart_on_stall'] = True
     return dict(**freeze_services(request),**local,schema='maauma.uaf.plan.v1',uma_id=int(cid),name=row['name'],outfit=row['outfit'],mode=mode,
                 strategy=strategy['name'],strategy_id=strategy['id'],variant=strategy['variant'],
                 profile=profile_for(mode,request),

@@ -73,6 +73,13 @@ def opening_tp_cost(p):
     return None
 
 
+def _navigation_limit(career, message):
+    if getattr(career, '_stall_watch', None) is not None:
+        from .stalls import NavigationLimit
+        return NavigationLimit(message)
+    return Hold(message)
+
+
 class PortraitCareer:
     """A controller owns one frozen run. Subclasses supply facts, not round numbers."""
     scenario: str
@@ -140,12 +147,15 @@ class PortraitCareer:
         if not in_story:
             if re.search(r'育成失败|养成失败', protected):
                 raise Hold('检测到本局养成目标未达成，已暂停并保留现场')
+        watch = getattr(self, '_stall_watch', None)
+        if watch is not None:
+            watch.observe(p)
         return p
 
     def tap(self, purpose, pos, *, limit=3):
         self.repeats = self.repeats + 1 if purpose == self.prev else 1
         if self.repeats > limit:
-            raise Hold('同一页面没有推进：'+purpose)
+            raise _navigation_limit(self, '同一页面没有推进：'+purpose)
         self.prev = purpose
         if len(pos)==2:
             self.dev.tap(purpose,*pos)
@@ -257,7 +267,7 @@ class PortraitCareer:
         cls=type(self)
         from .modals import (dismiss_date_change, handle_passive_guide,
                              dismiss_unowned_reversible_modal, resume_interrupted_career)
-        return PageRoute(
+        route = PageRoute(
             checkpoint=lambda ctx: ctx.log.check(),
             observe=lambda ctx,index:ctx.page(),limit=max_steps,
             handlers=(handle_passive_guide, cls._loading, handler(dismiss_date_change),
@@ -268,7 +278,19 @@ class PortraitCareer:
                       handler(cls.handle_options),handler(cls.story)),
             on_unknown=cls._unrecognized,
             on_limit=cls._limit,
-        ).run(self)
+        )
+        if getattr(self, 'plan', {}).get('uaf_restart_on_stall') is not True or self.state.get('stall_restart'):
+            return route.run(self)
+        from .stalls import NavigationLimit, PortraitWatch
+        self._stall_watch = PortraitWatch(self)
+        try:
+            return route.run(self)
+        except NavigationLimit as exc:
+            watch, self._stall_watch = self._stall_watch, None
+            watch.recover(exc)
+        finally:
+            self._stall_watch = None
+        return route.run(self)
 
     def _limit(self):
         raise Hold('达到单次运行步数上限')
@@ -276,7 +298,7 @@ class PortraitCareer:
     def _wait(self,msg,limit,seconds):
         self.idle+=1
         if self.idle>limit:
-            raise Hold(msg)
+            raise _navigation_limit(self, msg)
         self.log.wait(seconds)
         return REOBSERVE
 
@@ -289,7 +311,7 @@ class PortraitCareer:
         kind = classify_gentle_transition_frame(p.im, visible_text=p.text)
         changed = observe_transition(budget, p.im, kind)
         if budget.expired:
-            raise Hold('过场长时间没有结束，已保留当前进度')
+            raise _navigation_limit(self, '过场长时间没有结束，已保留当前进度')
         if kind or changed:
             self.idle = 0
         return self._wait('未识别到可安全推进的界面', 7, .4)

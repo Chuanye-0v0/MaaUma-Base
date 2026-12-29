@@ -872,6 +872,112 @@ def test_noisy_fan_title_regions_keep_the_three_original_substring_paths(tmp_pat
     assert not h.confirmed_race_title(frame(('推荐石楠花奖GIII',378,495),('阪神泥地2000米',139,687)),race)
 
 
+def _maiden_shortfall_list(*, marked=0, turf=0, heading='WAKAYA胜战', title='零胜战'):
+    labels = [('赛事一览', 69, 22), ('初级12月下半月', 239, 53), ('获得5000名粉丝', 318, 90),
+              ('达成条件剩余', 435, 119), ('4,886人', 564, 119), ('初级', 512, 325),
+              (heading, 472, 364), ('粉丝数', 64, 544), ('114人', 94, 571),
+              ('初级12月下半月', 359, 650), ('推荐!', 635, 717 + 153*turf),
+              ('预测', 139, 1082), ('参赛', 361, 1084), ('参赛计划', 604, 1081)]
+    for i in range(2):
+        y = 742 + 153*i
+        course = '中山草地2000米(中距离)顺·内' if i == turf else '中山泥地1800米(英里)顺'
+        labels.extend([('零胜', 300, y), (course, 487, y-1), ('初级', 141, y+21),
+                       (title, 144, y+51), ('+500人', 373, y+56)])
+        if i == turf:
+            labels.extend([('★草地', 613, y+40), ('★中距离', 617, y+71)])
+    page = frame(*labels)
+    page.im[1046:1119,220:500] = (39,211,89)
+    if marked is not None:
+        for y in (719 + 153*marked, 843 + 153*marked):
+            for x in (36,683):
+                page.im[y-10:y+10,x-10:x+10] = (32,221,117)
+    return page
+
+
+def _maiden_quota(tmp_path):
+    h = host(tmp_path)
+    h.state.update(turn=23, race=None, pending=None, fan_search={'opened': True})
+    h.plan.update(schedule={'23': 'race.1024.junior.12.second'})
+    return h
+
+
+def test_maiden_fan_shortfall_ignores_noisy_heading_and_reviews_once(tmp_path):
+    h = _maiden_quota(tmp_path)
+    page = _maiden_shortfall_list()
+    assert h.race_screen(page)
+    assert not h.race_screen(page)
+    race = h.state['race']
+    assert names(h) == ['review-race'] and not h.state['pending']
+    assert race['phase'] == 'ready' and race['name'] == '初级零胜战'
+    assert race['fan_card']['surface'] == '草地' and race['fan_card']['meters'] == 2000
+    assert h.plan['schedule'] == {'23': 'race.1024.junior.12.second'}
+    confirm = frame(('参赛确认',360,310), ('初级零胜战',361,541), ('中山草地2000米',200,675),
+                    ('是否参赛',300,701), ('参赛',518,919))
+    confirm.im[880:956,377:659] = (64,209,73)
+    assert h.race_screen(confirm)
+    with pytest.raises(Hold, match='重复确认'):
+        h.race_screen(confirm)
+    assert names(h) == ['review-race', 'confirm-race'] and h.state['pending']['turn'] == 23
+
+
+@pytest.mark.parametrize('title', ['零胜战', '未胜战'])
+def test_same_title_and_reward_cannot_select_marked_dirt_or_first_row(tmp_path, title):
+    h = _maiden_quota(tmp_path)
+    wrong = _maiden_shortfall_list(marked=0, turf=1, heading=title, title=title)
+    assert h.race_screen(wrong)
+    assert names(h) == ['select-planned'] and h.tap.call_args.args[1] == (144, 933)
+    assert not h.selected_race_visible(wrong, '初级'+title)
+    right = _maiden_shortfall_list(marked=1, turf=1, heading=title, title=title)
+    assert h.race_screen(right)
+    assert names(h) == ['select-planned','review-race']
+    assert not h.state.get('pending')
+
+
+def test_prior_ungraded_fan_card_needs_its_own_brackets_and_stars(tmp_path):
+    h = _maiden_quota(tmp_path)
+    name = '初级零胜战'
+    card = dict(name=name, meters=2000, surface='草地', suitable=True, reward=500)
+    race = dict(name=name, turn=23, phase='menu', scroll=0, fan_card=card)
+    h.state.update(race=race, fan_search=None)
+    assert h.selected_race_visible(_maiden_shortfall_list(), name)
+    assert not h.selected_race_visible(_maiden_shortfall_list(marked=None, heading='零胜战'), name)
+    assert not h.selected_race_visible(_maiden_shortfall_list(marked=1, heading='零胜战'), name)
+    blocked = _maiden_shortfall_list()
+    blocked.labels = [r for r in blocked.labels if '★' not in r[0]]
+    with pytest.raises(Hold, match='适性'):
+        h.race_screen(blocked)
+    assert not names(h)
+
+
+def test_ambiguous_or_missing_maiden_course_never_falls_back_to_name(tmp_path):
+    h = _maiden_quota(tmp_path)
+    assert h.race_screen(_maiden_shortfall_list())
+    name = h.state['race']['name']
+    for course_y, replacement in ((894, '中山草地2000米(中距离)顺'), (741, '')):
+        page = _maiden_shortfall_list(heading='零胜战')
+        page.labels = [(replacement if y == course_y else text, x, y)
+                       for text, x, y in page.labels]
+        if replacement:
+            with pytest.raises(Hold, match='无法区分'):
+                h.find_race_in_list(page, name)
+        else:
+            assert not h.selected_race_visible(page, name)
+            assert h.find_race_in_list(page, name) is None
+
+
+@pytest.mark.parametrize('details', ['', '中山泥地1800米', '中山草地1800米', '中山泥地2000米', '中山草地', '2000米'])
+def test_same_maiden_name_does_not_submit_missing_or_wrong_course(tmp_path, details):
+    h = _maiden_quota(tmp_path)
+    assert h.race_screen(_maiden_shortfall_list())
+    dialog = frame(('参赛确认',360,310), ('初级零胜战',361,541), (details,200,675),
+                   ('是否参赛',300,701), ('参赛',518,919))
+    dialog.im[880:956,377:659] = (64,209,73)
+    assert h.race_screen(dialog) and h.race_screen(dialog)
+    with pytest.raises(Hold, match='比赛名称与赛程不一致'):
+        h.race_screen(dialog)
+    assert names(h) == ['review-race'] and h.state['pending'] is None
+
+
 def test_exact_planned_title_without_course_panel_still_confirms(tmp_path):
     from core.uaf_cn.plan import race_map
     race_id = 'race.1010.classic.05.second'
@@ -1488,6 +1594,60 @@ def test_missing_glyph_needs_exact_marked_row_and_course(tmp_path,change):
     assert not h.selected_race_visible(_senior_mile_page(**change),name)
 
 
+def _heading_case(tmp_path, turn=56, race_id='race.1008.senior.05.first', name='维多利亚英里赛'):
+    h = host(tmp_path)
+    h.plan.update(schedule={str(turn): race_id})
+    h.state.update(turn=turn, pending=None,
+                   race=dict(turn=turn, name=name, goal=False, phase='menu', scroll=0))
+    return h
+
+
+def test_extra_inner_heading_glyph_is_review_only(tmp_path):
+    h = _heading_case(tmp_path)
+    page = _senior_mile_page(header='维多利购亚英里赛')
+    assert h.race_screen(page)
+    assert h.state['race']['phase'] == 'ready' and h.state['pending'] is None
+    assert not h.race_screen(page)
+    assert names(h) == ['review-race']
+    # This extra tolerance must never substitute for confirmation evidence.
+    assert not h.confirmed_race_title(frame(('维多利购亚英里赛', 360, 416)), h.state['race'])
+    assert h.confirmed_race_title(frame(('维多利亚英里赛', 360, 416), ('推荐', 145, 485)), h.state['race'])
+    assert not h.confirmed_race_title(
+        frame(('维多利亚英里赛', 360, 416), ('船桥泥地1600米', 205, 673)), h.state['race'])
+
+
+@pytest.mark.parametrize('change', [
+    dict(marked=False), dict(title='柏市纪念'), dict(title='维多利英里赛'),
+    dict(title='维多利购亚英里赛'), dict(date='高级5月下半月'),
+    dict(course='东京草地1800米'), dict(course='船桥泥地1600米'),
+    dict(grade='GII'), dict(grade='OP'), dict(header='维多利购英里赛'),
+    dict(header='维多利购购亚英里赛'), dict(header='新维多利亚英里赛'),
+    dict(header='维多利亚英里赛杯'),
+])
+def test_extra_heading_glyph_needs_independent_evidence(tmp_path, change):
+    h = _heading_case(tmp_path)
+    page = _senior_mile_page(**dict({'header': '维多利购亚英里赛'}, **change))
+    assert not h.selected_race_visible(page, '维多利亚英里赛')
+
+
+@pytest.mark.parametrize('turn,race_id,date,name,heading,course,expect', [
+    (23, 'race.1024.junior.12.second', '初级12月下半月', '希望锦标赛', '希望锦清标赛', '中山草地2000米', True),
+    (36, 'race.1102.classic.07.first', '经典7月上半月', '全国泥地德比', '全国洒泥地德比', '大井泥地2000米', True),
+    (22, 'race.1022.junior.12.first', '初级12月上半月', '朝日杯未来锦标赛', '朝日杯未本来锦标赛', '阪神草地1600米', False),
+])
+def test_extra_glyph_rule_follows_schedule_and_course_uniqueness(tmp_path, turn, race_id, date, name, heading, course, expect):
+    h = _heading_case(tmp_path, turn, race_id, name)
+    p = _senior_mile_page(header=heading, title=name, date=date, course=course)
+    p.labels = [(date if text == '高级5月上半月' else text, x, y) for text, x, y in p.labels]
+    assert h.selected_race_visible(p, name) is expect
+
+
+def test_missing_plaque_still_uses_established_course_fallback(tmp_path):
+    h = _heading_case(tmp_path)
+    for header in ('维多利英里赛', '维多利购亚英里赛', ''):
+        assert h.selected_race_visible(_senior_mile_page(title='', header=header), '维多利亚英里赛')
+
+
 @pytest.mark.parametrize('visible', [True, False])
 def test_race_review_waits_for_fading_course_without_resubmitting(tmp_path, visible):
     h = host(tmp_path)
@@ -1516,3 +1676,135 @@ def test_race_review_waits_for_fading_course_without_resubmitting(tmp_path, visi
             with pytest.raises(Hold,match='比赛名称与赛程不一致'):
                 h.race_screen(fresh)
             assert not names(h) and h.state['pending'] is None
+
+
+def _fan_home(h, turn, *extra):
+    h.before_action=lambda *_:False
+    h.inspect_home=lambda p:(p,dict(turn=turn,race_day=False))
+    return frame(('获得5000名粉丝',355,95),('赛事',617,1130),*extra)
+
+
+def test_accepted_debut_loss_with_clocks_off_checks_next_free_day(tmp_path):
+    h=host(tmp_path,'off')
+    h.plan['race_retry']['enabled']=False
+    h.state.update(race_streak=0)
+    assert h.race_screen(result())
+    assert names(h)==['rank-next'] and h.state['race'].get('check_maiden')
+    h.advance(12)
+    assert h.state['maiden_check_turn']==12 and h.state['pending'] is None
+    assert h.home(_fan_home(h,12))
+    assert h.state['race']['name']=='零胜战' and names(h)==['rank-next','open-race']
+    assert h.plan['schedule']=={} and not h.state['pending']
+    assert h._clock_category()=='maiden'
+    assert retry_mode(h.plan['race_retry'],'maiden')=='off'
+
+
+@pytest.mark.parametrize('header', ['第1名', '人气第2名', '目标第2名以内', '首战告捷'])
+def test_debut_no_loss_from_popularity_goal_or_winner(tmp_path,header):
+    h=host(tmp_path,'off')
+    p=frame((header,200,330),('初级新人战',210,515),('人气第1',619,712),('下一页',360,1182))
+    p.im[1145:1218,200:505]=(64,209,73)
+    assert h.race_screen(p)
+    assert names(h)==['rank-next']
+    assert not h.state['race'].get('check_maiden')
+
+
+def test_no_unrequested_maiden_after_loss(tmp_path):
+    h=host(tmp_path,'off')
+    h.plan['race_retry']['rescue_maiden']=False
+    assert h.race_screen(result())
+    assert not h.state['race'].get('check_maiden')
+    h.advance(12)
+    assert not h.state.get('maiden_check_turn')
+
+
+@pytest.mark.parametrize('label',['零胜','未胜'])
+def test_zero_wins_badge_with_fan_target_keeps_schedule_and_binds_course(tmp_path,label):
+    h=_maiden_quota(tmp_path)
+    h.state.pop('fan_search')
+    h.plan['race_retry']['enabled']=False
+    assert h.home(_fan_home(h,23,(label,98,780)))
+    assert names(h)==['open-race'] and h.state['race']['name']=='零胜战'
+    sheet=_maiden_shortfall_list()
+    assert h.race_screen(sheet)
+    assert names(h)==['open-race','review-race']
+    assert h._clock_category()=='maiden' and h.state['race']['fan_card']['meters']==2000
+    assert not h.race_screen(sheet)
+    assert h.plan['schedule']=={'23':'race.1024.junior.12.second'}
+    confirm=frame(('参赛确认',360,310),('初级零胜战',361,541),('中山草地2000米',200,675),
+                  ('是否参赛',300,701),('参赛',518,919))
+    confirm.im[880:956,377:659]=(64,209,73)
+    assert h.race_screen(confirm)
+    assert names(h)==['open-race','review-race','confirm-race']
+    assert h.state['pending']=={'turn':23,'action':'race:初级零胜战'}
+    assert h._clock_category()=='maiden'
+
+
+def test_no_maiden_on_disabled_missing_badge_or_stale_loss(tmp_path):
+    for enabled,when,label in [(False,23,'零胜'),(True,12,'粉丝'),(True,23,'1胜')]:
+        h=_maiden_quota(tmp_path)
+        h.state.pop('fan_search')
+        h.plan['race_retry']['rescue_maiden']=enabled
+        h.state['maiden_check_turn']=when
+        home=_fan_home(h,23,(label,97,740))
+        assert h.home(home)
+        assert h.state['race']['name']!='零胜战'
+
+
+@pytest.mark.parametrize('unsafe',['month','stars','regular'])
+def test_no_automatic_entry_into_another_race(tmp_path,unsafe):
+    h=_maiden_quota(tmp_path)
+    h.state.pop('fan_search')
+    assert h.home(_fan_home(h,23,('零胜',98,780)))
+    p=_maiden_shortfall_list()
+    if unsafe=='month':
+        p.labels=[(t.replace('12月下','12月上'),x,y) if 600<y<681 else (t,x,y) for t,x,y in p.labels]
+    elif unsafe=='stars':
+        p.labels=[(t,x,y)for t,x,y in p.labels if '★'not in t]
+    else:
+        p.labels=[(t.replace('零胜战','公开赛'),x,y)for t,x,y in p.labels]
+    h.race_screen(p)
+    assert not h.state.get('pending') and not set(names(h)) & {'review-race','confirm-race','select-planned'}
+
+
+def test_fan_rescue_reads_maiden_clock_setting_not_other(tmp_path):
+    h=_maiden_quota(tmp_path)
+    h.plan['race_retry']['rules'].update(maiden='off',other='clock')
+    assert h.race_screen(_maiden_shortfall_list())
+    assert h._clock_category()=='maiden'
+    assert retry_mode(h.plan['race_retry'],h._clock_category())=='off'
+    assert names(h)==['review-race']
+
+
+def test_later_clock_win_never_queues_a_maiden_for_the_next_turn(tmp_path):
+    h=host(tmp_path,'clock')
+    enter(h)
+    assert not h.state['race'].get('check_maiden')
+    h.state['race'].update(phase='result',retry_phase=None)
+    p=frame(('第1名',200,330),('初级新人战',210,515),('人气第2',619,712),('下一页',360,1182))
+    p.im[1145:1218,200:505]=(64,209,73)
+    assert h.race_screen(p)
+    h.advance(12)
+    assert not h.state.get('maiden_check_turn')
+
+
+def test_mandatory_maiden_may_inspect_even_if_small_badge_unreadable(tmp_path):
+    h=host(tmp_path,'off')
+    h.state.update(turn=12,race=None,pending=None)
+    h.inspect_home=lambda p:(p,dict(turn=12,race_day=False))
+    h.before_action=lambda *_:False
+    assert h.home(frame(('零胜战第1名',380,117),('比赛',618,1121)))
+    assert names(h)==['open-race'] and h.state['race']['name']=='零胜战'
+
+
+def test_fan_shortfall_alone_never_indicates_a_debut_loss(tmp_path):
+    h=host(tmp_path,'off')
+    h.state.update(turn=12,race=None,pending=None)
+    p=_fan_home(h,12,('达成条件剩余',415,115),('4,886人',556,117))
+    h.observe=Mock(return_value=(dict(decision=dict(index=0)),None))
+    h.execute_choice=Mock(return_value=True)
+    from core.uaf_cn import pilot as module
+    with patch.object(module,'due_race',return_value=None):
+        h.inspect_home=lambda p:(p,dict(turn=12,race_day=False,clinic_bright=False,vital=100))
+        h.home(p)
+    assert h.state['race'] is None and 'open-race' not in names(h)

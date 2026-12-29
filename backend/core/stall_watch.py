@@ -24,6 +24,14 @@ def same_screen(first, second):
     return identity is not None and identity == screen_identity(second)
 
 
+def pixel_digest(image):
+    """Hash decoded BGR pixels and dimensions, independently of PNG encoding."""
+    import hashlib
+    digest = hashlib.sha256(str(image.shape).encode('ascii') + b'\0')
+    digest.update(memoryview(image) if image.flags.c_contiguous else image.tobytes())
+    return digest.hexdigest()
+
+
 def install_screen_identity(device):
     """Bind decoded pixels to this capture's original PNG, for every device owner."""
     import hashlib
@@ -39,9 +47,7 @@ def install_screen_identity(device):
             latest = None
             image = decode_screenshot(raw)
             if image is not None:
-                digest = hashlib.sha256(str(image.shape).encode('ascii') + b'\0')
-                digest.update(memoryview(image))
-                latest = (hashlib.sha256(raw).hexdigest(), digest.hexdigest())
+                latest = (hashlib.sha256(raw).hexdigest(), pixel_digest(image))
         return raw  # Retain original bytes and all original execution/source hashes.
 
     @wraps(capture)
@@ -77,6 +83,12 @@ class StallWatch:
     def __exit__(self, *args):
         _active.reset(self.token)
 
+    def track(self, frame, captured, *, waiting=False):
+        """One monotonic clock per run. Intentional waits never accumulate time."""
+        if frame != self.frame or waiting or self.since is None or captured < self.since:
+            self.frame, self.since = frame, captured
+        return captured - self.since
+
     def attach(self, device):
         capture = device.capture
 
@@ -92,8 +104,7 @@ class StallWatch:
             frame, captured = screen_identity(observed), observed.get('captured_monotonic')
             if frame is None or not observed.get('frame_sha256') or type(captured) not in (int, float):
                 return observed
-            if frame != self.frame or observed.get('page') in WAIT_PAGES:
-                self.frame, self.since = frame, captured
+            self.track(frame, captured, waiting=observed.get('page') in WAIT_PAGES)
             observed['unchanged_since_monotonic'] = self.since
             limit=getattr(device,'loading_stall_seconds',None)
             loading=(observed.get('page')=='loading' and type(limit) in (int,float) and limit>=STALL_SECONDS)

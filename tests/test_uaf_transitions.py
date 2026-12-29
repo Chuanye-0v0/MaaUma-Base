@@ -242,4 +242,10 @@ def test_relayout_after_slow_close_uses_new_option_centers(api,monkeypatch,tmp_p
     monkeypatch.setattr(api.events,"effects",lambda *_:["体力-15","体力+10"])
     monkeypatch.setattr(api.events,"button_points",lambda t: [(360,770),(360,894)] if t is fresh else [(360,710),(360,830)])
     assert api.events.Events.handle_options(c,p)
-    assert c.tap.call_count==3 and c.tap.call_args.args[1]==(360,894)
+    # After five still-visible frames the existing close retry fires once.
+    # Only the single final choice may target the newly measured centers.
+    calls = c.tap.call_args_list
+    assert len(calls)==4
+    assert [c.args[0] for c in calls[:3]] == ['event-effects','hide-effects','hide-effects']
+    assert [c.args[1] for c in calls[1:3]] == [(253,933),(253,933)]
+    assert calls[-1].args[0].startswith('event-894-') and calls[-1].args[1]==(360,894)

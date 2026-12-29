@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import argparse
+import builtins
 import json
 import os
 from pathlib import Path
 import re
 import sys
 from importlib import import_module
+from traceback import walk_tb
 from types import SimpleNamespace
 
 BACKEND=Path(__file__).resolve().parents[1]
@@ -17,6 +19,78 @@ if __package__ in (None,''):
 
 # A registration declares a module providing compile, preflight and build.
 SCENARIOS={'uaf':('core.uaf_cn.adapter','uaf-cn')}
+
+
+_VECTOR_SIZES = dict.fromkeys(('growth_rates', 'blue_factors', 'target', 'floor', 'weights',
+                               'stats_display_gain', 'discipline_gain', 'stats_display',
+                               'stat_caps_display', 'discipline_levels'), 5)
+_VECTOR_SIZES.update({'extra_factors': 6, 'color wins': 3})
+_BOARD_FIELDS = set(_VECTOR_SIZES) | {
+    'turn', 'slot', 'failure_rate', 'failure_rate_bias', 'confidence', 'skill_pt', 'skill_pt_gain',
+    'motivation', 'mood', 'vital', 'max_vital', 'vital_delta', 'rainbow_count', 'consultation_remaining',
+    'ryoka_outings_completed', 'fans', 'races_run', 'races_won', 'race_streak', 'bond', 'heat',
+    'selected_level', 'discipline level', 'color total', 'training color', 'wins',
+}
+_VALUE_HINTS = {
+    'six support descriptions required': '支援卡信息不足或数量异常，需要 6 个卡位',
+    'five original training colors required': '需确认五项训练的原始颜色',
+    'unknown support type': '支援卡类型未确认',
+    'no legal action': '当前没有可用动作',
+    'action mapping changed': '可用动作与评分结果不一致',
+    'non-finite price': '动作评分出现非有限数值',
+    'not a free date': '当前回合不能自由训练',
+    'only a free training menu is supported': '需要自由训练菜单',
+    'ordinary outing must be removed by host': '训练菜单含普通外出',
+    'integer risk limit required in [0,100]': '失败率上限应为 0 到 100 的整数',
+    'dynamic_risk must be a boolean': '动态风险选项格式错误',
+    'requested role is not included in this package': '当前策略不支持该育成用途',
+    'unsupported N1 variant': '当前 N1 策略分支不可用',
+}
+
+
+def _value_hint(text):
+    # UAF contract exceptions can include the full repr of an input after ':'.
+    field = text.partition(':')[0].removeprefix('invalid ')
+    if text.startswith('invalid ') and field in _BOARD_FIELDS:
+        return field + ' 取值无效'
+    field = text.partition(' needs ')[0]
+    size = _VECTOR_SIZES.get(field)
+    if size and text == f'{field} needs {size} values':
+        return f'{field} 需要 {size} 项'
+    return _VALUE_HINTS.get(text, '')
+
+
+def _pause_message(exc):
+    kind = type(exc).__name__
+    if kind in ('Hold', 'Halt', 'ManualHandoff'):
+        return str(exc)[:200]
+    if getattr(builtins, kind, None) is not type(exc) and type(exc) is not json.JSONDecodeError:
+        kind = 'ValueError' if isinstance(exc, ValueError) else 'Exception'
+    text = (exc.args[0] if isinstance(exc, ValueError) and len(exc.args) == 1
+            and type(exc.args[0]) is str else '')
+    site = ''
+    for frame, line in walk_tb(exc.__traceback__):
+        code = frame.f_code
+        path = Path(code.co_filename)
+        if not path.is_relative_to(BACKEND) or frame.f_globals.get('__file__') != code.co_filename:
+            continue
+        relative = path.relative_to(BACKEND).as_posix()
+        if not re.fullmatch(r'(core|scripts|desktop|bridges)(/[a-zA-Z_]\w*)+\.py', relative, re.ASCII):
+            continue
+        # Only authored prompts are safe. Bad input and file paths can also contain Chinese.
+        if re.search('[\u4e00-\u9fff]', text):
+            if text in code.co_consts:
+                return text[:200]
+            # Retain the prompt but never append an untrusted filename or race ID.
+            for prefix in ('UAF 资源校验失败，请修复安装 · ', '缺少国服比赛名称，不能执行赛程 '):
+                if prefix in code.co_consts and text.startswith(prefix):
+                    return prefix.rstrip(' ·')
+            if relative == 'core/career_batch.py' and re.fullmatch('本轮育成次数请填1～[0-9]{1,4}的整数。', text):
+                return text
+        if code.co_name.isascii() and code.co_name.isidentifier():
+            module = relative[:-3].removesuffix('/__init__').replace('/', '.')
+            site = f'{module}.{code.co_name} 第 {line} 行'
+    return ' · '.join(filter(None, (f'请检查本轮方案与当前界面（{kind}）', _value_hint(text), site)))
 
 
 def target(serial):
@@ -216,8 +290,7 @@ def main(argv=None):
             log.event('return',count=device.action_count,batch_count=report['career_batch']['completed'])
             return code
     except Exception as exc:
-        safe=type(exc).__name__ in ('Hold','Halt','ManualHandoff') or isinstance(exc,ValueError) and any('\u4e00'<=v<='\u9fff' for v in str(exc))
-        msg=str(exc)[:200] if safe else '请检查本轮方案与当前界面（'+type(exc).__name__+'）'
+        msg=_pause_message(exc)
         if log is not None:
             frame=log.shot(device.last_frame,'hold') if (device is not None and device.last_frame is not None
                         and type(exc).__name__!='Halt') else None

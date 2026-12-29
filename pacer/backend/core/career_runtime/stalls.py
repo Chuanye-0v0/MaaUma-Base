@@ -1,0 +1,158 @@
+"""Opt-in, one-shot recovery at the portrait runner's existing navigation stops."""
+from __future__ import annotations
+
+import time
+
+from bridges.skills.backend.core.stall_watch import STALL_SECONDS, StallWatch, pixel_digest
+from .screen import Hold, Halt, canonical, continue_career_modal_point, home_portal
+from .races import fan_list_visible, race_home
+
+
+class NavigationLimit(Hold):
+    """Unwind the handler first. Never resume in the middle of an input."""
+
+
+# Only reversible navigation and already completed presentations. In particular
+# this excludes training, consultations, purchases, clocks and event decisions.
+_NAVIGATION = {
+    'open-race', 'open-race-retry', 'select-planned', 'review-race',
+    'meet-overview', 'meet-continue', 'meet-details-close', 'goal-continue',
+    'preview-return', 'leave-train', 'detail-return', 'detail-back',
+    'story-continue', 'tutorial-next', 'tutorial-close', 'result-next',
+}
+_BLOCK = ('支付|购买|消耗|充值|验证码|密码|登录|登陆|协议|切换账号|其他设备|'
+          '连接冲突|网络错误|断开|重试|放弃|删除|重新挑战|闹钟|借用|确认|确定|取消|'
+          '回复训练值|使用道具|重新获得因子|指定因子|技能获取|技能点不足|是否')
+
+
+def eligible(career, page):
+    state = career.state
+    if (not state.get('entered') or state.get('stall_restart')
+            or any(state.get(k) for k in (
+                'entry_pending', 'refill_flow', 'finishing', 'done', 'factor_worker',
+                'mid_pending', 'conversion', 'outing_requested', 'exit_training'))
+            or not page.labels or page.has(_BLOCK)):
+        return False
+    pending = state.get('pending')
+    race = state.get('race') or {}
+    if race.get('retry_phase') or (race and race.get('turn') != state.get('turn')):
+        return False
+    if pending:
+        # A race can still be on its list even after the confirmation input.
+        # Never clear that receipt or authorize a second submission.
+        if (pending.get('turn') != state['turn'] or not race
+                or pending.get('action') != 'race:' + (race.get('name') or 'goal')):
+            return False
+        if race.get('phase') == 'submitted':
+            return (career.prev in (None, 'confirm-race') and fan_list_visible(page)
+                    and page.has('^参赛$', 970, 1160))
+        if race.get('phase') not in ('ranked', 'result'):
+            return False
+    return career.prev in _NAVIGATION
+
+
+class PortraitWatch:
+    def __init__(self, career):
+        self.career = career
+        self.watch = StallWatch(career.dev.serial, None)
+        self.page = None
+        self.last_read = None
+
+    def observe(self, page):
+        now = time.monotonic()
+        # Time in a worker, a slow capture or a suspended process is not a
+        # sequence of observations. Never carry the clock across such gaps.
+        reset = self.last_read is None or now - self.last_read > 5
+        self.last_read = now
+        self.page = page
+        elapsed = self.watch.track(pixel_digest(page.im), now, waiting=reset)
+        if elapsed >= STALL_SECONDS and eligible(self.career, page):
+            raise NavigationLimit('局内画面长时间没有变化')
+
+    def _verify(self):
+        c = self.career
+        c.log.check()
+        if c.dev.serial != self.watch.endpoint:
+            raise Halt('模拟器已变更，不重启游戏')
+        c.dev.foreground()
+        raw = c.dev.read_adb_frame()
+        if raw.shape[1::-1] != c.dev.size:
+            raise Halt('独立截图分辨率已变更，未重启游戏')
+        image = canonical(raw)
+        c.log.check()
+        if pixel_digest(image) != self.watch.frame:
+            raise Hold('独立截图与停滞画面不一致，未重启游戏，请核对截图通道')
+
+    def recover(self, error):
+        c = self.career
+        page = self.page
+        if (page is None or c.dev.last_frame is not page.im or not eligible(c, page)
+                or time.monotonic() - self.last_read > 5):
+            raise Hold(str(error)) from error
+        self._verify()
+        c.log.event('stall-observe', turn=c.state['turn'], message='页面未推进，暂停点击并复核画面是否连续静止 30 秒')
+        # No inputs, including landscape skip. A changing frame is not a
+        # confirmed freeze and does not grant another tap past the normal cap.
+        while self.last_read - self.watch.since < STALL_SECONDS:
+            c.log.check()
+            frame = c.dev.capture(.75, allow_landscape_skip=False)
+            now = time.monotonic()
+            if now - self.last_read > 5 or pixel_digest(frame) != self.watch.frame:
+                raise Hold(str(error)) from error
+            self.last_read = now
+        self._verify()
+        c.log.check()
+        record = dict(turn=c.state['turn'], action=c.prev, seconds=round(self.last_read-self.watch.since, 2),
+                      status='requested')
+        # Save before force-stop. A lost ADB response, pause or process restart
+        # cannot issue a second command sequence for this career.
+        c.save(stall_restart=record)
+        c.log.event('stall-restart', **record, message='已复核画面静止 30 秒，仅重启当前实例的游戏并尝试接回本局')
+        c.dev.restart_game()
+        c.save(stall_restart={**record, 'status': 'launched'})
+        reconnect(c)
+        c.save(stall_restart={**record, 'status': 'resumed'})
+        c.log.event('stall-resumed', turn=record['turn'], message='游戏已恢复到育成画面，按原局进度继续')
+
+
+def reconnect(c):
+    """Use the existing title, lobby and continue-career handlers, never setup."""
+    from .modals import dismiss_date_change, resume_interrupted_career
+
+    c.idle = c.repeats = 0
+    c.prev = c._transition_budget = None
+    c._rollover_reads, c._title_started = 60, False
+    c._opened_review = None
+    race = c.state.get('race') or {}
+    c._resumed_race_menu = race.get('phase') in ('menu', 'ready') and not c.state.get('pending')
+    continued = False
+    for _ in range(60):
+        page = c.page(.7)
+        if page.has('验证码|密码|切换账号|选择账号|重新登录|同意协议|其他设备|登录失效|确认支付|购买确认'):
+            raise Halt('游戏已重启，需要手动核对账号或确认窗口')
+        if dismiss_date_change(c, page):
+            continue
+        if page.has('选择养成模式|选择剧本|选择养成优俊少女|选择继承优俊少女|协助卡编成|最终确认', 0, 240):
+            raise Hold('重启后未找到原局，未开始新养成')
+        if continue_career_modal_point(page):
+            if not continued:
+                continued = resume_interrupted_career(c, page)
+            continue
+        if home_portal(page) or page.has('^公告$|^通知$', 0, 160):
+            resume_interrupted_career(c, page)
+            continue
+        # The official title footer mentions real-name registration. On a
+        # partially rendered title wait for the full title_page signature.
+        if page.has('账号登录|登录游戏|同意并继续|实名认证|登录过期|切换区服', 0, 1100):
+            raise Halt('重启后等待手动登录，未选择账号')
+        if page.has('实名|登录体验', 1100, 1280):
+            continue
+        if c.in_career_screen(page) or race_home(page) or fan_list_visible(page):
+            if fan_list_visible(page) and c.state.get('pending'):
+                raise Hold('重启后仍停在已提交的赛事列表，未再次参赛，请核对原局')
+            # Automatic restart is not authorization to skip intervening days
+            # through the normal manual takeover alignment.
+            c._align_resume = False
+            c._rollover_reads = 0
+            return
+    raise Hold('游戏已重启，尚未确认返回原局，请手动进入育成后继续本轮')

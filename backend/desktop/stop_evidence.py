@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 
 from core.task_failure_frame import MAX_JPEG, MAX_RAW, jpeg
-from desktop.product_updates import contained, read_json
+from desktop.product_updates import UpdateError, contained, read_json
 
 _UAF_RUN = re.compile(r"[0-9]{1,5}-[0-9]{8}-[0-9]{6}-[0-9]{3}")
 _HOLD = re.compile(r"[0-9]{6}-hold\.jpg")
@@ -44,37 +44,201 @@ def _trace(root, run, number):
     return stop, lines, _digest(raw)
 
 
+# The public application and Pacer use different package roots. Only these
+# public selectors have a display name; never use a plan title or model path.
+_STRATEGIES = {
+    'uaf.n1l.reserve': ('regular', '战马 N1'),
+    'uaf.r5.reserve': ('regular', '战马 R5'),
+    'uaf.r3.reserve': ('regular', '战马 R3 · Reserve'),
+    'uaf.r3.vote': ('regular', '战马 R3 · Vote'),
+    'uaf.w2.regular': ('regular', '战马 W2'),
+    'uaf.n1p0.gauge_ue': ('parent', '历战种马 N1'),
+    'uaf.r65.gauge_ue': ('parent', '历战种马 R6.5'),
+    'uaf.r61.gauge_ue': ('parent', '历战种马 R6.1'),
+    'uaf.r6.gauge_ue': ('parent', '历战种马 R6'),
+    'uaf.r5.gauge_ue': ('parent', '历战种马 R5'),
+    'uaf.r5.gauge_ue_1link': ('parent', '单链接种马 R5-L'),
+    'uaf.r3.gauge_ue': ('parent', '历战种马 R3 · GaugeUE'),
+    'uaf.r3.gauge_safe': ('parent', '历战种马 R3 · GaugeSafe'),
+    'uaf.r3.gauge': ('parent', '历战种马 R3 · Gauge'),
+    'uaf.w2.parent': ('parent', '历战种马 W2'),
+}
+_TABS = {'speed': '速度', 'stamina': '耐力', 'power': '力量', 'guts': '毅力', 'wisdom': '智力'}
+_COLORS = {'blue': '蓝', 'red': '红', 'yellow': '黄', 'all': '全部'}
+_MOVES = {'rest': '休息', 'ryoka_outing': '凉花外出', 'outing': '外出', 'infirmary': '保健室',
+          'race:goal': '目标赛', 'race': '参赛'}
+_INPUTS = {
+    'train-menu': '打开训练', 'train-menu-retry': '重新打开训练', 'leave-train': '退出训练',
+    'discipline-details': '查看竞技等级', 'consult-open': '打开商量', 'consult-review': '核对转色',
+    'consult-confirm': '确认转色', 'consult-result': '查看商量结果', 'outing-menu': '打开外出',
+    'open-race': '打开赛事', 'select-planned': '选择计划赛事', 'review-race': '核对参赛',
+    'confirm-race': '确认参赛', 'view-race-result': '查看比赛结果', 'show-rank': '查看名次',
+    'rank-next': '继续比赛结算', 'result-next': '翻页查看赛果', 'goal-continue': '继续目标流程',
+    'compete-meet': '参加大会', 'final-meet': '进入决赛', 'meet-overview': '查看大会总览',
+    'event-effects': '查看选项效果', 'mid-skill-open': '打开中途学技',
+    'parent-ue-show-stats': '查看终局属性', 'open-finish-confirm': '核对养成结束',
+    'rating-next': '离开评级页', 'confirm-initial-factor': '核对原因子',
+    'support_open_friend': '打开好友协助卡', 'support_select_friend': '选择好友协助卡',
+    'confirm-career': '确认开局', 'continue-career': '继续养成', 'inherit': '继承',
+}
+_FORMS = {'preview': '预览', 'choose': '选择', 'execute': '执行'}
+_EVENTS = {
+    'decision': '回合决策', 'submitted': '提交动作', 'settled': '回合结算', 'event': '事件选择', 'entered': '接管育成',
+    'deck': '核对卡组', 'training-verified': '确认训练', 'training-restricted': '训练项目受限',
+    'meet-result': '大会结果', 'evolution-page': '技能进化', 'scenario-evolution-page': '剧本进化',
+    'goal-variant': '核对目标赛程', 'tap': '点击', 'swipe': '滑动', 'race-start': '进入赛事',
+    'race-retry': '比赛重试', 'fan-race': '补粉丝赛事', 'placement-race': '补目标名次赛事',
+    'finish-start': '开始收尾', 'skill-session': '开始终局学技', 'skill-batch': '核对技能点',
+    'skill-block': '终局学技暂停', 'skill-done': '终局学技完成', 'mid-open': '开始中途学技',
+    'mid-done': '中途学技完成', 'factor-hold': '因子处理暂停', 'factor-done': '因子处理完成',
+    'last-bet-review': '评估末练冒险', 'last-bet-cancel': '取消末练冒险',
+    'parent-ue-panel': '读取终局属性', 'stall-restart': '重启游戏', 'stall-resumed': '恢复育成',
+}
+
+
+def _round_file(root, prefix, filename):
+    # Snapshots are optional for legacy rounds. Never fall back to a sibling or
+    # to the first round's plan, and bound even an oversized or damaged file.
+    try:
+        path = contained(root, prefix + '/' + filename)
+        if path.is_file():
+            with path.open('rb') as stream:
+                raw = stream.read(256 * 1024 + 1)
+            if len(raw) <= 256 * 1024:
+                obj = json.loads(raw)
+                if isinstance(obj, dict):
+                    return obj
+    except (OSError, ValueError, RecursionError, UpdateError):
+        pass
+    return {}
+
+
+def _turn(value):
+    return value + 1 if type(value) is int and 0 <= value < 78 else None
+
+
+def _move(value):
+    if not isinstance(value, str):
+        return ''
+    if value in _MOVES:
+        return _MOVES[value]
+    if value in _TABS:  # Legacy decision labels.
+        return f'{_TABS[value]}训练（{value}）'
+    match = re.fullmatch(r'(?:(?:consult:(blue|red|yellow|all):(blue|red|yellow))\+)?train:([0-4])', value)
+    if match:
+        start, end, slot = match.groups()
+        label = tuple(_TABS.values())[int(slot)] + '训练'
+        return f'商量（{_COLORS[start]}转{_COLORS[end]}）后{label}' if start else label
+    if value.startswith('race:'):
+        return '参赛'
+    return ''
+
+
+def _step(kind, ev):
+    if kind == 'input':
+        purpose = ev.get('purpose')
+        if not isinstance(purpose, str):
+            return ''
+        if purpose in _INPUTS:
+            return _INPUTS[purpose]
+        prefix, _, target = purpose.partition('-')
+        if prefix in _FORMS and target in _TABS:
+            return _FORMS[prefix] + _TABS[target] + '训练'
+        if prefix == 'convert' and target in _COLORS:
+            return '调整商量颜色（' + _COLORS[target] + '）'
+        return _MOVES.get(purpose, '')
+    base = _EVENTS.get(kind, '')
+    if kind in ('decision', 'submitted', 'settled'):
+        label = _move(ev.get('chosen' if kind == 'decision' else 'action'))
+        return base + ' · ' + label if label else base
+    if kind == 'event' and type(ev.get('chosen')) is int and 1 <= ev['chosen'] <= 5:
+        return f"事件选择 · 第 {ev['chosen']} 项"
+    if kind == 'training-verified' and type(ev.get('slot')) is int and 0 <= ev['slot'] < 5:
+        return '确认训练 · ' + tuple(_TABS.values())[ev['slot']]
+    if kind == 'skill-batch' and isinstance(ev.get('batch'), str):
+        match = re.fullmatch(r'batch_([0-9]{3})', ev['batch'])
+        if match and int(match[1]):
+            return f'第 {int(match[1])} 批核对技能点'
+    return base
+
+
+def _context(root, run, number, last_turn, failure):
+    prefix = _uaf_prefix(run, number)
+    state = _round_file(root, prefix, 'state.json')
+    plan = _round_file(root, prefix, 'plan.json')
+    policy = _round_file(root, prefix, 'policy.json')
+    # Older snapshots have no explicit binding. Reject contradictory identity
+    # when it exists instead of decorating the pause with a different round.
+    endpoint = '127.0.0.1:' + run.split('-')[0]
+    owner = prefix.rsplit('/', 1)[-1]
+    if (state.get('scenario', 'uaf') != 'uaf'
+            or plan.get('schema', 'maauma.uaf.plan.v1') != 'maauma.uaf.plan.v1'
+            or any(v.get('run_session_id', owner) != owner or v.get('endpoint', endpoint) != endpoint
+                   for v in (state, plan, policy))):
+        state, plan, policy = {}, {}, {}
+    ids = [v['strategy_id'] for v in (state, policy, plan) if 'strategy_id' in v]
+    result = {}
+    if ids and isinstance(ids[0], str) and all(i == ids[0] for i in ids):
+        entry = _STRATEGIES.get(ids[0])
+        if entry and plan.get('mode', entry[0]) == entry[0] and policy.get('branch', entry[0]) == entry[0]:
+            result['strategy'] = entry[1]
+    turn = _turn(state.get('turn'))
+    if turn and (turn != 1 or state.get('entered') is not False):
+        result['turn'] = turn
+    elif last_turn:
+        result['last_turn'] = last_turn
+    # A decision may have succeeded. Report only a concrete failed step or
+    # an outstanding stage recorded by this round, never guess from its title.
+    if not failure and state.get('done') is not True:
+        race = state.get('race')
+        if state.get('factor_worker') is True:
+            failure = '因子选择'
+        elif state.get('skills_started') is True and not state.get('skills_done'):
+            failure = '终局学技'
+        elif isinstance(state.get('mid_pending'), dict) and turn and _turn(state['mid_pending'].get('turn')) == turn:
+            failure = '中途学技'
+        elif isinstance(race, dict) and turn and _turn(race.get('turn')) == turn:
+            phase = race.get('phase')
+            if isinstance(phase, str):
+                failure = {'menu': '赛事选择', 'ready': '参赛确认', 'submitted': '比赛进行',
+                           'ranked': '比赛结算', 'result': '比赛结算'}.get(phase)
+    if failure:
+        result['stage'] = failure
+    return result
+
+
 def uaf_failure(root, run, number, expected_at):
     stop, lines, digest = _trace(root, run, number)
     stamp = datetime.strptime(stop["at"], "%Y-%m-%d %H:%M:%S").strftime("%Y-%m-%d %H:%M:%S")
     if stamp != expected_at:
         raise ValueError("stop_changed")
     actions = []
-    labels = {"decision": "回合决策", "event": "事件选择", "entered": "接管育成", "deck": "核对卡组",
-              "training-verified": "确认训练", "meet-result": "大会结果", "evolution-page": "技能进化",
-              "scenario-evolution-page": "剧本进化", "goal-variant": "核对目标赛程", "tap": "点击", "swipe": "滑动"}
+    last_turn = failure = None
     for line in lines:
         try:
             ev = json.loads(line)
-        except (ValueError, UnicodeError):
+        except (ValueError, RecursionError):
             continue
-        if not isinstance(ev, dict):
+        if not isinstance(ev, dict) or not isinstance(ev.get('kind'), str):
             continue
-        kind = ev.get("kind")
-        if not isinstance(kind, str):
-            continue
-        if kind in ("pause", "return"):
+        kind = ev['kind']
+        if kind in ('pause', 'return', 'career-start', 'career-complete', 'run'):
             actions.clear()
-        elif kind in labels:
-            turn, choice = ev.get("turn"), ev.get("chosen")
-            label = labels[kind]
-            if type(turn) is int and 0 <= turn <= 99:
-                label += f"（回合序号 {turn}）"
-            if isinstance(choice, str) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,48}", choice):
-                label += " " + choice
-            if not actions or actions[-1] != label:
-                actions.append(label)
-    return {"run": run, "round": number, "trace_sha256": digest, "at": stamp}, stop.get("message"), actions[-8:]
+            last_turn = failure = None
+            continue
+        label = _step(kind, ev)
+        if not label:
+            continue
+        turn = _turn(ev.get('turn'))
+        if turn:
+            last_turn = turn
+            label = f'第 {turn} 回合 · {label}'
+        failure = {'skill-block': '终局学技', 'factor-hold': '因子选择'}.get(kind)
+        if not actions or actions[-1] != label:
+            actions.append(label)
+    info = dict(run=run, round=number, trace_sha256=digest, at=stamp)
+    info.update(_context(root, run, number, last_turn, failure))
+    return info, stop.get('message'), actions[-8:]
 
 
 def image_for(root, report):

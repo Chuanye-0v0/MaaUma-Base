@@ -226,6 +226,10 @@ class RaceControls:
         # Only scenario adapters with an identified race may use retry rules.
         return None
 
+    def _record_rank(self, page, race):
+        self.log.shot(page.im, f"rank-{race['turn']:02d}")
+        self.save(race={**race, 'phase':'ranked'})
+
     def race_screen(self,p):
         race = self.state.get('race') or {}
         if (race.get('phase') in ('submitted', 'result')
@@ -254,16 +258,14 @@ class RaceControls:
                 pos=p.point('^下一页$',1100,1240,366,680)
                 if pos and bright_green(p.im,*pos):
                     if r is not None:
-                        self.log.shot(p.im,f"rank-{r['turn']:02d}")
-                        self.save(race={**r,'phase':'ranked'})
+                        self._record_rank(p, r)
                     self._advance_display('rank-next', pos)
                     return True
                 return False
             pos=p.point('^下一页$',1100,1240,300,420)
             if pos and bright_green(p.im,*pos) and bright_green(p.im,360,pos[1]):
                 if r is not None:
-                    self.log.shot(p.im,f"rank-{r['turn']:02d}")
-                    self.save(race={**r,'phase':'ranked'})
+                    self._record_rank(p, r)
                 self._advance_display('rank-next', pos)
                 return True
         if p.has('^排名表$|^排名一览$') and p.has('粉丝数|前往演出|获得道具'):
