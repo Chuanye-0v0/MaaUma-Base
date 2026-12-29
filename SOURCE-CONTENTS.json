@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.38",
+  "based_on_version": "0.8.39",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -3321,6 +3321,7 @@
     "tests/test_skill_overlap_full_row.py",
     "tests/test_skill_points_blue_channel_fallback.py",
     "tests/test_skill_promotion_source_alignment.py",
+    "tests/test_start_autonomous_transition_0839.py",
     "tests/test_stop_fixes_overlay_ocr_longpath.py",
     "tests/test_story_event_claim_receipt.py",
     "tests/test_story_event_speed_0717.py",
@@ -3349,6 +3350,7 @@
     "tests/test_uaf_restricted_policy.py",
     "tests/test_uaf_restricted_training.py",
     "tests/test_uaf_stop_feedback_0838.py",
+    "tests/test_uaf_training_stall.py",
     "tests/test_uaf_transitions.py",
     "tests/test_uaf_w2_career.py",
     "tests/test_unified_stop_feedback.py",

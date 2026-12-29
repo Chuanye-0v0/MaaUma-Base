@@ -6,6 +6,7 @@ import time
 from bridges.skills.backend.core.stall_watch import STALL_SECONDS, StallWatch, pixel_digest
 from .screen import Hold, Halt, canonical, continue_career_modal_point, home_portal
 from .races import fan_list_visible, race_home
+from .presentation import training_visible
 
 
 class NavigationLimit(Hold):
@@ -25,7 +26,7 @@ _BLOCK = ('支付|购买|消耗|充值|验证码|密码|登录|登陆|协议|切
           '回复训练值|使用道具|重新获得因子|指定因子|技能获取|技能点不足|是否')
 
 
-def eligible(career, page):
+def eligible(career, page, *, preview=None):
     state = career.state
     if (not state.get('entered') or state.get('stall_restart')
             or any(state.get(k) for k in (
@@ -35,6 +36,15 @@ def eligible(career, page):
         return False
     pending = state.get('pending')
     race = state.get('race') or {}
+    if preview is not None:
+        # Only a verified tab switch can supply this evidence. A purpose
+        # string, an ordinary page timeout or a submitted turn cannot.
+        return (preview == (state.get('turn'), career.prev) and pending is None
+                and not race and not state.get('fan_search')
+                and state.get('outing_requested') is None
+                and state.get('converted_turn') != state['turn']
+                and training_visible(page)
+                and not page.has('关闭|帮助|进行商量|可商量次数|选择训练|连接中|加载中|通信错误'))
     if race.get('retry_phase') or (race and race.get('turn') != state.get('turn')):
         return False
     if pending:
@@ -57,14 +67,18 @@ class PortraitWatch:
         self.watch = StallWatch(career.dev.serial, None)
         self.page = None
         self.last_read = None
+        self.preview = None
 
-    def observe(self, page):
+    def observe(self, page, *, preview=None):
         now = time.monotonic()
         # Time in a worker, a slow capture or a suspended process is not a
         # sequence of observations. Never carry the clock across such gaps.
-        reset = self.last_read is None or now - self.last_read > 5
+        # Raw preview reads bypass page(). Start a new observation window at
+        # their verified timeout, never count the pre-tap page or OCR time.
+        reset = preview is not None or self.last_read is None or now - self.last_read > 5
         self.last_read = now
         self.page = page
+        self.preview = preview
         elapsed = self.watch.track(pixel_digest(page.im), now, waiting=reset)
         if elapsed >= STALL_SECONDS and eligible(self.career, page):
             raise NavigationLimit('局内画面长时间没有变化')
@@ -86,7 +100,7 @@ class PortraitWatch:
     def recover(self, error):
         c = self.career
         page = self.page
-        if (page is None or c.dev.last_frame is not page.im or not eligible(c, page)
+        if (page is None or c.dev.last_frame is not page.im or not eligible(c, page, preview=self.preview)
                 or time.monotonic() - self.last_read > 5):
             raise Hold(str(error)) from error
         self._verify()
@@ -102,6 +116,8 @@ class PortraitWatch:
             self.last_read = now
         self._verify()
         c.log.check()
+        if self.preview is not None and not eligible(c, page, preview=self.preview):
+            raise Hold(str(error)) from error
         record = dict(turn=c.state['turn'], action=c.prev, seconds=round(self.last_read-self.watch.since, 2),
                       status='requested')
         # Save before force-stop. A lost ADB response, pause or process restart
@@ -110,12 +126,15 @@ class PortraitWatch:
         c.log.event('stall-restart', **record, message='已复核画面静止 30 秒，仅重启当前实例的游戏并尝试接回本局')
         c.dev.restart_game()
         c.save(stall_restart={**record, 'status': 'launched'})
-        reconnect(c)
+        if self.preview is None:
+            reconnect(c)
+        else:
+            reconnect(c, preview_turn=record['turn'])
         c.save(stall_restart={**record, 'status': 'resumed'})
         c.log.event('stall-resumed', turn=record['turn'], message='游戏已恢复到育成画面，按原局进度继续')
 
 
-def reconnect(c):
+def reconnect(c, *, preview_turn=None):
     """Use the existing title, lobby and continue-career handlers, never setup."""
     from .modals import dismiss_date_change, resume_interrupted_career
 
@@ -147,6 +166,21 @@ def reconnect(c):
             raise Halt('重启后等待手动登录，未选择账号')
         if page.has('实名|登录体验', 1100, 1280):
             continue
+        if preview_turn is not None:
+            # Never adopt a new date after an ambiguous input, even on turn
+            # zero. A restored training tab goes to the normal back-to-home
+            # handler; the interrupted survey/decision stack is gone.
+            c._align_resume = False
+            if not (c.home_visible(page) or training_visible(page)) or page.has(_BLOCK):
+                continue
+            hud = c.eyes.hud(page.im)
+            if hud.get('turn') is None:
+                continue
+            if (hud['turn'] != preview_turn or hud.get('race_day')
+                    or c.state.get('turn') != preview_turn or c.state.get('pending')):
+                raise Hold('重启后训练日期与原回合不符，未继续操作')
+            c._rollover_reads = 0
+            return
         if c.in_career_screen(page) or race_home(page) or fan_list_visible(page):
             if fan_list_visible(page) and c.state.get('pending'):
                 raise Hold('重启后仍停在已提交的赛事列表，未再次参赛，请核对原局')

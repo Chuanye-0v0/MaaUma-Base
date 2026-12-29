@@ -152,7 +152,7 @@ def transition_pending(action, before, after):
         return True
     if action == 'return_home' and after['page'] == 'training_status' and (not after['actions']):
         return True
-    if action == 'confirm_autonomous_start' and after['page'] in ('support_deck', 'final_confirm', 'final_autonomous'):
+    if action in ('start_autonomous', 'confirm_autonomous_start') and after['page'] in ('support_deck', 'final_confirm', 'final_autonomous'):
         return True
     if action == 'select_skill_evolution' and after['page'] == 'skill_evolution_select':
         if 'select_skill_evolution' not in after['actions']:

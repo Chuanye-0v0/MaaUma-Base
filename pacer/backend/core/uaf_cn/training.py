@@ -180,7 +180,36 @@ class Training:
                     self.tap('detail-back-retry', (360, 1182), limit=1)
         raise Hold('关闭竞技详情后未回到训练主页')
 
-    def wait_preview(self, slot=None, *, wait=.28, proof=None, check_restriction=False):
+    def _preview_timeout(self, im, slot, switched_from, message):
+        """Prove the previous tab is still selected. Never retry a tile tap."""
+        watch = getattr(self, '_stall_watch', None)
+        if watch is None or switched_from is None or self.dev.last_frame is not im:
+            return
+        turn, source = switched_from
+        old = source['slot']
+        if (old == slot or source.get('selected') is not True or source.get('restricted_slots')
+                or self.prev not in ('preview-' + SLOTS[slot], 'choose-' + SLOTS[slot])):
+            return
+        from ..career_runtime.stalls import NavigationLimit, eligible
+        self.log.check()
+        page = Page(im, self.eyes.scan(im))
+        preview = (turn, self.prev)
+        if not eligible(self, page, preview=preview) or selected_slot(self.eyes, im) != old:
+            return
+        visible = self.eyes.preview(im, old, with_cards=False)
+        if (not visible or visible.get('selected') is not True or visible.get('slot') != old
+                or visible.get('color') != source.get('color') or visible.get('risk') != source.get('risk')
+                or visible.get('risk') is None or restricted_training_slots(im, visible)):
+            return
+        hud = self.eyes.hud(im)
+        if hud.get('turn') != turn or hud.get('race_day'):
+            return
+        self.log.check()
+        watch.observe(page, preview=preview)
+        raise NavigationLimit(message)
+
+    def wait_preview(self, slot=None, *, wait=.28, proof=None, check_restriction=False,
+                     switched_from=None):
         # The first tap only opens the training menu. If a post-event
         # home animation swallowed it, re-enter once from the visible button.
         # A tab tap on the training screen could commit a turn: never replay it.
@@ -219,7 +248,9 @@ class Training:
                         continue
                     tab = dict(tab, restricted_slots=locked)
             return im,tab
-        raise Hold('训练预览尚未打开或失败率未读清，已保留当前回合，可从育成主页继续')
+        message = '训练预览尚未打开或失败率未读清，已保留当前回合，可从育成主页继续'
+        self._preview_timeout(im, slot, switched_from, message)
+        raise Hold(message)
 
     def gather(self, turn, *, peers=None):
         self.tap('train-menu',(357,999))
@@ -245,7 +276,7 @@ class Training:
                 raise Hold('已在目标训练页，不重复点击')
             # This input must only change tabs; never issue it twice on timeout.
             self.tap('preview-'+SLOTS[nxt],(SLOT_X[nxt],1062))
-            im,tab=self.wait_preview(nxt)
+            im,tab=self.wait_preview(nxt, switched_from=(turn, tab))
         if peers is not None:
             peers.update(peer_level_evidence(self.eyes,im,tabs,tab))
         return tabs,tab
@@ -445,9 +476,11 @@ class Training:
                 raise Hold('同一回合已有转色记录')
             current=self.conversion(entry,action.consult)
             expected=list(action.consult.project(expected))
+        switched_from = None
         if slot!=current['slot']:
             self.tap('choose-'+SLOTS[slot],(SLOT_X[slot],1063))
-        im,tab=self.wait_preview(slot,wait=.35,proof=expected)
+            switched_from = (turn, current)
+        im,tab=self.wait_preview(slot,wait=.35,proof=expected,switched_from=switched_from)
         if restricted and (tab.get('slot') != slot or not tab.get('selected')):
             raise Hold('未确认受限回合的训练选择，未执行')
         if decision.get('final_bet') and (type(tab.get('risk')) is not int or tab['risk'] < 0):
