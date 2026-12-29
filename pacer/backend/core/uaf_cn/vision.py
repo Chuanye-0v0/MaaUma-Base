@@ -27,6 +27,52 @@ DATE = re.compile(r'(初级|经典|高级|资深|新手)级?(\d{1,2})月(上|下
 CLOCKS = (24, 36, 48, 60, 72)
 
 
+def restricted_training_slots(im, tab):
+    """Return the four dimmed controls of a one-choice UAF turn, or no evidence.
+
+    The badges and linked arrows light up even on disabled controls. Measure
+    the artwork inside the tiles, away from labels, sparkles and the bottom edge.
+    Called only on an independently verified training preview.
+    """
+    if (not tab or tab.get('selected') is not True
+            or type(tab.get('slot')) is not int or tab['slot'] not in range(5)
+            or type(tab.get('risk')) is not int or not 0 <= tab['risk'] <= 100):
+        return ()
+    slot = tab['slot']
+    colors = tab.get('colors') or []
+    if len(colors) != 5 or any(c not in COLORS for c in colors) or colors[slot] != tab.get('color'):
+        return ()
+
+    return _dimmed_peers(im, slot)
+
+
+def _dimmed_peers(im, slot):
+    if not isinstance(im, np.ndarray) or im.dtype != np.uint8 or im.shape != (1280, 720, 3):
+        return ()
+    peers = tuple(i for i in range(5) if i != slot)
+    for i in (*peers, slot):
+        x = SLOT_X[i]
+        roi = im[1043:1104, x-44:x+44]
+        value = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)[:, :, 2]
+        bright = np.count_nonzero(value > 214) / value.size
+        if i == slot:
+            return peers if bright >= .28 else ()
+        # Most turns exit on the first bright peer. Black or blank is not a lock.
+        if bright > .05 or np.count_nonzero(value >= 136) <= .15 * value.size or value.std() < 10:
+            return ()
+    return ()
+
+
+def _restricted_peer_color(im, x, selected_color):
+    """Read below the hint badge. Linked tiles are raised by 16 px."""
+    candidates = set()
+    for y, linked in ((1024, True), (1040, False)):
+        swatch = classify_color(im[y-4:y+5, x+30:x+45])
+        if swatch.confidence >= .63 and (swatch.color == selected_color) == linked:
+            candidates.add(swatch.color)
+    return candidates.pop() if len(candidates) == 1 else None
+
+
 def int_token(text, high, prefix='', suffix='', low=0):
     match = re.fullmatch(prefix+r'([0-9]{1,4})'+suffix, text)
     if match and low <= int(match[1]) <= high:
@@ -329,6 +375,10 @@ class Vision:
             return None
         if course:
             colors[slot] = course[1]
+        if None in colors and '决定' in vals[8] and _dimmed_peers(im, slot):
+            for j, cx in enumerate(SLOT_X):
+                if j != slot and colors[j] is None:
+                    colors[j] = _restricted_peer_color(im, cx, colors[slot])
         gains = [int_token(v, 50, r'\+?') for v in vals[4:7]]
         candidates = Counter(v for v in gains if v is not None)
         inc = None

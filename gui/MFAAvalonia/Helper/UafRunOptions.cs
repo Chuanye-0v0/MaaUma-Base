@@ -27,7 +27,7 @@ internal sealed class UafRunOptions
     internal static (string Id, string Label)[] StrategyChoices(bool parent) => parent
         ? new[]{("uaf.n1p0.gauge_ue","历战种马 N1")}
         : new[]{("uaf.r3.reserve","R3 · Reserve（默认推荐）"),("uaf.r3.vote","R3 · Vote"),("uaf.w2.regular","W2 · 基础基线"),
-            ("uaf.r5.reserve","R5 · 战马")};
+            ("uaf.r5.reserve","R5 · 战马"),("uaf.n1l.reserve","战马 N1")};
     private static readonly (string Id, string Label)[] LegacyParentStrategies = [
         ("uaf.r3.gauge_ue","R3 · GaugeUE"),("uaf.r3.gauge_safe","R3 · GaugeSafe"),("uaf.r3.gauge","R3 · Gauge"),
         ("uaf.w2.parent","W2-Parent"),("uaf.r5.gauge_ue","R5 · 历战种马"),("uaf.r5.gauge_ue_1link","R5-L · 单链接种马"),
@@ -49,8 +49,8 @@ internal sealed class UafRunOptions
         if(parent)return id=="uaf.n1p0.gauge_ue"
             ? "N1 根据体力、赛程和项目等级选择训练与相谈，遵守方案的失败率上限。"
             : "当前方案保留旧版策略。如需更换，请选择历战种马 N1 并保存方案。";
-        return id.StartsWith("uaf.r5.",StringComparison.Ordinal) ? ""
-            : "新策略可试 · R5 战马。可在上方选择，当前方案保持原选择。";
+        return id=="uaf.n1l.reserve" ? ""
+            : "可在上方选择战马 N1，沿用方案的失败率上限。未切换时保持原策略。";
     }
     internal static int DefaultRisk(bool parent,string strategyId) =>
         parent && strategyId=="uaf.w2.parent" ? 9 : 28;
@@ -66,7 +66,7 @@ internal sealed class UafRunOptions
         return PlanStrategies(parent,options).First(c=>c.Id==id).Label;
     }
     internal static string? DisplayStrategy(string? id,string? fallback) =>
-        id=="uaf.n1p0.gauge_ue" ? "N1" : fallback;
+        id switch { "uaf.n1p0.gauge_ue" => "N1", "uaf.n1l.reserve" => "战马 N1", _ => fallback };
     private readonly string appDirectory;
     private readonly (string Id,string Label)[] strategyChoices;
     private readonly ComboBox strategyPicker=new(){Name="UafStrategyPicker",HorizontalAlignment=HorizontalAlignment.Stretch};
@@ -111,6 +111,8 @@ internal sealed class UafRunOptions
     }
     internal UafRunOptions(JObject options,bool forParent,string name,string directory)
     {
+        if (forParent && options.Str("uaf_strategy_id")=="uaf.n1l.reserve")
+            throw new InvalidDataException("战马 N1 仅支持 UAF 常规育成，请在种马方案中重新选择基础策略。");
         if (!forParent && StrategyChoices(true).Any(c => c.Id == options.Str("uaf_strategy_id")))
             throw new InvalidDataException("历战种马 N1 仅支持 UAF 种马方案，请在战马方案中重新选择基础策略。");
         config=options;

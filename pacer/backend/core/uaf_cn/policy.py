@@ -44,6 +44,9 @@ def assemble_board(plan, state, hud, tabs, grid):
     """Keep raw observations immutable; attach all live approximations to the model copy."""
     if len(tabs) != 5 or [t['slot'] for t in tabs] != list(range(5)):
         raise ValueError('尚未取得五个训练预览')
+    visible = [t for t in tabs if t.get('restricted') is not True]
+    if len(visible) not in (1, 5):
+        raise ValueError('训练限制状态未确认，需核对五个训练项目')
     turn = hud['turn']
     if not 0 <= turn < 78 or turn in state.get('uaf_fixed',plan['goals']):
         raise ValueError('当前回合不是自由训练日')
@@ -51,7 +54,7 @@ def assemble_board(plan, state, hud, tabs, grid):
         raise ValueError('体力条未确认')
     if not grid or len(grid) != 3 or any(not row or len(row) != 5 or None in row for row in grid):
         raise ValueError('竞技等级缺失，需重新查看详情')
-    stats = [_consensus([o['stats'][i] for o in [hud, *tabs]]) for i in range(6)]
+    stats = [_consensus([o['stats'][i] for o in [hud, *visible]]) for i in range(6)]
     if None in stats:
         raise ValueError('未能读全五维与技能点数')
     estimates = {'vital': '按当前体力条宽度折算', 'max_vital': '由体力上限条估算',
@@ -60,7 +63,7 @@ def assemble_board(plan, state, hud, tabs, grid):
     if not mood:
         mood = state.get('mood') or 3
         estimates['mood'] = '上次心情或普通'
-    consult = _consensus([hud.get('consultation_remaining')] + [t.get('consults') for t in tabs])
+    consult = _consensus([hud.get('consultation_remaining')] + [t.get('consults') for t in visible])
     if consult is None:
         consult = 0
         estimates['consultation_remaining'] = '未见可用次数，本回合停用商量'
@@ -81,8 +84,18 @@ def assemble_board(plan, state, hud, tabs, grid):
             card['bond'] = cached
             estimates[f'cards[{idx}].bond'] = '最近一次可见羁绊条的估值'
     for i, t in enumerate(tabs):
-        if t['color'] not in COLORS or t['risk'] is None:
+        restricted = t.get('restricted') is True
+        if t['color'] not in COLORS or (not restricted and t['risk'] is None):
             raise ValueError('训练颜色或失败率无法确认')
+        level = grid[COLORS.index(t['color'])][i]
+        if restricted:
+            # Linked disciplines still need their colour and level. A false train bit
+            # removes this slot from both direct and consultation-assisted actions.
+            safe.append(False)
+            trainings.append(dict(color=t['color'], selected_level=level, restricted=True,
+                                  failure_rate=None, gains=None, shining=None, level_gain=0))
+            estimates[f'trainings[{i}].level_gain'] = '本回合训练受限，未见预览；仅估算联动等级增量'
+            continue
         safe.append(t['risk'] <= risk_limit)
         # Unread values are explicit only in this NN input copy. They are never
         # written back to the HUD, the trajectory, or any confirmed receipt.
@@ -93,7 +106,6 @@ def assemble_board(plan, state, hud, tabs, grid):
                 gains[k] = 0
         if t['level_gain'] is None:
             estimates[f'trainings[{i}].level_gain'] = '本项增量未读清；转色估算使用卡组与上一手信息'
-        level = grid[COLORS.index(t['color'])][i]
         row = dict(color=t['color'], gains=gains, failure_rate=t['risk'], selected_level=level,
                    level_gain=t['level_gain'] or 0, shining=any(p['shining'] for p in t['cards']))
         if isinstance(t.get('hp_delta'), int):
@@ -133,7 +145,7 @@ def assemble_board(plan, state, hud, tabs, grid):
     wins = state.get('wins', [])
     ceilings = []
     for i in range(5):
-        values = [z.get('stat_caps',[None]*5)[i] for z in tabs]
+        values = [z.get('stat_caps',[None]*5)[i] for z in visible]
         reported = _consensus(values)
         if reported is not None and values.count(reported)>=2 and stats[i]<=reported<=2500:
             ceilings.append(reported)

@@ -172,6 +172,13 @@ public sealed partial class UmaPacerView
     private void Render(UmaPacerContext current)
     {
         if (!IsUafScenario) manualUafFinish.IsVisible = false;
+        if (!IsUafScenario && stop.Tag is UafArchiveTarget)
+        {
+            stop.Tag = null;
+            stop.Content = "停止脚本";
+            stop.IsEnabled = false;
+            ToolTip.SetTip(stop,"停止脚本会保留当前育成。");
+        }
         if(pacerCenter && !IsUafScenario)RenderRealtimeLuck(snapshot);
         if(pacerCenter && !IsUafScenario)RenderCaptureLatency(current, snapshot);
         if (snapshot == null) {

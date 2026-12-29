@@ -70,6 +70,12 @@ LOCAL_R6_STRATEGIES = {
         'module': 'uaf_n1p0_parent', 'version': 'UAF-N1P0-Parent-Lab-20261229',
         'tree_sha256': 'ea00f7978c522f508e052d071d07568e4c7e92d43a73b256685c5b63dc688d99',
     },
+    'uaf.n1l.reserve': {
+        'id': 'uaf.n1l.reserve', 'mode': 'regular', 'name': 'N1L', 'purpose': 'ace',
+        'variant': 'Reserve', 'label': '战马 N1',
+        'module': 'uaf_n1l_ace', 'version': 'UAF-N1-Lite-Ace-20261229',
+        'tree_sha256': '83c0268d237229ca9fc960e9c683844813cc7559c0e770dea8d354c217820db7',
+    },
 }
 
 
@@ -106,6 +112,8 @@ def load_strategy(mode, strategy_id):
             from .. import uaf_r5_single_link as engine
         elif spec['module'] == 'uaf_n1p0_parent':
             from .. import uaf_n1p0_parent as engine
+        elif spec['module'] == 'uaf_n1l_ace':
+            from .. import uaf_n1l_ace as engine
         elif spec['module'] == 'uaf_r65_parent':
             from .. import uaf_r65_parent as engine
         elif spec['module'] == 'uaf_r61_parent':

@@ -6,12 +6,12 @@ import re
 import numpy as np
 
 from ..uaf_perception.color_classifier import classify_color
-from ..uaf_capture.cn_probe import _CN_TRAINING
+from ..uaf_capture.cn_probe import _CN_TRAINING, _STAT_NAMES
 from ..uaf.actions import decode_action
 from .device import Hold, Page, vivid
 from .opening import bright_green
 from .policy import assemble_board, pending_conversion
-from .vision import CLOCKS, SLOT_X, SLOTS, COLORS, norm
+from .vision import CLOCKS, SLOT_X, SLOTS, COLORS, norm, restricted_training_slots
 
 
 from ..career_runtime.presentation import visible_uaf_home
@@ -179,10 +179,11 @@ class Training:
                     self.tap('detail-back-retry', (360, 1182), limit=1)
         raise Hold('关闭竞技详情后未回到训练主页')
 
-    def wait_preview(self, slot=None, *, wait=.28, proof=None):
+    def wait_preview(self, slot=None, *, wait=.28, proof=None, check_restriction=False):
         # The first tap only opens the training menu. If a post-event
         # home animation swallowed it, re-enter once from the visible button.
         # A tab tap on the training screen could commit a turn: never replay it.
+        previous = None
         for attempt in range(9):
             if attempt == 4 and slot is None and proof is None and not self.state.get('pending'):
                 page = self.page(.20)
@@ -206,18 +207,37 @@ class Training:
                 continue
             if not attempt and (None in tab['gain'] or tab['level_gain'] is None):
                 continue
+            if check_restriction:
+                locked = restricted_training_slots(im, tab)
+                if locked:
+                    # Consecutive frames from this one menu opening only. A missed
+                    # tap or unreadable failure rate is never evidence of a lock.
+                    signature = (current, tuple(tab['colors']), tab['risk'])
+                    if previous != (attempt - 1, signature):
+                        previous = (attempt, signature)
+                        continue
+                    tab = dict(tab, restricted_slots=locked)
             return im,tab
         raise Hold('训练预览尚未打开或失败率未读清，已保留当前回合，可从育成主页继续')
 
     def gather(self, turn, *, peers=None):
         self.tap('train-menu',(357,999))
         tabs=[None]*5
-        im,tab=self.wait_preview(wait=.44)
+        im,tab=self.wait_preview(wait=.44, check_restriction=True)
+        locked = tab.get('restricted_slots', ())
+        if locked:
+            # Locked sports can still link and change colour. They have no
+            # individual preview, so never copy the selected slot's gains or risk.
+            for i in locked:
+                tabs[i] = dict(slot=i, color=tab['colors'][i], restricted=True, selected=False,
+                               level=None, level_gain=None, risk=None, gain=None, cards=[])
+            self.log.event('training-restricted', turn=turn, available=tab['slot'], locked=list(locked),
+                           message='本回合训练受限，仅可选择' + _STAT_NAMES[tab['slot']])
         for n in range(5):
             current=tab['slot']
             self.log.shot(im,f"train-{turn:02d}-{current}")
             tabs[current]=tab
-            if n==4:
+            if locked or n==4:
                 break
             nxt=tabs.index(None)
             if current==nxt:
@@ -290,6 +310,10 @@ class Training:
             if changed==before:
                 raise Hold('下一次转色已不需要，未重复确认')
             tab=self.change_once(turn,before,changed,count-step,color,mode.target)
+            if any(t.get('restricted') for t in entry['tabs']) and (
+                    not tab.get('selected') or tab.get('slot') not in range(5)
+                    or entry['tabs'][tab['slot']].get('restricted')):
+                raise Hold('商量后未核实本回合可选的训练，未继续操作')
             before=changed
         if before!=after:
             raise Hold('转色后盘面不匹配')
@@ -399,16 +423,22 @@ class Training:
             return
         if action.kind!='train':
             raise Hold('当前动作不属于训练或休息')
+        slot = action.slot
+        restricted = any(t.get('restricted') for t in entry['tabs'])
+        if restricted and (entry['tabs'][slot].get('restricted') or current['slot'] != slot
+                           or self.state['turn'] != turn):
+            raise Hold('本回合目标训练受限，未切换项目或消耗商量次数')
         expected=[t['color'] for t in entry['tabs']]
         if action.consult:
             if turn==self.state.get('converted_turn') or pending_conversion(self.state, turn):
                 raise Hold('同一回合已有转色记录')
             current=self.conversion(entry,action.consult)
             expected=list(action.consult.project(expected))
-        slot=action.slot
         if slot!=current['slot']:
             self.tap('choose-'+SLOTS[slot],(SLOT_X[slot],1063))
         im,tab=self.wait_preview(slot,wait=.35,proof=expected)
+        if restricted and (tab.get('slot') != slot or not tab.get('selected')):
+            raise Hold('未确认受限回合的训练选择，未执行')
         if tab['risk']>self.plan.get('max_risk',28):
             raise Hold('训练失败率超过上限，未执行')
         self.log.shot(im,f'target-{turn:02d}')

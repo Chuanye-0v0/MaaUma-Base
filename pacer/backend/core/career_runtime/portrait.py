@@ -112,7 +112,15 @@ class PortraitCareer:
 
     def page(self, wait=.35):
         im=self.dev.capture(wait)
+        # A pause can arrive during a capture or a full OCR pass. Check before
+        # dispatching handlers, never between recording a choice and sending it.
+        self.log.check()
         p=Page(im,self.eyes.scan(im))
+        self.log.check()
+        if (p.has(r'^放弃$', 320, 490, 170, 550)
+                and (p.has(r'放弃[养育]成|当前数据会被删除|已消耗的训练值不会返还', 490, 800)
+                     or (p.has(r'^取消$', 790, 929, 32, 346) and p.has(r'^放弃$', 790, 929, 365, 690)))):
+            raise Hold('游戏正在确认放弃养成，脚本已暂停。请手动处理，若已放弃可点「结束本轮」。')
         protected=p.text
         from .tp import PROMPT, may_refill
         if PROMPT.search(p.text) and may_refill(self):

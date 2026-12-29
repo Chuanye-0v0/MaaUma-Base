@@ -152,6 +152,7 @@ public sealed partial class UmaPacerView
 
     private async Task StartUafFromOverviewAsync(JObject doc)
     {
+        if (archivingUaf || creatingUaf) throw new InvalidOperationException("正在处理本轮记录，请稍候。");
         OverviewSettingsRequested?.Invoke();
         if (uafProcess != null)
             throw new InvalidOperationException("UAF 育成正在运行中。");
@@ -172,16 +173,21 @@ public sealed partial class UmaPacerView
         var endpointKey = device.Split(':').Last();
         var runDir = Path.Combine(UafRunsHome, $"{endpointKey}-{DateTime.Now:yyyyMMdd-HHmmss-fff}");
         Directory.CreateDirectory(runDir);
-        await using (var fs = new FileStream(Path.Combine(runDir, "request.json"), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        creatingUaf = true;
+        try
         {
-            await fs.WriteAsync(Encoding.UTF8.GetBytes(request.ToString()));
+            await using (var fs = new FileStream(Path.Combine(runDir, "request.json"), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                await fs.WriteAsync(Encoding.UTF8.GetBytes(request.ToString()));
+            }
+            LaunchUafProcess(runDir, device, adb, resume: false);
         }
-        LaunchUafProcess(runDir, device, adb, resume: false);
+        finally { creatingUaf = false; }
     }
 
     private Task ResumeUafFromOverviewAsync(UafFinishTarget? approved = null)
     {
-        if (uafProcess != null || (confirmingUafFinish && approved == null)) return Task.CompletedTask;
+        if (archivingUaf || creatingUaf || uafProcess != null || (confirmingUafFinish && approved == null)) return Task.CompletedTask;
         var current = context();
         var (device, adb, connErr) = ReadUafConnection(current);
         if (connErr != null || device == null || adb == null)
@@ -270,6 +276,7 @@ public sealed partial class UmaPacerView
             proc.Dispose();
             throw;
         }
+        uafStopNotice = uafStopNoticeRun = null;
         uafProcess = proc;
         uafActiveRun = runDir;
         uafPauseRequested = false;
@@ -302,6 +309,11 @@ public sealed partial class UmaPacerView
                 Dispatcher.UIThread.Post(() =>
                 {
                     uafProcess = null;
+                    if (exitCode != 0 && (uafPauseRequested || uafStopRequested))
+                    {
+                        uafStopNoticeRun = runDir;
+                        uafStopNotice = uafStopRequested ? "脚本已停止，当前局及批次已保留。" : "已暂停，当前局及批次已保留。";
+                    }
                     uafPauseRequested = false;
                     uafStopRequested = false;
                     if (exitCode == 0)
@@ -314,24 +326,122 @@ public sealed partial class UmaPacerView
         });
     }
 
+    private sealed record UafArchiveTarget(string Root, string Serial, int Round, int Total, string PlanKey);
+    private bool archivingUaf, creatingUaf;
+    private string? uafStopNotice;
+    private string? uafStopNoticeRun;
+
+    private static UafArchiveTarget? ArchiveTarget(string dir, string endpoint)
+    {
+        // A killed worker may leave the row as "running". The archive helper rechecks
+        // this exact journal under the device lock without opening an ADB connection.
+        var series = ReadJsonShared(Path.Combine(dir, "series.json"));
+        var batch = series.Obj("career_batch");
+        if (series.Str("schema") != "maauma.career.series.v1" || series.Str("endpoint") is not string serial
+            || !MaaUmaSharedConnection.SameSerial(serial, endpoint)
+            || !Regex.IsMatch(serial, @"\A127\.0\.0\.1:[0-9]{1,5}\z")
+            || !Path.GetFileName(dir).StartsWith(serial.Split(':')[1] + "-", StringComparison.Ordinal)
+            || series["plan_key"] is not JValue { Value: string key } || !Regex.IsMatch(key, @"\A[0-9a-f]{64}\z")
+            || batch?["started"] is not JValue { Value: long n } || n is < 1 or > 1000
+            || batch["max_careers"] is not JValue { Value: long total } || total < n || total > 1000
+            || batch["completed"] is not JValue { Value: long completed } || completed < 0 || completed >= total
+            || batch.Val("stopped_after") != null || File.Exists(Path.Combine(dir, "discarded.flag")))
+            return null;
+        return new(dir, serial, (int)n, (int)total, key);
+    }
+
+    private bool ArchiveIdle(UmaPacerContext current) =>
+        IsUafScenario && !confirmingUafFinish && uafProcess == null && !creatingUaf && !current.DailyRunning && !submitting && !presetBusy
+        && snapshot.Bool("daily_pending") != true && snapshot.Val("device_owner") == null
+        && !Active.Contains(snapshot.Obj("control").Str("state") ?? "idle")
+        && snapshot.Obj("control").Bool("tap_in_flight") != true;
+
+    private static ProcessStartInfo ArchiveInfo(UafArchiveTarget target)
+    {
+        var directory = Path.GetDirectoryName(UafScriptPath)!;
+        var info = new ProcessStartInfo(UafPythonPath)
+        {
+            WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true
+        };
+        foreach (var arg in new[] { "-IB", "-X", "utf8", Path.Combine(directory, "archive_uaf_run.py"),
+            "--serial", target.Serial, "--run", Path.GetFileName(target.Root), "--round",
+            target.Round.ToString(System.Globalization.CultureInfo.InvariantCulture), "--plan-key", target.PlanKey })
+            info.ArgumentList.Add(arg);
+        return info;
+    }
+
+    private static async Task<bool> RunArchiveAsync(ProcessStartInfo info)
+    {
+        using var worker = Process.Start(info);
+        if (worker == null) return false;
+        await worker.WaitForExitAsync();
+        return worker.ExitCode == 0;
+    }
+
+    private async Task ArchivePendingUafAsync(Func<ProcessStartInfo, Task<bool>> archive)
+    {
+        if (archivingUaf || !ArchiveIdle(context()) || stop.Tag is not UafArchiveTarget target
+            || TopLevel.GetTopLevel(this) is not Window owner) return;
+        archivingUaf = true;
+        try
+        {
+            Render(context());
+            if (!await SharedSkillWorkspace.Confirm(owner, "结束本轮 UAF？",
+                $"设备 {target.Serial} 的第 {target.Round} / {target.Total} 局已保留。仅归档本机当前批次，之后不能再从面板继续本轮。\n\n"
+                + "不会删除游戏存档，不会把本局计为完成，也不会开启下一局。已有复盘记录会保留。", "确认结束本轮")) return;
+            var current = context();
+            var latest = FindUafRun(current.Endpoint, out var pending);
+            if (!ArchiveIdle(current) || !pending || latest != target.Root || ArchiveTarget(latest, current.Endpoint) != target)
+            {
+                uafStopNoticeRun = target.Root;
+                hint.Text = uafStopNotice = "任务、设备或批次已变化，本次未归档。请重新核对。";
+                return;
+            }
+            uafStopNoticeRun = target.Root;
+            if (!await archive(ArchiveInfo(target)) || !File.Exists(Path.Combine(target.Root, "discarded.flag")))
+            {
+                uafStopNotice = "未确认归档成功，请检查是否仍有任务占用，刷新后重试。";
+                return;
+            }
+            uafActiveRun = null;
+            uafLiveLine = "";
+            uafStopNotice = "本轮已结束，记录保留供复盘。游戏存档未改动。";
+        }
+        catch (Exception)
+        {
+            uafStopNoticeRun = target.Root;
+            uafStopNotice = "未确认归档成功，请刷新记录并检查本地运行文件。";
+        }
+        finally
+        {
+            archivingUaf = false;
+            Render(context());
+        }
+    }
+
     private void PauseUafFromOverview()
     {
-        if (uafProcess == null || string.IsNullOrEmpty(uafActiveRun)) return;
+        if (uafPauseRequested || uafStopRequested || uafProcess == null || string.IsNullOrEmpty(uafActiveRun)) return;
         Directory.CreateDirectory(uafActiveRun);
         File.WriteAllText(Path.Combine(uafActiveRun, "pause.flag"), "user");
         uafPauseRequested = true;
-        uafLiveLine = "正在暂停，保留当前育成…";
+        uafLiveLine = "已请求暂停，等当前步骤结束。";
         Render(context());
     }
 
     private async Task StopUafFromOverviewAsync()
     {
+        if (archivingUaf || uafStopRequested) return;
         var proc = uafProcess;
-        if (proc == null) return;
+        if (proc == null)
+        {
+            await ArchivePendingUafAsync(RunArchiveAsync);
+            return;
+        }
         if (!string.IsNullOrEmpty(uafActiveRun))
         {
             Directory.CreateDirectory(uafActiveRun);
-            File.WriteAllText(Path.Combine(uafActiveRun, "pause.flag"), "user");
+            if (!uafPauseRequested) File.WriteAllText(Path.Combine(uafActiveRun, "pause.flag"), "user");
             File.WriteAllText(Path.Combine(uafActiveRun, "stop-after.flag"), "user");
         }
         uafStopRequested = true;
@@ -382,7 +492,7 @@ public sealed partial class UmaPacerView
 
     private async Task ConfirmUafFinishAsync()
     {
-        if (confirmingUafFinish || !IsUafScenario || uafProcess != null || !manualUafFinish.IsEnabled
+        if (archivingUaf || confirmingUafFinish || !IsUafScenario || uafProcess != null || !manualUafFinish.IsEnabled
             || manualUafFinish.Tag is not UafFinishTarget target || TopLevel.GetTopLevel(this) is not Window owner)
             return;
         confirmingUafFinish = true;
@@ -515,7 +625,15 @@ public sealed partial class UmaPacerView
 
         stopReportAvailable=uafReportTarget.HasValue;
         submitStopReport.IsEnabled=stopReportAvailable&&!stopReportBusy;
-        if (stateObj?.Value<bool>("skills_started") == true && stateObj?.Value<bool>("skills_done") != true && !string.IsNullOrEmpty(roundDir))
+        if (!running && archivingUaf)
+            action.Text = "正在核对本轮记录…";
+        else if (!running && dir != null && dir == uafStopNoticeRun && uafStopNotice != null)
+            action.Text = uafStopNotice;
+        else if (!running && discarded)
+            action.Text = "本轮已归档，记录保留供复盘。";
+        else if (running && (uafPauseRequested || uafStopRequested))
+            action.Text = uafStopRequested ? "正在停止脚本…" : "已请求暂停，等当前步骤结束。";
+        else if (stateObj?.Value<bool>("skills_started") == true && stateObj?.Value<bool>("skills_done") != true && !string.IsNullOrEmpty(roundDir))
             action.Text = SkillProgress(roundDir);
         else if (running && !string.IsNullOrWhiteSpace(uafLiveLine))
             action.Text = uafLiveLine;
@@ -533,7 +651,7 @@ public sealed partial class UmaPacerView
         var foreignBusy = (snapshot?["device_owner"] is JObject occ && (string?)occ["owner"] != "pacer")
             || Active.Contains(snapshot.Obj("control").Str("state") ?? "idle");
         var dailyPending = (bool?)snapshot?["daily_pending"] == true;
-        var canOperate = endpointAllowed(current.Endpoint) && !submitting && !presetBusy && !foreignBusy && !dailyPending && !current.DailyRunning;
+        var canOperate = !archivingUaf && !creatingUaf && endpointAllowed(current.Endpoint) && !submitting && !presetBusy && !foreignBusy && !dailyPending && !current.DailyRunning;
 
         resumeRecord.IsVisible = continueFound.IsVisible = resumeManualHandoff.IsVisible =
             newCareerAfterHandoff.IsVisible = manualHandoffStatus.IsVisible =
@@ -554,14 +672,17 @@ public sealed partial class UmaPacerView
         start.IsEnabled = canOperate && !running && workflowLibrary?.LibraryReady == true;
         pause.Content = "暂停";
         pause.IsEnabled = running && !uafPauseRequested && !uafStopRequested;
-        stop.Content = "停止脚本";
-        stop.IsEnabled = running;
+        var pendingArchive = !running && hasPending && dir != null;
+        stop.Tag = pendingArchive ? ArchiveTarget(dir!, current.Endpoint) : null;
+        stop.Content = pendingArchive ? "结束本轮" : "停止脚本";
+        stop.IsEnabled = running ? !uafStopRequested : !archivingUaf && stop.Tag != null && ArchiveIdle(current);
+        ToolTip.SetTip(stop, pendingArchive ? "仅归档本轮记录，不删除游戏存档，不会开下一局。" : "停止脚本会保留当前育成。");
 
         UpdateOverviewStatus(current, uafState, running, foreignBusy, dailyPending, workflowLibrary?.LibraryReady == true);
         if (hasPending && !running && canOperate)
             DisplayStartReason(manualUafFinish.IsVisible
-                ? $"仍在结算中请点「{resumeWorkflowSnapshot.Content}」。已手动结算并回到主页，请点「已手动收尾」。"
-                : "可点「继续原局」接着跑，或直接点「开始新一轮」按当前配置重开（自动归档旧记录）");
+                ? $"仍在结算中请点「{resumeWorkflowSnapshot.Content}」。已结算回主页可点「已手动收尾」。仅归档请点「结束本轮」。"
+                : "沿用原进度请点继续。仅归档本轮请点「结束本轮」，无需先恢复游戏。");
         PrimaryRunStateChanged?.Invoke(start.Content?.ToString() ?? "开始新一轮", start.IsEnabled, running);
     }
 

@@ -551,7 +551,8 @@ void CheckRaceSettings()
         foreach(var entry in Menu(parent))
             Check((int)risk.Invoke(null,[parent,entry.Id])! == (entry.Id=="uaf.w2.parent"?9:28),"risk default "+entry.Id);
     }
-    CheckRoles(false,["uaf.r3.reserve","uaf.r3.vote","uaf.w2.regular","uaf.r5.reserve"]);
+    const string aceN1="uaf.n1l.reserve";
+    CheckRoles(false,["uaf.r3.reserve","uaf.r3.vote","uaf.w2.regular","uaf.r5.reserve",aceN1]);
     const string n1="uaf.n1p0.gauge_ue",n1Label="历战种马 N1";
     CheckRoles(true,[n1]);
     Check(Menu(true).Single().Label==n1Label,"public parent label");
@@ -562,6 +563,38 @@ void CheckRaceSettings()
     const string strategyPath="policies.default.career_options.uaf_strategy_id";
     ComboBox StrategyField(UmaWorkflowRunConfigurationEditor panel)=>panel.GetLogicalDescendants().OfType<ComboBox>()
         .Single(z=>z.Name?.EndsWith("UafStrategyCombo",StringComparison.Ordinal)==true);
+    var regular=UmaWorkflowLibraryModel.CreateBlankBuild("常规新方案",null);
+    setType.Invoke(null,[regular,"uaf","direct_career",true,true]);
+    var regularDoc=UmaWorkflowLibraryModel.CompileV2(regular,"direct_career");
+    var regularOptions=(JObject)regularDoc.SelectToken("policies.default.career_options")!;
+    regularOptions["failure_limit"]=10;
+    var regularEditor=new UmaWorkflowRunConfigurationEditor(regularDoc,v=>regularDoc=v,section:"strategy_targets");
+    var regularPicker=StrategyField(regularEditor);
+    Check(regularPicker.SelectedIndex==0 && regularPicker.ItemCount==5 &&
+        regularDoc.SelectToken(strategyPath)==null,"new regular plan still defaults to R3 Reserve without writing an ID");
+    foreach(var idx in Enumerable.Range(0,regularPicker.ItemCount).Reverse())
+    {
+        regularPicker.SelectedIndex=idx;
+        var id=Menu(false)[idx].Id;
+        var saved=(JObject)regular.DeepClone();
+        UmaWorkflowLibraryModel.CaptureV2(saved,"direct_career",regularDoc);
+        var opened=UmaWorkflowLibraryModel.CompileV2(JObject.Parse(saved.ToString()),"direct_career");
+        var loadedEditor=new UmaWorkflowRunConfigurationEditor(opened,v=>opened=v,section:"strategy_targets");
+        Check((string?)opened.SelectToken(strategyPath)==id && StrategyField(loadedEditor).SelectedIndex==idx &&
+            (int?)opened.SelectToken("policies.default.career_options.failure_limit")==10,"regular save and reopen "+id);
+        if(id!=aceN1)continue;
+        Check((string?)StrategyField(loadedEditor).SelectedItem=="战马 N1" &&
+            (string?)runType.GetMethod("DisplayStrategy",flags)!.Invoke(null,[id,"N1L"])=="战马 N1","ace N1 display name");
+        try
+        {
+            runType.GetMethod("BuildRequest",flags)!.Invoke(null,[opened,"127.0.0.1:65535",true,"离线",app]);
+            throw new InvalidOperationException("parent accepted regular N1");
+        }
+        catch(TargetInvocationException error) when(error.InnerException is InvalidDataException failure)
+        {
+            Check(failure.Message.Contains("战马 N1"),"UAF parent refuses regular N1");
+        }
+    }
     var newEditor=new UmaWorkflowRunConfigurationEditor(newDoc,v=>newDoc=v,section:"strategy_targets");
     Check((string?)newDoc.SelectToken(strategyPath)==n1 && StrategyField(newEditor).ItemCount==1 &&
         (string?)StrategyField(newEditor).SelectedItem==n1Label,"clean UAF parent selects N1 alone");
@@ -707,7 +740,7 @@ void CheckRaceSettings()
             if(args.Length>1)
             {
                 var buildRequest=runType.GetMethod("BuildRequest",flags)!;
-                foreach(var entry in new[] {(false,"uaf.r5.reserve"),(true,"uaf.r5.gauge_ue"),
+                foreach(var entry in new[] {(false,"uaf.r5.reserve"),(false,aceN1),(true,"uaf.r5.gauge_ue"),
                                               (true,"uaf.r5.gauge_ue_1link"),(true,"uaf.r6.gauge_ue"),(true,"uaf.r61.gauge_ue"),
                                               (true,"uaf.r65.gauge_ue"),(true,n1),(true,"uaf.w2.parent")})
                 {
@@ -744,7 +777,8 @@ void CheckRaceSettings()
                         "real UAF request "+entry.Item2);
                     config2["failure_limit"]=10;
                     var strict=Build();
-                    Check((int)strict["max_risk"]! == 10,"explicit cap 10 "+entry.Item2);
+                    Check((int)strict["max_risk"]! == 10 && (string?)strict["mode"]==(entry.Item1?"parent":"regular") &&
+                          (string?)strict["strategy_id"]==entry.Item2,"explicit cap 10 and mode "+entry.Item2);
                     File.WriteAllText(Path.Combine(output,entry.Item2+".json"),strict.ToString());
                 }
             }
