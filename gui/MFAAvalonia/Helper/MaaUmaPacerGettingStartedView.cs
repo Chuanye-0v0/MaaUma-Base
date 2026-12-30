@@ -20,7 +20,9 @@ public sealed class MaaUmaPacerGettingStartedView : UserControl
         Action? openOverview = null,
         Action? openConfig = null,
         Action? openStrategy = null,
-        Action? openPlanning = null)
+        Action? openPlanning = null,
+        Action? openSkillSetup = null,
+        Action? openConnection = null)
     {
         Name = "PacerGettingStarted";
         PacerPolishTheme.Install(this);
@@ -28,7 +30,7 @@ public sealed class MaaUmaPacerGettingStartedView : UserControl
         var heading = new DockPanel { LastChildFill = true };
         if (openOverview != null)
         {
-            var button = NavigationButton("PacerGuideOpenOverview", "去运行总览开始", openOverview, primary: true);
+            var button = NavigationButton("PacerGuideOpenOverview", "查看运行总览", openOverview);
             button.HorizontalAlignment = HorizontalAlignment.Right;
             button.VerticalAlignment = VerticalAlignment.Center;
             button.Margin = new Thickness(12, 0, 0, 0);
@@ -40,30 +42,32 @@ public sealed class MaaUmaPacerGettingStartedView : UserControl
             Spacing = 4,
             Children =
             {
-                Text("新手快速上手", PacerPolishTheme.TitleSize, true),
-                MutedText("先选剧本，再从常规育成、历战种马分组中选择方案。UAF 可在育成配置页核对马娘、卡组与赛程，按单局运行。"),
+                Text("第一次育成", PacerPolishTheme.TitleSize, true),
+                MutedText("从游戏主页开局，或接着当前局继续。先选好模拟器，再选择剧本和方案。"),
             },
         });
 
         var callout = PacerPolishTheme.Card(
-            Text("核心口诀：游戏停在凯旋门育成主页 → 「育成配置」选方案点保存 → 「运行总览」点「按当前配置开始」。",
+            Text("想让助手逐回合育成，选「育成配置」。想用游戏自带的自主训练，去日活勾选「开种」。",
                 PacerPolishTheme.BodySize, true), 12);
         PacerPolishTheme.Bind(callout, Border.BackgroundProperty, PacerPolishTheme.AccentSoft);
         PacerPolishTheme.Bind(callout, Border.BorderBrushProperty, PacerPolishTheme.Accent);
 
-        var steps = CardGrid(3, 200,
-            StepCard("① 准备模拟器", "720×1280 竖屏 · 与本软件同为管理员权限 · 到「系统设置 → 模拟器连接」绑定。"),
-            StepCard("② 选好配置", "在「育成配置」选培养方案与默认策略，改过的项会亮黄点；改完记得点保存。"),
-            StepCard("③ 一键开跑", "游戏留在育成主页（含首回合\"?\"）或选好种马停首页，回「运行总览」点开始。"));
+        var steps = CardGrid(3, 230,
+            NavCard("① 连接模拟器", "使用 720×1280 竖屏。日活和育成共用当前设备，已选好模拟器可跳过这一步。",
+                "PacerGuideNavConnection", "选择模拟器", openConnection),
+            NavCard("② 选择马娘和卡组", "在顶栏选剧本、用途和方案。新开局请核对衣装与支援卡，中途接管可沿用当前角色。",
+                "PacerGuideNavConfig", "前往育成配置", openConfig),
+            NavCard("③ 设置学技与收尾", "有技能清单 JSON 时点「导入并选用…」。确认截止档和补学设置，保存当前方案。也可选择手动收尾。",
+                "PacerGuideNavSkills", "前往学技与收尾", openSkillSetup));
 
         var navigation = CardGrid(2, 290,
-            NavCard("▶ 运行总览", "接管当前局或从主页自动开局；支持本局临时暂停点、进度监控与停机诊断。",
-                "PacerGuideNavOverview", "前往运行总览 →", openOverview),
-            NavCard("☷ 育成配置", "历战种马在「赛程与跑法」指定加赛，在「育成条件与因子」选择重抽方式。修改后在底部统一保存。",
-                "PacerGuideNavConfig", "前往育成配置 →", openConfig),
-            NavCard("◇ 高级工具", "进阶微调评分权重、分年阶段策略与 AI 决策；日常用推荐默认策略即可，随时可一键「恢复官方纯净」。",
+            NavCard("启动 UAF", "在「赛程安排」核对参赛计划和跑法，确认局数与消耗，保存后直接点「核对并启动 UAF」。暂停后要接回原局，请点「继续本轮」。",
+                "PacerGuideNavOverview", "查看本轮进度", openOverview),
+            StepCard("日活开种与收菜", "只跑一局时，打开「开种」设置，次数设为 1，勾选「新开 1 局，完成后自动收菜」并保存。已有自主育成时，另勾等待已有育成，它会计入第一局。单独勾「收菜」只检查一次。"),
+            NavCard("高级工具", "需要进一步调整评分权重时再打开。新方案可以先使用默认策略。",
                 "PacerGuideNavStrategy", "前往高级工具 →", openStrategy),
-            NavCard("▦ 资料与规划", "左侧主栏合并入口：种马库扫描筛选、团队配种规划、配种相性、本机技能 / SP / 赛道收益计算。",
+            NavCard("资料与规划", "查找已有种马、规划配种，或比较技能和赛道收益。",
                 "PacerGuideNavPlanning", "前往资料与规划 →", openPlanning));
 
         var hasAnyBitmap = TryLoadGuideBitmap("career-home.png") != null
@@ -80,9 +84,9 @@ public sealed class MaaUmaPacerGettingStartedView : UserControl
                 NumberedHint("2", hasAnyBitmap ? "右侧点绿「+」选技能后点「确定」"
                     : "顶部看剩余 Pt，右侧点绿色「+」勾选想学的技能，再点底部「确定」并确认购买"),
                 NumberedHint("3", hasAnyBitmap ? "务必点左下角「返回」回育成主页"
-                    : "买完务必点左下角「返回」，回到凯旋门育成主界面"),
+                    : "买完点左下角「返回」，回到原来的育成页面"),
                 NumberedHint("4", hasAnyBitmap ? "面板点「继续」"
-                    : "切回 Maa 面板点「继续」（若停在技能交接点，点「技能已学完，继续本局」）"),
+                    : "回到运行总览，按当前暂停提示继续原局"),
             },
         };
         if (hasAnyBitmap)
@@ -93,11 +97,11 @@ public sealed class MaaUmaPacerGettingStartedView : UserControl
             Spacing = 8,
             Children =
             {
-                StepCard("Q1 搜不到模拟器 / 连接丢失", "确认 MuMu 与本软件均为「以管理员身份运行」，分辨率设 720×1280 竖屏后在设置重刷设备。"),
-                StepCard("Q2 如何导入 / 导出配置", "「育成配置」顶栏点「管理配置 → 导入配置 / 导出当前配置」，支持 .json 与 .zip 配置包。"),
+                StepCard("Q1 搜不到模拟器", "确认模拟器已启动并启用 ADB，到「系统设置 → 模拟器连接」刷新并选择设备。"),
+                StepCard("Q2 如何分享培养方案", "在「育成配置 → 管理方案…」选「导出当前方案」生成 JSON。「导入配置」可读 JSON 或方案 ZIP。导入后请重新核对开局补给、因子方案和技能清单。"),
                 StepCard("Q3 停在「画面尚未识别」", "若误点了游戏自带「自主训练中（倒计时）」请点取消退回主页；临时弹窗清掉后点「继续当前局」。"),
                 StepCard("Q4 提示「角色与配置不一致」", "中途接管请在「马娘与卡组」选「沿用当前角色」；主页新开局需选对目标角色与衣装。"),
-                StepCard("Q5 同设备冲突 / TP 不足", "同一台模拟器同时只跑日活或育成其一；默认不自动吃药/花钻，TP 不足会安全停机等你手动补充。"),
+                StepCard("Q5 同设备冲突 / TP 不足", "同一台模拟器不能同时跑日活和育成。开局前核对本轮 TP 药和萝卜上限，无需自动补给时保持关闭。"),
                 StepCard("Q6 遇到疑难停机怎么反馈", "点「查看并提交停止报告」预览脱敏文字。可勾选停机截图，先检查隐私再提交。提交成功后复制 BF 单号，发给奇宝子即可查询。"),
             },
         };
@@ -114,8 +118,9 @@ public sealed class MaaUmaPacerGettingStartedView : UserControl
                 PacerPolishTheme.Card(new StackPanel
                 {
                     Spacing = 10,
-                    Children = { Text("功能导航", PacerPolishTheme.SectionSize, true), navigation },
+                    Children = { Text("启动与常用操作", PacerPolishTheme.SectionSize, true), navigation },
                 }, 16),
+                StepCard("技能清单怎么分享？", "在「技能清单」点「导出」保存 JSON。只想存进本机库时用「导入」，想让当前育成方案直接使用时，在「学技与收尾」点「导入并选用…」，选好档位后保存方案。"),
                 CollapsedSection("PacerGuideSkillsExpander", "手动学技能：4 步口诀", skills),
                 CollapsedSection("PacerGuideFaqExpander", "高频排障速查（6 条）", faq),
             },

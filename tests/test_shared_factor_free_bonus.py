@@ -214,3 +214,151 @@ def test_daily_harvest_runner_allows_five_repetitions_of_each_factor_control(api
     assert device.log.count("factor_reroll") == device.log.count("select_original_factors") == 5
     assert device.log.count("confirm_factor_reroll") == (5 if prompt else 0)
     assert device.log[-3:] == ["confirm_factors", "confirm_factor_choice", "close_completed_training"]
+
+
+def _run_modal_sequence(api, initial_price, confirm_frames, after_cancel=None):
+    """Run HarvestRunner across a factor_reroll -> confirm modal sequence."""
+    from core.autonomous_training.harvest import HarvestRunner, mark_harvest_dispatch
+    first = observation([factor(W1)], **initial_price)
+    comparison = observation([factor(W1)], comparison=True)
+    tail = [
+        dict(page="factor_confirm", actions={"confirm_factor_choice": {}}, endpoint=first["endpoint"]),
+        dict(page="training_complete", actions={"close_completed_training": {}}, endpoint=first["endpoint"]),
+        dict(page="home", actions={}, endpoint=first["endpoint"]),
+    ]
+
+    class SequenceStop(threading.Event):
+        def __init__(self):
+            super().__init__()
+            self.waits = []
+
+        def wait(self, timeout=None):
+            self.waits.append(timeout)
+            return False
+
+    class SequenceDevice:
+        endpoint = first["endpoint"]
+
+        def __init__(self):
+            self.context = {"completion_submitted": True}
+            self.queue = [first]
+            self.modal_frames = list(confirm_frames)
+            self.modal_pos = 0
+            self.in_modal = False
+            self.idx = 0
+            self.log = []
+            self.captures = 0
+
+        def capture(self):
+            self.captures += 1
+            if self.in_modal:
+                frame = deepcopy(self.modal_frames[min(self.modal_pos, len(self.modal_frames) - 1)])
+                self.modal_pos += 1
+                return frame
+            return deepcopy(self.queue[min(self.idx, len(self.queue) - 1)])
+
+        def step(self, action, stop):
+            current = self.capture()
+            mark_harvest_dispatch(action, current, self.context, None)
+            self.log.append(action)
+            if action == "factor_reroll":
+                self.in_modal = True
+                self.modal_pos = 0
+            elif action == "confirm_factor_reroll":
+                self.in_modal = False
+                self.queue.extend([comparison, observation([factor(W1)], **initial_price), *tail])
+                self.idx = len(self.queue) - len(tail) - 2
+            elif action == "cancel_factor_reroll":
+                self.in_modal = False
+                assert after_cancel is not None
+                self.queue.extend([after_cancel, *tail])
+                self.idx = len(self.queue) - len(tail) - 1
+            else:
+                self.idx += 1
+            return {"action_id": action, "performed": True, "observation": self.capture()}
+
+    stop = SequenceStop()
+    device = SequenceDevice()
+    sources_cfg = sources(free=True, tp=(initial_price["resource"] == "tp"))
+    config = setup(sources_cfg, count=1, pt=30)["harvest_preset"]
+    runner = HarvestRunner(device, lambda _: None, stop, preset=config)
+    report = runner.run(update_team=False, execute=True, learn_skills=False)
+    return report, device, stop
+
+
+def test_free_reroll_rereads_doubtful_tp9_and_recovers_confirm(api):
+    """Exact 0.8.44 9->9 incident: free -> tp:9 (dropped right '9') -> free."""
+    report, device, stop = _run_modal_sequence(
+        api, FREE, [modal("tp", 9), modal(**FREE)],
+    )
+    assert report["ok"], report.get("reason")
+    assert device.log == [
+        "factor_reroll", "confirm_factor_reroll", "select_original_factors",
+        "confirm_factors", "confirm_factor_choice", "close_completed_training",
+    ]
+    assert report["factor_selection"]["rolls"] == 1
+    assert report["factor_selection"]["free_rolls"] == 1
+    assert report["factor_selection"]["tp_spent"] == 0
+    assert report["factor_selection"]["jewel_spent"] == 0
+    assert stop.waits == [0.2]
+
+
+@pytest.mark.parametrize("bad_cost", [("tp", 9), ("tp", 30), None])
+def test_free_reroll_cancels_when_reread_stays_unclear_or_paid(api, bad_cost):
+    bad_modal = modal(*bad_cost) if bad_cost else modal(**FREE)
+    if bad_cost is None:
+        bad_modal["factor_reroll_cost"] = None
+    report, device, stop = _run_modal_sequence(
+        api, FREE, [deepcopy(bad_modal), deepcopy(bad_modal), deepcopy(bad_modal)],
+        after_cancel=observation([factor(W1)], **FREE),
+    )
+    assert report["ok"], report.get("reason")
+    assert device.log[:2] == ["factor_reroll", "cancel_factor_reroll"]
+    assert "confirm_factor_reroll" not in device.log
+    assert report["factor_selection"]["rolls"] == 0
+    assert report["factor_selection"]["tp_spent"] == 0
+    assert report["factor_selection"]["jewel_spent"] == 0
+    assert stop.waits == [0.2, 0.2]
+
+
+def test_free_reroll_cancels_jewel_immediately_without_reread(api):
+    report, device, stop = _run_modal_sequence(
+        api, FREE, [modal(**JEWEL)],
+        after_cancel=observation([factor(W1)], **FREE),
+    )
+    assert report["ok"], report.get("reason")
+    assert device.log[:2] == ["factor_reroll", "cancel_factor_reroll"]
+    assert report["factor_selection"]["rolls"] == 0
+    assert report["factor_selection"]["jewel_spent"] == 0
+    assert stop.waits == []
+
+
+def test_paid_reroll_cancels_doubtful_or_changed_price_without_reread(api):
+    bad_modal = modal(**TP)
+    bad_modal["factor_reroll_cost"] = None
+    for frame in (bad_modal, modal(**JEWEL)):
+        report, device, stop = _run_modal_sequence(
+            api, TP, [frame],
+            after_cancel=observation([factor(W1)], **TP),
+        )
+        assert report["ok"], report.get("reason")
+        assert device.log[:2] == ["factor_reroll", "cancel_factor_reroll"]
+        assert report["factor_selection"]["rolls"] == 0
+        assert report["factor_selection"]["tp_spent"] == 0
+        assert stop.waits == []
+
+
+def test_normal_free_reroll_adds_zero_wait(api):
+    report, device, stop = _run_modal_sequence(api, FREE, [modal(**FREE)])
+    assert report["ok"], report.get("reason")
+    assert device.log[:2] == ["factor_reroll", "confirm_factor_reroll"]
+    assert stop.waits == []
+
+
+def test_harvest_bridge_copy_parity():
+    import hashlib
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    a = (root / "backend/core/autonomous_training/harvest.py").read_bytes().replace(b"\r\n", b"\n")
+    b = (root / "pacer/backend/bridges/skills/backend/core/autonomous_training/harvest.py").read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(a).hexdigest() == hashlib.sha256(b).hexdigest()

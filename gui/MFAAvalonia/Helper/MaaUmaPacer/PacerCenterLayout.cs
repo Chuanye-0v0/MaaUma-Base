@@ -9,6 +9,8 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using MFAAvalonia.Helper;
 using SukiUI.Controls;
 
@@ -72,11 +74,11 @@ internal sealed partial class PacerCenterLayout : Grid
         var connectionExpander = new Expander
         {
             Name = "PacerConnection",
-            Header = "模拟器连接与来源",
+            Header = showConnectionBar ? "模拟器连接与来源" : "请检查模拟器连接",
             IsExpanded = false,
             IsVisible = showConnectionBar,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Content = new StackPanel { Children = { connection, status } }
+            Content = showConnectionBar ? new StackPanel { Children = { connection, status } } : connection
         };
         var connectionCard = new GlassCard
         {
@@ -89,6 +91,18 @@ internal sealed partial class PacerCenterLayout : Grid
             Content = connectionExpander
         };
         workspace.Children.Add(connectionCard);
+        // The embedded center normally defers to system settings. Expose its
+        // existing shortcut only while the selection is absent or has failed.
+        bool? previousNeed = null;
+        void ConnectionHelp(bool needed)
+        {
+            if (previousNeed == needed) return; // Respect a manual collapse on refresh.
+            previousNeed = needed;
+            connectionCard.IsVisible = connectionExpander.IsVisible = showConnectionBar || needed;
+            connectionExpander.IsExpanded = needed;
+        }
+        runtime.ConnectionHelpChanged += ConnectionHelp;
+        ConnectionHelp(runtime.ConnectionHelpNeeded);
 
         var selectorBar = new Border
         {
@@ -422,6 +436,17 @@ internal sealed partial class PacerCenterLayout : Grid
             UpdateSidebarVisuals();
         }
 
+        void OpenConnection()
+        {
+            if (!showConnectionBar)
+            {
+                MaaUmaSettingsNavigation.Open(this);
+                return;
+            }
+            connectionExpander.IsExpanded = true;
+            connectionCard.BringIntoView();
+        }
+
         void OpenGettingStarted()
         {
             if (showingGettingStarted)
@@ -433,7 +458,16 @@ internal sealed partial class PacerCenterLayout : Grid
                 openOverview: () => { Navigation.SelectedItem = overviewItem; Select(); },
                 openConfig: () => OpenConfig(ConfigPage.Deck),
                 openStrategy: () => { Navigation.SelectedItem = strategyItem; selectStrategyTab(0); Select(); },
-                openPlanning: () => MaaUmaSettingsNavigation.OpenParentWorkspace(this));
+                openPlanning: () => MaaUmaSettingsNavigation.OpenParentWorkspace(this),
+                openConnection: OpenConnection,
+                openSkillSetup: () => {
+                    OpenConfig(ConfigPage.Skills);
+                    Dispatcher.UIThread.Post(() => {
+                        var button = content.GetVisualDescendants().OfType<Button>()
+                            .FirstOrDefault(b => b.Name == "ArcTerminalImportAndUse" && b.IsEffectivelyVisible);
+                        button?.BringIntoView();
+                    }, DispatcherPriority.Loaded);
+                });
             showingGettingStarted = true;
             content.Content = gettingStartedView;
             UpdateTopBarState();
@@ -464,7 +498,7 @@ internal sealed partial class PacerCenterLayout : Grid
 
         runtime.OverviewSettingsRequested += () => { Navigation.SelectedItem = overviewItem; Select(); };
         runtime.GettingStartedRequested += OpenGettingStarted;
-        runtime.ConnectionSettingsRequested += () => { if(showConnectionBar){connectionExpander.IsExpanded=true;connectionCard.BringIntoView();} else MaaUmaSettingsNavigation.Open(this); };
+        runtime.ConnectionSettingsRequested += OpenConnection;
         void OpenConfig(ConfigPage section)
         {
             selectConfigTab((int)section);

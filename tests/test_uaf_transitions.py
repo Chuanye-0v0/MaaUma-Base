@@ -37,6 +37,108 @@ def event_case(api, monkeypatch, tmp_path, known):
     return c,p
 
 
+@pytest.fixture
+def untitled(api,monkeypatch,tmp_path):
+    """Real option order from a title-less two-button event, no device or account."""
+    from core.uaf_cn import event_identity
+    sid='830157003'
+    folder=tmp_path/'cn_uaf_end'
+    folder.mkdir()
+    row=dict(story_id=sid,name='浮上水面',aliases=['水面的另一边'],trainee_ids=[],
+             support_ids=['30157'],options=[
+        dict(index=1,skill_ids=['202421'],reference_effects=[
+             ['st','+20'],['in','+10'],['sk','+2',202421],['bo','+5',1025]]),
+        dict(index=2,skill_ids=['200741'],reference_effects=[
+             ['st','+10'],['in','+20'],['sk','+2',200741],['bo','+5',1025]])])
+    def catalog(rows):
+        (folder/'events.json').write_text(json.dumps(dict(entries=rows)),encoding='utf8')
+    catalog([row])
+    (folder/'supports.json').write_text(json.dumps(dict(entries=[
+        dict(card_id='30157',character_id='1025',character_name='曼城茶座')])),encoding='utf8')
+    monkeypatch.setattr(event_identity,'skill_library',lambda:{
+        202421:dict(name_zh_cn='浑然忘我'),200741:dict(name_zh_cn='冷却')})
+    deck=[dict(card_id=30157)]
+    c=NS(assets=tmp_path/'uaf',plan=dict(uma_id=102002,deck=deck,event_choices={sid:2}),
+         state=dict(locked_deck=deck,turn=24),policy=NS(profile={}),log=Mock(root=tmp_path/'run'),
+         tap=Mock(),page=Mock(),save=Mock())
+    labels=['你看起来比以前开心了啊！','机会难得，要不要我指导一下你们训练？']
+    opts=['曼城茶座的友情槽+5 耐力+20 智力+10 浑然忘我 启发等级+2',
+          '曼城茶座的友情槽+5 耐力+10 智力+20 冷却 启发等级+2']
+    def page(title='',names=labels):
+        return scene(api,(title,260),(names[0],717),(names[1],829),('选项效果',922))
+    first=page()
+    modal=scene(api,('选项',322),('关闭',919))
+    c.page.side_effect=lambda delay:modal if c.tap.call_args.args[0]=='event-effects' else page()
+    monkeypatch.setattr(api.events,'button_points',lambda p: [(360,717),(360,829)] if p is not modal else [])
+    monkeypatch.setattr(api.events,'effects',lambda *_:list(opts))
+    monkeypatch.setattr(api.events,'_bar',lambda *_:None)
+    monkeypatch.setattr(api.events,'vitality',lambda *_:(90,100,0))
+    return NS(**locals())
+
+
+@pytest.mark.parametrize('forced',[1,2])
+def test_blank_title_binds_ordered_effects_before_scoring(api,untitled,forced):
+    f=untitled
+    f.c.plan['event_choices'][f.sid]=forced
+    assert api.events.Events.handle_options(f.c,f.first)
+    args=f.c.log.event.call_args.kwargs
+    assert (args['story_id'],args['chosen'],args['source'])==(f.sid,forced,'方案指定')
+    assert f.c.tap.call_args.args[1]==(360,717 if forced==1 else 829)
+    assert args['scores']==[] and args['title']=='浮上水面'
+    f.c.save.assert_not_called()
+
+
+@pytest.mark.parametrize('title',['浮上水面','水面的另一边'])
+def test_same_count_return_rebinds_manual_choice_even_without_skill_text(api,untitled,title):
+    f=untitled
+    f.opts[:]=['耐力+20','智力+10']
+    f.c.page.side_effect=[f.modal,f.page(),f.page(title)]
+    assert api.events.Events.handle_options(f.c,f.first)
+    assert f.c.log.event.call_args.kwargs['source']=='方案指定'
+    assert f.c.tap.call_args.args[1]==(360,829)
+
+
+@pytest.mark.parametrize('bad',['wrong_owner','skill_substring','extra_reward','level','ambiguous','card'])
+def test_untitled_fallback_never_guesses_or_silently_ignores(api,untitled,bad):
+    f=untitled
+    if bad=='ambiguous':
+        f.catalog([f.row,dict(f.row,story_id='111')])
+    elif bad=='card':f.c.state['locked_deck']=[dict(card_id=30158)]
+    elif bad=='wrong_owner':f.opts[0]=f.opts[0].replace('曼城茶座','其他角色')
+    elif bad=='skill_substring':f.opts[1]=f.opts[1].replace('冷却','计划性冷却')
+    elif bad=='level':f.opts[1]=f.opts[1].replace('等级+2','等级+3')
+    else:f.opts[1]+=' 速度+5'
+    assert api.events.Events.handle_options(f.c,f.first)
+    assert f.c.log.event.call_args.kwargs['story_id'] is None
+    assert f.c.log.event.call_args.kwargs['source']=='游戏内选项效果'
+    assert any(r.args[0]=='event-unmatched' for r in f.c.log.event.call_args_list)
+    assert any(r.args[1]=='unknown-event-title' for r in f.c.log.shot.call_args_list)
+
+
+@pytest.mark.parametrize('bad',['moved','different','reverse','title'])
+def test_changed_choices_or_contradictory_title_prevent_tap(api,untitled,bad):
+    f=untitled
+    other=f.page()
+    if bad=='moved':other=f.page(names=f.labels[::-1])
+    elif bad=='different':other=f.page(names=(f.labels[0],'另一个选项'))
+    elif bad=='reverse':f.opts.reverse()
+    else:
+        f.catalog([f.row,dict(f.row,story_id='111',name='另一事件',aliases=[],options=[])])
+        other=f.page('另一事件')
+    f.c.page.side_effect=[f.modal,other,other,other]
+    with pytest.raises(api.Hold):
+        api.events.Events.handle_options(f.c,f.first)
+    assert [r.args[0] for r in f.c.tap.call_args_list]==['event-effects','hide-effects']
+
+
+def test_personal_option_count_must_match_before_applying(api,untitled):
+    f=untitled
+    f.c.plan.update(personal_event_option_counts={f.sid:3})
+    with pytest.raises(api.Hold,match='数量'):
+        api.events.Events.handle_options(f.c,f.page('浮上水面'))
+    f.c.tap.assert_not_called()
+
+
 def test_local_effect_text_and_manual_override(api,monkeypatch,tmp_path):
     known=dict(story_id='123',options=[{'effect_text':'体力 -10'},'速度+10'])
     c,p=event_case(api,monkeypatch,tmp_path,known)

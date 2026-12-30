@@ -78,6 +78,58 @@ File.WriteAllText(Path.Combine(runs, "shared-skill-lists.json"), """
 """);
 
 var bridge = new OfflineBridge();
+if (args.Contains("--first-run"))
+{
+    // Use the embedded shell path, where the ordinary connection toolbar is hidden.
+    var shell=new MaaUmaPacerPage(Path.Combine(root,"pacer"), bridge,
+        _=>Task.FromResult(new JObject()), ()=>false, ()=>throw new InvalidOperationException("offline"));
+    var firstWindow=new Window {Content=shell,Width=1240,Height=850};
+    T ByName<T>(string id) where T:Control =>
+        shell.GetLogicalDescendants().OfType<T>().First(c=>c.Name==id);
+    void TickFirst(){
+        Dispatcher.UIThread.RunJobs();
+        firstWindow.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+    }
+    void SaveFirst(string name){
+        if(!args.Contains("--render"))return;
+        using var beforeFrame=firstWindow.CaptureRenderedFrame();
+        TickFirst();
+        using var actualFrame=firstWindow.CaptureRenderedFrame()!;
+        actualFrame.Save(Path.Combine(output,name+".png"));
+    }
+    void Go(string id){
+        ByName<Button>(id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        TickFirst();
+    }
+    var expander=ByName<Expander>("PacerConnection");
+    Check(expander.IsVisible && expander.IsExpanded,"Expand embedded connection setup for new users");
+    var updateLink=typeof(UmaPacerView).GetMethod("SetConnectionHelp",BindingFlags.Instance|BindingFlags.NonPublic)!;
+    void Need(bool needed)=>updateLink.Invoke(shell.RuntimeView,new object[]{needed});
+    expander.IsExpanded=false;Need(true);
+    Check(!expander.IsExpanded,"Manual collapse survives refresh");
+    Need(false);
+    Check(!expander.IsVisible,"Hide setup for a valid connection");
+    Need(true);
+    Check(expander.IsExpanded && expander.IsVisible,"Reopen after a subsequent connection failure");
+    Go("PacerGettingStartedTopBtn");
+    firstWindow.Show();TickFirst();
+    Check(ByName<Button>("MaaUmaPacerConnectionSettings").IsEffectivelyVisible,"Open the shared connection settings from the expanded card");
+    Check(ByName<Button>("PacerGuideNavSkills").IsEffectivelyVisible,"Guide opens skill setup");
+    string guideText=string.Join(" ",ByName<Control>("PacerGettingStarted").GetLogicalDescendants().OfType<TextBlock>().Select(t=>t.Text));
+    Check(guideText.Contains("核对并启动 UAF") && guideText.Contains("导入并选用") && guideText.Contains("完成后自动收菜"),"Current UAF, skill import and daily instructions");
+    Check(!guideText.Contains("回到凯旋门育成主界面") && !guideText.Contains("导出当前配置"),"No retired instructions");
+    SaveFirst("first-connection");
+    Need(false);TickFirst();
+    Check(ByName<Button>("PacerGuideNavConnection").IsEffectivelyVisible, "Guide offers connection settings even with the setup card hidden");
+    SaveFirst("first-guide");
+    firstWindow.Width=955;firstWindow.Height=735;TickFirst();
+    SaveFirst("first-guide-narrow");
+    Go("PacerGuideNavSkills");
+    Check(ByName<Button>("PacerConfigTabSkills").IsEffectivelyVisible,"Skill guide jumps directly to configuration");
+    firstWindow.Close();
+    return;
+}
 if(args.Contains("--review-history"))
 {
     var historyRoot=Path.Combine(root,"pacer");
@@ -278,7 +330,7 @@ if(args.Contains("--review-history"))
     frame.Close();
     return;
 }
-if(args.Contains("--uaf-race-styles") || args.Contains("--uaf-events"))
+if(args.Contains("--uaf-race-styles") || args.Contains("--uaf-events") || args.Contains("--transfer-budget"))
 {
     if(sourceArg>=0)throw new InvalidOperationException("Use the synthetic calendar fixture alone");
     var assets=Path.Combine(root,"pacer","backend","core","auto_trainer","assets");
@@ -288,7 +340,8 @@ if(args.Contains("--uaf-race-styles") || args.Contains("--uaf-events"))
     using(var file=File.Create(Path.Combine(assets,"cn_larc_custom_races_v1.json")))catalog.CopyTo(file);
     File.WriteAllText(Path.Combine(uafData,"roster.json"),"""
     {"schema":1,"entries":[{"card_id":"100601","character_id":1006,"name":"测试角色","outfit":"初始装"},
-      {"card_id":"100602","character_id":1006,"name":"测试角色","outfit":"测试服"}]}
+      {"card_id":"100602","character_id":1006,"name":"测试角色","outfit":"测试服"},
+      {"card_id":"102002","character_id":1020,"name":"青云天空","outfit":"星夜猫咪舞会"}]}
     """);
     File.WriteAllText(Path.Combine(uafData,"supports.json"),"""
     {"schema":1,"entries":[{"card_id":30001,"name":"测试支援","type":"speed","rarity":"SSR"}]}
@@ -315,6 +368,92 @@ if(args.Contains("--uaf-race-styles") || args.Contains("--uaf-events"))
         .GetMethod("BuildRequest",BindingFlags.Static|BindingFlags.NonPublic)!;
     JObject Request(JObject d)=>(JObject)make.Invoke(null,[d,"127.0.0.1:65535",true,"离线",root])!;
     var oldRequest=Request(doc);
+    if(args.Contains("--transfer-budget"))
+    {
+        const string purpose="parent_career";
+        const BindingFlags flags=BindingFlags.Static|BindingFlags.NonPublic;
+        var setType=typeof(UmaWorkflowLibraryModel).GetMethod("SetPlanType",flags)!;
+        var refresh=asm.GetType("MFAAvalonia.Helper.SharedSkillUse",true)!.GetMethod("RefreshForStart",flags)!;
+        JObject FreezeRequest(JObject draft)=>Request((JObject)refresh.Invoke(null,[draft])!);
+        JObject Imported(JObject template)
+        {
+            var created=UmaWorkflowLibraryModel.CreateBuildFromTemplate(template,"本机副本",null);
+            setType.Invoke(null,[created,"uaf",purpose,true,false]);
+            // Emulate a new editor opening the persisted JSON.
+            return UmaWorkflowLibraryModel.CompileV2(JObject.Parse(created.ToString()),purpose);
+        }
+        var refill=JObject.Parse("""{"tp_items_enabled":true,"carrots_enabled":true,"max_tp_items":3,"max_carrots":9}""");
+        var profile=JObject.Parse("""{"id":"foreign","name":"外部方案","star_weights":[1,2,3],"weights":[{"key":"blue:速度","min_stars":1,"weight":10}]}""");
+        var local=(JObject)profile.DeepClone();
+        local["id"]="local";local["name"]="本机默认";
+        var store=JObject.Parse("""{"version":1,"selection":{"factor_profile_id":"local","rerolls":3,"tp_budget":30,"jewel_budget":20,"reroll_sources":{"free":true,"tp":true,"jewel":true}}}""");
+        store["factors"]=new JArray(local);
+        var factorFile=Path.Combine(runs,"harvest-presets.json");
+        File.WriteAllText(factorFile,store.ToString());
+        var originalStore=File.ReadAllText(factorFile);
+        opts["tp_refill"]=refill.DeepClone();
+        opts["factor_plan"]=new JObject {["factor_profile"]=profile.DeepClone(),["rerolls"]=3,["tp_budget"]=30,
+            ["jewel_budget"]=50,["reroll_sources"]=store.SelectToken("selection.reroll_sources")!.DeepClone()};
+        doc["career_batch"]=new JObject {["max_careers"]=4};
+        UmaWorkflowLibraryModel.CaptureV2(raceBuild,purpose,doc);
+        var originalJSON=raceBuild.ToString();
+        var envelope=PacerConfigTransfer.CreateExportEnvelope(raceBuild);
+        bool NoRefill(JToken? value)=>value?["tp_items_enabled"]?.Value<bool>()==false && value?["carrots_enabled"]?.Value<bool>()==false &&
+            (int?)value?["max_tp_items"]==0 && (int?)value?["max_carrots"]==0;
+        Check(NoRefill(envelope.SelectToken("build.recipe.extra_options.tp_refill")) &&
+            (int?)envelope.SelectToken("build.mode_settings.parent_career.factor_plan.rerolls")==0 &&
+            JToken.DeepEquals(envelope.SelectToken("build.mode_settings.parent_career.factor_plan.factor_profile"),profile),
+            "Export clears opening and reroll permissions while retaining rules");
+        Check(originalJSON==raceBuild.ToString() && JToken.DeepEquals(CareerRefill(raceBuild),refill),
+            "Export never edits original settings");
+        JToken? CareerRefill(JObject buildValue)=>UmaWorkflowLibraryModel.CompileV2(buildValue,purpose).SelectToken(path+".tp_refill");
+        var oldEnvelope=(JObject)envelope.DeepClone();oldEnvelope["build"]=raceBuild.DeepClone();
+        var legacy=(JObject)raceBuild.DeepClone();
+        legacy["recipe"]!["factor_plan"]=opts["factor_plan"]!.DeepClone();
+        legacy.Remove("mode_settings");legacy.Remove("purpose_id");
+        var batch=new JObject { ["builds"]=new JArray(raceBuild.DeepClone(),legacy.DeepClone()) };
+        var zipPath=Path.Combine(root,"legacy.zip");
+        using(var zip=System.IO.Compression.ZipFile.Open(zipPath,System.IO.Compression.ZipArchiveMode.Create))
+        using(var writer=new StreamWriter(zip.CreateEntry("builds/legacy.json").Open()))writer.Write(batch.ToString());
+        var rawBuilds=PacerConfigTransfer.ImportZip(zipPath,root).ImportedBuilds;
+        Check(rawBuilds.Count==2,"Read older JSON collections inside ZIP");
+        foreach(var (kind,template) in new (string,JObject)[]{
+            ("new",PacerConfigTransfer.ExtractBuildsFromJson(envelope.ToString())[0]),
+            ("old",PacerConfigTransfer.ExtractBuildsFromJson(oldEnvelope.ToString())[0]),
+            ("bare",PacerConfigTransfer.ExtractBuildsFromJson(originalJSON)[0]),
+            ("ZIP",rawBuilds[0]),("legacy",rawBuilds[1])})
+        {
+            var imported=Imported(template);
+            var prepared=FreezeRequest(imported);
+            Check(NoRefill(prepared["tp_refill"]) && prepared["factor_plan"]==null &&
+                (int?)prepared.SelectToken("career_batch.max_careers")==1 &&
+                (bool?)imported.SelectToken(path+".factor_plan_disabled")==true &&
+                (string?)imported.SelectToken(path+".factor_plan.factor_profile.id")=="foreign",
+                kind+" import never inherits opening budgets or recipient daily rerolls");
+        }
+        var implicitParent=(JObject)raceBuild.DeepClone();
+        ((JObject)implicitParent.SelectToken("mode_settings.parent_career")!).Remove("factor_plan");
+        Check(FreezeRequest(Imported(PacerConfigTransfer.ExtractBuildsFromJson(implicitParent.ToString())[0]))["factor_plan"]==null,
+            "Imported implicit parent does not spend shared budgets");
+        Check((int?)FreezeRequest(UmaWorkflowLibraryModel.CompileV2(implicitParent,purpose)).SelectToken("factor_plan.jewel_budget")==20 &&
+              originalStore==File.ReadAllText(factorFile),"Existing local shared defaults stay unchanged");
+        var changed=Imported(rawBuilds[0]);
+        var edit=new UmaWorkflowRunConfigurationEditor(changed, value=>changed=value,section:"cycle");
+        T BySuffix<T>(string suffix) where T:Control=>edit.GetLogicalDescendants().OfType<T>().Single(x=>x.Name?.EndsWith(suffix,StringComparison.Ordinal)==true);
+        BySuffix<CheckBox>("tp_items_enabled").IsChecked=true;
+        BySuffix<NumericUpDown>("max_tp_items").Value=2;
+        BySuffix<ComboBox>("FactorProfile").SelectedIndex=1;
+        BySuffix<Avalonia.Controls.Primitives.ToggleButton>("FactorTp").IsChecked=true;
+        var saved=(JObject)rawBuilds[0].DeepClone();
+        UmaWorkflowLibraryModel.CaptureV2(saved,purpose,changed);
+        var allowed=FreezeRequest(UmaWorkflowLibraryModel.CompileV2(JObject.Parse(saved.ToString()),purpose));
+        Check((bool?)allowed.SelectToken("tp_refill.tp_items_enabled")==true &&
+              (int?)allowed.SelectToken("tp_refill.max_tp_items")==2 && (int?)allowed.SelectToken("tp_refill.max_carrots")==0 &&
+              (string?)allowed.SelectToken("factor_plan.factor_profile.id")=="local" &&
+              (int?)allowed.SelectToken("factor_plan.tp_budget")==30 && (int?)allowed.SelectToken("factor_plan.jewel_budget")==0,
+              "Explicit local reauthorization survives save, reopen and launch");
+        return;
+    }
     if(args.Contains("--uaf-events"))
     {
         var refreshEvents=asm.GetType("MFAAvalonia.Helper.SharedSkillUse",true)!
@@ -323,6 +462,45 @@ if(args.Contains("--uaf-race-styles") || args.Contains("--uaf-events"))
             JObject.Parse("""{"conserve_energy":false,"manual_choices":{"17":4},"target_skills":["cn:旧数据"]}""")])!);
         const string field="event_skill_preferences";
         Check(oldRequest[field]==null && LaunchEvents()[field]==null,"Unconfigured UAF leaves the request unchanged");
+        Check(oldRequest["personal_event_choices"]==null && oldRequest["unsupported_event_choice_count"]==null,
+            "Unconfigured UAF adds no manual choice fields");
+        const string skyKey="umaassistant:5233e628df42a299";
+        var skyDocument=(JObject)doc.DeepClone();
+        var skyOptions=(JObject)skyDocument.SelectToken(path)!;
+        skyOptions["setup"]!["character_id"]="102002";
+        var manual=new JObject {
+            [skyKey]=2,["support:30178:story:830178002"]=1,["830178002"]=1,["43"]=3
+        };
+        skyOptions["event_preferences"]=new JObject { ["manual_choices"]=manual };
+        var beforeProjection=skyDocument.DeepClone();
+        var skyRequest=Request(skyDocument);
+        Check((string?)skyRequest["character_id"]=="102002" &&
+            (int?)skyRequest["personal_event_choices"]?[skyKey]==2 &&
+            skyRequest["personal_event_choices"]!.Count()==1 && skyRequest["event_choices"]!["501020715"]==null,
+            "Preserve Sky source key without guessing a story ID");
+        Check((int?)skyRequest["event_choices"]?["830178002"]==1 && (int?)skyRequest["event_choices"]?["43"]==3 &&
+            skyRequest["event_choices"]!.Count()==2 && skyRequest["unsupported_event_choice_count"]==null &&
+            JToken.DeepEquals(beforeProjection,skyDocument),"Merge equal story aliases without mutating preferences");
+        manual["umaassistant:0000000000000001"]=5;
+        manual["umaassistant:5233E628DF42A299"]=2;
+        manual[skyKey+"0"]=3;
+        manual["umaassistant:abababababababab"]=0;
+        manual["reviewed:jp.single_mode_story:830178002"]=2;
+        manual["reviewed:cn.observed:aaaaaaaaaaaa"]=1;
+        manual["unbound:key:story:45"]=1;
+        var mixedRequest=Request(skyDocument);
+        Check((int?)mixedRequest["unsupported_event_choice_count"]==6 &&
+            mixedRequest["personal_event_choices"]!.Count()==2 && mixedRequest["event_choices"]!.Count()==2 &&
+            mixedRequest["event_choices"]!["45"]==null && skyRequest["personal_event_choices"]!.Count()==1,
+            "Report unsupported choices without rewriting old rules or treating unknown suffixes as story IDs");
+        manual["830178002"]=2;
+        var conflictDetected=false;
+        try { Request(skyDocument); }
+        catch(TargetInvocationException ex) when(ex.InnerException is InvalidDataException issue)
+        {
+            conflictDetected=issue.Message.Contains("830178002") && issue.Message.Contains("事件偏好");
+        }
+        Check(conflictDetected,"Reject contradictory choices for the same story before launch");
         var eventDraft=JObject.Parse("""
         {"manual_choices":{"42":2},"conserve_energy":false,"target_skills":["cn-db:210301"],"ignored_skills":["cn:耳边风"],
          "prioritize_target_routes":false,"target_skill_break_chain_from":"classic_10_second","with_priority":["神鹰"],
@@ -527,6 +705,27 @@ var scenarioPicker=Find<ComboBox>("WorkflowScenario");
 Check(!Find<Control>("WorkflowLibraryMode").IsEffectivelyVisible && scenarioPicker.ItemCount==2
     && planPicker.SelectedItem?.ToString()?.Contains("常规")==true,"Three selectors with plan type");
 var original=library.ReadLibraryDraft();
+if (args.Contains("--guide-skills"))
+{
+    scenarioPicker.SelectedIndex=1;Flush();
+    Check((string?)library.ReadSelectedDocument()["scenario_id"]=="uaf","UAF guide scenario ready");
+    Click("PacerGettingStartedTopBtn");
+    Click("PacerGuideNavSkills");
+    var useButton=Find<Button>("ArcTerminalImportAndUse");
+    Check(useButton.IsEffectivelyVisible && useButton.IsEffectivelyEnabled, "Guide displays import and use for the current plan");
+    if(args.Contains("--render")){
+        // The ordinary embedded connection panel is a placeholder in this
+        // navigation fixture. Render the configured-device view.
+        typeof(UmaPacerView).GetMethod("SetConnectionHelp",Private)!.Invoke(runtime,new object[]{false});
+        Flush();
+        using var firstShot=window.CaptureRenderedFrame();
+        Flush();
+        using var currentShot=window.CaptureRenderedFrame()!;
+        currentShot.Save(Path.Combine(output,"guide-skills.png"));
+    }
+    window.Close();
+    return;
+}
 if (args.Contains("--review-fit"))
 {
     var doc=(JObject)original.DeepClone();

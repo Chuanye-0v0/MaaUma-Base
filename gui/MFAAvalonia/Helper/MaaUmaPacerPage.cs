@@ -38,15 +38,21 @@ public sealed class MaaUmaPacerPage : UserControl
             bridge ?? new UmaPacerBridge(PacerRoot, allowCareer: true), readConnection);
         var connection = new TextBlock { Name = "MaaUmaPacerSharedConnection", TextWrapping = Avalonia.Media.TextWrapping.Wrap };
         var adb = new TextBlock { Name = "MaaUmaPacerSharedAdbPath", TextWrapping = Avalonia.Media.TextWrapping.Wrap };
-        var probe = new Button { Name = "MaaUmaPacerConnectionSettings", Content = "前往系统设置 · 模拟器连接" };
-        var fields = new StackPanel { Spacing = 6, Children = {
-            new TextBlock { Text = "任务共用系统设置中的当前实例连接。", TextWrapping = Avalonia.Media.TextWrapping.Wrap },
-            connection, adb, probe } };
+        var probe = new Button { Name = "MaaUmaPacerConnectionSettings", Content = "前往系统设置 · 模拟器连接",
+            VerticalAlignment=VerticalAlignment.Center };
+        var details = new StackPanel { Spacing=2, VerticalAlignment=VerticalAlignment.Center,
+            Children={connection, adb} };
+        var fields = new Grid { ColumnDefinitions=new("*,Auto"), ColumnSpacing=12,
+            Margin=new Thickness(2,2,2,6) };
+        fields.Children.Add(details);
+        Grid.SetColumn(probe,1);
+        fields.Children.Add(probe);
         UmaPacerContext Context()
         {
             var current = this.bridge.ReadContext(endpoint => dailyRunning?.Invoke() ?? DailyRunningOn(endpoint));
             var selected = this.bridge.SelectedConnection;
-            connection.Text = selected == null ? "主面板当前连接：尚未选择可用模拟器" : "主面板当前连接：" + selected.Endpoint;
+            connection.Text = selected == null ? "选择一次模拟器，日活和育成将共用该连接。" : "当前模拟器：" + selected.Endpoint;
+            adb.IsVisible = selected != null;
             adb.Text = selected == null ? "" : "ADB：" + selected.AdbPath;
             if (!this.bridge.IsIdle && (this.bridge.BoundConnection is not { } bound || !bound.SameTarget(selected)))
                 connection.Text += "；当前任务仍使用：" + (string.IsNullOrEmpty(current.Endpoint) ? "原后台连接" : current.Endpoint);

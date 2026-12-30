@@ -8,7 +8,8 @@ import json
 import re
 
 from ..career_runtime.choices import button_points, effects, _bar, _offset
-from ..auto_trainer.larc_additional_training_event import resolve_additional_training
+from ..auto_trainer.larc_additional_training_event import (
+    TITLES as TRAINING_TITLES, family_title, resolve_additional_training)
 from ..auto_trainer.larc_scenario_events import (
     NEEDLE_REFUSE, NEEDLE_PROCEED, acupuncture_title, acupuncture_five_options,
     acupuncture_followup_options)
@@ -25,7 +26,11 @@ def _index(path):
     rows = json.loads(Path(path).read_bytes())['entries']
     result = {}
     for row in rows:
-        for text in (row.get('name'), *(row.get('aliases') or [])):
+        titles = [row.get('name'), *(row.get('aliases') or [])]
+        if (row.get('source') == 'tw' and row.get('character_ids') and not row.get('support_ids')
+                and family_title(row.get('name_ja')) and family_title(row.get('name'))):
+            titles.extend(TRAINING_TITLES)
+        for text in dict.fromkeys(titles):
             if text:
                 result.setdefault(_key(text), []).append(row)
     return result
@@ -450,6 +455,24 @@ def _ryoka_unlock(known, names):
     return '攻击BOSS' in names[0] and bool(re.search('都留岐[凉涼]花', names[1]))
 
 
+def _row_names(page, points):
+    return [''.join(s for s,_,yy in page.labels if abs(yy-y)<39) for _,y in points]
+
+
+def _manual_option(plan, known, names):
+    key = str(known['story_id']) if known else ('809044004' if _ryoka_unlock(known, names) else None)
+    if not key:
+        return None
+    forced = plan.get('event_choices',{}).get(key)
+    if forced is not None:
+        expected = plan.get('personal_event_option_counts',{}).get(key)
+        if expected is not None and expected != len(names):
+            raise Hold('角色事件选项数量与方案不一致，未按序号点击')
+        if type(forced) is not int or not 1 <= forced <= len(names):
+            raise Hold('指定事件选项不在当前可选范围')
+    return forced
+
+
 class Events:
     def handle_options(self,p):
         if p.has('^选项$') and (pos:=p.point('^关闭$',670)):
@@ -470,11 +493,10 @@ class Events:
         known = lookup(self.assets,p,self.plan,len(points))
         title = _event_title(p.labels, known)
         extra=resolve_additional_training(title,len(points),{})
-        names = [''.join(s for s,_,yy in p.labels if abs(yy-y)<39) for x,y in points]
+        names = _row_names(p,points)
         source='仅一个可选项'
-        choice_key = (str(known['story_id']) if known else
-                      '809044004' if _ryoka_unlock(known, names) else None)
-        forced = self.plan.get('event_choices',{}).get(choice_key) if choice_key else None
+        identity_source = None
+        forced = _manual_option(self.plan,known,names)
         needle_pair = acupuncture_followup_options(names) if len(points) == 2 else None
         if len(points)==2 and (acupuncture_title([title]) or needle_pair in (NEEDLE_REFUSE,NEEDLE_PROCEED)):
             pair=needle_pair
@@ -490,8 +512,6 @@ class Events:
             return True
         if len(points)==5 and (acupuncture_title([title]) or acupuncture_five_options(names)) and forced is None:
             forced=5
-        if forced is not None and (type(forced)is not int or not 1<=forced<=len(points)):
-            raise Hold('指定事件选项不在当前可选范围')
         evaluate=(len(points)>1 and forced is None and not extra
                   and not _ryoka_unlock(known,names) and not any('攻击BOSS' in s for s in names))
         from_library=local_effects(self.assets,known,self.plan,len(points)) if evaluate else []
@@ -537,6 +557,12 @@ class Events:
                 more.append(tail)
             opts=effects(detail,more)
             self.tap('hide-effects',back)
+            # Do not let the override list choose its own identity. Require
+            # an exact, unique match across all ordered effect rows.
+            inferred = None
+            if not known and len(opts)==len(points):
+                from .event_identity import from_effects
+                inferred=from_effects(self.assets,opts,self.state)
             # Use the live row positions. A fading title can disappear while
             # the same options slide together by more than one text height.
             previous = None
@@ -554,10 +580,19 @@ class Events:
                     mismatch = '返回事件后选项布局变化'
                     continue
                 current_title = _key(_event_title(current.labels, None))
-                fresh_names = [_key(''.join(s for s, _, yy in current.labels if abs(yy-y)<39))
-                               for _, y in fresh]
-                same_title = bool(_key(title) and _key(title) == current_title)
-                title_conflict = bool(current_title and _key(title) and current_title != _key(title))
+                original_title = _key(title)
+                if current_title in _GENERIC_TITLES:
+                    current_title = ''
+                if original_title in _GENERIC_TITLES:
+                    original_title = ''
+                fresh_names = list(map(_key,_row_names(current,fresh)))
+                same_title = bool(original_title and original_title == current_title)
+                title_conflict = bool(current_title and original_title and current_title != original_title)
+                if title_conflict and inferred and all(old_names) and old_names == fresh_names:
+                    # A misread header can recover. Accept it only if both
+                    # independent identifiers resolve to the same story.
+                    rebound=lookup(self.assets,current,self.plan,len(fresh))
+                    title_conflict = not rebound or rebound['story_id'] != inferred['story_id']
                 if expanded:
                     old_non_empty = [a for a in old_names if a]
                     pos = 0
@@ -570,25 +605,15 @@ class Events:
                         pos = found + 1
                     same_rows = bool(old_non_empty) and matched_old
                     moved = bool(old_non_empty) and not matched_old
-                    if not title_conflict and not moved and (same_title or same_rows):
-                        p, points = current, fresh
-                        names = [''.join(s for s, _, yy in current.labels if abs(yy - y) < 39) for _, y in fresh]
-                        known = lookup(self.assets, current, self.plan, len(fresh)) or known
-                        title = _event_title(current.labels, known) or title
-                        extra = resolve_additional_training(title, len(fresh), {})
-                        forced = self.plan.get('event_choices', {}).get(str(known['story_id'])) if known else None
-                        if len(fresh) == 5 and (acupuncture_title([title]) or acupuncture_five_options(names)) and forced is None:
-                            forced = 5
-                        if forced is not None and (type(forced) is not int or not 1 <= forced <= len(fresh)):
-                            raise Hold('指定事件选项不在当前可选范围')
-                        ckey = _cache_key(self.plan, known, len(fresh))
-                        break
                 else:
                     same_rows = any(_option_row_matches(a, b) for a, b in zip(old_names, fresh_names))
-                    moved = any(a and a in fresh_names and a != b for a, b in zip(old_names, fresh_names))
-                    if not moved and (same_title or same_rows):
-                        p, points = current, fresh
-                        break
+                    moved = any(a and b and not _option_row_matches(a,b) for a,b in zip(old_names,fresh_names))
+                if not title_conflict and not moved and (same_title or same_rows):
+                    if (not known and not current_title and not inferred and attempt == 0
+                            and self.plan.get('event_choices')):
+                        continue  # Allow a fading header one more observation.
+                    p, points = current, fresh
+                    break
                 mismatch = '返回事件后标题或选项变化'
                 changed = moved or title_conflict
                 unrelated = unrelated+1 if changed else 0
@@ -607,6 +632,25 @@ class Events:
                     previous = None
             else:
                 raise Hold(mismatch)
+            # Refresh on same-size returns too. The effect panel may have
+            # obscured the title, or the first capture had too few buttons.
+            names = _row_names(p,points)
+            rebound = lookup(self.assets,p,self.plan,len(points))
+            if rebound and (known or inferred) and rebound['story_id'] != (known or inferred)['story_id']:
+                raise Hold('返回事件后标题与选项效果不一致，未点击')
+            if rebound and not known:
+                identity_source='返回后识别标题'
+            known = rebound or known
+            if not known and inferred and all(old_names) and old_names==list(map(_key,names)):
+                known=inferred
+                identity_source='各项效果唯一匹配'
+            title = (known['name'] if identity_source=='各项效果唯一匹配'
+                     else _event_title(p.labels,known) or title)
+            extra = resolve_additional_training(title,len(points),{})
+            forced = _manual_option(self.plan,known,names)
+            if len(points)==5 and (acupuncture_title([title]) or acupuncture_five_options(names)) and forced is None:
+                forced=5
+            ckey = _cache_key(self.plan,known,len(points)) if identity_source is None else None
             if ckey and len(opts)==len(points) and all(s.strip() for s in opts):
                 learned=dict(self.state.get('learned_events') or {})
                 learned[ckey]=list(opts)
@@ -682,10 +726,15 @@ class Events:
                     source=meal_strategy+' 吃饭 · '+source
         elif len(points)>1:
             raise Hold('选项和收益没有逐项对应，已停止跳过')
+        if not known and not forced and not extra and len(points)>1 and self.plan.get('event_choices'):
+            frame=self.log.shot(p.im,'unknown-event-title')
+            self.log.event('event-unmatched',frame=frame if isinstance(frame,str) else None,
+                           message='未能唯一识别事件，无法核对方案指定，本次按可见效果选择。')
         self.log.event('event',title=title,story_id=known and known['story_id'],options=names,
                        visible_effects=[] if resolved_source else opts,local_effects=opts if resolved_source else from_library,
                        scores=scores,chosen=idx+1,source=source,
                        message=f'事件 {title[:19]} · 第 {idx+1} 项 · {source}',
+                       **({'identity_source':identity_source} if identity_source else {}),
                        **({'skill_route':advice['rows']} if advice else {}),
                        **({'meal':meal} if meal is not None else {}))
         dialog_lines = [s for s, _, yy in p.labels if 880 <= yy <= 1140]

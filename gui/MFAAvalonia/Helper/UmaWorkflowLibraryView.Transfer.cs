@@ -103,6 +103,7 @@ public sealed partial class UmaWorkflowLibraryView
             var msg=importedNames.Count==1
                 ?$"已导入配置「{importedNames[0]}」并切换（原方案已自动备份并保留）。"
                 :$"已批量导入 {importedNames.Count} 套配置（含「{importedNames[0]}」等），原方案已自动备份并保留。";
+            msg+="开局补给和因子重抽需重新授权，种马请重新选择本机因子方案。";
             status.Text=msg;
             ToastRequested?.Invoke(msg,false,"ok");
             return msg;

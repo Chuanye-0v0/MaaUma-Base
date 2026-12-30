@@ -30,6 +30,137 @@ static void Check(bool value, string title)
 }
 var runs = Path.Combine(UmaPublicRuntime.BackendRoot, "runs");
 Directory.CreateDirectory(runs);
+if (args.Contains("--terminal-import"))
+{
+    ProbeTerminalImport(runs,args.Length>2 ? args[2] : null);
+    return;
+}
+
+static void ProbeTerminalImport(string runs,string? packs)
+{
+    const string opts="policies.default.career_options";
+    const string list=opts+".shared_skill_lists.terminal";
+    const string json="""{"name":"终局测试","ladder":{"tiers":[{"skills":["弧线大师","直线能手"]},{"skills":["抢占先机"]}],"avoid":["直线能手"]},"tp_budget":999,"jewel_budget":999,"spend_down":true}""";
+    var assembly=typeof(SharedSkillLibraryStore).Assembly;
+    var refresh=assembly.GetType("MFAAvalonia.Helper.SharedSkillUse",true)!
+        .GetMethod("RefreshForStart",BindingFlags.Static|BindingFlags.NonPublic)!;
+    var scratch=new SharedSkillLibraryView();
+    var other=new Window{Content=scratch,Width=1100,Height=760};
+    other.Show(); Dispatcher.UIThread.RunJobs();
+    var draft=(JObject)typeof(SharedSkillLibraryView).GetField("draft",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(scratch)!;
+    draft["name"]="仍在编辑";
+    Check(scratch.HasChanges,"independent library editor starts dirty");
+    foreach(var scenario in new[]{"uaf","larc"})
+    {
+        var build=UmaWorkflowLibraryModel.CreateBlankBuild("导入验证",null);
+        build["scenario_id"]=scenario;
+        build["purpose_id"]="direct_career";
+        var doc=UmaWorkflowLibraryModel.CompileV2(build,"direct_career");
+        var options=(JObject)doc.SelectToken(opts)!;
+        options["terminal_skills"]=false;
+        var view=new UmaWorkflowRunConfigurationEditor(doc,next=>doc=next,section:"mid_skills");
+        var host=new Window{Content=new ScrollViewer{Content=view},Width=870,Height=860};
+        host.Show(); Dispatcher.UIThread.RunJobs(); host.UpdateLayout();
+        T Find<T>(string name) where T:Control=>view.GetLogicalDescendants().OfType<T>().Single(c=>c.Name==name);
+        var editor=view.GetLogicalDescendants().OfType<UmaArcSkillPolicyEditor>().Single();
+        var action=Find<Button>("ArcTerminalImportAndUse");
+        var notice=Find<TextBlock>("ArcTerminalImportHint");
+        var mode=view.GetLogicalDescendants().OfType<ComboBox>().Single(c=>c.Name?.EndsWith("terminal_skills")==true);
+        var picker=Find<ComboBox>("SharedSkills_terminal_List");
+        var spend=Find<CheckBox>("TerminalSpendDown");
+        Check(mode.SelectedIndex==2 && action.IsEffectivelyVisible && !picker.IsEffectivelyVisible &&
+            view.GetLogicalDescendants().OfType<Button>().Any(b=>b.Name?.EndsWith("ManageSharedSkillLists")==true),
+            scenario+" import accessible in manual mode alongside original manager");
+        var method=editor.GetType().GetMethod("ImportAndUseTerminalAsync",BindingFlags.Instance|BindingFlags.NonPublic)!;
+        int confirmations=0;
+        void Import(string? text,bool accept)
+        {
+            Func<Task<string?>> read=()=>Task.FromResult(text);
+            Func<string,Task<bool>> confirm=message=>{
+                confirmations++;
+                Check(message.Contains("第 1 档")&&message.Contains("保存方案"),scenario+" explicit first tier and save confirmation");
+                return Task.FromResult(accept);
+            };
+            ((Task)method.Invoke(editor,[read,confirm])!).GetAwaiter().GetResult();
+            Dispatcher.UIThread.RunJobs();host.UpdateLayout();
+        }
+        var before=doc.DeepClone();
+        var frozen=(JObject)refresh.Invoke(null,[doc])!;
+        var priorCount=SharedSkillLibraryStore.Lists().Count;
+        Import(null,true);
+        Import("{",true);
+        Import("""{"skill_ids":["未知技能12345"]}""",true);
+        Import("""{"lists":[{"skill_ids":["专注力"]},{"skill_ids":["弧线大师"]}]}""",true);
+        Import(json,false);
+        Check(confirmations==1 && action.IsEnabled && mode.SelectedIndex==2 && JToken.DeepEquals(doc,before) &&
+              priorCount==SharedSkillLibraryStore.Lists().Count,scenario+" cancel, malformed data, unknown and multi-list do not change draft");
+        Import(json,true);
+        var name=priorCount==0?"终局测试":$"终局测试 ({priorCount+1})";
+        Check(view.TryCommitPending() && picker.IsEffectivelyVisible && picker.SelectedItem?.ToString()==name &&
+             mode.SelectedIndex==1 && spend.IsChecked==false && notice.Text!.Contains("第 1 档") &&
+             notice.Text.Contains("补学已关闭") && notice.Text.Contains("保存"),scenario+" terminal mode, list, cutoff and spend are visible");
+        var imported=doc.SelectToken(list)!;
+        Check((int?)imported["through"]==1 && (string?)imported["name"]==name &&
+            imported.SelectToken("tiers[0].skills")!.Values<string>().SequenceEqual(["cn:弧线大师"]) &&
+            (string?)imported.SelectToken("tiers[1].skills[0]")=="cn-db:202801" &&
+            (string?)imported.SelectToken("avoid[0]")=="cn:直线能手" && SharedSkillLibraryStore.Lists().Count==priorCount+1,
+            scenario+" import keeps tiers, UAF skills and ban precedence with a fresh name");
+        Check((string?)doc.SelectToken(opts+".arc_policy.stage_policy.terminal.mode")=="full_ladder" &&
+             (bool?)doc.SelectToken(opts+".terminal_skills")!=false &&
+             (bool?)doc.SelectToken(opts+".arc_policy.spend_down")==false && frozen.SelectToken(list)==null &&
+             doc.SelectToken(opts+".shared_skill_lists.mid")==null &&
+             !doc.SelectTokens("$..tp_budget").Concat(doc.SelectTokens("$..jewel_budget"))
+                 .Any(value=>value.Type==JTokenType.Integer && (int?)value==999) &&
+             scratch.HasChanges && (string?)draft["name"]=="仍在编辑",
+             scenario+" other stages, budgets, in-flight copy and unsaved library draft isolated");
+        var current=doc.DeepClone();
+        Import(json,false);
+        Import("""{"junk":0}""",true);
+        Check(JToken.DeepEquals(current,doc)&&picker.SelectedItem?.ToString()==name &&
+            SharedSkillLibraryStore.Lists().Count==priorCount+1,scenario+" existing terminal selection survives failure or cancellation");
+        Find<Button>("SharedSkills_terminal_Through2").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(view.TryCommitPending() && (int?)doc.SelectToken(list+".through")==2 && notice.Text!.Contains("第 2 档"),
+             scenario+" imported cutoff remains editable");
+        UmaWorkflowLibraryModel.CaptureV2(build,"direct_career",doc);
+        var restored=UmaWorkflowLibraryModel.CompileV2(JObject.Parse(build.ToString()),"direct_career");
+        var launched=(JObject)refresh.Invoke(null,[restored])!;
+        Check((int?)launched.SelectToken(list+".through")==2 && (string?)launched.SelectToken(list+".id")== (string?)imported["id"],
+            scenario+" saved reference survives reopening and launch projection");
+        if(scenario=="uaf"&&packs!=null)
+        {
+            ((JObject)launched.SelectToken(opts)!)["setup"]=new JObject {["character_id"]="103202"};
+            var run=assembly.GetType("MFAAvalonia.Helper.UafRunOptions",true)!;
+            var request=(JObject)run.GetMethod("BuildRequest",BindingFlags.Static|BindingFlags.NonPublic)!
+                    .Invoke(null,[launched,"127.0.0.1:65535",false,"离线",packs])!;
+            Check((string?)request["finish"]=="list" && (string?)request.SelectToken("skill_list.id")== (string?)imported["id"] &&
+                (int?)request.SelectToken("skill_list.through")==2 && (bool?)request["spend_down"]==false,
+                "UAF readback includes imported terminal cutoff and no extra Pt");
+        }
+        spend.IsChecked=true;
+        Import(json,true);
+        Check(spend.IsChecked==true && notice.Text!.Contains("补学已开启") && (int?)doc.SelectToken(list+".through")==1,
+            scenario+" existing explicit spend-down retained on replacement");
+        var storeFile=Path.Combine(runs,"shared-skill-lists.json");
+        var saved=File.ReadAllText(storeFile);
+        current=doc.DeepClone();
+        var picked=picker.SelectedItem?.ToString();
+        File.WriteAllText(storeFile,"{");
+        try
+        {
+            Import(json,true);
+            Check(File.ReadAllText(storeFile)=="{" && JToken.DeepEquals(current,doc) && picker.SelectedItem?.ToString()==picked,
+                scenario+" unreadable library preserves file and selection");
+        }
+        finally { File.WriteAllText(storeFile,saved); }
+        Func<Task<string?>> selected=()=>Task.FromResult<string?>(json);
+        Func<string,Task<bool>> leave=_=>{host.Close();return Task.FromResult(true);};
+        ((Task)method.Invoke(editor,[selected,leave])!).GetAwaiter().GetResult();
+        Check(File.ReadAllText(storeFile)==saved && JToken.DeepEquals(current,doc),
+              scenario+" detached editor cannot accept a stale import");
+    }
+    other.Close();
+}
+
 if (args.Contains("--one-harvest"))
 {
     ProbeSingleHarvest(runs);

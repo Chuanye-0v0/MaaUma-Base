@@ -16,6 +16,35 @@ public static class PacerConfigTransfer
     private const long MaxFallbackJsonBytes = 10L * 1024 * 1024;
     private static readonly string[] SecretKeys = { "api_key", "token", "secret" };
 
+    // Only operate on detached file-transfer copies. Ordinary edits and local
+    // duplicates have their own authorization and must not pass through here.
+    private static JObject ClearTransferPermissions(JObject build)
+    {
+        FactorPlanPicker.ClearTransferSpend(build);
+        // V2 stores opening refills in recipe.extra_options. Older templates
+        // may carry the same fields in overrides, cut_params or cycle_budget.
+        foreach (var field in build.Descendants().OfType<JProperty>().ToArray())
+        {
+            if (field.Name is "tp_items_enabled" or "carrots_enabled")
+                field.Value = false;
+            else if (field.Name is "max_tp_items" or "max_carrots" or "refill_operation_limit")
+                field.Value = 0;
+        }
+
+        const string parent = "parent_career";
+        if (UmaWorkflowLibraryModel.ImportedPurpose(build) == parent)
+        {
+            // A missing foreign factor ID must never fall through to this
+            // machine's shared daily rerolls. Choosing a local plan clears this.
+            if (build["mode_settings"] is not JObject modes)
+                build["mode_settings"] = modes = new JObject();
+            if (modes[parent] is not JObject settings)
+                modes[parent] = settings = (JObject)UmaWorkflowLibraryModel.DefaultModeSettings()[parent]!.DeepClone();
+            settings["factor_plan_disabled"] = true;
+        }
+        return build;
+    }
+
     public sealed record InstalledPackInfo(
         string PackId,
         string DisplayName,
@@ -48,7 +77,7 @@ public static class PacerConfigTransfer
             throw new ArgumentNullException(nameof(sourceBuild));
 
         var cleanBuild = (JObject)sourceBuild.DeepClone();
-        FactorPlanPicker.ClearTransferSpend(cleanBuild);
+        ClearTransferPermissions(cleanBuild);
         cleanBuild.Remove("id");
         cleanBuild.Remove("legacy_slots");
         // Finished horses are records in one local library. Do not share
@@ -56,25 +85,6 @@ public static class PacerConfigTransfer
         foreach (var field in cleanBuild.Descendants().OfType<JProperty>()
                      .Where(p => p.Name == "parent_selection").ToList())
             field.Remove();
-
-        if (cleanBuild["mode_settings"] is JObject modeSettings)
-        {
-            foreach (var modeProp in modeSettings.Properties())
-            {
-                if (modeProp.Value is not JObject modeObj)
-                    continue;
-                if (modeObj["cycle_budget"] is JObject cycleBudget)
-                {
-                    cycleBudget["max_tp_items"] = 0;
-                    cycleBudget["max_carrots"] = 0;
-                }
-                if (modeObj["cut_params"] is JObject cutParams)
-                {
-                    cutParams["max_tp_items"] = 0;
-                    cutParams["max_carrots"] = 0;
-                }
-            }
-        }
 
         if (cleanBuild["recipe"] is JObject recipe && recipe["ai_options"] is JObject aiOptions)
             StripSecretKeys(aiOptions);
@@ -121,8 +131,6 @@ public static class PacerConfigTransfer
 
         var defaultName = string.IsNullOrWhiteSpace(fallbackName) ? "导入的配置" : fallbackName.Trim();
         var results = new List<JObject>();
-        FactorPlanPicker.ClearTransferSpend(obj);
-
         var schema = ((string?)obj["schema_version"] ?? "").Trim();
         if (obj.Property("entry") != null || schema is "maauma.strategy_pack.v1" or "maauma.component.v1")
             throw new InvalidOperationException("仅支持培养方案数据文件。");
@@ -136,7 +144,7 @@ public static class PacerConfigTransfer
                 var envName = ((string?)obj["name"] ?? "").Trim();
                 clone["name"] = envName.Length > 0 ? envName : defaultName;
             }
-            results.Add(clone);
+            results.Add(ClearTransferPermissions(clone));
             return results;
         }
 
@@ -145,7 +153,7 @@ public static class PacerConfigTransfer
             var clone = (JObject)obj.DeepClone();
             if (string.IsNullOrWhiteSpace((string?)clone["name"]))
                 clone["name"] = defaultName;
-            results.Add(clone);
+            results.Add(ClearTransferPermissions(clone));
             return results;
         }
 
@@ -158,7 +166,7 @@ public static class PacerConfigTransfer
                 var clone = (JObject)item.DeepClone();
                 if (string.IsNullOrWhiteSpace((string?)clone["name"]))
                     clone["name"] = defaultName;
-                results.Add(clone);
+                results.Add(ClearTransferPermissions(clone));
             }
         }
 

@@ -1,10 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Newtonsoft.Json.Linq;
 using UmaCutPanel;
 
@@ -23,6 +27,11 @@ public sealed partial class UmaArcSkillPolicyEditor
     private readonly SharedSkillSelector classicList = new("classic_arc","使用此方案原有的首凯名单") {IsVisible=false};
     private readonly SharedSkillSelector seniorList = new("senior_arc","使用此方案原有清单") {IsVisible=false};
     private readonly SharedSkillSelector terminalList = new("terminal","使用此方案原有清单") {IsVisible=false};
+    private const string TerminalImportHelp="选择一个 JSON 文件，直接用于当前方案的终局学技。";
+    private readonly Button terminalImport=ActionBtn("ArcTerminalImportAndUse","导入并选用…");
+    private readonly TextBlock terminalImportHint=Note(TerminalImportHelp);
+    private readonly Grid terminalImportLine=new() {ColumnDefinitions=new("Auto,*"),ColumnSpacing=8,IsVisible=false};
+    private string? terminalImportedId;
     private bool useShared;
     internal void BindShared(JObject options, Action emit)
     {
@@ -42,6 +51,75 @@ public sealed partial class UmaArcSkillPolicyEditor
         Bind(seniorList);
         Bind(terminalList);
         RefreshUiState();
+    }
+    private static async Task<string?> ReadTerminalJson(Window owner)
+    {
+        var files=await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions {
+            Title="导入一份终局技能清单",AllowMultiple=false,
+            FileTypeFilter=[new FilePickerFileType("JSON 清单") { Patterns=["*.json"] }]
+        });
+        if(files.Count==0)return null;
+        if(files.Count!=1)throw new InvalidDataException("请一次选择一个 JSON 文件。");
+        await using var input=await files[0].OpenReadAsync();
+        using var reader=new StreamReader(input,Encoding.UTF8);
+        return await reader.ReadToEndAsync();
+    }
+
+    // Save a new library row, then bind only this editor's terminal draft.
+    internal async Task ImportAndUseTerminalAsync(Func<Task<string?>> read, Func<string,Task<bool>> confirm)
+    {
+        if(!useShared || !terminalImport.IsEnabled || TopLevel.GetTopLevel(this) is not Window owner)return;
+        var previous=terminalList.Selected;
+        var mode=terminalModePicker.SelectedIndex;
+        var spend=terminalSpendDown.IsChecked;
+        bool Current()=>TopLevel.GetTopLevel(this)==owner && terminalModePicker.SelectedIndex==mode
+            && terminalSpendDown.IsChecked==spend && JToken.DeepEquals(previous,terminalList.Selected);
+        terminalImport.IsEnabled=false;
+        try
+        {
+            var text=await read();
+            if(text==null || !Current())return;
+            var names=SharedSkillLibraryStore.Lists().OfType<JObject>().Select(item=>(string)item["name"]!);
+            if(SharedSkillLibraryStore.LoadError is string error)throw new InvalidDataException(error);
+            var rows=SharedSkillLibraryExchange.Import(JObject.Parse(text),names,out var report);
+            if(rows.Count!=1)throw new InvalidDataException("文件包含多份清单，请在「管理技能清单」中导入后选择。");
+            var row=rows[0];
+            var first=row.SelectToken("tiers[0].skills")!.Count();
+            if(!row["tiers"]!.Any(t=>t["skills"]!.HasValues))
+                throw new InvalidDataException("清单中没有可用的技能。");
+            var scope=LearnAtFinish && spend==true ? "保留原有的剩余 Pt 补学设置。" : "不补学清单外的技能。";
+            if(!await confirm(report+"\n\n将在技能库新建清单，并将当前方案改为「按清单学习后收尾」。"
+                +$"先选第 1 档（{first} 项），可另选截止档。"+scope+"\n保存方案后，新开局才会使用。") || !Current())return;
+            SharedSkillLibraryStore.Write(null,row);
+            terminalList.Apply((string)row["id"]!,1);
+            if(terminalList.SelectedId!=(string?)row["id"] || terminalList.Selected==null)
+                throw new InvalidDataException("清单已保存，请重新选择。");
+            if(!LearnAtFinish)
+            {
+                // A hidden default must not opt a previously inactive stage into extra purchases.
+                terminalSpendDown.IsChecked=false;
+                terminalModePicker.SelectedIndex=1;
+            }
+            terminalImportedId=terminalList.SelectedId;
+            RefreshTerminalImportHint();
+        }
+        catch(OperationCanceledException) { }
+        catch(Exception ex) { terminalImportHint.Text="未选用。"+ex.Message; }
+        finally { terminalImport.IsEnabled=true; }
+    }
+
+    private void RefreshTerminalImportHint()
+    {
+        if(terminalImportedId==null)return;
+        if(!LearnAtFinish || terminalList.SelectedId!=terminalImportedId || terminalList.Selected==null)
+        {
+            terminalImportedId=null;
+            terminalImportHint.Text=TerminalImportHelp;
+            return;
+        }
+        var through=(int)terminalList.Selected["through"]!;
+        var fill=terminalSpendDown.IsChecked==true?"补学已开启":"补学已关闭";
+        terminalImportHint.Text=$"已导入，学到第 {through} 档 · {fill}。请保存当前方案。";
     }
     private readonly WrapPanel seniorBudget = new();
     private readonly TextBlock classicNote = Note("");
@@ -139,6 +217,18 @@ public sealed partial class UmaArcSkillPolicyEditor
         PacerPolishTheme.StyleContentExpander(legacyStages,"旧方案赛前设置");
         Children.Add(legacyStages);
         Children.Add(StageRow("育成结束时",terminalNote,terminalModePicker));
+        terminalImportHint.Name="ArcTerminalImportHint";
+        terminalImportHint.VerticalAlignment=VerticalAlignment.Center;
+        terminalImportHint.TextWrapping=TextWrapping.Wrap;
+        Grid.SetColumn(terminalImportHint,1);
+        terminalImportLine.Children.Add(terminalImport);
+        terminalImportLine.Children.Add(terminalImportHint);
+        terminalImport.Click+=async (_,_)=>{
+            if(TopLevel.GetTopLevel(this) is Window owner)
+                await ImportAndUseTerminalAsync(()=>ReadTerminalJson(owner),
+                    message=>SharedSkillWorkspace.Confirm(owner,"导入并选用终局清单",message,"导入并选用"));
+        };
+        Children.Add(terminalImportLine);
         Children.Add(terminalList);
         Children.Add(terminalSpendDown);
         status.Name="ArcSkillListSummary";
@@ -164,6 +254,8 @@ public sealed partial class UmaArcSkillPolicyEditor
         seniorList.IsVisible=useShared&&SeniorModeKey!="skip";
         seniorList.LimitToFirst(SeniorModeKey=="t0_only");
         terminalList.IsVisible=useShared&&LearnAtFinish;
+        terminalImportLine.IsVisible=useShared;
+        RefreshTerminalImportHint();
         terminalSpendDown.IsVisible=LearnAtFinish;
         var source = classicList.SelectedId != null ? "所选清单" : legacyClassic.Count > 0 ? "首凯专用名单" : $"方案内清单（{TierNames(preservedClassicAllowedTiers)}）";
         classicNote.Text = (ClassicModeKey == "stat_rescue" ? rescue : "") + $"只看{source}。";

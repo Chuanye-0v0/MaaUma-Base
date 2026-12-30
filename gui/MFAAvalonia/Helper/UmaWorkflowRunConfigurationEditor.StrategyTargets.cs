@@ -80,7 +80,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         }
         refreshSummaries.Add(Refresh);Refresh();
         var labels=new StackPanel{Spacing=3,Children={new TextBlock{Text="技能清单",FontSize=14,FontWeight=FontWeight.SemiBold},summary}};
-        var open=new Button{Name=prefix+"OpenSkillLearning",Content="学技与收尾",Height=34,Padding=new Thickness(12,5),VerticalAlignment=VerticalAlignment.Center};open.Click+=(_,_)=>SkillLearningRequested?.Invoke();
+        var open=new Button{Name=prefix+"OpenSkillLearning",Content=kind=="cut"?"中途学技":"选择或导入清单 ›",Height=34,Padding=new Thickness(12,5),VerticalAlignment=VerticalAlignment.Center};open.Click+=(_,_)=>SkillLearningRequested?.Invoke();
         var row=new Grid{Name=prefix+"SkillListEntry",ColumnDefinitions=new("*,Auto"),ColumnSpacing=16,Margin=new Thickness(16,6)};row.Children.Add(labels);Grid.SetColumn(open,1);row.Children.Add(open);return row;
     }
     private (Control Buttons, TextBlock Message) ToolboxActions(JObject options,string kind,string policyId,string stepId,string prefix)

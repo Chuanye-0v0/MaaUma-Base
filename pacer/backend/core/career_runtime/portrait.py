@@ -282,6 +282,8 @@ class PortraitCareer:
 
     def run(self, *, allow_start=False, until_home=False, max_steps=1850):
         self.log.event('run', message=self.run_label())
+        for warning in getattr(self,'plan',{}).get('event_choice_warnings',()):
+            self.log.event('event-preference-warning', message=warning)
         self.idle=0
         self._transition_budget=None
         self.allow_start=allow_start

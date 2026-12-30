@@ -1,6 +1,8 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
 
 namespace MFAAvalonia.Helper;
@@ -104,14 +106,45 @@ internal static class CareerRunSettings
             }
             request["event_skill_preferences"]=hints;
         }
-        if(config.SelectToken("event_preferences.manual_choices") is JObject choices){
-            var result=new JObject();
-            foreach(var p in choices.Properties()){
-                var key=p.Name.Split(':');
-                var id=key.Length==4&&key[2]=="story"?key[3]:p.Name;
-                if(int.TryParse(id,out _) && (int?)p.Value is >=1 and <=5)result[id]=p.Value.DeepClone();
+        if (preferences?["manual_choices"] is JObject choices)
+            ApplyEventChoices(choices, request);
+    }
+
+    private static void ApplyEventChoices(JObject choices, JObject request)
+    {
+        var stories=new JObject();
+        var personal=new JObject();
+        var unsupported=0;
+        foreach (var choice in choices.Properties())
+        {
+            if (choice.Value.Type!=JTokenType.Integer || !int.TryParse(choice.Value.ToString(),out var index)
+                || index is <1 or >5)
+            {
+                unsupported++;
+                continue;
             }
-            request["event_choices"]=result;
+            // Character source IDs are opaque. Only the runner has the selected
+            // outfit and the current event's option order to resolve them.
+            if (Regex.IsMatch(choice.Name,@"\Aumaassistant:[0-9a-f]{16}\z"))
+            {
+                personal[choice.Name]=index;
+                continue;
+            }
+            // Reviewed JP entries can have a different choice count in CN.
+            // Do not infer story IDs from arbitrary numeric suffixes.
+            var match=Regex.Match(choice.Name,@"\A(?:support:[0-9]+:story:)?([0-9]+)\z");
+            if (!match.Success || !int.TryParse(match.Groups[1].Value,NumberStyles.None,CultureInfo.InvariantCulture,out var story))
+            {
+                unsupported++;
+                continue;
+            }
+            var id=story.ToString(CultureInfo.InvariantCulture);
+            if ((int?)stories[id] is int prior && prior!=index)
+                throw new InvalidDataException($"事件 {id} 同时指定了第 {prior} 和第 {index} 项。请在「事件偏好」统一选项，或将重复项改为「自动选择」。");
+            stories[id]=index;
         }
+        request["event_choices"]=stories;
+        if (personal.HasValues) request["personal_event_choices"]=personal;
+        if (unsupported>0) request["unsupported_event_choice_count"]=unsupported;
     }
 }

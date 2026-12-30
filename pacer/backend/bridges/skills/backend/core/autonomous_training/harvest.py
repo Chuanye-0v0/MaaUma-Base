@@ -1146,6 +1146,25 @@ class HarvestRunner:
                     self.emit(dict(type='progress',phase='harvest',
                         message='维护前的养成数据已失效，清理旧档并返回主页'))
                 action = choose_harvest_action(observed, context)
+                if (action == 'cancel_factor_reroll'
+                        and observed.get('page') == 'factor_reroll_confirm'
+                        and (context.get('factor_selection') or {}).get('pending') == {'resource': 'free', 'amount': 0}):
+                    doubtful_cost = observed.get('factor_reroll_cost')
+                    if doubtful_cost is None or (isinstance(doubtful_cost, dict) and doubtful_cost.get('resource') == 'tp'):
+                        for _ in range(2):
+                            if self.stop.wait(0.2):
+                                raise RuntimeError('operator_stop')
+                            reread = self.device.capture()
+                            if reread.get('page') != 'factor_reroll_confirm':
+                                break
+                            reread_cost = reread.get('factor_reroll_cost')
+                            reread_action = choose_harvest_action(reread, context)
+                            if reread_action == 'confirm_factor_reroll' and reread_cost == {'resource': 'free', 'amount': 0}:
+                                observed, action = reread, reread_action
+                                break
+                            observed = reread
+                            if isinstance(reread_cost, dict) and reread_cost.get('resource') == 'jewel':
+                                break
                 if action=='factor_reroll':
                     from core.factor_pages import signature
                     packet=observed.get('factor_observation') or {}

@@ -211,3 +211,167 @@ def test_r65_respects_terminal_ue_opt_in_and_locked_strategy(tmp_path):
     assert not compile_request(dict(request, finish='skip'), reference=tmp_path).get('uaf_parent_ue_finish')
     assert load_strategy('parent', plan['strategy_id'])[2] == (
         '7f7361c937a4e33de5183adb3047970edb4309165d31c3d0af1c5fe753ffafc7')
+
+
+_SKY='umaassistant:5233e628df42a299'
+_BASE_SKY='umaassistant:3d3d233f6cac8434'
+_STORY='501020715'
+
+
+@pytest.fixture
+def personal_choice(tmp_path):
+    reference=tmp_path/'cn_uaf_end'
+    reference.mkdir()
+    request=example(reference,'regular','uaf.n1l.reserve')
+    request.update(character_id='102002',event_choices={'830161003':2,'830157003':2,'830173001':1,'830173002':1},
+                   personal_event_choices={_SKY:2})
+    outfits={'102001':'あおぐもサミング','102002':'ソワレ・ド・シャトン'}
+    cards=[dict(card_id=cid,character_id='1020',name='青云天空',name_ja='セイウンスカイ',
+                outfit=outfit,outfit_ja=outfit,stat_bonus=[10,0,0,0,20]) for cid,outfit in outfits.items()]
+    for name,rows in [('roster',cards),('goals',[dict(card_id=k,goals=[dict(type='debut',turn=11)]) for k in outfits])]:
+        (reference/(name+'.json')).write_text(json.dumps(dict(entries=rows)),encoding='utf8')
+    folder=tmp_path/'event_knowledge'
+    folder.mkdir()
+    personal=folder/'umaassistant_personal_v1.json'
+    base=dict(source_id=_SKY,owner_type='character',owner_name_ja='セイウンスカイ（ソワレ．ド．シャトン）',
+              titles=dict(ja='追加の自主トレ',zh_cn='追加的自主训练'),options=[dict(index=1),dict(index=2)],
+              cn_title_alignment=dict(candidate_story_ids=['501001715',_STORY,'501020733','501020744']))
+    sources=[base,dict(base,source_id=_BASE_SKY,owner_name_ja='セイウンスカイ（あおぐもサミング）')]
+    actual=dict(story_id=_STORY,name='追加的自主训练',character_ids=['1020'],trainee_ids=[],support_ids=[],options=[])
+    rows=[actual,dict(actual,story_id='501001715',character_ids=['1001']),
+          dict(actual,story_id='501020733',trainee_ids=['102001']),
+          dict(actual,story_id='501020744',support_ids=['10104'])]
+    def run():
+        personal.write_text(json.dumps(dict(events=sources)),encoding='utf8')
+        (reference/'events.json').write_text(json.dumps(dict(entries=rows)),encoding='utf8')
+        return compile_request(request,reference)
+    return request,sources,rows,run
+
+
+@pytest.mark.parametrize('case', ['verified', 'one_story', 'duplicate_story', 'other_outfit', 'other_name',
+                                  'wrong_title', 'wrong_count', 'support_story', 'ambiguous_id'])
+def test_outfit_name_change_needs_multiple_independent_stories(personal_choice,case):
+    request,sources,rows,run=personal_choice
+    owner='セイウンスカイ（旧版衣装名）'
+    if case=='other_name':
+        owner='別のウマ娘（旧版衣装名）'
+    sources[0]['owner_name_ja']=owner
+    for n in range(1 if case=='one_story' else 2):
+        story=str(521100000+n)
+        title='限定イベント'+str(n)
+        src=dict(owner_name_ja=owner,owner_type='character',titles=dict(ja=title),
+                 options=[dict(index=1)],cn_title_alignment=dict(candidate_story_ids=[story]))
+        row=dict(story_id=story,source='cn',character_ids=['1020'],trainee_ids=['102002'],
+                 name_ja=title,options=[dict(index=1)])
+        if n==1:
+            if case=='duplicate_story':src=sources[-1]
+            if case=='other_outfit':row['trainee_ids']=['102001']
+            if case=='wrong_title':row['name_ja']='別の物語'
+            if case=='wrong_count':row['options'].append(dict(index=2))
+            if case=='support_story':row['support_ids']=['30157']
+            if case=='ambiguous_id':src['cn_title_alignment']['candidate_story_ids'].append('500000001')
+        rows.append(row)
+        sources.append(src)
+    result=run()
+    if case=='verified':
+        assert result['event_choices'][_STORY]==2
+        request['character_id']='102001'
+        assert _STORY not in run()['event_choices']
+    else:
+        assert _STORY not in result['event_choices']
+        assert result['event_choice_warnings']
+
+
+@pytest.mark.parametrize('case',['verified','foreign','wrong_title','reverse','other_family','multiple','cn','disabled'])
+def test_regional_fallback_is_only_for_verified_training_order(personal_choice,tmp_path,case):
+    from core.uaf_cn import events
+    from core.career_runtime.screen import Page
+    request,sources,rows,run=personal_choice
+    folder=tmp_path/'cn_uaf_end'
+    roster=json.loads((folder/'roster.json').read_bytes())
+    roster['entries'][1]['source']='cn' if case=='cn' else 'tw'
+    (folder/'roster.json').write_text(json.dumps(roster),encoding='utf8')
+    sources[0]['cn_title_alignment']['candidate_story_ids']=['501001715']
+    # An unrelated support with the same title is a deliberately ambiguous
+    # sample in the original fixture, not part of a clean regional match.
+    rows[3]['name']='独立的支援事件'
+    sources[0]['options']=[dict(index=1,effect_text='体力-5 直前のトレーニング ステータス+5 NPCの絆ゲージ+5'),
+                           dict(index=2,effect_text='体力+5')]
+    rows[0].update(source='tw',name='額外的自主訓練',name_ja='追加の自主トレ',aliases=[])
+    if case=='foreign':rows[0]['character_ids']=['1001']
+    if case=='wrong_title':rows[0]['name']='別のイベント'
+    if case=='other_family':sources[0]['titles']['ja']='別のイベント'
+    if case=='reverse':
+        for i,item in enumerate(reversed(sources[0]['options'])):item['index']=i+1
+        sources[0]['options'].reverse()
+    if case=='multiple':rows.append(dict(rows[0],story_id='501020999'))
+    if case=='disabled':request['personal_event_choices']={}
+    result=run()
+    if case!='verified':
+        assert _STORY not in result['event_choices']
+        return
+    assert result['event_choices'][_STORY]==2
+    assert result['personal_event_option_counts']=={_STORY:2}
+    for title in ('追加的自主训练','额外的自主训练','額外的自主訓練'):
+        page=Page(None,dict(tokens=[dict(text=title,confidence=.99,bbox=[150,250,520,270])]))
+        # Only the selected character may bind this family's regional title.
+        row=events.lookup(tmp_path/'uaf',page,result,2)
+        assert row and row['story_id']==_STORY
+
+
+def test_personal_choice_binds_only_own_story_after_title_join(personal_choice):
+    request,sources,rows,run=personal_choice
+    expected=dict(request['event_choices'])
+    request['personal_event_choices'][_BASE_SKY]=1
+    selected=run()
+    assert selected['event_choices']=={**expected,_STORY:2}
+    assert selected['personal_event_option_counts']=={_STORY:2}
+    assert request['event_choices']==expected and 'event_choice_warnings' not in selected
+    request['personal_event_choices']={_SKY:2}
+    request['character_id']='102001'
+    other=run()
+    assert other['event_choices']==expected and 'personal_event_option_counts' not in other
+    assert 'event_choice_warnings' not in other
+
+
+@pytest.mark.parametrize('bad',['ambiguous','title','foreign','count','candidate','unknown','owner','index','unknown_owner'])
+def test_personal_choice_unresolved_preserves_support_choices(personal_choice,bad):
+    request,sources,rows,run=personal_choice
+    if bad=='ambiguous':rows[2]['trainee_ids']=['102002']
+    if bad=='title':rows[0]['name']='另一个事件'
+    if bad=='foreign':rows[0]['character_ids']=['1001']
+    if bad=='count':rows[0]['options']=[dict(index=i) for i in (1,2,3)]
+    if bad=='candidate':sources[0]['cn_title_alignment']['candidate_story_ids']=[]
+    if bad=='unknown':sources.pop(0)
+    if bad=='owner':sources[0]['owner_type']='sapoka'
+    if bad=='index':request['personal_event_choices'][_SKY]=3
+    if bad=='unknown_owner':sources[0]['owner_name_ja']='セイウンスカイ（不明）'
+    plan=run()
+    assert plan['event_choices']==request['event_choices']
+    assert plan['event_choice_warnings'] and 'personal_event_option_counts' not in plan
+
+
+def test_personal_conflict_never_overwrites_numeric(personal_choice):
+    from core.uaf_cn.device import Hold
+    request,sources,rows,run=personal_choice
+    request['event_choices'][_STORY]=1
+    with pytest.raises(Hold,match='冲突'):
+        run()
+    request['event_choices'][_STORY]=2
+    assert run()['event_choices'][_STORY]==2
+
+
+def test_unsupported_count_without_catalog_does_not_change_legacy_request(tmp_path):
+    from core.uaf_cn.device import Hold
+    request=example(tmp_path,'parent','uaf.w2.parent')
+    baseline=compile_request(request,tmp_path)
+    assert compile_request(dict(request,personal_event_choices={},unsupported_event_choice_count=0),tmp_path)==baseline
+    warned=compile_request(dict(request,unsupported_event_choice_count=3),tmp_path)
+    assert len(warned['event_choice_warnings'])==1 and '3' in warned.pop('event_choice_warnings')[0]
+    assert warned==baseline
+    unavailable=compile_request(dict(request,personal_event_choices={_SKY:2}),tmp_path)
+    assert '无法读取' in unavailable.pop('event_choice_warnings')[0] and unavailable==baseline
+    for fields in [dict(unsupported_event_choice_count=-1),dict(unsupported_event_choice_count=True),
+                   dict(personal_event_choices={_SKY:True}),dict(personal_event_choices={'secret':1})]:
+        with pytest.raises(Hold,match='角色事件'):
+            compile_request(dict(request,**fields),tmp_path)

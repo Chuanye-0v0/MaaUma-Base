@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.44",
+  "based_on_version": "0.8.45",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2580,12 +2580,14 @@
     "pacer/backend/core/uaf_cn/adapter.py",
     "pacer/backend/core/uaf_cn/assets.py",
     "pacer/backend/core/uaf_cn/device.py",
+    "pacer/backend/core/uaf_cn/event_identity.py",
     "pacer/backend/core/uaf_cn/event_routes.py",
     "pacer/backend/core/uaf_cn/events.py",
     "pacer/backend/core/uaf_cn/final_ue.py",
     "pacer/backend/core/uaf_cn/finish.py",
     "pacer/backend/core/uaf_cn/opening.py",
     "pacer/backend/core/uaf_cn/parent_ue.py",
+    "pacer/backend/core/uaf_cn/personal_events.py",
     "pacer/backend/core/uaf_cn/pilot.py",
     "pacer/backend/core/uaf_cn/plan.py",
     "pacer/backend/core/uaf_cn/policy.py",

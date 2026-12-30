@@ -291,6 +291,10 @@ def compile_request(request,reference=REFERENCE):
         raise Hold('画面卡死重启开关无效')
     if request.get('uaf_restart_on_stall'):
         local['uaf_restart_on_stall'] = True
+    if 'personal_event_choices' in request or 'unsupported_event_choice_count' in request:
+        from .personal_events import resolve_choices
+        events, metadata = resolve_choices(request, reference, roster, cid, events)
+        local.update(metadata)
     if 'running_style' in request or 'race_running_styles' in request:
         from ..auto_trainer.larc_custom_race_catalog import normalize_running_style
         try:

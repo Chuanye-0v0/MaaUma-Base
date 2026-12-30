@@ -18,6 +18,14 @@ public sealed partial class UmaPacerView
     // Presentation only: the state, enabled flags and commands are still owned by
     // Render(), Submit(), and the existing workflow/record selectors.
     public event Action? ConnectionSettingsRequested;
+    internal event Action<bool>? ConnectionHelpChanged;
+    internal bool ConnectionHelpNeeded => overviewGoConnection.IsVisible || !endpointAllowed(context().Endpoint);
+
+    private void SetConnectionHelp(bool needed)
+    {
+        overviewGoConnection.IsVisible=needed;
+        ConnectionHelpChanged?.Invoke(needed);
+    }
 
     private Control? overviewMetricsCard, overviewRecordsCard;
     private StackPanel? overviewPreflightDisclosure;
@@ -290,7 +298,7 @@ public sealed partial class UmaPacerView
         hint.Text=message;
         if(!pacerCenter)return;
         var endpoint=context().Endpoint;
-        overviewGoConnection.IsVisible=!endpointAllowed(endpoint);
+        SetConnectionHelp(!endpointAllowed(endpoint));
         DisplayStartReason(message);
         PrimaryRunStateChanged?.Invoke(start.Content?.ToString()??"开始新一轮",false,
             Active.Contains(snapshot.Obj("control").Str("state")??"idle"));
@@ -336,7 +344,7 @@ public sealed partial class UmaPacerView
             workflowLibrary?.MissingStrategy is string missing?$"当前策略 {missing} 不可用，请在上方复制并改用 2.3 或切换配置。":
             !ready?"当前配置尚未就绪，请检查育成配置。":"当前状态待确认，暂时无法开始";
         if(!string.IsNullOrWhiteSpace(commandError)&&!start.IsEnabled&&endpointValid&&ready&&!busy&&!pending)reason=RuntimeText(commandError);
-        overviewGoConnection.IsVisible=!endpointValid||connection.Failed;
+        SetConnectionHelp(!endpointValid||connection.Failed);
         if(string.IsNullOrWhiteSpace(reason)&&connection.Failed)reason="模拟器连接异常，请检查设备和端口。";
         DisplayStartReason(reason);
     }
