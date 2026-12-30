@@ -2,6 +2,7 @@
 import time
 import json
 from core.location_navigation import navigate_runner
+from core.race_resume import resume_identity
 from pathlib import Path
 from core.legend_race.runner import LegendRaceRunner
 from core.action_recovery import ObservationTimeout, ReobserveRequired, ReobserveBudget
@@ -18,10 +19,12 @@ class DailyLegendRunner(LegendRaceRunner):
         self.connection_recovered = False
         self.prepare_entry = prepare_entry
         self.resumed_playback = False
+        self.recovered_existing_races = 0
 
     def _act(self, action):
         source_page = self.current.get('page')
         budget = ReobserveBudget(limit=3, seconds=30)
+        stale_reads = 0
         while True:
             try:
                 return super()._act(action)
@@ -32,6 +35,18 @@ class DailyLegendRunner(LegendRaceRunner):
                 self.current = budget.accept(error)
                 super()._act('close_legend_help')
                 self._wait({source_page}, 'legend_help_return_unverified')
+            except RuntimeError as error:
+                outcome = getattr(error, 'action_outcome', {})
+                if action != 'dismiss_rank' or source_page != 'rank_overlay' or (not self.pending) or (str(error) != 'stale_frame') or (stale_reads >= 2) or (outcome.get('action_id') != action) or (outcome.get('observed_page') != source_page) or (outcome.get('execution_status') != 'not_executed') or (outcome.get('input_attempts') != 0) or (outcome.get('acknowledged_inputs') != 0) or (self.device.output_dir / 'dismiss_rank-submitted.json').exists():
+                    raise
+                stale_reads += 1
+                self._capture()
+                if self.current.get('endpoint') != self.device.endpoint:
+                    raise
+                if self.current.get('page') in {'victory', 'defeat', 'trophy', 'rewards'}:
+                    return
+                if self.current.get('page') != source_page or action not in self.current.get('actions', {}):
+                    raise
 
     def _resume_sale_return(self):
         directory = self.device.output_dir
@@ -132,6 +147,8 @@ class DailyLegendRunner(LegendRaceRunner):
         super()._wait(pages, reason, race, transient_pages)
 
     def _recover_session(self, observed=None):
+        if getattr(self.device, 'existing_resume', None):
+            raise RuntimeError('existing_race_session_interrupted')
         recovery = self.recover_connection(observed)
         if not recovery or recovery.get('ok') is not True:
             return False
@@ -216,7 +233,33 @@ class DailyLegendRunner(LegendRaceRunner):
             self._play_race()
         else:
             self._continue_playback()
-        self._settle(getattr(self, 'resume_outcome', None))
+        self._settle('existing' if getattr(self.device, 'existing_resume', None) else getattr(self, 'resume_outcome', None))
+
+    def _resume_existing(self):
+        identity = resume_identity(self.current)
+        if not identity or identity['endpoint'] != self.device.endpoint or identity['difficulty'] != '困难' or (self.current.get('event') != {'course': identity['course']}) or self.pending or self.recovered_existing_races or (self.initial_tickets is not None):
+            raise RuntimeError('daily_legend_existing_race_unverified')
+        self.device.output_dir = self.output / 'existing-race'
+        self.device.output_dir.mkdir(exist_ok=False)
+        self.device.existing_resume = identity
+        self.event = self.device.event = {'course': identity['course']}
+        self.device.horse = dict(name=identity['name'], score=identity['score'])
+        self.pending = self.device.pending_resume_verified = True
+        self.settlement_pages = type(self).settlement_pages | {'daily_legend_list', 'home', 'races', 'events'}
+        self._resume_inflight()
+        self.settlement_pages = type(self).settlement_pages
+        self.device.output_dir = self.output
+        self.device.existing_resume = self.device.horse = self.device.event = self.event = None
+        self.pending = self.device.pending_resume_verified = self.device.target_verified = False
+        self.resumed_playback = False
+        self.seen_event = {}
+        self.recovered_existing_races += 1
+        self.stage = 'existing_race_settled'
+        self._persist()
+
+    def _record_settlement(self, outcome):
+        if not getattr(self.device, 'existing_resume', None):
+            super()._record_settlement(outcome)
 
     def _play_race(self):
         results = {'rank_overlay', 'victory', 'defeat', 'trophy', 'rewards'}
@@ -277,6 +320,8 @@ class DailyLegendRunner(LegendRaceRunner):
         super()._settle(outcome)
 
     def _remember_event(self):
+        if getattr(self.device, 'existing_resume', None):
+            return
         if not self.device.target_verified and not self.pending and self.current.get('page') == 'details':
             return
         if self.event and self.current.get('page') in {'selection', 'sort', 'lineup', 'items'}:
@@ -320,7 +365,7 @@ class DailyLegendRunner(LegendRaceRunner):
     def _navigate_list(self, reason, *, pending=False):
         routes = dict(home='open_races', races='open_events', events='open_legend', details='cancel_details', legend='back_to_opponents')
         targets = {'daily_legend_list', 'daily_legend_complete'}
-        if pending:
+        if pending or (self.initial_tickets is None and (not self.recovered_existing_races)):
             targets.add('race_resume')
         interrupts = {'daily_legend_help', 'limited_sale', 'connection_interrupted'}
         for _ in range(3):
@@ -335,6 +380,9 @@ class DailyLegendRunner(LegendRaceRunner):
             self._read_tickets()
             return
         self._navigate_list('daily_legend_navigation_not_observed')
+        if self.current['page'] == 'race_resume':
+            self._resume_existing()
+            self._navigate_list('daily_legend_return_after_existing_race_unverified')
         self._read_tickets()
         if self.remaining == 0:
             return
@@ -400,7 +448,7 @@ class DailyLegendRunner(LegendRaceRunner):
                 self._wait({'rank_overlay', 'victory', 'defeat', 'trophy', 'rewards'}, 'race_result_unknown', race=True)
             self._settle(self.resume_outcome)
         else:
-            self._wait({'home', 'races', 'events', 'legend', 'daily_legend_list', 'daily_legend_complete', 'details'}, 'page_unverified')
+            self._wait({'home', 'races', 'events', 'legend', 'daily_legend_list', 'daily_legend_complete', 'details', 'race_resume'}, 'page_unverified')
             self._navigate()
 
     def _return_home(self):
@@ -428,7 +476,7 @@ class DailyLegendRunner(LegendRaceRunner):
         if self.remaining == 0:
             self._return_home()
             self._wait({'home'}, 'home_not_observed')
-            return 'all_remaining_finished' if self.races else 'no_remaining_tickets'
+            return 'all_remaining_finished' if self.races or self.recovered_existing_races else 'no_remaining_tickets'
         while self.remaining:
             self._check_stop()
             self.device.output_dir = self.output / f'race-{len(self.races) + 1:03d}'
@@ -451,6 +499,8 @@ class DailyLegendRunner(LegendRaceRunner):
         self.resume_from = resume_from
         result = super().run()
         result.update(kind='daily_legend', opponent=self.device.target, last_observation=self.current)
+        if self.recovered_existing_races:
+            result['recovered_existing_races'] = self.recovered_existing_races
         if resume_from is not None:
             result.update(legend_output_dir=str(self.output.resolve()), resumed_from=str(resume_from))
         return result

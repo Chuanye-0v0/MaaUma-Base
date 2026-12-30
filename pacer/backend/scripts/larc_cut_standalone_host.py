@@ -169,8 +169,13 @@ def self_test():
         assert extra is not None
         selected=score_library_event(extra,state,UGParentGoal.default(),context,2)
         assert selected['choice_index']==2 and selected['event_policy_version']=='larc_events_v5'
+        # Only the bundled package directory is shared with the daily host.
+        # Pacer still owns its interpreter and backend. No system Python fallback.
+        shared=ROOT.parent.parent/'runtime/Lib/site-packages'
         for module in (cv2,np,onnxruntime):
-            assert Path(module.__file__).resolve().is_relative_to(ROOT.parent)
+            location=Path(module.__file__).resolve()
+            assert (location.is_relative_to(ROOT.parent) or
+                    (ROOT.parent.name=='pacer' and location.is_relative_to(shared/module.__name__)))
         assert Path(sys.executable).resolve().is_relative_to(ROOT.parent)
     return {'ok':True,'python':sys.version.split()[0],'opencv':cv2.__version__,
         'alpha':BALANCED_BASELINE,'beta':BALANCED_EXPERIMENTAL,'event_presets':3,'reviewed_events':len(events),

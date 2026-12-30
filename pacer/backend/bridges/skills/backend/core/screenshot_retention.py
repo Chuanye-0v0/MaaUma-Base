@@ -95,6 +95,12 @@ def _settled(result, complete):
         return False
     return result.get('pending') is False or result.get('intentional_yield') is True
 
+def protected_capture_path(path):
+    # Never reclaim assets, panel data or installed distributions as captures.
+    reserved = {'support-card-library', 'standalone-panel', 'dist'}
+    return any(part.rstrip(' .').casefold() in reserved for part in path.parts)
+
+
 def full_capture_enabled():
     root = Path(__file__).resolve().parents[1]
     if root.name == 'backend':
@@ -119,6 +125,7 @@ class CaptureStore:
 
     def __init__(self, directory, full=False, *, archive=True):
         self.root = Path(directory).resolve()
+        self.protected = protected_capture_path(self.root) or protected_capture_path(Path(directory))
         self.archive = archive
         self.full = full if archive else False
         self.frames = {}
@@ -207,7 +214,7 @@ class CaptureStore:
     def _remove(self, path):
         original = self.frames.get(path)
         try:
-            if original is None or self.root.resolve() != self.root or path.is_symlink() or (path.resolve().parent != self.root):
+            if self.protected or original is None or self.root.resolve() != self.root or path.is_symlink() or (path.resolve().parent != self.root):
                 return
             stat = path.stat()
             if (stat.st_size, stat.st_mtime_ns) != original[:2]:
@@ -300,6 +307,8 @@ class CaptureStore:
             self._remove(path)
 
     def finish(self, complete, result):
+        if self.protected:
+            return
         if not self.archive:
             keep = set() if _settled(result, complete) else self.needed_working(result) | self.pinned | self.proof_group | self.transaction_frames()
             for path in set(self.frames) - keep:

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import time
+from core.screenshot_retention import protected_capture_path
 from desktop.screenshot_archive import DAY, REF_KEYS, Policy, io_path, _read, _token, _reparse, _inside, _pending, apply
 
 _logger = logging.getLogger(__name__)
@@ -173,7 +174,7 @@ class Archive:
             if self.expired():
                 self.report['budget_exhausted'] = True
                 break
-            if any((_inside(unit, p) for p in protected)):
+            if protected_capture_path(unit) or any((_inside(unit, p) for p in protected)):
                 continue
             stamp = self.tokens.get(terminal)
             if stamp is None or self.now - stamp[3] / 1000000000.0 < DAY:
@@ -190,7 +191,7 @@ class Archive:
                         for e in entries:
                             p = directory / e.name
                             if e.is_dir(follow_symlinks=False):
-                                if not _reparse(p) and e.name.lower() not in {'fixtures', 'fixture', '__pycache__'}:
+                                if not _reparse(p) and not protected_capture_path(p) and e.name.lower() not in {'fixtures', 'fixture', '__pycache__'}:
                                     stack.append(p)
                             elif e.name.lower().endswith('.png') and (not e.is_symlink()):
                                 images.append(p)

@@ -121,7 +121,7 @@ def dismiss_unowned_reversible_modal(career, p) -> bool:
     if p.has('^外出确认$') and p.has('是否外出') and p_act not in ('ryoka_outing', 'outing'):
         cancel = p.point('^取消$', 740, 930, 50, 360) or (202, 835)
         updates = dict(outing_requested=None, outing_confirmed_turn=None, no_friend_outing_turn=turn)
-        if (st.get('outings') or 0) == 0:
+        if getattr(career, 'scenario', None) != 'uaf' and (st.get('outings') or 0) == 0:
             updates['unlocked'] = False
         career.save(**updates)
         career.log.event(

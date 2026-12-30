@@ -28,6 +28,7 @@ GUIDE_PAGES = {'unknown', 'loading', 'home', 'missions', 'gifts', 'shop_menu', '
                'arena', 'races', 'schedule', 'race_help', 'daily_races', 'daily_details', 'selection'}
 
 def authorize(action, current, expected, context):
+    from core.race_resume import resume_identity
     if current.get('endpoint') != expected.get('endpoint') or current.get('endpoint') != _public_endpoint():
         raise RuntimeError('daily_endpoint_not_bound')
     if not expected.get('frame_sha256') or not current.get('frame_sha256'):
@@ -80,14 +81,20 @@ def authorize(action, current, expected, context):
             raise RuntimeError('daily_horse_not_bound')
     if action == 'enable_multi' and (current.get('multi_enabled') is not False or expected.get('multi_enabled') is not False or current.get('multi_available') is not True or (context.get('pending') is True)):
         raise RuntimeError('daily_multi_toggle_unverified')
-    if action == 'resume_race':
+    existing = context.get('existing_race')
+    if existing:
+        if action not in {'resume_race', 'start_race', 'select_portrait', 'confirm_portrait', 'run_race', 'scroll_lineup_top', 'skip_race', 'next_result', 'next_rewards', 'cancel_limited_sale'} or existing.get('endpoint') != current['endpoint'] or existing.get('course') != '月光奖' or (context.get('pending') is not True) or (context.get('horse') != dict(name=existing.get('name'), score=existing.get('score'))) or any((o.get('course') not in (None, '月光奖') or o.get('difficulty') not in (None, existing.get('difficulty')) or o.get('race_horse') not in (None, existing['name']) for o in (current, expected))):
+            raise RuntimeError('daily_existing_race_not_bound')
+        if action == 'resume_race' and (not (context.get('stage') == 'existing_race' and resume_identity(current) == existing == resume_identity(expected))):
+            raise RuntimeError('daily_resume_horse_not_bound')
+    if action == 'resume_race' and (not existing):
         horse = context.get('horse') or {}
         if not same('resume_horse_name', 'resume_horse_score') or current.get('resume_horse_name') != horse.get('name') or current.get('resume_horse_score') != horse.get('score') or (context.get('race_cost') != 1) or (context.get('selection_confirmed') is not True):
             raise RuntimeError('daily_resume_horse_not_bound')
     if action == 'continue_lineup':
         if not context.get('horse') or context['horse']['name'] not in current.get('lineup_names', []):
             raise RuntimeError('daily_lineup_not_bound')
-    if action in {'start_race', 'run_race', 'scroll_lineup_top'}:
+    if action in {'start_race', 'run_race', 'scroll_lineup_top'} and (not existing):
         if not context.get('horse') or context.get('selection_confirmed') is not True or context.get('race_cost') != 1 or (type(context.get('tickets')) is not int) or (context['tickets'] <= 0) or (context.get('tickets_after') != context['tickets'] - 1):
             raise RuntimeError('daily_submitted_horse_not_bound')
     if action in {'enter_race', 'enter_multi'}:

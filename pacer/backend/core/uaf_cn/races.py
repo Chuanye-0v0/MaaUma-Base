@@ -1,5 +1,6 @@
 """CN race-day and UAF meet routes. Clock handling belongs to the common race host."""
 import re
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -87,6 +88,41 @@ def _blue_grade_badge(image):
         return False
     h,s,v = cv2.split(cv2.cvtColor(image[372:406, 16:120], cv2.COLOR_BGR2HSV))
     return float(((h>=96)&(h<=121)&(s>=78)&(v>=135)).mean()) > .47
+
+
+def _green_giii_badge(image):
+    """Read the G and all three white strokes on the 720p confirmation ribbon."""
+    if image is None or image.shape != (1280, 720, 3):
+        return False
+    # The two-pixel gaps must be present. Neither green alone nor a count
+    # of bright areas anywhere in the race illustration identifies this grade.
+    h, s, v = cv2.split(cv2.cvtColor(image[372:414, 36:111], cv2.COLOR_BGR2HSV))
+    green = (h >= 55) & (h <= 78) & (s >= 85) & (v >= 135)
+    if green.mean() < .45:
+        return False
+    ink = ((s <= 80) & (v >= 186)).astype(np.uint8)
+    stats = cv2.connectedComponentsWithStats(ink, connectivity=8)[2][1:]
+    letters = [(x,y,w,height) for x,y,w,height,area in stats
+               if 5 <= x <= 16 and 18 <= w <= 28 and 23 <= height <= 32
+               and .36 <= area/(w*height) <= .80]
+    bars = sorted((x,y,w,height) for x,y,w,height,area in stats
+                  if 35 <= x <= 66 and 4 <= w <= 8 and 22 <= height <= 30
+                  and area >= .86*w*height)
+    if len(letters) != 1 or len(bars) != 3:
+        return False
+    gx, gy, gw, gh = letters[0]
+    if not 2 <= bars[0][0] - gx - gw <= 9:
+        return False
+    for x, y, w, height in bars:
+        if abs(y - gy) > 3 or abs(y + height - gy - gh) > 3:
+            return False
+    for (x,y,w,height), (nx,ny,_,nh) in zip(bars, bars[1:]):
+        if not (6 <= nx-x <= 10 and 1 <= nx-x-w <= 4):
+            return False
+        gap = green[max(y,ny)+2:min(y+height,ny+nh)-2, x+w:nx]
+        if gap.mean() < .40:
+            return False
+    return True
 
 
 def _same_open_course(text, row):
@@ -288,6 +324,83 @@ def _listed_plaque(p, row, *, marked=None):
             if point:
                 return point
     return None
+
+
+@lru_cache(maxsize=1)
+def _fan_course_facts():
+    """Read-only confirmation evidence. Never extend the selectable race list."""
+    from .plan import REFERENCE, race_map, read
+
+    catalog = tuple(race_map().values())
+    venues = {r['venue']: ('大井' if r['venue'] == 'oi' else r['venue_zh']) for _, r in catalog}
+    rows = {(day, _race_title(r['name_zh_cn']), r['grade'], r['surface_zh'],
+             r['distance_m'], venues[r['venue']], str(r['apk_code'])) for day, r in catalog}
+    # Ordinary OPs may be absent from race_map. Only join a localized race
+    # goal to the verified calendar by race ID, date, surface and distance.
+    try:
+        calendar = read(REFERENCE.parents[1] / 'bridges/skills/backend/data/race_calendar/cn_standard_v1.json')
+        courses = {}
+        for row in calendar['entries']:
+            if (row.get('grade') == 'OP' and row.get('schedule_status') == 'verified'
+                    and row.get('career_time') and row.get('venue') in venues):
+                key = (row['apk_file_ref'].removesuffix('.png'), row['career_time']['global_turn'] - 1,
+                       row['surface'], row['distance_m'])
+                courses.setdefault(key,set()).add(venues[row['venue']])
+        op_rows = set()
+        for character in read(REFERENCE / 'goals.json')['entries']:
+            for goal in character['goals']:
+                if goal.get('type') != 'race' or goal.get('grade') != 'OP' or goal.get('source') != 'cn':
+                    continue
+                key = str(goal['race_id']), goal['turn'], goal['surface'], goal['distance_m']
+                for venue in courses.get(key, ()):
+                    op_rows.add((key[1], _race_title(goal['name']), 'OP', {'turf':'草地','dirt':'泥地'}[key[2]],
+                                 key[3], venue, key[0]))
+        rows.update(op_rows)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # Optional localized OP data cannot block the original title checks.
+    return frozenset(rows)
+
+
+def _reread_fan_plaque(eyes, p, race, details):
+    """A one-glyph disagreement can request two exact reads, never authorize entry."""
+    card, turn = race['fan_card'], race['turn']
+    title = _race_title(card['name'])
+    if (_course_bound(card) or card.get('suitable') is not True or race.get('goal') or race.get('retry_phase')
+            or len(title) < 4 or title != _race_title(race['name'])
+            or not callable(getattr(eyes, 'read', None)) or type(turn) is not int or not 12 <= turn < 72
+            or not p.has('^参赛确认$|^出赛确认$', 280, 370) or not p.has('参加比赛|是否参赛|要参赛')
+            or p.has('支付|购买|充值|消耗|使用道具|闹钟|连续参赛|放弃|重试')
+            or _race_date_mismatch(p, turn) or parse_turn(details) not in (None, turn)):
+        return False
+    grade = 'OP' if card.get('open_grade') and card.get('grade') == 'other' else card.get('grade')
+    badges = {'OP' if s in ('OP', '公开赛') else _badge_grade(s)
+              for s, x, y in p.labels if 340 <= y <= 494 and x < 151}
+    year = ('初级|新手', '经典', '高级|资深')[turn//24]
+    if badges - {None} != {grade} or not re.search(rf'(?:{year})级?0?{turn%24//2+1}月', details):
+        return False
+    tokens = [token for token in p.info.get('tokens', ()) if token['confidence'] >= .56
+              and 460 <= (token['bbox'][1]+token['bbox'][3])/2 < 612]
+    if len(tokens) != 1:
+        return False
+    text = _race_title(tokens[0]['text'])
+    x, y, right, bottom = tokens[0]['bbox']
+    if (len(text) != len(title) or sum(a != b for a,b in zip(text, title)) != 1
+            or abs((x+right)/2 - 360) > 65 or x < 15 or right > 705):
+        return False
+    facts = _fan_course_facts()
+    key = turn, title, grade, card['surface'], card['meters']
+    candidates = {row[5:] for row in facts if row[:5] == key}
+    if len(candidates) != 1 or any(row[1] == text for row in facts):
+        return False
+    venue, _ = candidates.pop()
+    if f"{venue}{card['surface']}{card['meters']}米" not in details:
+        return False
+    boxes = [(x-dx, y-dy, right+dx, bottom+dy) for dx,dy in ((10,6), (14,7))]
+    try:
+        readings = eyes.read(p.im, boxes, .90)
+    except (cv2.error, OSError, ValueError):
+        return False
+    return len(readings) == 2 and all(_race_title(s) == title for s in readings)
 
 
 def _single_heading_slip(title, heading):
@@ -717,7 +830,9 @@ class Races(RaceControls):
             target = _race_title(card['name'])
             return (super().confirmed_race_title(p,race)
                     or p.has('^'+re.escape(card['name'])+'$',320,670,70,660)
-                    or bool(target and target in _joined_plaque_text(p.labels,320,671,70,660)))
+                    or bool(target and target in _joined_plaque_text(p.labels,320,671,70,660))
+                    or (not self.state.get('pending') and
+                        _reread_fan_plaque(getattr(self, 'eyes', None), p, race, details)))
         row = self._planned_race_row(race['name'])
         exact = super().confirmed_race_title(p,race)
         if not row:
@@ -734,7 +849,15 @@ class Races(RaceControls):
         badges = {label for label,x,y in p.labels if 340 <= y <= 494 and x < 151}
         grades = {_badge_grade(label) for label in badges} - {None}
         if grades and grades != {row['grade']}:
-            return False
+            # OCR sometimes merges two I strokes. Reconcile only that conflict,
+            # never an unknown title, a different course, or a mismatched date.
+            return (grades == {'G2'} and row['grade'] == 'G3' and exact
+                    and not self.state.get('pending') and not race.get('retry_phase')
+                    and p.has('^参赛确认$|^出赛确认$', 280, 370)
+                    and p.has('^GII$', 371, 416, 32, 115)
+                    and not p.has('^OP$|^公开赛$', 340, 494, 0, 151)
+                    and not _race_date_mismatch(p, race['turn'])
+                    and _same_open_course(course, row) and _green_giii_badge(p.im))
         if exact or any(target_visible(p, alias) for alias in row.get('ocr_names', ())):
             return True
         venue = {'oi':'大井'}.get(row['venue_zh'], row['venue_zh'])

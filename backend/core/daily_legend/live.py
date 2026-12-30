@@ -7,6 +7,7 @@ import hashlib
 from functools import lru_cache
 from pathlib import Path
 from core.daily_legend.catalog import opponent
+from core.race_resume import resume_identity, resume_prompt
 from core.daily_legend.listing import locate, authorize_list, help_close
 from core.legend_race.live import LegendRaceDevice
 from core.legend_race.observer import observe
@@ -62,6 +63,13 @@ def fast_display(raw, image, ocr, event=None, pending=False):
         return None
     if matches('rank-click', 315, 1025) and matches('rank-suffix', 412, 746):
         return ready(dict(result, page='rank_overlay', actions={'dismiss_rank': {'point': [360, 1055]}}))
+    if _rank_suffix_score(gray) >= 0.95:
+        band = crop_tokens(image, ocr, (175, 687, 561, 935))
+
+        def glyph(name, left, right):
+            return any((t['confidence'] >= 0.9 and t['text'].strip() == name and (left <= t['bbox'][0] < t['bbox'][2] <= right) and (700 <= t['bbox'][1] < t['bbox'][3] <= 915) for t in band))
+        if glyph('第', 180, 350) and glyph('名', 380, 560):
+            return ready(dict(result, page='rank_overlay', tokens=band, actions={'dismiss_rank': {'point': [360, 820]}}))
     if matches('trophy-title', 200, 270) and matches('trophy-close', 285, 885):
         return ready(dict(result, page='trophy', victory=True, actions={'close_trophy': {'point': [360, 920]}}))
     return None
@@ -73,16 +81,13 @@ def daily_observation(raw, image, tokens, number, event=None, listing=None):
 
     def region(left, top, right, bottom, confidence=0.95):
         return [t for t in tokens if t['confidence'] >= confidence and left <= t['bbox'][0] < t['bbox'][2] <= right and (top <= t['bbox'][1] < t['bbox'][3] <= bottom)]
-    if any((t['text'].replace(' ', '') == '继续比赛' for t in region(240, 360, 480, 450))) and any((t['text'].replace(' ', '') == '参赛中的优俊少女' for t in region(15, 520, 250, 575))):
-        courses = [re.fullmatch('(.+?)困难', t['text'].replace(' ', '')) for t in region(20, 450, 450, 525, 0.9)]
-        courses = [m.group(1) for m in courses if m]
-        names = region(250, 610, 510, 650)
-        scores = [t['text'].replace(',', '') for t in region(380, 650, 520, 720) if re.fullmatch('[\\d,]+', t['text'])]
-        buttons = [t for t in region(390, 760, 680, 900) if t['text'] == '继续']
-        result.update(page='race_resume', actions={}, event={})
-        if len(courses) == len(names) == len(scores) == len(buttons) == 1:
-            x0, y0, x1, y1 = buttons[0]['bbox']
-            result.update(event={'course': courses[0]}, resume_horse_name=names[0]['text'], resume_horse_score=int(scores[0]), actions={'resume_race': {'point': [(x0 + x1) // 2, (y0 + y1) // 2]}})
+    prompt = resume_prompt(image, tokens)
+    if prompt:
+        result.update(prompt, event={})
+        if prompt.get('difficulty') == '困难' and prompt.get('resume_course') not in ('月光奖', '木星杯', '团队赛事', '团队竞技场'):
+            result['event'] = {'course': prompt['resume_course']}
+        else:
+            result['actions'] = {}
         return result
     for action in ('view_result', 'start_race', 'run_race'):
         if action in result['actions']:
@@ -178,6 +183,7 @@ def daily_observation(raw, image, tokens, number, event=None, listing=None):
     return result
 
 class DailyLegendDevice(LegendRaceDevice):
+    existing_resume = None
     additional_predecessors = {action: ('start_race',) for action in ('continue_victory', 'close_trophy', 'continue_rewards')}
     additional_predecessors['dismiss_rank'] = ('view_result', 'run_race', 'start_race')
     additional_predecessors['continue_sale_rewards'] = ('continue_rewards',)
@@ -213,7 +219,7 @@ class DailyLegendDevice(LegendRaceDevice):
     def read_observation(self, raw, image, navigation):
         if image.shape[:2] != (1280, 720):
             raise RuntimeError('portrait_720_required')
-        pending = getattr(self, 'target_verified', False) and bool(getattr(self, 'horse', None))
+        pending = bool((getattr(self, 'target_verified', False) or self.existing_resume) and getattr(self, 'horse', None))
         fast = fast_display(raw, image, self.ocr, self.event, pending)
         if fast and fast['frame_sha256'] != getattr(self, '_last_display_dispatch', None):
             return fast
@@ -251,7 +257,9 @@ class DailyLegendDevice(LegendRaceDevice):
         if current.get('endpoint') != self.endpoint or expected.get('endpoint') != self.endpoint:
             raise RuntimeError('daily_legend_endpoint_not_bound')
         if action == 'resume_race':
-            if not getattr(self, 'pending_resume_verified', False) or not self.target_verified or (not self.horse) or (not self.event) or (action not in current.get('actions', {})) or any((o.get('page') != 'race_resume' or o.get('event') != {'course': self.event['course']} or o.get('resume_horse_name') != self.horse['name'] or (o.get('resume_horse_score') != self.horse['score']) for o in (current, expected))):
+            if self.existing_resume and (not resume_identity(current) == self.existing_resume == resume_identity(expected)):
+                raise RuntimeError('daily_legend_resume_not_bound')
+            if not getattr(self, 'pending_resume_verified', False) or not (self.target_verified or self.existing_resume) or (not self.horse) or (not self.event) or (action not in current.get('actions', {})) or any((o.get('page') != 'race_resume' or o.get('event') != {'course': self.event['course']} or o.get('resume_horse_name') != self.horse['name'] or (o.get('resume_horse_score') != self.horse['score']) for o in (current, expected))):
                 raise RuntimeError('daily_legend_resume_not_bound')
             return current['actions'][action]
         if action in ('resume_view_result', 'resume_start_race', 'resume_run_race'):
@@ -265,12 +273,12 @@ class DailyLegendDevice(LegendRaceDevice):
                 raise RuntimeError('daily_legend_sale_not_bound')
             return current['actions'][action]
         if action == 'dismiss_rank':
-            if current.get('page') != 'rank_overlay' or expected.get('page') != 'rank_overlay' or (not self.target_verified) or (not self.horse) or (not self.event) or (action not in current.get('actions', {})):
+            if current.get('page') != 'rank_overlay' or expected.get('page') != 'rank_overlay' or (not (self.target_verified or self.existing_resume)) or (not self.horse) or (not self.event) or (action not in current.get('actions', {})):
                 raise RuntimeError('daily_legend_rank_not_bound')
             return current['actions'][action]
         if action in ('skip_race', 'select_portrait', 'confirm_portrait'):
             page = 'animation' if action == 'skip_race' else 'orientation'
-            if current.get('page') != page or expected.get('page') != page or action not in current['actions'] or (not self.target_verified) or (not self.horse) or (not self.event):
+            if current.get('page') != page or expected.get('page') != page or action not in current['actions'] or (not (self.target_verified or self.existing_resume)) or (not self.horse) or (not self.event):
                 raise RuntimeError('daily_legend_playback_not_bound')
             if action == 'confirm_portrait' and current.get('portrait_selected') is not True:
                 raise RuntimeError('daily_legend_portrait_not_selected')
@@ -298,7 +306,14 @@ class DailyLegendDevice(LegendRaceDevice):
         return super().authorize(action, current, expected)
 
     def step(self, action_id, stop_event, expected):
-        receipt = super().step(action_id, stop_event, expected)
+        if action_id == 'resume_race' and self.existing_resume:
+            self.additional_predecessors = dict(type(self).additional_predecessors, resume_race=())
+            try:
+                receipt = super().step(action_id, stop_event, expected)
+            finally:
+                del self.additional_predecessors
+        else:
+            receipt = super().step(action_id, stop_event, expected)
         if action_id in {'close_legend_help', 'dismiss_rank', 'close_trophy'}:
             self._last_display_dispatch = receipt['source_frame_sha256']
         if action_id == 'choose_opponent':

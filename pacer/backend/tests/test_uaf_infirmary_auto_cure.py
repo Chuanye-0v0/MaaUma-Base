@@ -46,6 +46,7 @@ def _make_host(state: dict, hud: dict, plan: dict | None = None):
         execute_choice=Mock(),
         inspect_home=Mock(return_value=(page, dict(hud))),
         advance=Mock(),
+        start_deck_inspection=Mock(return_value=False),
         before_action=Mock(return_value=False),
         meet_screen=Mock(return_value=False),
         race_screen=Mock(return_value=False),

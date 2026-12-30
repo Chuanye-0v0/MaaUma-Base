@@ -433,6 +433,77 @@ for _step in ('complete_training','confirm_training_rating','confirm_skill_evolu
         NEXT_PAGES[_step] = NEXT_PAGES[_step] | {'designation_offer','designation_pass'}
 
 
+_EVOLUTION_CONFIRM = {'confirm_skill_evolution', 'confirm_skill_evolution_selection'}
+
+
+def _evolution_target(action, observed):
+    modal = observed.get('evolution_dialog') or {}
+    point = (observed.get('actions', {}).get(action) or {}).get('point')
+    if (not modal.get('title') or not modal.get('body') or not observed.get('endpoint')
+            or not point or len(point) != 2 or set(observed['actions']) != {action}):
+        return None
+    return (observed['endpoint'], action, modal, tuple(point))
+
+
+def _same_evolution_target(target, other):
+    return bool(target and other and target[:3] == other[:3]
+                and all(abs(a-b) <= 5 for a,b in zip(target[3], other[3])))
+
+
+def _settle_evolution(device, stop, report, action, before, receipt, pair, retries):
+    """Reobserve only. A verified next dialog or single retry must re-enter normal dispatch."""
+    after = receipt['observation']
+    source = _evolution_target(action, before)
+    outcome = receipt.get('action_outcome') or {}
+    if (not source or receipt.get('execution_status') != 'executed'
+            or outcome.get('execution_status') != 'executed' or outcome.get('action_id') != action
+            or outcome.get('source_page') != before['page'] or not receipt.get('source_frame_sha256')
+            or outcome.get('source_frame_sha256') != receipt['source_frame_sha256']
+            or outcome.get('input_attempts') != 1 or outcome.get('acknowledged_inputs') != 1
+            or after.get('endpoint') != source[0] or not _evolution_target(action, after)
+            or receipt.get('endpoint') != source[0] or source[0] != device.endpoint
+            or device.context.get('completion_submitted') is not True):
+        raise RuntimeError('evolution_confirmation_unverified')
+    for attempt in range(2):
+        if stop.wait(.35):
+            raise RuntimeError('operator_stop')
+        fresh = device.capture()
+        report['last_observation'] = fresh
+        if fresh.get('endpoint') != source[0]:
+            raise RuntimeError('evolution_confirmation_endpoint_changed')
+        if fresh['page'] != before['page']:
+            return fresh, False  # Normal NEXT_PAGES validation still owns a transition.
+        # The first post-tap screenshot may still be the old layer. A changed
+        # target needs two matching fresh reads and a permitted forward edge.
+        earlier = _evolution_target(action, after)
+        latest = _evolution_target(action, fresh)
+        if not _same_evolution_target(earlier, latest) and not (
+                attempt == 0 and latest and _same_evolution_target(earlier, source)):
+            raise RuntimeError('evolution_confirmation_changed')
+        after = fresh
+    target = _evolution_target(action, after)
+    original, current = source[2], target[2]
+    if _same_evolution_target(source, target):
+        if (original['title'] not in ('剧本技能进化选择', '剧本技能进化确认')
+                and not original.get('pair')):
+            raise RuntimeError('evolution_confirmation_unverified')
+        key = action, original['title'], original['body']
+        if key in retries:
+            raise RuntimeError('evolution_confirmation_retry_exhausted')
+        retries.add(key)
+    elif (action == 'confirm_skill_evolution' and original.get('empty') is True
+          and original['title'] == '剧本技能进化确认' and current['title'] == '技能进化确认'
+          and pair and current.get('pair') == pair):
+        pass  # New, independently verified confirmation of the original selected skill.
+    elif (action == 'confirm_skill_evolution_selection'
+          and original['title'] in ('觉醒技能进化选择', '技能进化选择')
+          and current['title'] == '剧本技能进化选择'):
+        pass
+    else:
+        raise RuntimeError('evolution_confirmation_target_changed')
+    return after, True
+
+
 def formation_is_verified(observed, context):
     if not (observed.get('page') == 'team_formation' and context.get('formation_requested') is True and (context.get('formation_auto_confirmed') is True) and (observed.get('formation_save_enabled') is False)):
         return False
@@ -637,6 +708,9 @@ def authorize_harvest_action(action, observed, context):
         return
     if observed.get('page') != HARVEST_ACTION_PAGES.get(action):
         raise RuntimeError('harvest_action_forbidden')
+    if action in _EVOLUTION_CONFIRM and context.get('_expected_evolution'):
+        if not _same_evolution_target(context['_expected_evolution'], _evolution_target(action, observed)):
+            raise RuntimeError('evolution_confirmation_target_changed')
     if action in factor_designation.PAGES:
         allowed = completed or (context.get('finish_submitted') is True and context.get('finish_entry_verified') is True)
         if (not allowed or context.get('factors_requested')
@@ -985,6 +1059,8 @@ class HarvestRunner:
         # The D1 factor policy separately verifies the current price/receipt.
         factor_limit = effective_rerolls(context.get('harvest_preset') or {})
         counts = {}
+        evolution_pair = None
+        evolution_retries = set()
         try:
             observed = self.device.capture()
             for _ in range(12):
@@ -1155,12 +1231,17 @@ class HarvestRunner:
                 if action in HARVEST_ACTION_PAGES or (action == 'confirm_history' and observed['page'] == 'history_races'):
                     authorize_harvest_action(action, observed, context)
                 self.emit(dict(type='progress', phase=observed['page'], message='收菜: ' + action))
+                if action in _EVOLUTION_CONFIRM:
+                    context['_expected_evolution'] = _evolution_target(action, observed)
                 try:
                     receipt = self.device.step(action, self.stop)
                 except ReobserveRequired as error:
                     observed = replans.accept(error)
                     counts[action] -= 1
                     continue
+                finally:
+                    if action in _EVOLUTION_CONFIRM:
+                        context.pop('_expected_evolution', None)
                 if receipt.get('execution_status') == 'executed':
                     replans.executed()
                 report['records'].append({key: value for key, value in receipt.items() if key != 'observation'})
@@ -1199,7 +1280,16 @@ class HarvestRunner:
                             raise RuntimeError('operator_stop')
                         after = self.device.capture()
                         report['last_observation'] = after
-                if after.get('page') not in NEXT_PAGES[action]:
+                evolution_ready = False
+                if action in _EVOLUTION_CONFIRM:
+                    modal = observed.get('evolution_dialog') or {}
+                    if modal.get('title') in ('觉醒技能进化选择', '技能进化选择'):
+                        evolution_pair = modal.get('pair')
+                    if after.get('page') == observed['page'] and action in after.get('actions', {}):
+                        after, evolution_ready = _settle_evolution(
+                            self.device, self.stop, report, action, observed, receipt,
+                            evolution_pair, evolution_retries)
+                if not evolution_ready and after.get('page') not in NEXT_PAGES[action]:
                     raise RuntimeError('unexpected_transition:' + action + '->' + str(after.get('page')))
                 self.emit(dict(type='progress', phase='harvest', action_id=action, receipt_path=receipt.get('receipt_path'), message='收菜: ' + action))
                 observed = after

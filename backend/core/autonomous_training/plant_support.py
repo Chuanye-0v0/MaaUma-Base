@@ -3,7 +3,22 @@ from functools import lru_cache
 import json
 from pathlib import Path
 import re
-CATALOG = Path(__file__).resolve().parents[2] / 'runs/support-card-library/catalog.json'
+
+def _resolve_catalog():
+    backend = Path(__file__).resolve().parents[2]
+    relative = Path('runs/support-card-library/catalog.json')
+    local = backend / relative
+    # Keep a standalone or older bridge self-contained. Only an embedded
+    # skills bridge may use the daily backend in the same distribution.
+    if (not local.is_file()
+            and backend.parts[-5:] == ('pacer', 'backend', 'bridges', 'skills', 'backend')):
+        shared = backend.parents[4] / 'backend' / relative
+        if shared.is_file() and shared.resolve() == shared:
+            return shared
+    return local
+
+
+CATALOG = _resolve_catalog()
 OPTION_KEYS = {'support_deck', 'borrow_card_id', 'borrow_min_level', 'borrow_min_break'}
 TYPE_LABELS = dict(speed='速度', stamina='耐力', power='力量', guts='毅力', intelligence='智力', friend='友人', group='小组')
 FILTER_LABELS = ['普通', '稀有', '超稀有', *TYPE_LABELS.values()]

@@ -453,13 +453,27 @@ def inspect_skill_batch_purchase_success_dialog(image: Any, *, reviewed_rows: Ma
         return rejected
     return _inspect_skill_purchase_success_layout(image, confirmed_item_ids=[str(review['item_id']) for review in reviews], expected_icon_count=2)
 
+def _success_grid_scrollbar(image: np.ndarray) -> bool:
+    bar = cv2.cvtColor(image[465:735, 687:696], cv2.COLOR_BGR2HSV)
+    dark = (bar[:, :, 2] < 180) & (bar[:, :, 1] < 100)
+    if float(dark.mean()) > .20:
+        return True
+    # With many skills the thumb gets shorter. Require the actual narrow
+    # thumb above the lighter grey track, not just a lower dark-pixel ratio.
+    track = (bar[:, :, 2] >= 185) & (bar[:, :, 2] < 235) & (bar[:, :, 1] < 45)
+    rows = np.flatnonzero(dark[:, 1:8].sum(axis=1) >= 5)
+    return bool(len(rows) >= 24 and rows[0] < 6 and np.all(np.diff(rows) == 1)
+                and rows[-1] < 105 and track[rows[-1]+3:235, 1:8].mean() > .86
+                and not dark[:, (0, 8)].any())
+
+
 def inspect_skill_multi_purchase_success_dialog(image: Any, *, confirmed_item_ids: Any, verified_selection: bool=False) -> dict[str, Any]:
     """Verify the entire visible success grid, independent of batch size."""
     rejected = _rejected_success_state()
     if not isinstance(image, np.ndarray) or image.shape != (1280, 720, 3) or (not isinstance(confirmed_item_ids, list)) or (len(confirmed_item_ids) < 2) or (not all((isinstance(item_id, str) and item_id for item_id in confirmed_item_ids))) or (len(set(confirmed_item_ids)) != len(confirmed_item_ids)):
         return rejected
-    scrollbar = cv2.cvtColor(image[465:735, 687:696], cv2.COLOR_BGR2HSV)
-    scrollable = verified_selection and len(confirmed_item_ids) > 10 and (float(((scrollbar[:, :, 2] < 180) & (scrollbar[:, :, 1] < 100)).mean()) > 0.2)
+    scrollable = (verified_selection and len(confirmed_item_ids) > 10
+                  and _success_grid_scrollbar(image))
     row_count = 2 if scrollable else max(2, (len(confirmed_item_ids) + 4) // 5)
     if len(confirmed_item_ids) <= 6:
         header_end = 442

@@ -11,7 +11,7 @@ from ..uaf.actions import decode_action
 from . import final_ue
 from .device import Hold, Page, vivid
 from .opening import bright_green
-from .policy import assemble_board, pending_conversion
+from .policy import assemble_board, pending_conversion, ryoka_unlocked
 from .vision import CLOCKS, SLOT_X, SLOTS, COLORS, norm, restricted_training_slots
 
 
@@ -322,10 +322,8 @@ class Training:
         self.log.event('decision',turn=turn,raw=choice['raw_action'],chosen=choice['action'],
                        message=f"第 {turn+1} 回合 · {hud['date']} · 体力 {hud['vital']} · {choice['action']}")
         bonds={str(row['card_id']):row['bond'] for row in board['cards'] if row.get('bond') is not None}
-        persisted_unlocked = bool(
-            (self.state.get('unlocked') and self.state.get('no_friend_outing_turn') != turn)
-            or self.state.get('outings', 0) > 0
-        )
+        # A failed list blocks this turn only. Do not persist a badge by itself.
+        persisted_unlocked = ryoka_unlocked(self.state)
         self.save(mood=board['mood'],hp=board['vital'],bad_skin=board['bad_skin'],unlocked=persisted_unlocked,bonds=bonds,
                   stats=list(board['stats']),wins_by_color=board['wins_by_color'],stat_caps=board['stat_caps'],tracked_grid=grid)
         return entry,current
@@ -507,7 +505,6 @@ class Training:
 
     def rest_or_out(self,p,turn,kind,*,next_grid=None):
         from ..career_runtime.modals import dismiss_unowned_reversible_modal
-        saw_outing_confirm = False
         for retry in range(8):
             if p.has('使用道具|购买|支付|训练值不足'):
                 raise Hold('切回育成主页时出现消费弹窗，未重复操作')
@@ -516,16 +513,20 @@ class Training:
                 return
             if visible_uaf_home(p):
                 break
-            saw_outing_confirm |= p.has('^外出确认$')
             if retry==7:
                 raise Hold('尚未回到育成主页')
             p=self.page(.32)
         if kind=='outing':
-            if saw_outing_confirm and self.state.get('outing_requested') == turn:
-                raise Hold('本回合已打开外出，确认页已消失，未重复打开')
+            if (self.state.get('turn') != turn or self.state.get('pending')
+                    or self.state.get('no_friend_outing_turn') == turn
+                    or self.state.get('outing_requested') is not None):
+                raise Hold('外出请求与当前回合不符或已处理，未重复打开')
+            if self.state.get('observed_only') and not self.plan.get('deck') and not ryoka_unlocked(self.state):
+                raise Hold('接管后尚未确认凉花外出解锁，未打开外出')
             if not p.has('^外出$',1090,1210,185,365):
                 raise Hold('当前没有外出入口')
             self.save(outing_requested=turn)
+            self._outing_waits=0
             self.tap('outing-menu',(279,1122))
             self.log.wait(.45)
         else:

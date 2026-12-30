@@ -7,6 +7,7 @@ from pathlib import Path
 from core.legend_race.observer import selected_horse
 from core.legend_selection.runner import LegendSelectionRunner
 from core.location_navigation import DAILY_HOME_ROUTES, navigate_runner
+from core.race_resume import resume_identity
 from core.action_recovery import ReobserveRequired, ReobserveBudget, failure_details
 from core.daily_tasks.live import PAGES, SAFE_DISMISS_ACTIONS, NEUTRAL_REPLAN_ACTIONS, GUIDE_NAVIGATION
 from core.daily_tasks.resume import resolve_resume_source, account_protected
@@ -101,6 +102,7 @@ class DailyTasksRunner:
         self.current = {}
         self.actions = self.completed = self.claims = 0
         self.initial = None
+        self.recovered_existing_races = 0
         self.difficulty = None
         self.previous_page = None
 
@@ -306,12 +308,35 @@ class DailyTasksRunner:
 
     def _race_list(self, *, include_pending=False):
         routes = dict(home='open_races', races='open_schedule', schedule='open_daily_races', race_help='close_race_help')
-        targets = {'daily_races', 'race_resume'} if include_pending else {'daily_races'}
+        targets = {'daily_races', 'race_resume'}
         if self.current['page'] not in {*routes, *targets, 'loading', 'unknown'}:
             self._home()
         navigate_runner(self, routes, targets, 'daily_races_navigation_unverified')
+        if self.current['page'] == 'race_resume' and (not include_pending):
+            self._resume_existing()
+            self._race_list(include_pending=True)
+            if self.current['page'] != 'daily_races':
+                raise RuntimeError('daily_existing_race_return_unverified')
+            return
         if 'open_moon_course' in self.current['actions']:
             self._act('open_moon_course', {'daily_races'})
+
+    def _resume_existing(self):
+        identity = resume_identity(self.current)
+        context = self.device.context
+        if not identity or identity['course'] != '月光奖' or identity['endpoint'] != self.device.endpoint or self.recovered_existing_races or (self.initial is not None) or context.get('pending') or context.get('selection_confirmed') or context.get('shop_submitted'):
+            raise RuntimeError('daily_existing_race_unverified')
+        context.update(existing_race=identity, pending=True, stage='existing_race', course=identity['course'], difficulty=identity['difficulty'], horse=dict(name=identity['name'], score=identity['score']), result_seen=False)
+        self.device.save_context()
+        self._finish_playback()
+        if context.get('result_seen') is not True:
+            raise RuntimeError('daily_existing_race_result_unverified')
+        for key in ('existing_race', 'horse', 'course', 'difficulty'):
+            context.pop(key, None)
+        context.update(pending=False, stage='existing_race_settled', result_seen=False)
+        self.device.save_context()
+        self.recovered_existing_races += 1
+        self._sale()
 
     def _select(self):
         action = 'open_daily_details' if self.difficulty is None else 'course_' + self.difficulty
@@ -369,7 +394,7 @@ class DailyTasksRunner:
 
     def _finish_playback(self):
         if self.current['page'] == 'race_resume':
-            self._act('resume_race', {'race_ready', 'race_grid', 'animation', 'race_result'})
+            self._act('resume_race', {'race_ready', 'orientation', 'race_grid', 'animation', 'race_result', 'race_rewards'})
         if self.current['page'] == 'race_ready':
             self._act('start_race', {'orientation', 'race_grid', 'animation'})
         if self.current['page'] == 'limited_sale':
@@ -672,7 +697,10 @@ class DailyTasksRunner:
                 self.previous_page = 'race_ready'
                 self._wait({'race_rewards', 'selection', 'daily_races', 'daily_details', 'limited_sale', 'limited_shop', 'home'} if pending_rewards else {'limited_shop'} if self.device.context['stage'] == 'open_limited_shop' else {'race_resume', 'race_ready', 'race_grid', 'animation', 'race_result', 'race_rewards', 'limited_sale'})
             else:
-                self._wait({'home', 'daily_races', 'selection', 'daily_details', 'missions', 'mission_dialog'} if resume_from is not None else {'home', 'gifts', 'missions', 'arena', 'races', 'shop_bloom'})
+                entry = {'home', 'daily_races', 'selection', 'daily_details', 'missions', 'mission_dialog'} if resume_from is not None else {'home', 'gifts', 'missions', 'arena', 'races', 'shop_bloom'}
+                if races and resume_from is None:
+                    entry.add('race_resume')
+                self._wait(entry)
             if resume_from is not None:
                 if self.current['page'] in {'selection', 'daily_details'} and any((self.current.get(key) != context.get(key) or context.get(key) is None for key in ('course', 'difficulty'))):
                     raise RuntimeError('daily_navigation_resume_course_changed')
@@ -699,7 +727,8 @@ class DailyTasksRunner:
                         if self.current['page'] != 'mission_dialog':
                             break
                         self._act('skip_mission_dialog', {'mission_dialog', 'missions'})
-                self._home()
+                if self.current['page'] != 'race_resume':
+                    self._home()
             if races:
                 self._races()
             if rewards:
@@ -731,6 +760,8 @@ class DailyTasksRunner:
                 except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as recovery:
                     recovery_error = str(recovery)
         result = dict(kind='daily_activities', ok=complete, reason=reason, completed_races=self.completed, **failure, initial_tickets=self.initial, claims=self.claims, items_used=0, refills=0, pending_race=self.device.context.get('pending', False), pending_exchange=bool(self.device.context.get('shop_submitted') and (not self.device.context.get('shop_verified'))), last_observation=self.current, device_actions=self.actions, recovered_home=recovered_home, recovery_error=recovery_error, failure_observation=failure_observation)
+        if self.recovered_existing_races:
+            result['recovered_existing_races'] = self.recovered_existing_races
         boundary = result.get('action_outcome') or {}
         result['device_action_count_complete'] = bool(owns and self.actions == 0 and (not any(Path(self.device.output_dir).glob('*-receipt.json'))) and (not (Path(self.device.output_dir) / 'recovery/last-action.json').exists()) and (boundary.get('execution_status') not in {'executed', 'uncertain'}) and (boundary.get('input_attempts', 0) == 0))
         if resume_from is not None and (not owns) and (previous is not None) and (report is not None):

@@ -272,6 +272,7 @@ def read_tokens(image, ocr):
     return tokens
 
 def observe(raw, tokens, *, settlement=False):
+    from core.race_resume import resume_prompt
     result = dict(page='unknown', actions={}, navigation_actions={}, rp=None, tokens=tokens, frame_sha256=hashlib.sha256(raw).hexdigest())
     image = decode_screenshot(raw)
     if image is None or image.shape[:2] != (1280, 720):
@@ -326,6 +327,12 @@ def observe(raw, tokens, *, settlement=False):
         return result
     if any(('加载中' in t['text'] and t['bbox'][1] > 1150 or t['text'] == '连接中' for t in tokens)):
         result['page'] = 'loading'
+        return result
+    prompt = resume_prompt(image, tokens)
+    if prompt:
+        result.update(prompt)
+        if prompt.get('resume_course') not in ('团队赛事', '团队竞技场'):
+            result['actions'] = {}
         return result
     weekly = observe_weekly_settlement(image, tokens, allow_animation=True)
     if weekly is not None:

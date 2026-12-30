@@ -552,6 +552,113 @@ def uaf_release_metadata():
                 uaf_strategy_versions=versions)
 
 
+# Only the *assembled* package changes. Both Python entrypoints, their private
+# backend directories and the hash-pinned runtime input remain independently verifiable.
+_SITE = 'runtime/Lib/site-packages/'
+_PACER_SITE = 'pacer/' + _SITE
+_NATIVE = 'runtimes/win-x64/native/'
+_ART = 'backend/runs/support-card-library/'
+_BRIDGE = 'pacer/backend/bridges/skills/'
+_CV2 = {
+    'cv2.pyd': '3d45cec35e10e9889fe19fbe3ecf4459ea663009ed7bc998a9705322cc5db017',
+    'opencv_videoio_ffmpeg4100_64.dll': '3de83b84588b3ee8bacdbea85a8f92d4855a32a1108183963315a7db06ad5744',
+    'opencv_videoio_ffmpeg4130_64.dll': 'fcc614672159094a35815b7ea2819a648cbf86c30d90c57e8c6ba1432f594548',
+}
+
+
+def runtime_layout(files, stage):
+    """Return input -> output names. An omitted path must have a verified twin."""
+    if stage not in ('original', 'shared-python', 'shared-native'):
+        raise ValueError('invalid_runtime_layout')
+    paths = {name: name for name in files}
+    if stage == 'original':
+        return paths
+
+    def dedup(name, keep):
+        if (name not in files or keep not in files or files[name]['size_bytes'] != files[keep]['size_bytes']
+                or files[name]['sha256'] != files[keep]['sha256']):
+            raise ValueError(f'runtime_twins_mismatch:{name}')
+        paths.pop(name)
+
+    if _ART+'catalog.json' not in files or _BRIDGE+_ART+'catalog.json' not in files:
+        raise ValueError('support_catalog_missing')
+    # The bridge must use the same relative paths, even for new art.
+    for name in files:
+        if name.startswith(_BRIDGE+_ART):
+            dedup(name, name[len(_BRIDGE):])
+        elif name.startswith(_ART) and _BRIDGE+name not in files:
+            raise ValueError('support_catalog_pair_missing:'+name)
+
+    # Keep Pacer-only packages (including requests) local. No merging of
+    # partially different package trees other than the known cv2 wheel below.
+    deferred = {'cv2', 'maa', 'onnxruntime', 'rapidocr_onnxruntime'}
+    common = {name[len(_SITE):].split('/')[0] for name in files if name.startswith(_SITE)}
+    for name in files:
+        if not name.startswith(_PACER_SITE):
+            continue
+        suffix = name[len(_PACER_SITE):]
+        pkg = suffix.split('/')[0]
+        if pkg not in common or (stage == 'shared-python' and pkg in deferred):
+            continue
+        target = _SITE + suffix
+        if pkg == 'cv2' and target not in files:
+            paths[name] = target
+        else:
+            dedup(name, target)
+    for name in files:
+        if name.startswith(_SITE) and 'pacer/'+name not in files:
+            raise ValueError('runtime_package_missing_peer:'+name)
+    if stage == 'shared-python':
+        return paths
+
+    # Both shipped cv2 binaries report 4.10; its FFmpeg plugin is the one
+    # formerly found only in Pacer. Never infer this from dist-info names.
+    for file, expected in _CV2.items():
+        if files.get(_PACER_SITE+'cv2/'+file, {}).get('sha256') != expected:
+            raise ValueError('opencv_requires_abi_review:'+file)
+    paths.pop(_SITE+'cv2/opencv_videoio_ffmpeg4130_64.dll')
+    for name in files:
+        if name.startswith(_SITE+'maa/bin/'):
+            suffix = name[len(_SITE+'maa/bin/'):]
+            if suffix.startswith('plugins/') and _NATIVE+suffix not in files:
+                paths[name] = _NATIVE+suffix
+            else:
+                dedup(name, _NATIVE+suffix)
+    if (_NATIVE+'MaaFramework.dll' not in files or _NATIVE+'DirectML.dll' not in files
+            or _SITE+'onnxruntime/capi/onnxruntime.dll' not in files):
+        raise ValueError('incomplete_shared_native_runtime')
+    if len(set(paths.values())) != len(paths):
+        raise ValueError('runtime_layout_collision')
+    return paths
+
+
+def wire_shared_runtime(output, stage):
+    if stage == 'original':
+        return
+    # _pth is authoritative for the embedded distribution, including -I.
+    path = member(output, 'pacer/runtime/python311._pth')
+    original = path.read_text(encoding='utf-8-sig').splitlines()
+    if original != ['python311.zip', '.', 'Lib/site-packages', '../backend', 'import site']:
+        raise ValueError('unknown_pacer_search_path')
+    original.insert(3, '../../runtime/Lib/site-packages')
+    path.write_bytes(('\r\n'.join(original)+'\r\n').encode())
+    if stage != 'shared-native':
+        return
+    for name, levels in (('runtime/sitecustomize.py', 1), ('pacer/runtime/sitecustomize.py', 2)):
+        path = member(output, name)
+        # Keep the original Unicode-path and isolated skill-worker startup code.
+        original = path.read_bytes() if path.is_file() else b''
+        bootstrap = (
+            'import os\nfrom pathlib import Path\n'
+            f'_maa_native = Path(__file__).resolve().parents[{levels}] / "runtimes/win-x64/native"\n'
+            'if (_maa_native / "MaaFramework.dll").is_file():\n'
+            '    os.environ["MAAFW_BINARY_PATH"] = str(_maa_native)\n'
+            'del _maa_native\n'
+        ).encode()
+        compile(bootstrap + original, name, 'exec')
+        path.write_bytes(bootstrap + original)
+
+
 def assemble_release(
     work,
     runtime_base,
@@ -565,6 +672,7 @@ def assemble_release(
     source_tag=None,
     source_commit=None,
     parent_commit=None,
+    layout='shared-native',
 ):
     work = work.resolve()
     runtime_base = runtime_base.resolve()
@@ -593,29 +701,36 @@ def assemble_release(
                 raise ValueError('invalid_runtime_base_schema')
             rb_files_meta = meta['files']
             templates = meta['templates']
+            paths = runtime_layout(rb_files_meta, layout)
             for name, info in rb_files_meta.items():
                 if name.startswith(('backend/', 'pacer/backend/', 'agent/', 'knowledge-tools/')) and name.endswith('.py'):
                     raise ValueError(f'repo_python_in_runtime_base:{name}')
-                target = member(output, name)
-                target.parent.mkdir(parents=True, exist_ok=True)
+                target = member(output, paths.get(name, name))
                 data = rz.read(name)
                 if len(data) != info['size_bytes'] or hashlib.sha256(data).hexdigest() != info['sha256']:
                     raise ValueError(f'runtime_base_member_hash_mismatch:{name}')
-                target.write_bytes(data)
+                if name in paths:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
     else:
         meta = read(runtime_base / RUNTIME_META_MEMBER)
         if meta.get('schema_version') != 'maauma.runtime_base.v1':
             raise ValueError('invalid_runtime_base_schema')
         rb_files_meta = meta['files']
         templates = meta['templates']
+        paths = runtime_layout(rb_files_meta, layout)
         for name, info in rb_files_meta.items():
             if name.startswith(('backend/', 'pacer/backend/', 'agent/', 'knowledge-tools/')) and name.endswith('.py'):
                 raise ValueError(f'repo_python_in_runtime_base:{name}')
             src_file = member(runtime_base, name)
-            target = member(output, name)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_file, target)
+            if src_file.stat().st_size != info['size_bytes'] or digest(src_file) != info['sha256']:
+                raise ValueError(f'runtime_base_member_hash_mismatch:{name}')
+            if name in paths:
+                target = member(output, paths[name])
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, target)
 
+    wire_shared_runtime(output, layout)
     # Layer public git source trees over runtime-base static assets.
     _overlay_tree(ROOT / 'agent', output / 'agent', exclude_dirs=('tests',))
     _overlay_tree(ROOT / 'backend', output / 'backend', exclude_dirs=('tests',))
@@ -806,6 +921,7 @@ def assemble_release(
         'release_stage': stage,
         'output': str(output),
         'members': len(all_files) + 1,
+        'runtime_layout': layout,
         'source_commit': commit,
         'device_actions': 0,
     }
@@ -868,6 +984,7 @@ def main():
     rel = sub.add_parser('assemble-release')
     rel.add_argument('--work', type=Path, default=ROOT/'.build')
     rel.add_argument('--runtime-base', type=Path, required=True)
+    rel.add_argument('--layout', choices=('original', 'shared-python', 'shared-native'), default='shared-native')
     rel.add_argument('--runtime-inputs', type=Path, default=ROOT/'release/runtime-inputs.json')
     rel.add_argument('--output', type=Path, required=True)
     rel.add_argument('--zip-output', type=Path, default=None)
@@ -890,6 +1007,7 @@ def main():
             args.runtime_base,
             args.output,
             runtime_inputs=args.runtime_inputs,
+            layout=args.layout,
             zip_output=args.zip_output,
             source_zip_output=args.source_zip_output,
             release_stage=args.release_stage,

@@ -775,6 +775,171 @@ def test_ryoka_complete_list_closes_and_persists_fifth(tmp_path):
     assert pilot.taps==[('outing-list-cancel',(360,1100))]
 
 
+@pytest.mark.parametrize('cid', [10104, 30188])
+@pytest.mark.parametrize('slot', [0, 5])
+def test_ryoka_normal_lock_and_unlock_after_missed_option_word(tmp_path, monkeypatch, cid, slot):
+    from core.uaf_cn import events, policy
+    from core.uaf_cn.presets import confirmed_team
+    from core.uaf_cn.vision import Vision
+    pilot = _make_pilot(tmp_path)
+    ids = [c['card_id'] for c in LOCKED_DECK[:5]]
+    ids.insert(slot, cid)
+    pilot.plan.update(owned_ids=ids[:5], borrow_card_id=ids[5], mode='regular')
+    rows = [dict(slot=i, card_id=n, level=30, limit_break=4, match={'status':'matched'})
+            for i,n in enumerate(ids)]
+    team = confirmed_team(rows, pilot.plan, pilot.policy.forecast.cards)
+    pilot.eyes = Vision.__new__(Vision)
+    pilot.bind_team(team)
+    pilot.state.update(locked_deck=team, turn=26, mood=5, hp=100)
+    assert pilot.eyes.matcher.gallery.cards[slot].char_ids == (9044,)
+    # Supply a matched portrait in the selected preview. The first contact
+    # is distinct from unlocking the outing chain.
+    pilot.plan.update(goals=[], schedule={})
+    hud = dict(turn=26,vital=100,max_vital=100,mood=5,stats=[620,515,405,300,470,920],
+               heat_remaining=[0]*3,consultation_remaining=2)
+    tabs = [dict(slot=i,color='blue',risk=0,consults=2,gain=[2]*6,level_gain=6,
+                 stats=hud['stats'],cards=[]) for i in range(5)]
+    tabs[0]['cards'] = [dict(card_id=cid,card_slot=slot,bond_estimate=62,hint=False,shining=False)]
+    board = policy.assemble_board(pilot.plan,pilot.state,hud,tabs,[[19]*5 for _ in range(3)])
+    pilot.wait_preview = lambda *a,**k: (None, tabs[0])
+    pilot.execute_choice(dict(board=board,tabs=tabs,decision=dict(index=0,action='train:0')), tabs[0])
+    assert pilot.state['ryoka_contacted'] and not board['legal_controls']['outing']
+    assert not policy.ryoka_available(pilot.state, dict(turn=26))
+    pilot.policy.profile = {}
+    pilot.log.root = tmp_path/'run'
+    monkeypatch.setattr(events, 'button_points', lambda _: [(360,718),(360,818)])
+    monkeypatch.setattr(events, 'vitality', lambda _: (100,100,None))
+    def event(story):
+        monkeypatch.setattr(events, 'lookup', lambda *_: dict(story_id=story, options=['体力+15','速度+40']))
+        return pilot.handle_options(_opening_screen(('攻击B0SS!',302,718),('去帮都留岐凉花恢复',302,818),
+                                                    ('选项效果',281,990)))
+    assert event('809044001') and not pilot.state.get('unlocked')
+    assert event('809044004') and pilot.taps[-1][1] == (360,718)
+    assert policy.ryoka_available(pilot.state, dict(turn=27,friend_badge=False))
+
+
+@pytest.mark.parametrize('name', ['都留岐凉花','都留岐涼花'])
+def test_ryoka_takeover_resyncs_live_five_arrows(tmp_path, name):
+    from core.uaf_capture.cn_probe import analyze_frame
+    pilot = _make_pilot(tmp_path)
+    pilot.state.update(entered=True, turn=26, observed_only=True, unlocked=True, outing_requested=26)
+    menu = _opening_screen(('外出',360,310),(name,220,401),('事件进度',261,449),('取消',360,1100))
+    for i in range(5):
+        arrow = np.array([[0,-17],[22,-17],[35,0],[22,17],[0,17],[10,0]], np.int32)
+        cv2.fillPoly(menu.im,[arrow+[430+i*48,449]],(255,153,63) if i<2 else (195,195,195))
+    parsed = analyze_frame(menu.im, cached_tokens=menu.info['tokens'])
+    assert parsed['fields']['凉花已完成次数'] == 2
+    assert pilot.route(Page(menu.im,parsed))
+    assert pilot.state['outings'] == 2 and pilot.state['outing_next'] == 3
+    assert pilot.taps == [('select-ryoka',(311,450))]
+
+
+@pytest.mark.parametrize('defect', ['wrong_name','wrong_row','missing_fields','bad_arrow',
+                                    'boolean_arrow','ordinary_confirm'])
+def test_ryoka_rejection_blocks_only_this_turn(tmp_path, defect):
+    from core.uaf_cn.policy import ryoka_available
+    pilot = _make_pilot(tmp_path)
+    pilot.state.update(entered=True,turn=26,observed_only=True,unlocked=True,outing_requested=26)
+    menu = _opening_screen(('外出',360,310),('其他友人' if defect=='wrong_name' else '都留岐凉花',
+                            220,675 if defect=='wrong_row' else 401),('事件进度',261,449),('取消',360,1100))
+    if defect != 'missing_fields':
+        node = True if defect=='boolean_arrow' else 2 if defect=='bad_arrow' else 1
+        menu.info['fields'] = {'凉花已完成次数':0, '凉花可选节点':node}
+    if defect=='ordinary_confirm':
+        menu = _opening_screen(('外出确认',360,310),('是否外出',330,520),
+                               ('消耗回合数',300,585),('取消',202,835))
+        menu.im[800:865,431:611] = (20,219,112)
+    assert pilot.route(menu)
+    assert [t[0] for t in pilot.taps] == ['outing-cancel' if defect=='ordinary_confirm' else 'outing-list-cancel']
+    assert not pilot.state.get('pending') and pilot.state['outing_requested'] is None
+    assert not ryoka_available(pilot.state, dict(turn=26, friend_badge=True))
+    assert ryoka_available(pilot.state, dict(turn=27, friend_badge=False))
+
+
+@pytest.mark.parametrize('change', [dict(outing_requested=25), dict(no_friend_outing_turn=26),
+                                    dict(pending=dict(turn=26,action='rest'))])
+def test_ryoka_stale_or_unowned_list_never_selects(tmp_path, change):
+    pilot = _make_pilot(tmp_path)
+    pilot.state.update(entered=True,turn=26,observed_only=True,unlocked=True,outing_requested=26)
+    pilot.state.update(change)
+    menu = _opening_screen(('外出',360,310),('都留岐凉花',220,401),('事件进度',261,449))
+    menu.info['fields'] = {'凉花已完成次数':0, '凉花可选节点':1}
+    with pytest.raises(Hold):
+        pilot.route(menu)
+    assert not pilot.taps and not pilot.state.get('outing_next')
+
+
+def test_ryoka_partial_confirmation_never_picks_underlying_row(tmp_path):
+    pilot = _make_pilot(tmp_path)
+    pilot.state.update(entered=True,turn=26,observed_only=True,unlocked=True,outing_requested=26)
+    page = _opening_screen(('外出确认',360,310),('外出',360,330),('都留岐凉花',220,401),('事件进度',261,449))
+    page.info['fields'] = {'凉花已完成次数':0, '凉花可选节点':1}
+    assert pilot.route(page)
+    assert not pilot.taps and not pilot.state.get('pending')
+
+
+def test_ryoka_badge_alone_is_not_an_outing_request(tmp_path):
+    from core.uaf_cn.vision import _friend_badge, _pink_blobs
+    pilot = _make_pilot(tmp_path)
+    pilot.state.update(entered=True,turn=26,observed_only=True)
+    page = _opening_screen(('养成',55,26),('训练',355,1000),('技能',585,1000),
+                           ('外出',275,1155),('比赛',615,1140))
+    cv2.circle(page.im,(330,1080),19,(100,10,235),-1)
+    cv2.circle(page.im,(330,1080),10,(255,255,255),-1)
+    assert _friend_badge(page.im, _pink_blobs(page.im))
+    with pytest.raises(Hold):
+        pilot.rest_or_out(page,26,'outing')
+    assert not pilot.taps
+
+
+@pytest.mark.parametrize('change', [dict(outing_requested=25), dict(outing_next=2),
+                                    dict(pending=dict(turn=25,action='ryoka_outing')),
+                                    dict(pending=dict(turn=26,action='rest'))])
+def test_ryoka_confirm_requires_owned_node_and_turn(tmp_path, change):
+    pilot = _make_pilot(tmp_path)
+    pilot.state.update(entered=True,turn=26,outing_requested=26,outing_next=1,
+                       pending=dict(turn=26,action='ryoka_outing'))
+    pilot.state.update(change)
+    confirm = _opening_screen(('外出确认',360,310),('是否外出',330,520),('消耗回合数',300,585))
+    confirm.im[800:865,431:611] = (20,219,112)
+    with pytest.raises(Hold):
+        pilot.route(confirm)
+    assert not pilot.taps
+
+
+def test_ryoka_button_labels_honor_override_even_when_title_missing(tmp_path,monkeypatch):
+    from core.uaf_cn import events
+    pilot = _make_pilot(tmp_path)
+    pilot.plan['event_choices'] = {'809044004':2}
+    monkeypatch.setattr(events, 'lookup', lambda *_:None)
+    monkeypatch.setattr(events, 'button_points', lambda _: [(360,718),(360,818)])
+    page = _opening_screen(('攻击BOSS!',302,718),('去帮都留岐凉花恢复',302,818),('选项效果',281,990))
+    assert pilot.handle_options(page)
+    assert pilot.taps[-1][1] == (360,818) and not pilot.state.get('unlocked')
+
+
+@pytest.mark.parametrize('confirmed', [True,False])
+def test_ryoka_observe_cannot_erase_unlock_or_persist_badge(tmp_path, confirmed):
+    pilot = _make_pilot(tmp_path)
+    pilot.plan.update(deck=LOCKED_DECK, mode='regular', goals=[], schedule={})
+    pilot.state.update(entered=True, turn=26, unlocked=confirmed, no_friend_outing_turn=26)
+    stats=[620,515,405,300,470,920]
+    hud=dict(turn=26,date='test',stats=stats,vital=24,max_vital=100,mood=5,
+             friend_badge=True,heat_remaining=[0]*3,consultation_remaining=2)
+    pilot.read_detail=lambda _: [[19]*5 for _ in range(3)]
+    pilot.gather=lambda *a,**k: ([dict(slot=i,color='blue',risk=39,gain=[2]*6,
+                                      level_gain=6,cards=[],stats=stats) for i in range(5)],None)
+    def decide(board, wins):
+        key='ryoka_outing' if board['legal_controls']['outing'] else 'rest'
+        return dict(raw_action=key, action=key)
+    pilot.policy.decide=decide
+    assert pilot.observe(hud)[0]['decision']['action']=='rest'
+    assert pilot.state['unlocked'] is confirmed
+    pilot.state.update(turn=27)
+    action=pilot.observe(dict(hud,turn=27,friend_badge=False))[0]['decision']['action']
+    assert action == ('ryoka_outing' if confirmed else 'rest')
+
+
 def test_ryoka_transient_list_after_confirm_never_repeats_turn(tmp_path):
     pilot=_make_pilot(tmp_path, state={"entered":True,"turn":35,"outings":0,"outing_requested":35,"actions":[]})
     menu=_opening_screen(("外出",360,310),("都留岐凉花",220,401),("事件进度",237,449))

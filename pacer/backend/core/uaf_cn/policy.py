@@ -17,8 +17,9 @@ from .vision import COLORS, CLOCKS, in_summer_camp
 
 def ryoka_unlocked(state, hud=None):
     """This career's unlock choice or a completed outing survives a missing badge."""
-    return bool(state.get('outings', 0) > 0 or state.get('unlocked')
-                or (hud or {}).get('friend_badge'))
+    used = state.get('outings', 0)
+    return (type(used) is int and 0 <= used <= 5
+            and (used > 0 or state.get('unlocked') is True or (hud or {}).get('friend_badge') is True))
 
 
 def ryoka_available(state, hud):
@@ -125,10 +126,14 @@ def assemble_board(plan, state, hud, tabs, grid):
                 card['shining_trainings'].append(i)
     uses = state.get('outings', 0)
     has_ryoka = any(c['card_id'] in (10104, 30188) for c in cards)
-    unlocked = has_ryoka and ryoka_unlocked(state, hud)
+    # A badge alone cannot identify a friend during a deckless takeover.
+    # Accept only this career's unlock choice or a completed outing in that case.
+    observed_chain = (not cards and state.get('observed_only') is True
+                      and not state.get('locked_deck') and ryoka_unlocked(state))
+    unlocked = observed_chain or (has_ryoka and ryoka_unlocked(state, hud))
     # The outing list still owns node selection and confirmation. A negative
     # list observation excludes this turn, not the rest of the chain.
-    available = has_ryoka and ryoka_available(state, hud)
+    available = unlocked and ryoka_available(state, hud)
     board = dict(turn=turn, uma_id=plan['uma_id'], goal_turns=sorted(plan['goals']),
                  stats=stats[:5], skill_pt=stats[5], vital=hud['vital'], max_vital=hud['max_vital'],
                  mood=mood, race_streak=state.get('race_streak', 0),
@@ -144,6 +149,8 @@ def assemble_board(plan, state, hud, tabs, grid):
     if state.get('observed_only') is True and not cards:
         board['observed_only'] = True
         estimates['support'] = '未取得卡组，使用当前训练收益；支援卡分布和羁绊未知'
+        if available:
+            estimates['outing'] = '本局已解锁凉花外出，按基础收益估算，名单及段数以外出页为准'
     wins = state.get('wins', [])
     ceilings = []
     for i in range(5):

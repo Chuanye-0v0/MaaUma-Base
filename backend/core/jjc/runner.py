@@ -2,8 +2,9 @@
 import time
 from desktop.umaa_public_context import endpoint as _public_endpoint
 from core.jjc.live import ACTION_PAGES
+from core.race_resume import resume_identity
 from core.action_recovery import ReobserveRequired, ReobserveBudget, failure_details
-NEXT_PAGES = {'accelerate_weekly': {'weekly_settlement', 'arena'}, 'continue_weekly': {'arena'}, 'return_story_races': {'races'}, 'accelerate_summary': {'summary', 'rewards', 'story', 'limited_sale', 'high_score'}, 'open_races': {'races'}, 'open_arena': {'arena', 'weekly_settlement'}, 'open_opponents': {'opponents'}, 'choose_top': {'matchup', 'opponents'}, 'continue_matchup': {'items', 'matchup'}, 'enter_race': {'race_ready'}, 'choose_gift': {'matchup', 'opponents'}, 'enable_short': {'race_ready'}, 'view_results': {'animation', 'results'}, 'skip': {'animation', 'results'}, 'continue_results': {'story', 'summary', 'limited_sale', 'high_score'}, 'close_story': {'story', 'summary', 'story_detail'}, 'next': {'arena', 'rewards'}, 'continue_rewards': {'arena', 'story', 'summary', 'limited_sale'}, 'cancel_limited_sale': {'arena', 'story', 'summary'}, 'rematch': {'opponents', 'arena'}, 'dismiss_high_score': {'story', 'summary', 'limited_sale'}, 'resume_race': {'race_ready', 'animation', 'results'}, 'resume_matchup': {'matchup'}, 'open_pending_race': {'matchup', 'race_ready', 'animation', 'results', 'summary', 'rewards'}}
+NEXT_PAGES = {'accelerate_weekly': {'weekly_settlement', 'arena'}, 'continue_weekly': {'arena'}, 'return_story_races': {'races'}, 'accelerate_summary': {'summary', 'rewards', 'story', 'limited_sale', 'high_score'}, 'open_races': {'races', 'race_resume'}, 'open_arena': {'arena', 'weekly_settlement', 'race_resume'}, 'open_opponents': {'opponents'}, 'choose_top': {'matchup', 'opponents'}, 'continue_matchup': {'items', 'matchup'}, 'enter_race': {'race_ready'}, 'choose_gift': {'matchup', 'opponents'}, 'enable_short': {'race_ready'}, 'view_results': {'animation', 'results'}, 'skip': {'animation', 'results'}, 'continue_results': {'story', 'summary', 'limited_sale', 'high_score'}, 'close_story': {'story', 'summary', 'story_detail'}, 'next': {'arena', 'rewards'}, 'continue_rewards': {'arena', 'story', 'summary', 'limited_sale'}, 'cancel_limited_sale': {'arena', 'story', 'summary'}, 'rematch': {'opponents', 'arena'}, 'dismiss_high_score': {'story', 'summary', 'limited_sale'}, 'resume_race': {'race_resume', 'race_ready', 'animation', 'results'}, 'resume_matchup': {'matchup'}, 'open_pending_race': {'matchup', 'race_resume', 'race_ready', 'animation', 'results', 'summary', 'rewards'}, 'continue_existing': {'race_ready', 'animation', 'results', 'summary', 'rewards'}}
 
 class JjcRunner:
 
@@ -36,6 +37,17 @@ class JjcRunner:
                 if self.stop.is_set():
                     raise RuntimeError('operator_stop')
                 page = observed['page']
+                if previous == 'next':
+                    for _ in range(2):
+                        if page != 'unknown' or observed['actions']:
+                            break
+                        if self.stop.wait(0.25):
+                            raise RuntimeError('operator_stop')
+                        observed = self.device.capture()
+                        report['last_observation'] = observed
+                        if observed.get('endpoint') != self.device.endpoint:
+                            raise RuntimeError('jjc_endpoint_changed')
+                        page = observed['page']
                 if page == 'results' and not observed['actions']:
                     # Reopening a pending race can land on the results entrance
                     # animation before Continue appears. Observe only; never
@@ -120,7 +132,16 @@ class JjcRunner:
                 if len(actions) != 1:
                     raise RuntimeError('no_safe_action:' + page)
                 action = next(iter(actions))
-                if action == 'resume_race' and pending_rp is None and (getattr(self.device, 'context', {}).get('recovery_matchup_rp') is not None):
+                if action == 'resume_race' and page == 'race_resume':
+                    identity = resume_identity(observed)
+                    if not identity or identity['endpoint'] != self.device.endpoint or identity['course'] not in ('团队赛事', '团队竞技场') or verify_at_arena or report.get('existing_resume_sent'):
+                        raise RuntimeError('jjc_existing_race_unverified')
+                    self.device.context['existing_race'] = identity
+                    report['existing_resume_sent'] = True
+                    if pending_rp is None:
+                        adopted_pending_rp = True
+                    action = 'continue_existing'
+                elif action == 'resume_race' and pending_rp is None and (getattr(self.device, 'context', {}).get('recovery_matchup_rp') is not None):
                     action = 'resume_matchup'
                 elif action == 'resume_race' and pending_rp is None and (getattr(self.device, 'context', {}).get('recovery_entry_rp') is None):
                     if 'open_pending_race' in observed.get('navigation_actions', {}):

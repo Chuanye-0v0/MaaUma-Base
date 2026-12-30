@@ -69,6 +69,11 @@ class Forecast:
                               hp_scale=fr[prefix+'_recovery_multipliers'][lb],
                               stat_scale=fr[prefix+'_event_stat_multipliers'][lb])
             boosts.append((v,meta.get('uniqueEffectType',0),meta.get('uniqueEffectParam',[])))
+        if (not board['cards'] and board.get('observed_only') and board['ryoka_unlocked']
+                and board['legal_controls']['outing']):
+            # Price the visible chain only. No deck entry, bond, link or card bonus.
+            friend = dict(at=None, bond=0, stage=2, used=board['ryoka_outings_completed'],
+                          hp_scale=1., stat_scale=1.)
         return persons,friend,boosts
 
     @staticmethod

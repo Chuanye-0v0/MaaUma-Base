@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import stat
 import time
+from core.screenshot_retention import protected_capture_path
 from desktop.product_updates import transaction_io_path as io_path
 DAY = 86400
 REF_KEYS = ('output_dir', 'daily_output_dir', 'legend_output_dir', 'jjc_output_dir', 'resumed_from', 'resume_from', 'seed_resume_setup_from', 'setup_original_seed_source', 'harvest_resume_from', 'prior_submission')
@@ -62,7 +63,7 @@ def apply(report, *, stop=None):
     base = Path(report['root'])
     removed = removed_bytes = 0
     roots = {'mfa_batches': 'mfa-batches', 'public_tasks': 'public-tasks', 'seed_cycles': 'seed-cycles'}
-    if base.name != roots.get(report.get('adapter')) or base.parent.name != 'runs' or _reparse(base):
+    if base.name != roots.get(report.get('adapter')) or base.parent.name != 'runs' or _reparse(base) or _reparse(base.parent) or protected_capture_path(base) or base.resolve() != base:
         raise ValueError('daily_png_root_invalid')
     try:
         changed = any((_token(Path(row['path'])) != row['token'] for row in report.get('metadata_tokens', [])))
@@ -83,7 +84,9 @@ def apply(report, *, stop=None):
             if any((_token(Path(guard['path'])) != guard['token'] for guard in guards)):
                 report['errors'].append(dict(path=str(unit), reason='ownership_metadata_changed'))
                 continue
-            if path.suffix.lower() != '.png' or not path.is_relative_to(base) or path.resolve() != path or (_token(path) != row['token']):
+            if (path.suffix.lower() != '.png' or protected_capture_path(path)
+                    or not path.is_relative_to(unit) or not unit.is_relative_to(base)
+                    or path.resolve() != path or _token(path) != row['token']):
                 continue
             parents = [path, *path.parents]
             owned = parents[:parents.index(base) + 1]

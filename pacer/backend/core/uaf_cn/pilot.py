@@ -450,6 +450,8 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         if self.state.get('pending'):
             self.log.wait(.7)
             return False
+        if self.state.get('outing_requested') == turn:
+            return self._wait_outing_transition()
         self.log.shot(p.im,f'home-{turn:02d}')
         if self.state.get('race') or hud['race_day']:
             raise Hold('参赛页面尚未确认，请检查当前赛程')
@@ -508,10 +510,11 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             return True
         if hud.get('clinic_bright'):
             if (self.state.get('outings', 0) == 2 and ryoka_available(self.state, hud)
-                    and p.has('外出', 1090, 1210)):
+                    and p.has('^外出$', 1090, 1210, 185, 365)):
                 self.log.event('decision', turn=turn, raw='ryoka_outing', chosen='ryoka_outing',
                                message=f"第 {turn+1} 回合 · {hud['date']} · 体力 {hud['vital']} · ryoka_outing（负面状态优先凉花第 3 次外出治疗）")
                 self.save(bad_skin=True, outing_requested=turn)
+                self._outing_waits=0
                 self.tap('outing-menu', (279, 1122))
                 return True
             mood_now = hud.get('mood') or self.state.get('mood') or 5
@@ -567,13 +570,27 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         if self.state.get('outing_requested') is not None:
             from ..career_runtime.modals import dismiss_unowned_reversible_modal
             pending=self.state.get('pending') or {}
-            selected=(pending.get('action')=='ryoka_outing' and
-                      pending.get('turn')==self.state['turn']==self.state['outing_requested'])
-            if p.has('^外出确认$') and p.has('是否外出') and p.has('消耗回合数') and bright_green(p.im,518,835):
+            turn = self.state['turn']
+            requested = self.state['outing_requested']
+            current = (type(requested) is int and requested == turn
+                       and self.state.get('no_friend_outing_turn') != turn)
+            selected = (current and pending.get('action') == 'ryoka_outing'
+                        and type(pending.get('turn')) is int and pending['turn'] == turn)
+            if p.has('^外出确认$'):
+                # A fading confirmation can still expose the list underneath.
+                if p.has('使用道具|购买|支付|训练值不足|宝石|萝卜'):
+                    raise Hold('外出确认出现额外消耗，未执行')
+                if not (p.has('是否外出') and p.has('消耗回合数') and bright_green(p.im,518,835)):
+                    return self._wait_outing_transition()
+                if not current or (pending and not selected):
+                    raise Hold('外出确认与本回合请求不符，未确认')
                 if not selected:
                     return dismiss_unowned_reversible_modal(self, p)
                 if self.state.get('outing_confirmed_turn')==self.state['turn']:
                     return self._wait_outing_transition()
+                node = self.state.get('outing_next')
+                if type(node) is not int or not 1 <= node <= 5 or node != self.state.get('outings', 0)+1:
+                    raise Hold('未确认当前回合选择的凉花外出节点')
                 self.save(outing_confirmed_turn=self.state['turn'])
                 self._outing_waits=0
                 self.tap('outing-confirm',(518,835),limit=1)
@@ -582,25 +599,29 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             if p.has('^外出$',250,424,220,540) and p.has('事件进度|都留岐[凉涼]花'):
                 if selected:
                     return self._wait_outing_transition()
-                fields = p.info['fields']
+                if pending or not current:
+                    raise Hold('本回合没有可用的外出请求，未选择人物')
+                fields = p.info.get('fields') or {}
                 count = fields.get('凉花已完成次数')
                 number = fields.get('凉花可选节点')
+                ryoka = p.has('^都留岐[凉涼]花$', 365, 498)
                 bad_list = (
                     type(count) is not int
                     or not 0 <= count < 5
+                    or type(number) is not int
                     or number != count + 1
-                    or not p.has('都留岐[凉涼]花', 365, 498)
+                    or not ryoka
                 )
                 if bad_list:
                     if cancel := p.point('^(取消|关闭)$', 960, 1265, 180, 540):
                         # A manual fifth outing can finish the chain between runs.
                         completed = self.state.get('outings', 0)
-                        if count == 5 and number is None and p.has('都留岐[凉涼]花', 365, 498):
+                        if type(count) is int and count == 5 and number is None and ryoka:
                             completed = 5
                         self.save(
                             outing_requested=None,
                             no_friend_outing_turn=self.state['turn'],
-                            outings=completed, unlocked=completed > 0,
+                            outings=completed, unlocked=completed > 0 or self.state.get('unlocked') is True,
                         )
                         self.log.event(
                             'outing-list-fallback-cancel',
@@ -610,7 +631,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                         self.tap('outing-list-cancel', cancel, limit=3)
                         self.log.wait(.55)
                         return True
-                    if not p.has('都留岐[凉涼]花', 365, 498):
+                    if not ryoka:
                         raise Hold('外出首行不是都留岐凉花')
                     raise Hold('外出列表箭头和已完成次数不一致')
                 if count != self.state.get('outings', 0):

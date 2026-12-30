@@ -32,13 +32,14 @@ def host(tmp_path_factory):
         ):
             (ref / f'{name}.json').write_text(json.dumps(dict(entries=rows)), encoding='utf8')
 
-        def make(mode, *, turn=1, observed=True, deck=None, only=None, risk=0, grid=None, consults=3, **options):
+        def make(mode, *, turn=1, observed=True, deck=None, only=None, risk=0, grid=None, consults=3,
+                 friend_badge=False, history=None, **options):
             request = dict(schema='maauma.uaf.request.v1', mode=mode, character_id='106802',
                            strategy_id=STRATEGIES[mode], max_risk=10, **options)
             compiled = plan.compile_request(request, reference=ref)
             compiled['deck'] = [] if deck is None else deepcopy(deck)
             hud = dict(turn=turn, vital=100, max_vital=100, mood=3, stats=[133, 183, 200, 103, 118, 120],
-                       heat_remaining=[0]*3, consultation_remaining=consults)
+                       heat_remaining=[0]*3, consultation_remaining=consults, friend_badge=friend_badge)
             tabs = []
             for i, color in enumerate(['blue']*4 + ['yellow']):
                 if only is not None and i != only:
@@ -49,7 +50,7 @@ def host(tmp_path_factory):
                     gain = [None if turn == 1 else 4, 0, 0, 0, 11, 5]
                 tabs.append(dict(slot=i, color=color, risk=risk, cards=[], gain=gain, stats=hud['stats'],
                                  level_gain=[4, 5, 4, 6, 3][i], consults=consults))
-            state = {'observed_only': observed}
+            state = {'observed_only': observed, **(history or {})}
             board = policy.assemble_board(compiled, state, hud, tabs, grid or [[1]*5 for _ in range(3)])
             return policy.Policy(db, compiled), board
 
@@ -96,6 +97,35 @@ def test_known_deck_and_friend_match_original_engine(host, mode):
     assert decision['scores'] == previous and decision['index'] == previous['pick']
     assert decision['support_types'] == [p['typ'] for p in menu['people']]
     assert decision['friend_link'] == next(p['link'] for p in menu['people'] if p['kind']=='ryoka')
+
+
+@pytest.mark.parametrize('mode', STRATEGIES)
+@pytest.mark.parametrize('history', [dict(unlocked=True), dict(outings=2), dict(outings=4)])
+def test_observed_chain_has_no_card_or_bonus(host, mode, history):
+    driver, board = host(mode, history=history, risk=11)
+    menu = driver.current_menu(board, ())
+    assert board['cards'] == menu['people'] == []
+    assert menu['friend'] == dict(stage=2, used=history.get('outings', 0), at=None, bond=0,
+                                  hp_scale=1., stat_scale=1.)
+    d = driver.decide(board)
+    assert d['action'] == 'ryoka_outing' and d['legal'] == [51]
+    assert d['support_types'] == d['link_flags'] == [] and d['friend_link'] is None
+    # A forced recovery can bypass scoring. Exercise mixed menus too.
+    for turn in (1, 76):
+        driver, board = host(mode, history=history, turn=turn)
+        d = driver.decide(board)
+        assert 51 in d['legal'] and 50 not in d['legal'] and d['index'] in d['legal']
+
+
+@pytest.mark.parametrize('history, turn', [
+    ({}, 1), (dict(ryoka_contacted=True), 1), (dict(outings=5), 1),
+    (dict(unlocked=True, no_friend_outing_turn=1), 1), (dict(unlocked=True), 36),
+    (dict(outings=2), 60), (dict(unlocked=True, locked_deck=DECK), 1),
+])
+def test_badge_never_invents_ryoka_in_an_empty_deck(host, history, turn):
+    driver, board = host('parent', history=history, turn=turn, friend_badge=True, risk=11)
+    assert driver.current_menu(board, ())['friend'] is None
+    assert driver.decide(board)['legal'] == [50]
 
 
 @pytest.mark.parametrize('mode', STRATEGIES)

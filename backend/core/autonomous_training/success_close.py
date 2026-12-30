@@ -18,7 +18,20 @@ _FINAL_ACTION = 'skill_purchase.final_confirm'
 _CLOSE_ACTION = 'skill_purchase.close_success'
 _REPORT_NAME = 'success_close_report.json'
 
-def close_skill_purchase_success(*, device: Any, child_plan_path: str | Path, final_confirmation_report_path: str | Path, expected_final_confirmation_report_sha256: str, output_dir: str | Path, promotion_review_path: str | Path | None=None, mode: str='dry-run', execute: bool=False, safety_token: str | None=None, expected_endpoint: str=_ALLOWED_ENDPOINT) -> dict[str, Any]:
+def _same_success_modal(source, current, control):
+    """Compare the skill grid and its button, excluding animation behind the modal."""
+    if (source is None or current is None or source.shape != (1280,720,3)
+            or current.shape != source.shape or not isinstance(control, Mapping)):
+        return False
+    y = control.get('y')
+    if type(y) is not int or not 450 <= y <= 1230:
+        return False
+    diff = cv2.absdiff(source[y-450:y+40,16:704], current[y-450:y+40,16:704])
+    return bool((diff.max(axis=2) > 16).mean() < .001)
+
+
+def close_skill_purchase_success(*, device: Any, child_plan_path: str | Path, final_confirmation_report_path: str | Path, expected_final_confirmation_report_sha256: str, output_dir: str | Path, promotion_review_path: str | Path | None=None, mode: str='dry-run', execute: bool=False, safety_token: str | None=None, expected_endpoint: str=_ALLOWED_ENDPOINT,
+                                 previous_close_report: str | Path | None=None, stop_event: Any=None) -> dict[str, Any]:
     """Verify the success modal, close it once, and never return/finish."""
     if expected_endpoint not in {_ALLOWED_ENDPOINT, _public_endpoint()} or getattr(device, 'endpoint', None) != expected_endpoint:
         return _result('device_endpoint_not_allowed', mode, execute)
@@ -61,10 +74,13 @@ def close_skill_purchase_success(*, device: Any, child_plan_path: str | Path, fi
     adb = _FileBackedADB(facade, root / 'capture')
     frame_sequence = 0
 
-    def parse_fresh_state(frame: Any) -> dict[str, Any]:
-        nonlocal frame_sequence
-        frame_sequence += 1
-        image = read_image(str(frame), cv2.IMREAD_COLOR)
+    retry_image = retry_control = None
+    mismatch = "batch_success_dialog_page_mismatch" if len(child_ids)>1 else "success_dialog_page_mismatch"
+
+    def stopped():
+        return stop_event is not None and stop_event.is_set()
+
+    def inspect(image):
         verified_selection = child.get('final_authorization', {}).get('confirmation_policy') == 'verified_selection'
         auto_included_ids: list[str] = []
         if reviewed_rows is not None:
@@ -93,13 +109,61 @@ def close_skill_purchase_success(*, device: Any, child_plan_path: str | Path, fi
                         state = dict(candidate_state)
                         auto_included_ids = candidate_auto
                         break
+        return state, auto_included_ids
+
+    def parse_fresh_state(frame: Any) -> dict[str, Any]:
+        nonlocal frame_sequence
+        frame_sequence += 1
+        image = read_image(str(frame), cv2.IMREAD_COLOR)
+        state, auto_included_ids = inspect(image)
+        if retry_image is not None and (
+                stopped() or getattr(device, "endpoint", None) != expected_endpoint
+                or state.get("close_control") != retry_control
+                or not _same_success_modal(retry_image, image, state.get("close_control"))):
+            return dict(accepted=False, page_kind="unknown", screen_kind="unknown", close_control=None)
         promotion = child['execution_promotion']
         state.update({'fresh': True, 'plan_id': child['plan_id'], 'sample_id': promotion['sample_id'], 'session_id': promotion['session_id'], 'capture_batch_id': promotion['fresh_capture_id'], 'frame_capture_id': f'success-close-{frame_sequence}', 'frame_sequence': frame_sequence, 'frame_sha256': _sha256_file(Path(frame)), 'planned_item_ids': child_ids, 'auto_included_item_ids': auto_included_ids})
         return state
-    for attempt in range(48):
+
+    if previous_close_report is not None:
+        from core.autonomous_training.return_after_learning import _validate_success_close_report
+        path = Path(previous_close_report).resolve()
+        previous = _read_mapping(path)
+        if not previous or _validate_success_close_report(
+                previous, child, base["child_plan_sha256"], expected_final_confirmation_report_sha256):
+            return _result("previous_success_close_invalid", mode, execute)
+        # A second return check may need the last good receipt. It must never
+        # turn into a third close input.
+        if previous.get("repeated_close") is True:
+            return _result(mismatch, mode, execute)
+        frames = previous.get("captured_frames") or []
+        if len(frames) < 2 or not isinstance(frames[-2], str):
+            return _result("previous_success_source_missing", mode, execute)
+        source = Path(frames[-2]).resolve()
+        if (source.parent != path.parent / "capture" or not source.is_file()
+                or _sha256_file(source) != previous.get("source_frame_sha256")):
+            return _result("previous_success_source_changed", mode, execute)
+        retry_image = read_image(str(source), cv2.IMREAD_COLOR)
+        if retry_image is None:
+            return _result("previous_success_source_missing", mode, execute)
+        original, _ = inspect(retry_image)
+        retry_control = original.get("close_control")
+        if original.get("accepted") is not True or not retry_control:
+            return _result("previous_success_source_unverified", mode, execute)
+        for _ in range(2):
+            if stopped():
+                return _result("stop_requested", mode, execute)
+            time.sleep(.35)
+            if stopped() or getattr(device, "endpoint", None) != expected_endpoint:
+                return _result("stop_requested", mode, execute)
+            if parse_fresh_state(adb.screenshot()).get("accepted") is not True:
+                return _result(mismatch, mode, execute)
+        base["repeated_close"] = True
+
+    for attempt in range(1 if previous_close_report is not None else 48):
         attempt_frame_start = len(adb.captured_paths)
         execution = SkillPurchaseExecutor(child, adb=adb, parse_fresh_state=parse_fresh_state, mode='live', execute=True, safety_token=SKILL_PURCHASE_SAFETY_TOKEN, stage=_close_stage(child_ids), expected_action_id=_CLOSE_ACTION).run()
-        if execution.actions or execution.tap_count or execution.stop_reason not in {'success_dialog_page_mismatch', 'batch_success_dialog_page_mismatch'} or (attempt == 47):
+        if previous_close_report is not None or execution.actions or execution.tap_count or execution.stop_reason not in {'success_dialog_page_mismatch', 'batch_success_dialog_page_mismatch'} or (attempt == 47):
             break
         time.sleep(0.5)
     performed = execution.stop_reason == _close_complete_stop(child_ids) and execution.actions == (_CLOSE_ACTION,) and (execution.tap_count == 1)

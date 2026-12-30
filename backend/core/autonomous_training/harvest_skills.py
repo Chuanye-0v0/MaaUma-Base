@@ -160,7 +160,10 @@ def complete_harvest_selection(device, output_dir, selection_root, selection, ba
                 or (selection_root/'selection_checkpoint.json').resolve().parent!=selection_root.resolve()):
             return {**base,'reason':'selection_outside_skill_batch','remaining_skill_points':remaining}
         scope['project_root'] = selection_root.resolve()
-    issued = _issue_final_confirmation(device, selection_root, selection, stop_event=stop_event, **scope)
+    issued = _issue_final_confirmation(device, selection_root, selection, stop_event=stop_event,
+                                       expected_endpoint=expected_endpoint, **scope)
+    if isinstance(issued, Mapping) and issued.get('preview_reopened') is True:
+        base = _include_report_actions(base, {'device_action_count': 1})
     if not isinstance(issued, Mapping) or not isinstance(issued.get('child_plan_path'), str):
         reason = issued.get('stop_reason') if isinstance(issued, Mapping) else None
         if reason == 'issuer_review_rows_invalid' and action_count == 1:
@@ -201,6 +204,8 @@ def close_and_return_harvest_selection(device, output_dir, selection_root, child
     for attempt in range(3):
         destination = Path(output_dir) if attempt == 0 else Path(output_dir) / f'close-return-retry-{attempt}'
         result = _close_and_return_harvest_selection_once(device, destination, selection_root, child_path, final_report, base, remaining, stop_event, expected_endpoint, previous_close_report)
+        if result.get('close_recheck_complete'):
+            return result
         if result.get('ok') or result.get('reason') != 'return_after_learning_not_verified':
             return result
         report = _read_mapping(result.get('failed_return_report_path'))
@@ -216,7 +221,10 @@ def _close_and_return_harvest_selection_once(device, output_dir, selection_root,
     if _stop_requested(stop_event):
         return {**base, 'ok': False, 'reason': 'stop_requested', 'remaining_skill_points': remaining}
     close_root = Path(output_dir) / 'success_close'
-    close = close_skill_purchase_success(device=device, child_plan_path=child_path, final_confirmation_report_path=final_report, expected_final_confirmation_report_sha256=_sha256(final_report), output_dir=close_root, promotion_review_path=selection_root / 'promotion_review.json', mode='live', execute=True, safety_token=SKILL_PURCHASE_SAFETY_TOKEN, expected_endpoint=expected_endpoint)
+    close = close_skill_purchase_success(
+        **(dict(previous_close_report=previous_close_report, stop_event=stop_event)
+           if previous_close_report is not None else {}),
+        device=device, child_plan_path=child_path, final_confirmation_report_path=final_report, expected_final_confirmation_report_sha256=_sha256(final_report), output_dir=close_root, promotion_review_path=selection_root / 'promotion_review.json', mode='live', execute=True, safety_token=SKILL_PURCHASE_SAFETY_TOKEN, expected_endpoint=expected_endpoint)
     base = _include_report_actions(base, close)
     close_report = _report_path(close, close_root / 'success_close_report.json')
     if not (isinstance(close, Mapping) and close.get('stop_reason') in {'close_success_probe_complete', 'batch_close_success_probe_complete'} and (close.get('close_success_performed') is True) and (close_report is not None)):
@@ -231,7 +239,8 @@ def _close_and_return_harvest_selection_once(device, output_dir, selection_root,
     base = _include_report_actions(base, returned)
     returned_report = _report_path(returned, returned_root / 'return_after_learning_report.json')
     if not (isinstance(returned, Mapping) and returned.get('stop_reason') in {'return_after_purchase_probe_complete', 'batch_return_after_purchase_probe_complete'} and (returned.get('return_performed') is True) and (returned.get('verified_current_skill_points') == remaining) and (returned_report is not None)):
-        return {**base, 'reason': 'return_after_learning_not_verified', 'remaining_skill_points': remaining, 'success_close_report_path': str(close_report), 'failed_return_report_path': str(returned_report) if returned_report else None}
+        return {**base, 'reason': 'return_after_learning_not_verified', 'remaining_skill_points': remaining,
+                'close_recheck_complete': previous_close_report is not None, 'success_close_report_path': str(close_report), 'failed_return_report_path': str(returned_report) if returned_report else None}
     return {**base, 'ok': True, 'reason': 'harvest_skill_learning_verified', 'remaining_skill_points': remaining, 'child_plan_path': str(child_path), 'return_after_learning_report_path': str(returned_report)}
 
 def resume_completed_purchase_scan(device, previous, pending_skill, output, stop, endpoint):
@@ -263,7 +272,110 @@ def resume_completed_purchase_scan(device, previous, pending_skill, output, stop
         raise RuntimeError('completed_purchase_scan_return_unverified')
     return {**skill, 'return_after_learning_report_path': str(Path(output) / 'return_after_learning_report.json')}
 
-def _issue_final_confirmation(device: Any, selection_root: Path, selection: Mapping[str, Any], *, stop_event=None, project_root=None) -> dict[str, Any]:
+def _same_skill_preview(observed, evidence):
+    """The non-spending list footer only. No modal, plus button or reset."""
+    from core.skill_purchase_live_adapter import _enabled_skill_green_confirm_control
+    action = (observed.get('actions') or {}).get('open_skill_confirmation') or {}
+    if (observed.get('endpoint') != evidence['endpoint'] or observed.get('page') != 'skills'
+            or observed.get('skill_list_navigation_verified') is not True
+            or observed.get('dangerous_resource_flags') or action.get('gesture')
+            or action.get('point') != evidence['point']
+            or type(observed.get('current_skill_points')) is not int
+            or observed['current_skill_points'] != evidence['remaining']
+            or type(observed.get('captured_at_unix_ms')) is not int
+            or not evidence['since'] <= observed['captured_at_unix_ms'] <= evidence['expires']
+            or int(time.time()*1000) > evidence['expires']):
+        return False
+    try:
+        frame = Path(observed['screenshot_path'])
+        if (_sha256(frame) != observed.get('frame_sha256')
+                or _sha256(Path(evidence['source'])) != evidence['source_sha256']):
+            return False
+        image = read_image(str(frame), cv2.IMREAD_COLOR)
+    except (KeyError, TypeError, OSError):
+        return False
+    source = read_image(evidence['source'], cv2.IMREAD_COLOR)
+    # The shared comparator allows glitter on the right. Before reopening
+    # an order, also require the prices and selected +/- controls to agree.
+    return (skill_list_frames_match(source, image)
+            and cv2.absdiff(source[470:965,490:690],image[470:965,490:690]).max() <= 10
+            and _enabled_skill_green_confirm_control(image) == evidence['button'])
+
+
+def _reopen_stalled_preview(device, root, selection, parent, review, rows, frames, stop, endpoint):
+    """Allow one original list action after three verified reads, never a final confirmation."""
+    from core.autonomous_training.final_authorization import (validate_completed_selection,
+                                                            _validate_capture_timing, _validate_parent_plan)
+    from core.skill_purchase_live_adapter import _enabled_skill_green_confirm_control
+    context = getattr(device, 'context', None)
+    if (not rows or len(frames) != 3 or not endpoint or endpoint != _public_endpoint()
+            or getattr(device, 'endpoint', None) != endpoint or not isinstance(context, dict)
+            or not callable(getattr(device, 'step', None))
+            or context.get('mode') != 'harvest' or context.get('harvest_active') is not True
+            or context.get('_reopen_preview') or selection.get('confirmation_opened') is not True
+            or selection.get('stop_reason') != 'confirmation_opened' or selection.get('execute') is not True
+            or selection.get('mode') != 'live' or (root/'issued').exists() or (root.parent/'confirmation').exists()
+            or any(frame.get('page') != 'skills' for frame in frames) or _stop_requested(stop)):
+        return False
+    checkpoint = _read_mapping(root/'selection_checkpoint.json')
+    ledger = _read_mapping(root/'selection_ledger.json')
+    ids = [row['item_id'] for row in rows]
+    costs = [row['reviewed_row'].get('observed_final_cost') for row in rows]
+    binding = review.get('capture_binding') or {}
+    if (not checkpoint or not ledger or validate_completed_selection(checkpoint, ids)
+            or _validate_capture_timing(binding, int(time.time()*1000)) or _validate_parent_plan(parent)
+            or any(type(cost) is not int or cost <= 0 for cost in costs)
+            or ledger.get('schema_version') != 'uma.skill_verified_selection_ledger.v1'
+            or type(ledger.get('captured_at_unix_ms')) is not int
+            or not binding['captured_at_unix_ms'] <= ledger['captured_at_unix_ms'] <= binding['expires_at_unix_ms']
+            or not _is_sha256(checkpoint.get('plan_sha256'))
+            or not _is_sha256(checkpoint.get('inventory_packet_sha256'))
+            or selection.get('inventory_sha256') != checkpoint.get('inventory_packet_sha256')
+            or review.get('inventory_packet_sha256') != checkpoint.get('inventory_packet_sha256')
+            or selection.get('plan_sha256') != checkpoint.get('plan_sha256')
+            or review.get('batch_plan_sha256') != checkpoint.get('plan_sha256')
+            or not ledger.get('session_id') or ledger['session_id'] != review.get('session_id')
+            or ledger['session_id'] != (parent.get('execution_promotion') or {}).get('session_id')
+            or ledger.get('selected_action_ids') != ids or ledger.get('selected_total') != sum(costs)
+            or ledger.get('rows') != [dict(item_id=i,observed_final_cost=c) for i,c in zip(ids,costs)]
+            or parent.get('expected_remaining_skill_points') != ledger.get('remaining_skill_points')):
+        return False
+    frame = Path(selection['selection_ledger_frame_path'])
+    if (Path(selection['selection_ledger_path']).resolve() != (root/'selection_ledger.json').resolve()
+            or frame.resolve().parent != (root/'live_capture').resolve()
+            or _sha256(frame) != ledger.get('frame_sha256')):
+        return False
+    image = read_image(str(frame), cv2.IMREAD_COLOR)
+    button = _enabled_skill_green_confirm_control(image)
+    if not button:
+        return False
+    evidence = dict(endpoint=endpoint, remaining=ledger['remaining_skill_points'], source=str(frame),
+                    source_sha256=ledger['frame_sha256'], button=button,
+                    point=[button['x'],button['y']], since=ledger['captured_at_unix_ms'],
+                    expires=min(ledger['captured_at_unix_ms']+30_000, review['capture_binding']['expires_at_unix_ms']))
+    for captured in frames:
+        if not _same_skill_preview(captured, evidence) or _stop_requested(stop):
+            return False
+        evidence['since'] = captured['captured_at_unix_ms'] + 1
+    try:
+        (root/'preview-reopen.once').touch(exist_ok=False)
+    except FileExistsError:
+        return False
+    # Live rechecks the selected list, Pt and control on its own fresh frame.
+    context['_reopen_preview'] = evidence
+    try:
+        if _stop_requested(stop):
+            return False
+        receipt = device.step('open_skill_confirmation', stop)
+    finally:
+        context.pop('_reopen_preview', None)
+    if (receipt.get('execution_status') != 'executed' or receipt.get('performed') is not True
+            or receipt.get('action_id') != 'open_skill_confirmation' or receipt.get('endpoint') != endpoint):
+        raise RuntimeError('skill_preview_retry_unverified')
+    return True
+
+
+def _issue_final_confirmation(device: Any, selection_root: Path, selection: Mapping[str, Any], *, stop_event=None, project_root=None, expected_endpoint=None) -> dict[str, Any]:
     """Use the completed selection ledger, without rereading modal rows."""
     capture = getattr(device, 'capture', None)
     if not callable(capture):
@@ -279,14 +391,19 @@ def _issue_final_confirmation(device: Any, selection_root: Path, selection: Mapp
     ledger_frame_path = selection.get('selection_ledger_frame_path')
     if not isinstance(ledger_path, str) or not isinstance(ledger_frame_path, str):
         return {'stop_reason': 'selection_ledger_artifacts_missing'}
-    for attempt in range(3):
+    frames, extra = [], {}
+    for attempt in range(4):
         if _stop_requested(stop_event):
-            return {'stop_reason': 'stop_requested'}
+            return {"stop_reason": "stop_requested", **extra}
         if attempt > 0:
             time.sleep(0.6)
+            if _stop_requested(stop_event):
+                return {"stop_reason": "stop_requested", **extra}
         observation = capture()
-        frame_path = observation.get('screenshot_path') if isinstance(observation, Mapping) else None
-        captured_at = observation.get('captured_at_unix_ms') if isinstance(observation, Mapping) else None
+        if isinstance(observation, Mapping):
+            frames.append(observation)
+        frame_path = observation.get("screenshot_path") if isinstance(observation, Mapping) else None
+        captured_at = observation.get("captured_at_unix_ms") if isinstance(observation, Mapping) else None
         reason = None
         if not isinstance(frame_path, str) or type(captured_at) is not int:
             reason = 'confirmation_capture_invalid'
@@ -299,17 +416,24 @@ def _issue_final_confirmation(device: Any, selection_root: Path, selection: Mapp
                 if state.get('accepted') is not True:
                     reason = 'confirmation_modal_unrecognized'
         if reason:
+            # Observe first. Only an unchanged list can get another navigation input.
             known_page = observation.get('page') if isinstance(observation, Mapping) else None
-            if attempt < 2 and known_page in (None, 'unknown', 'loading', 'skill_confirmation', 'skills') and (not (isinstance(observation, Mapping) and observation.get('dangerous_resource_flags'))):
+            if (attempt < 2 and known_page in (None, 'unknown', 'loading', 'skill_confirmation', 'skills')
+                    and not (isinstance(observation, Mapping) and observation.get('dangerous_resource_flags'))):
                 continue
-            return dict(stop_reason=reason, confirmation_capture_count=attempt + 1)
+            if (attempt == 2 and reason == 'confirmation_modal_unrecognized'
+                    and _reopen_stalled_preview(device, selection_root, selection, parent, review,
+                                                expected_rows, frames, stop_event, expected_endpoint)):
+                extra['preview_reopened'] = True
+                continue
+            return dict(stop_reason=reason, confirmation_capture_count=attempt+1, **extra)
         if _stop_requested(stop_event):
-            return {'stop_reason': 'stop_requested'}
+            return {"stop_reason": "stop_requested", **extra}
         result = issue_final_confirmation_artifacts(parent_plan_path=selection_root / 'promotion_plan.json', review_path=selection_root / 'promotion_review.json', promotion_evidence_path=selection_root / 'promotion_evidence.json', selection_checkpoint_path=selection_root / 'selection_checkpoint.json', selection_ledger_path=ledger_path, selection_ledger_frame_path=ledger_frame_path, top_frame_path=frame_path, current_frame_path=frame_path, detector_state=state, top_captured_at_unix_ms=captured_at, current_captured_at_unix_ms=captured_at, output_dir=selection_root / 'issued',
             **({} if project_root is None else {'project_root':project_root}))
         if attempt == 0 and result.get('stop_reason') == 'final_evidence_dialog_timing_invalid' and (int(time.time() * 1000) - captured_at > 30000):
             continue
-        return {**result, 'confirmation_capture_count': attempt + 1}
+        return {**result, 'confirmation_capture_count': attempt + 1, **extra}
     raise AssertionError('confirmation_capture_budget_unreachable')
 
 def _stop_requested(stop_event: Any) -> bool:

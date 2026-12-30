@@ -154,12 +154,19 @@ def ticket_pair(tokens, box):
     return None
 
 def observe(raw, tokens):
+    from core.race_resume import resume_prompt
     tokens = deduplicate_tokens(tokens)
     result = observe_selection(raw, tokens)
     if result['page'] in {'loading', 'blocked', 'connection_interrupted', 'connection_conflict'}:
         return result
     image = decode_screenshot(raw)
     if image is None or image.shape[:2] != (1280, 720):
+        return result
+    prompt = resume_prompt(image, tokens, confidence=0.9)
+    if prompt:
+        result.update(prompt, course=prompt.get('resume_course'))
+        if result['course'] != '月光奖':
+            result['actions'] = {}
         return result
     for field in ('surface', 'distance'):
         values = [t['text'][-1] for t in tokens if t.get('source') == field + '_label_grade' and t['confidence'] >= 0.9]
@@ -397,12 +404,6 @@ def observe(raw, tokens):
             else:
                 result['actions'] = {}
         home()
-    elif result.get('course') == '月光奖' and find('继续比赛', (200, 350, 540, 450)) and find('参赛中的优俊少女', (20, 510, 220, 580)):
-        result['page'] = 'race_resume'
-        names = [t['text'] for t in good if inside(t, (250, 610, 510, 650))]
-        result['resume_horse_name'] = names[0] if len(names) == 1 else None
-        result['resume_horse_score'] = number((380, 650, 520, 720))
-        button('resume_race', '继续', (390, 760, 680, 900))
     elif result.get('course') == '月光奖' and find('前往赛事', (370, 1110, 650, 1250)):
         result['page'] = 'race_ready'
         names = [t['text'] for t in good if inside(t, (280, 810, 510, 880))]

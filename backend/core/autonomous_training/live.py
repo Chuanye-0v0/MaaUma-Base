@@ -154,6 +154,12 @@ def transition_pending(action, before, after):
         return True
     if action in ('start_autonomous', 'confirm_autonomous_start') and after['page'] in ('support_deck', 'final_confirm', 'final_autonomous'):
         return True
+    if (action in ('confirm_skill_evolution_selection', 'confirm_skill_evolution')
+            and after['page'] == before['page'] and action in after['actions']
+            and before.get('evolution_dialog') and after.get('evolution_dialog')):
+        # The runner disambiguates a stacked modal from the original button
+        # and verifies two fresh observations before it allows any next tap.
+        return False
     if action == 'select_skill_evolution' and after['page'] == 'skill_evolution_select':
         if 'select_skill_evolution' not in after['actions']:
             return False
@@ -248,7 +254,11 @@ def authorize_action(action, observed, context):
         else:
             authorize_no_purchase_return(observed, context)
     _authorize_skill_scroll(action, observed, context)
-    if action in ('open_skill_confirmation', 'cancel_skill_confirmation') and context.get('confirmation_preview_only') is not True:
+    if action == 'open_skill_confirmation' and context.get('_reopen_preview'):
+        from core.autonomous_training.harvest_skills import _same_skill_preview
+        if not _same_skill_preview(observed, context['_reopen_preview']):
+            raise RuntimeError('skill_preview_target_changed')
+    elif action in ('open_skill_confirmation', 'cancel_skill_confirmation') and context.get('confirmation_preview_only') is not True:
         raise RuntimeError('skill_confirmation_preview_not_requested')
     if action in ('scroll_skill_confirmation', 'rewind_skill_confirmation') and context.get('confirmation_scan') is not True:
         raise RuntimeError('skill_confirmation_scan_not_requested')

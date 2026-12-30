@@ -438,6 +438,14 @@ def _option_row_matches(a: str, b: str) -> bool:
     return bool(a and b and (a == b or (min(len(a), len(b)) >= 3 and (a in b or b in a))))
 
 
+def _ryoka_unlock(known, names):
+    if len(names) != 2:
+        return False
+    if known:
+        return str(known.get('story_id')) == '809044004'
+    return '攻击BOSS' in names[0] and bool(re.search('都留岐[凉涼]花', names[1]))
+
+
 class Events:
     def handle_options(self,p):
         if p.has('^选项$') and (pos:=p.point('^关闭$',670)):
@@ -460,7 +468,9 @@ class Events:
         extra=resolve_additional_training(title,len(points),{})
         names = [''.join(s for s,_,yy in p.labels if abs(yy-y)<39) for x,y in points]
         source='仅一个可选项'
-        forced = self.plan.get('event_choices',{}).get(str(known['story_id'])) if known else None
+        choice_key = (str(known['story_id']) if known else
+                      '809044004' if _ryoka_unlock(known, names) else None)
+        forced = self.plan.get('event_choices',{}).get(choice_key) if choice_key else None
         needle_pair = acupuncture_followup_options(names) if len(points) == 2 else None
         if len(points)==2 and (acupuncture_title([title]) or needle_pair in (NEEDLE_REFUSE,NEEDLE_PROCEED)):
             pair=needle_pair
@@ -478,7 +488,8 @@ class Events:
             forced=5
         if forced is not None and (type(forced)is not int or not 1<=forced<=len(points)):
             raise Hold('指定事件选项不在当前可选范围')
-        evaluate=len(points)>1 and forced is None and not extra and not any('攻击BOSS' in s for s in names)
+        evaluate=(len(points)>1 and forced is None and not extra
+                  and not _ryoka_unlock(known,names) and not any('攻击BOSS' in s for s in names))
         from_library=local_effects(self.assets,known,self.plan,len(points)) if evaluate else []
         opts=from_library
         resolved_source='本地事件库' if from_library else ''
@@ -611,6 +622,10 @@ class Events:
             idx,source=choose_additional_training_option(
                 eff_hp, cap or 100, turn=self.state.get('turn'),
                 race_turns=race_turns, race_streak=self.state.get('race_streak', 0))
+        elif _ryoka_unlock(known,names):
+            # On this two-choice event the first option is the unlock. A missed
+            # BOSS glyph must not send the choice to generic stat scoring.
+            idx,source=0,'解锁凉花外出'
         elif any('攻击BOSS' in s for s in names):
             idx=next(i for i,s in enumerate(names) if '攻击BOSS' in s)
             source='解锁凉花外出'
@@ -668,8 +683,7 @@ class Events:
         # CN support 10104 / 30188, 射中的是……: option 1 opens the chain.
         # Record the actual selection (including overrides), never just seeing
         # the event or an intended tap that failed.
-        if (idx == 0 and (str((known or {}).get('story_id')) == '809044004'
-                or ('攻击BOSS' in names[idx] and any(re.search('都留岐[凉涼]花', name) for name in names)))):
+        if idx == 0 and _ryoka_unlock(known,names):
             self.save(unlocked=True)
         self.log.wait(.37)
         return True

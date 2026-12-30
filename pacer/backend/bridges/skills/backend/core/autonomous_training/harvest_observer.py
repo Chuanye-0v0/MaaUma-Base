@@ -267,6 +267,54 @@ def _observe_scenario_skill_evolution(
     return result
 
 
+def _bind_evolution_dialog(result, image, good, normalized, exact):
+    """Only strong, foreground confirmations may participate in a bounded retry."""
+    page = result.get('page')
+    action = {'skill_evolution_select': 'confirm_skill_evolution_selection',
+              'skill_evolution_confirm': 'confirm_skill_evolution'}.get(page)
+    if not action or set(result['actions']) != {action}:
+        return
+    labels = [s for s in ('觉醒技能进化选择', '技能进化选择', '剧本技能进化选择',
+                          '技能进化确认', '剧本技能进化确认') if exact(s, (160, 12, 560, 472))]
+    if len(labels) != 1 or any(re.search('消耗|购买|支付|充值|闹钟|重试|删除|密码|验证码', normalized(t)) for t in good):
+        return
+    title = labels[0]
+    x, y = result['actions'][action]['point']
+    if not (448 <= x <= 585 and (778 <= y <= 897 or 1132 <= y <= 1220)):
+        return
+    hsv = cv2.cvtColor(image[y-21:y+21, x-94:x+94], cv2.COLOR_BGR2HSV)
+    if np.mean(cv2.inRange(hsv, (32, 90, 130), (86, 255, 255)) > 0) < .45:
+        return
+    # Bind the text of the dialog, not the animated background or the tap position.
+    words = sorted((t['bbox'][1], normalized(t)) for t in good if 105 <= t['bbox'][1] < y-35)
+    def digest(parts):
+        return hashlib.sha256('\n'.join(parts).encode('utf8')).hexdigest()
+    binding = dict(title=title, body=digest([word for _, word in words]))
+    if page == 'skill_evolution_select':
+        # Checkbox changes can leave all the text unchanged.
+        controls = cv2.cvtColor(image[120:1020, 38:91], cv2.COLOR_BGR2HSV)
+        checked = cv2.inRange(controls, (35, 80, 120), (85, 255, 255))
+        # While a radio fills, its exact area changes. Bind the positions
+        # of checked controls instead of hashing an intermediate animation.
+        binding['checks'] = [round((y+h/2)/12) for x,y,w,h,area in
+                             cv2.connectedComponentsWithStats(checked)[2][1:]
+                             if area >= 100 and w < 50 and 12 <= h <= 50]
+    if title == '剧本技能进化确认' and y < 900:
+        binding['empty'] = (any('尚未选择进化剧本技能' in s for _,s in words)
+                            and any('确定要完成养成' in s for _,s in words))
+    # A scenario opt-out can reveal the original awakening decision underneath.
+    # Match both names, and bind only the explicitly selected, visible single pair.
+    if title in ('觉醒技能进化选择', '技能进化选择', '技能进化确认') and y > 1100:
+        base = [s for top,s in words if 148 <= top < 191]
+        evolved = [s for top,s in words if 380 <= top < 425]
+        selected = cv2.cvtColor(image[446:490,40:90], cv2.COLOR_BGR2HSV)
+        if (len(base) == len(evolved) == 1 and all(base + evolved)
+                and not any(640 <= top <= 1020 for top,_ in words)
+                and (title == '技能进化确认' or np.mean(cv2.inRange(selected, (35,80,120), (85,255,255)) > 0) >= .08)):
+            binding['pair'] = digest(base + evolved)
+    result['evolution_dialog'] = binding
+
+
 def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
                     allow_animation_taps=True, evolution_policy: dict | None = None,
                     evolution_anchor: tuple[str, str, bool] | None = None) -> dict | None:
@@ -574,6 +622,8 @@ def observe_harvest(raw: bytes, tokens: list[dict], *, allow_navigation=False,
             add_action('advance_settlement', labels[0], (220, 1040, 500, 1240))
             if result['actions']:
                 result['page'] = 'settlement_navigation'
+    if result['page'] in ('skill_evolution_confirm', 'skill_evolution_select'):
+        _bind_evolution_dialog(result, image, good, normalized, exact)
     return result if result["page"] is not None else None
 
 

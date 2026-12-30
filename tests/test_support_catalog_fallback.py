@@ -82,7 +82,7 @@ class SupportCatalogFallbackTests(unittest.TestCase):
             bridge_plant = pacer_backend / "bridges" / "skills" / "backend" / "core" / "autonomous_training" / "plant_support.py"
             bridge_plant.parent.mkdir(parents=True, exist_ok=True)
             bridge_plant.write_text(
-                (PACER_BACKEND / "core" / "autonomous_training" / "plant_support.py").read_text(encoding="utf-8"),
+                (PACER_BACKEND / "bridges/skills/backend/core/autonomous_training/plant_support.py").read_text(encoding="utf-8"),
                 encoding="utf-8",
             )
             cut_dst = pacer_backend / "core" / "auto_trainer" / "cut_support_selection.py"
@@ -106,6 +106,63 @@ class SupportCatalogFallbackTests(unittest.TestCase):
                 api = cut_mod.support_api()
                 self.assertEqual(api.CATALOG.resolve(), top_cat.resolve())
                 self.assertIn(30173, api.catalog())
+
+
+    def test_real_bridge_preserves_legacy_catalog_and_stays_inside_package(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            outer = parent / "backend/runs/support-card-library/catalog.json"
+            outer.parent.mkdir(parents=True)
+            outer.write_text(json.dumps(self._sample_catalog()), encoding="utf-8")
+            app = parent / "MaaUma"
+            bridge = app / "pacer/backend/bridges/skills/backend"
+            leaf = bridge / "core/autonomous_training/plant_support.py"
+            leaf.parent.mkdir(parents=True)
+            leaf.write_bytes((PACER_BACKEND / "bridges/skills/backend/core/autonomous_training/plant_support.py").read_bytes())
+            own = bridge / "runs/support-card-library/catalog.json"
+            empty = _load_module("_test_bridge_missing", leaf)
+            self.assertEqual(empty.CATALOG, own.resolve())
+            with self.assertRaises(FileNotFoundError):
+                empty.catalog()
+            shared = app / "backend/runs/support-card-library/catalog.json"
+            shared.parent.mkdir(parents=True)
+            shared.write_bytes(outer.read_bytes())
+            own.parent.mkdir(parents=True)
+            legacy = self._sample_catalog()
+            legacy["cards"][0]["card_id"] = 30188
+            own.write_text(json.dumps(legacy), encoding="utf-8")
+            old = _load_module("_test_bridge_legacy", leaf)
+            self.assertEqual(old.CATALOG, own.resolve())
+            self.assertEqual(set(old.catalog()), {30188})
+
+    def test_root_only_art_decodes_for_daily_bridge_and_pacer(self) -> None:
+        import cv2
+        import numpy as np
+        from _backend_isolation import backend_imports
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp)
+            daily = app / "backend"
+            pacer = app / "pacer/backend"
+            bridge = pacer / "bridges/skills/backend"
+            library = daily / "runs/support-card-library"
+            (library / "art").mkdir(parents=True)
+            img = np.random.default_rng(412).integers(0, 255, (128,96,3), dtype=np.uint8)
+            (library / "art/30173.png").write_bytes(cv2.imencode(".png", img)[1].tobytes())
+            catalog = self._sample_catalog()
+            catalog["cards"][0]["image_path"] = "art/30173.png"
+            (library / "catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
+            for base, src in ((daily, REPO_ROOT/"backend"), (bridge, PACER_BACKEND/"bridges/skills/backend"),
+                              (pacer, PACER_BACKEND)):
+                with self.subTest(root=str(base)):
+                    for name in ("core/autonomous_training/plant_support.py", "core/support_library/art_matcher.py"):
+                        dst = base / name
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        dst.write_bytes((src / name).read_bytes())
+                    with backend_imports(src):
+                        module = _load_module("_test_shared_art", base / "core/autonomous_training/plant_support.py")
+                        self.assertEqual(module.CATALOG, library.resolve() / "catalog.json")
+                        self.assertEqual(set(module.catalog()), {30173})
+                        self.assertEqual(module.matcher().match(img).card_id, 30173)
 
 
 if __name__ == "__main__":
