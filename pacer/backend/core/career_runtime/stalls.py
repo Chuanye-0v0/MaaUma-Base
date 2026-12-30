@@ -65,6 +65,7 @@ class PortraitWatch:
     def __init__(self, career):
         self.career = career
         self.watch = StallWatch(career.dev.serial, None)
+        self.banner_epoch = getattr(career.dev, 'banner_epoch', 0)
         self.page = None
         self.last_read = None
         self.preview = None
@@ -75,7 +76,10 @@ class PortraitWatch:
         # sequence of observations. Never carry the clock across such gaps.
         # Raw preview reads bypass page(). Start a new observation window at
         # their verified timeout, never count the pre-tap page or OCR time.
-        reset = preview is not None or self.last_read is None or now - self.last_read > 5
+        epoch = getattr(self.career.dev, 'banner_epoch', 0)
+        reset = (preview is not None or self.last_read is None or now - self.last_read > 5
+                 or epoch != self.banner_epoch)
+        self.banner_epoch = epoch
         self.last_read = now
         self.page = page
         self.preview = preview

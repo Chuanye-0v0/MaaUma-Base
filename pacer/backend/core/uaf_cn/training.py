@@ -9,7 +9,7 @@ from ..uaf_perception.color_classifier import classify_color
 from ..uaf_capture.cn_probe import _CN_TRAINING, _STAT_NAMES
 from ..uaf.actions import decode_action
 from . import final_ue
-from .device import Hold, Page, vivid
+from .device import Halt, Hold, Page, vivid
 from .opening import bright_green
 from .policy import assemble_board, pending_conversion, ryoka_unlocked
 from .vision import CLOCKS, SLOT_X, SLOTS, COLORS, norm, restricted_training_slots
@@ -134,6 +134,29 @@ def predict_next_grid(grid, decision):
     return base
 
 
+def _detail_icon_visible(im):
+    badge = im[311:343, 148:182]
+    return float(np.mean((badge.min(axis=2) > 180) & (np.ptp(badge, axis=2) < 62))) > .43
+
+
+def _detail_entry_unchanged(host, im, hud):
+    """A retry is navigation only, bound to the same seated rail on the same turn."""
+    turn = hud.get('turn')
+    if (type(turn) is not int or turn != host.state.get('turn') or host.state.get('pending')
+            or hud.get('race_day') or not _detail_icon_visible(im)):
+        return False
+    p = Page(im, host.eyes.scan(im))
+    if (not visible_uaf_home(p) or not p.has('^项目$', 300, 351, 20, 139)
+            or p.has('关闭|取消|确认|确定|购买|支付|消耗|断开|重试|竞技项目详情|比赛日')):
+        return False
+    fresh = host.eyes.hud(im)
+    prev, current = hud['totals'], fresh['totals']
+    # Use directly read totals only. Never guess an individual level from a sum.
+    pairs = [(a,b) for a,b in zip(prev, current) if a is not None and b is not None]
+    return (fresh['turn'] == turn and not fresh['race_day'] and fresh['vital'] is not None
+            and len(pairs) >= 2 and all(a == b for a,b in pairs))
+
+
 class Training:
     """Mixin used by Pilot. Only the expected tab can turn a preview into an action."""
     def inspect_home(self,p):
@@ -146,27 +169,42 @@ class Training:
             if hud['turn'] is not None and hud['vital'] is not None:
                 # The UAF rail slides in from the left after a tournament.
                 # Its input target moves even after the date is legible.
-                badge = p.im[311:343,148:182]
-                seated = float(np.mean((badge.min(axis=2)>180)&(np.ptp(badge,axis=2)<62)))>.43
-                if seated or sum(v is not None for v in hud['totals'])>=2:
+                if _detail_icon_visible(p.im) or sum(v is not None for v in hud['totals'])>=2:
                     return p,hud
         raise Hold('育成日期、体力条或项目栏尚未就绪，请停留在育成主页')
 
     def read_detail(self,hud):
         self.tap('discipline-details',(165,326))
         rows = [None]*3
-        for n in range(7):
-            im = self.dev.capture(.44 if not n else .20)
-            grid = self.eyes.detail(im,hud['totals'])
-            if not grid:
-                continue
-            for i,row in enumerate(grid):
-                if row:
-                    rows[i]=row
+        opened = False
+        for attempt in range(2):
+            still_home = False
+            for n in range(7):
+                im = self.dev.capture(.44 if not n else .20)
+                grid = self.eyes.detail(im, hud['totals'])
+                if grid is not None:
+                    opened = True
+                    for i, row in enumerate(grid):
+                        if row:
+                            rows[i] = row
+                    if None not in rows:
+                        break
+                elif not attempt and not opened and n >= 5:
+                    # Inspect the last two existing reads only on a missed open.
+                    if n == 5:
+                        still_home = _detail_entry_unchanged(self, im, hud)
+                    else:
+                        still_home = still_home and _detail_entry_unchanged(self, im, hud)
             if None not in rows:
                 break
-        if None in rows:
-            raise Hold('竞技详情尚未读全，不推测各项目等级')
+            if opened:
+                raise Hold('竞技详情尚未读全，不推测各项目等级')
+            if attempt or not still_home:
+                raise Hold('未确认竞技详情已打开，已保留当前回合，请从养成主页继续')
+            self.log.check()
+            self.log.event('discipline-details-retry', turn=hud['turn'],
+                           message='仍在同回合养成主页，重新打开竞技详情')
+            self.tap('discipline-details', (165,326), limit=2)
         self.log.shot(im,f"detail-{hud['turn']:02d}")
         self.tap('detail-back',(360,1182))
         for n in range(8):
@@ -309,6 +347,22 @@ class Training:
                 grid,current=self.refresh_detail_from_training(hud)
             elif peers:
                 self.log.event('discipline-crosscheck',turn=turn,peer_slots=sorted(peers))
+        # A resumed worker must not send a second consultation on this turn.
+        # Reconcile only from the actual same-turn, five-slot preview.
+        if pending_conversion(self.state, turn):
+            receipt = self.state['conversion']
+            expected = receipt.get('after')
+            count = receipt.get('count')
+            readings = [hud.get('consultation_remaining')] + [t.get('consults') for t in tabs]
+            if (receipt.get('turn') == turn == self.state.get('turn')
+                    and receipt.get('cost') == 1 and type(count) is int and 1 <= count <= 3
+                    and isinstance(expected, list) and len(expected) == 5
+                    and all(c in COLORS for c in expected) and receipt.get('before') != expected
+                    and [t.get('color') for t in tabs] == expected
+                    and all(v is None or v == count - 1 for v in readings)):
+                self.save(conversion=None, converted_turn=turn)
+                self.log.event('consult-reconciled', turn=turn,
+                               message='原回合商量后的五格配色已核实，不重复商量')
         board=assemble_board(self.plan,self.state,hud,tabs,grid)
         if 'uaf_fixed' in self.state:
             board['goal_turns']=list(self.state['uaf_fixed'])
@@ -426,15 +480,37 @@ class Training:
         self.log.shot(p.im,f'confirm-change-{turn:02d}')
         self.save(conversion=dict(turn=turn,before=before,after=after,count=count,cost=1))
         self.tap('consult-confirm',(518,922),limit=1)
-        for n in range(6):
+        return self._wait_consult_result(turn, after, count)
+
+    def _wait_consult_result(self, turn, after, count):
+        # A milestone toast can hide the training title after the result was
+        # dismissed. Its text never proves the conversion. Wait without input.
+        dismissed = False
+        problem = '训练标题或当前项目未读清'
+        for n in range(14):
             im = self.dev.capture(.62 if n==0 else .34)
             current = selected_slot(self.eyes,im)
             if current is not None:
                 try:
                     im,tab = self.wait_preview(current,wait=.28,proof=after)
+                except Halt:
+                    raise
                 except Hold:
+                    problem = '训练预览未稳定，失败率或颜色未确认'
+                    if n >= 5:
+                        break
                     continue
-                if tab['consults'] is not None and tab['consults']!=count-1:
+                if tab.get('colors') != after:
+                    colors = tab.get('colors') or []
+                    problem = ('五格配色未读全' if len(colors) != 5 or None in colors
+                               else '当前五格与目标配色不符')
+                    if n >= 5:
+                        break
+                    continue
+                if tab['consults'] is not None and tab['consults'] != count-1:
+                    problem = '五格配色相符，商量剩余次数不符'
+                    if n >= 5:
+                        break
                     continue
                 self.log.shot(im,f'changed-{turn:02d}')
                 self.save(conversion=None,converted_turn=turn)
@@ -443,7 +519,16 @@ class Training:
                 p=Page(im,self.eyes.scan(im))
                 if p.has('已更换竞技训练项目|获得了建议'):
                     self.tap('consult-result',(357,1010))
-        raise Hold('商量已发送，未核实新配色，不重复发送')
+                    dismissed = True
+            if n == 5:
+                page = Page(im, self.eyes.scan(im))
+                preview = (page.has('返回', 1165, 1279, 0, 179)
+                           and page.has('失败率|决定|连携', 880, 1190))
+                if not preview or not (dismissed or page.has('完成|达成', 0, 125)):
+                    break
+                self.log.event('consult-preview-wait', turn=turn,
+                               message='商量后训练标题暂不可见，等待提示消失再核对五格')
+        raise Hold('商量已发送，' + problem + '，不重复发送')
 
     def execute_choice(self, entry, current):
         decision=entry['decision']

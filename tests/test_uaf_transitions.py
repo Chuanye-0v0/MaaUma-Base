@@ -359,3 +359,90 @@ def test_return_from_effects_expanded_layout_enforces_acupuncture_and_forced(api
     assert api.events.Events.handle_options(c, partial)
     assert [call.args[0] for call in c.tap.call_args_list[:2]] == ['event-effects', 'hide-effects']
     assert c.tap.call_args_list[2].args[1] == (360, 860)
+
+
+@pytest.mark.parametrize('case', [
+    'second_open', 'both_missed', 'race', 'wrong_turn', 'wrong_totals', 'missing_button',
+    'occluded', 'popup', 'only_one_frame', 'partial_sheet', 'pending', 'paused', 'late_sheet',
+])
+def test_detail_only_reopens_on_two_bound_home_frames(api, case):
+    home = np.zeros((1280, 720, 3), np.uint8)
+    home[311:343, 148:182] = 245
+    if case == 'occluded':
+        home[:] = 0
+    tray = home.copy()
+    unknown = np.zeros_like(home)
+    tokens = [('养成', 44, 19), ('训练', 358, 1017), ('技能', 604, 1017), ('比赛', 605, 1158)]
+    if case != 'missing_button':
+        tokens.append(('项目', 78, 326))
+    if case == 'popup':
+        tokens.append(('购买', 333, 441))
+    scan = {'tokens': [dict(text=t, confidence=.99, bbox=[x-5,y-5,x+5,y+5]) for t,x,y in tokens]}
+    expected = dict(turn=49, race_day=False, totals=[20, 25, 30], vital=92)
+    fresh = dict(expected)
+    if case == 'wrong_turn':
+        fresh['turn'] += 1
+    if case == 'wrong_totals':
+        fresh['totals'] = [20, 25, 31]
+    if case == 'race':
+        fresh['race_day'] = True
+    levels = [[4]*5, [5]*5, [6]*5]
+    reads = [home] * 7
+    if case == 'only_one_frame':
+        reads[5] = unknown
+    if case == 'partial_sheet':
+        reads[0] = tray
+    if case == 'late_sheet':
+        reads[6] = tray
+    if case == 'second_open':
+        reads += [tray, home]
+    elif case == 'late_sheet':
+        reads += [home]
+    else:
+        reads += [home] * 7
+    pilot = api.training.Training()
+    pilot.state = dict(turn=49, pending={'turn':49} if case == 'pending' else None)
+    pilot.log = Mock()
+    pilot.tap = Mock()
+    pilot.eyes = Mock()
+    pilot.eyes.hud.return_value = fresh
+    pilot.eyes.scan.return_value = scan
+    pilot.eyes.detail.side_effect = lambda im, _: (
+        ([levels[0], None, None] if case=='partial_sheet' else levels) if im is tray else None)
+    pilot.eyes.read.return_value = ['养成', '训练']
+    pilot.dev = NS(capture=Mock(side_effect=reads))
+    if case == 'paused':
+        pilot.log.check.side_effect = api.training.Halt('已按要求暂停')
+    if case in ('second_open','late_sheet'):
+        assert pilot.read_detail(expected) == levels
+    else:
+        with pytest.raises(api.Hold) as err:
+            pilot.read_detail(expected)
+        if case == 'paused':
+            assert '已按要求暂停' in str(err.value)
+        if case == 'partial_sheet':
+            assert '不推测' in str(err.value)
+    opened = 2 if case in ('second_open', 'both_missed') else 1
+    closed = 1 if case in ('second_open', 'late_sheet') else 0
+    assert [a.args[0] for a in pilot.tap.call_args_list] == ['discipline-details']*opened + ['detail-back']*closed
+    assert pilot.dev.capture.call_count <= 14
+
+
+@pytest.mark.parametrize('colors,remaining,reason', [
+    (['blue', 'blue', None, 'yellow', 'blue'], 1, '未读全'),
+    (['red', 'blue', 'blue', 'yellow', 'blue'], 1, '目标配色不符'),
+    (['blue', 'blue', 'blue', 'yellow', 'blue'], 2, '剩余次数不符'),
+])
+def test_consult_failure_distinguishes_incomplete_color_and_bad_count(api, monkeypatch, colors, remaining, reason):
+    pilot = api.training.Training()
+    state = dict(turn=48, conversion=dict(turn=48, count=2, cost=1))
+    pilot.state = state.copy()
+    pilot.tap = Mock()
+    pilot.dev = NS(capture=Mock(return_value=object()))
+    pilot.eyes = Mock()
+    pilot.wait_preview = Mock(return_value=(object(),dict(colors=colors,consults=remaining)))
+    monkeypatch.setattr(api.training, 'selected_slot', lambda *args: 0)
+    with pytest.raises(api.Hold, match=reason):
+        pilot._wait_consult_result(48, ['blue','blue','blue','yellow','blue'], 2)
+    assert pilot.state == state
+    pilot.tap.assert_not_called()

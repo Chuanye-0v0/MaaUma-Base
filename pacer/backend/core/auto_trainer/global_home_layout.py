@@ -118,6 +118,41 @@ def has_blocking_home_overlay(image: np.ndarray, buttons: Sequence[object] = ())
     return bool(light > .35 and middle_green)
 
 
+def has_completion_banner(image: np.ndarray, *, require_strip=False) -> bool:
+    """Read the light card and pink completion stamp on a canonical portrait frame.
+
+    Home already has navigation and artwork anchors. Elsewhere require the
+    narrow, bordered strip too, so a pink icon on a light dialog isn't a toast.
+    """
+    if require_strip:
+        # The blank margins stay light even when the reward text changes.
+        # Most pages fail here, before allocating masks or converting colours.
+        if (int(image[84, 570, 2]) < 170 or int(image[36, 42, 1]) < 170
+                or int(image[84, 42, 0]) < 170 or int(image[36, 570, 2]) < 170
+                or int(image[84, 570, 0]) < 170):
+            return False
+        # A few scanlines reject blank white panels before the full stamp test.
+        stripe = image[44:86:10, 610:700]
+        if cv2.countNonZero(cv2.inRange(stripe, (60, 0, 140), (230, 150, 255))) < 12:
+            return False
+    stamp = cv2.cvtColor(image[25:100, 610:700], cv2.COLOR_BGR2HSV)
+    pink = cv2.inRange(stamp, (150, 101, 141), (179, 255, 255))
+    if cv2.countNonZero(pink) < .12 * pink.size:
+        return False
+    banner = cv2.cvtColor(image[25:95, 30:700], cv2.COLOR_BGR2HSV)
+    light = cv2.inRange(banner, (0, 0, 176), (179, 64, 255))
+    if cv2.countNonZero(light) < .50 * light.size:
+        return False
+    if not require_strip:
+        return True
+    # Check two long, thin grey lines about 78 px apart. A white card
+    # against a darker screen also has contrast, but no paired outline.
+    edge = cv2.inRange(image[10:111, 48:580:8], (75, 45, 50), (185, 160, 165))
+    rows = np.flatnonzero(np.count_nonzero(edge, axis=1) >= .85 * edge.shape[1])
+    return bool(2 <= len(rows) <= 10 and rows[0] <= 20 and rows[-1] >= 78
+                and 74 <= rows[-1] - rows[0] <= 84)
+
+
 def global_home_portal_point(image: np.ndarray | None) -> tuple[int, int] | None:
     native = image
     image = _canonical(image)
@@ -130,13 +165,7 @@ def global_home_portal_point(image: np.ndarray | None) -> tuple[int, int] | None
         # A login/mission-complete toast can cover TP/RP while the selected
         # home tab and career artwork remain fully visible. Its white banner
         # plus pink completion stamp is a distinct foreground, not a dialog.
-        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-        banner = hsv[25:95, 30:700]
-        stamp = hsv[25:100, 610:700]
-        light = np.mean((banner[:, :, 1] < 65) & (banner[:, :, 2] > 175))
-        pink = np.mean((stamp[:, :, 0] >= 150) & (stamp[:, :, 1] > 100)
-                       & (stamp[:, :, 2] > 140))
-        if light < .50 or pink < .12:
+        if not has_completion_banner(image):
             return None
     if has_blocking_home_overlay(image):
         return None

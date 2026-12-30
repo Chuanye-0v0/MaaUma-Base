@@ -674,7 +674,63 @@ class Races(RaceControls):
             self.save(race={**r,'streak_ack':True}, **({'race_streak':int(day[1])-1} if day else {}))
             self.tap('planned-consecutive',pos,limit=1)
             return True
+        if self._rescan_planned_list(p, self.state.get('race') or {}):
+            return True
         return super().race_screen(p)
+
+    def _rescan_planned_list(self, p, race):
+        """One slower downward scan if the reverse search has reached the top."""
+        turn = self.state['turn']
+        if (race.get('phase') != 'menu' or race.get('turn') != turn or race.get('scroll', 0) < 8
+                or not race.get('name') or race.get('goal') or race.get('retry_phase')
+                or race.get('fan_card') or self.state.get('pending') or self.state.get('fan_search')
+                or not p.has('赛事一览|比赛一览|赛事列表|赛事选择',0,96)
+                or not self._planned_race_row(race['name'])):
+            return False
+        if p.has('支付|购买|充值|消耗|使用道具|闹钟|放弃|重试|确认|取消|确定'):
+            raise Hold('赛事列表出现未确认的弹窗，未继续滑动')
+        if not fan_list_visible(p):
+            return False
+        # Both the career date and the browsed list must still belong to this
+        # exact calendar entry. A later year can have the same race title.
+        scan = race.get('list_rescan')
+        if any(parse_turn(''.join(t for t,x,y in p.labels if lo<=y<hi and 140<=x<495)) != turn
+               for lo,hi in ((20,74),(609,681))):
+            if scan:
+                raise Hold('复查赛事列表时日期未确认，未继续选赛')
+            return False
+        more = fan_scroll_available(p)
+        if not more and not scan:
+            return False
+        if more:
+            # Match the scroll strip used by fan_scroll_available. Require a
+            # contiguous dark thumb, not scattered dark pixels on the rail.
+            strip = p.im[690:1010,698:703].mean(axis=(1,2))
+            band = ((strip>80)&(strip<170)).astype(np.uint8)
+            runs = np.flatnonzero(np.convolve(band,np.ones(14,np.uint8),'valid')==14)
+            if not len(runs):
+                if scan:
+                    raise Hold('复查赛事列表时未确认滚动位置')
+                return False
+            top = int(runs[0])
+            if not scan and top > 14:
+                return False
+        # Selection, review and submission remain with the original handlers.
+        if self.selected_race_visible(p, race['name']) or self.find_race_in_list(p, race['name']):
+            return False
+        steps = scan['steps'] if scan else 0
+        if not more or steps >= 12:
+            raise Hold('本页未找到指定赛事 '+race['name'])
+        if scan and top <= scan['top'] + 2:
+            if not scan.get('rechecked'):
+                self.save(race={**race,'list_rescan':dict(scan,rechecked=True)})
+                self.log.wait(.35)
+                return True
+            raise Hold('赛事列表未继续推进，未找到指定赛事 '+race['name'])
+        self.save(race={**race,'list_rescan':dict(steps=steps+1,top=top)})
+        self.tap('rescan-planned-races',(490,931,490,811,820),limit=12)
+        self.log.wait(.65)
+        return True
 
     def _scheduled_race_row(self):
         calendar = self.state.get('uaf_schedule', self.plan.get('schedule', {}))

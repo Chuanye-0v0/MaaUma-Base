@@ -1522,6 +1522,100 @@ def test_resume_can_scroll_towards_a_missing_race(tmp_path):
     assert h.tap.call_args.args[1] == (410,930,410,785,620)
 
 
+def _november_list(*extra, top=696, date='经典级11月下半月'):
+    # The OP shares the distance and the Japan Cup shares the grade.
+    page=frame(('赛事一览',68,22), ('经典级11月下半月',250,53),
+               ('公开赛',512,271), ('首都锦标赛',511,342), (date,357,649),
+               ('OP',299,742), ('东京草地1600米(英里)逆',470,742), ('首都锦标赛',145,778),
+               ('GI',293,895), ('东京草地2400米(中距离)逆',481,894), ('全国杯',146,932),
+               ('预测',139,1082), ('参赛',361,1084), ('参赛计划',604,1081), ('返回',88,1232), *extra)
+    page.im[1045:1118,220:500]=(48,218,95)
+    if top is not None:
+        page.im[695:1012,698:703]=212
+        page.im[top:top+87,698:703]=128
+    return page
+
+
+@pytest.mark.parametrize('scroll',[8,12,16])
+def test_planned_list_at_top_can_rescan_but_never_substitutes_a_race(tmp_path,scroll):
+    h,name=_derby_plan(tmp_path,'race.1018.classic.11.second')
+    assert h.state['turn']==45 and name=='英里冠军赛'
+    h.state['race']['scroll']=scroll
+    page=_november_list()
+    assert h.race_screen(page)
+    assert names(h)==['rescan-planned-races']
+    assert h.tap.call_args.args[1]==(490,931,490,811,820)
+    assert h.race_screen(_november_list(top=727))
+    fresh=_november_list(top=759)
+    fresh.labels=[row for row in fresh.labels if not 860<=row[2]<=965]
+    fresh.labels.extend([('GI',293,895),('京都草地1600米(英里)顺',481,894),(name,146,932)])
+    assert h.race_screen(fresh)
+    assert names(h)==['rescan-planned-races','rescan-planned-races','select-planned']
+    assert h.tap.call_args.args[1]==(146,932)
+    assert h.state['race']['name']==name and h.state['race']['phase']=='menu'
+    assert h.state['pending'] is None and h.state['actions']==[]
+
+
+def test_planned_rescan_waits_once_on_a_frozen_top_then_stops(tmp_path):
+    h,_=_derby_plan(tmp_path,'race.1018.classic.11.second')
+    h.state['race']['scroll']=16
+    page=_november_list()
+    assert h.race_screen(page) and h.race_screen(page)
+    with pytest.raises(Hold,match='未继续推进'):
+        h.race_screen(page)
+    assert names(h)==['rescan-planned-races'] and not h.state.get('pending')
+
+
+def test_planned_rescan_cannot_loop_or_submit_from_the_list(tmp_path):
+    h,name=_derby_plan(tmp_path,'race.1018.classic.11.second')
+    h.state['race']['scroll']=16
+    for step in range(12):
+        assert h.race_screen(_november_list(top=696+step*14))
+    with pytest.raises(Hold,match='本页未找到指定赛事'):
+        h.race_screen(_november_list(top=864))
+    assert names(h)==['rescan-planned-races']*12
+    assert not h.state.get('pending') and h.state['race']['name']==name
+
+
+@pytest.mark.parametrize('top',[None,744,932])
+def test_planned_rescan_needs_top_thumb_and_available_track(tmp_path,top):
+    h,_=_derby_plan(tmp_path,'race.1018.classic.11.second')
+    h.state['race']['scroll']=16
+    with pytest.raises(Hold,match='本页未找到指定赛事'):
+        h.race_screen(_november_list(top=top))
+    assert not h.tap.called
+
+
+@pytest.mark.parametrize('case',['wrong_age','wrong_plan','pending','quota','retry','payment','no_date'])
+def test_planned_rescan_requires_owned_turn_and_menu(tmp_path,case):
+    h,_=_derby_plan(tmp_path,'race.1018.classic.11.second')
+    h.state['race']['scroll']=16
+    page=_november_list()
+    if case=='wrong_age':
+        page=_november_list(date='高级11月下半月')
+        assert h.race_screen(page) and names(h)==['reset-race-list-month']
+        assert not h.state.get('pending')
+        return
+    if case=='wrong_plan':
+        h.plan['schedule']['45']='race.1018.senior.11.second'
+    elif case=='pending':
+        h.state['pending']=dict(turn=45,action='race:goal')
+    elif case=='quota':
+        h.state['race']['fan_card']=dict(name='英里冠军赛')
+    elif case=='retry':
+        h.state['race']['retry_phase']='result'
+    elif case=='payment':
+        page.labels.append(('购买',360,450))
+        with pytest.raises(Hold,match='弹窗'):
+            h.race_screen(page)
+        assert not h.tap.called
+        return
+    elif case=='no_date':
+        page.labels=[row for row in page.labels if row[2]!=649]
+    assert not h._rescan_planned_list(page,h.state['race'])
+    assert not h.tap.called and 'list_rescan' not in h.state['race']
+
+
 @pytest.mark.parametrize('name', ['宝石榴石', '宝石石', '钻石花', '胡萝卜星'])
 def test_ranking_name_is_not_currency(tmp_path, name):
     h=host(tmp_path)

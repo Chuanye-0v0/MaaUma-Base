@@ -177,3 +177,22 @@ def test_old_acknowledgement_is_not_resubmitted(api, tmp_path):
     api.write_json(api._path(tmp_path, old_id), old)
     assert api.dispatch(tmp_path, req)['acknowledgement']['feedback_id'] == ACK
     assert not api.build_opener.called
+
+
+@pytest.mark.parametrize('reason,expected', [
+    ('商量已发送，五格配色未读全，不重复发送', '失败阶段：商量结果核对'),
+    ('商量已发送，五格配色相符，商量剩余次数不符，不重复发送', '失败阶段：商量结果核对'),
+    ('未确认竞技详情已打开，已保留当前回合，请从养成主页继续', '失败阶段：竞技详情'),
+    ('竞技详情尚未读全，不推测各项目等级', '失败阶段：竞技详情'),
+    ('已按要求暂停', '停止类型：收到暂停请求'),
+])
+def test_ticket_diagnosis_is_bound_to_stop_not_old_action(api, tmp_path, reason, expected):
+    folder, req = prepare(tmp_path, dict(kind='input', purpose='consult-result'), message=reason)
+    write(folder/'state.json', dict(turn=48, entered=True, username=SECRET,
+                                   skills_started=reason=='已按要求暂停'))
+    draft = api.dispatch(tmp_path, req)
+    assert expected in draft['preview_text']
+    assert reason in draft['preview_text']
+    assert SECRET not in draft['preview_text'] and draft['network_requests'] == 0
+    if reason == '已按要求暂停':
+        assert '失败阶段' not in draft['preview_text']

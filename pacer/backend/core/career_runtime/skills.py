@@ -1,9 +1,14 @@
 """Read a terminal identity in the current UI, then invoke D1 through the shared session."""
 from __future__ import annotations
 
+import hashlib
+from itertools import islice
+import json
+from pathlib import Path
 import re
+import time
 
-from .screen import Hold
+from .screen import Hold, Page
 
 
 def terminal_identity(eyes, p, name):
@@ -44,6 +49,90 @@ def _previous_pt_reading_only(report):
             and after.get('current_skill_points') == left)
 
 
+def _probe_record(path):
+    """Read only a small, regular receipt under an already bound run."""
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError('invalid probe receipt')
+    with path.open('rb') as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError('oversize probe receipt')
+    return json.loads(raw)
+
+
+def _failed_points_frame(runner, report, batch, started):
+    """Recover the last observation of this pre-input probe, never a prior batch."""
+    import cv2
+    import numpy as np
+    try:
+        root = runner.log.root.resolve() / 'learn'
+        turn, serial = runner.state['turn'], runner.dev.serial
+        reports = report.get('batches')
+        if (not isinstance(reports, list) or not reports or batch != f'batch_{len(reports):03d}'
+                or report.get('scenario') != 'uaf' or report.get('device') != serial
+                or report.get('run_session_id') != root.name or report.get('turn_index') != turn
+                or report.get('ready_to_finish') is not False):
+            return None
+        path = Path(reports[-1])
+        folder = path.parent
+        if (path.name != 'worker_report.json' or folder.name != batch or folder.parent.parent != root
+                or not re.fullmatch(r'skills|s[0-9]{0,4}', folder.parent.name)):
+            return None
+        session = _probe_record(root / 'session' / 'terminal_skills.json')
+        if (session.get('status') != 'pending' or session.get('worker_report_path') != str(path)
+                or session.get('report_path') != str(folder.parent / 'report.json')
+                or session.get('device') != serial or session.get('turn_index') != turn
+                or session.get('run_session_id') != root.name):
+            return None
+        worker = _probe_record(path)
+        if (worker.get('schema_version') != 'larc_d1_skill_batch.v1' or worker.get('ok') is not False
+                or worker.get('stage') != 'loading' or worker.get('input_may_have_occurred') is not False
+                or worker.get('reason') != 'ValueError:fresh_terminal_not_verified'
+                or worker.get('endpoint') != serial or worker.get('turn_index') != turn
+                or worker.get('run_session_id') != root.name or worker.get('run_root') != str(root)
+                or worker.get('output_dir') != str(folder) or (folder / 'transaction').exists()
+                or any(k in worker for k in ('before', 'learning_result', 'purchase_executed', 'confirmation_opened'))
+                or worker.get('turn_id') != f'{root.name}_turn{turn}_terminal_{batch}'):
+            return None
+        capture = folder / 'capture'
+        if capture.resolve(strict=True) != capture:
+            return None
+        files = list(islice(capture.iterdir(), 13))
+        # Exactly six read-only attempts with paired observations and frames.
+        records = sorted(p for p in files if re.fullmatch(r'[0-9]{19}\.json', p.name))
+        if len(records) != 6 or set(files) != set(records) | {p.with_suffix('.png') for p in records}:
+            return None
+        obs = _probe_record(records[-1])
+        path = records[-1].with_suffix('.png')
+        stamp = obs.get('captured_at_unix_ms')
+        if (obs.get('endpoint') != serial or obs.get('page') != 'finish_ready'
+                or obs.get('screenshot_path') != str(path) or path.resolve(strict=True) != path
+                or not path.is_file() or type(stamp) is not int or stamp < started
+                or not 0 <= int(time.time()*1000) - stamp <= 30000
+                or obs.get('current_skill_points') is not None or obs.get('dangerous_resource_flags')
+                or set(obs['actions']) != {'open_skills', 'finish_training'}
+                or obs['finish_summary'].get('name') != runner.plan['name']):
+            return None
+        with path.open('rb') as stream:
+            raw = stream.read(4*1024*1024 + 1)
+        if (len(raw) > 4*1024*1024 or not raw.startswith(b'\x89PNG\r\n\x1a\n')
+                or raw[16:24] != b'\x00\x00\x02\xd0\x00\x00\x05\x00'
+                or hashlib.sha256(raw).hexdigest() != obs.get('frame_sha256')):
+            return None
+        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        if image is None or image.shape != (1280, 720, 3):
+            return None
+        page = Page(image, runner.eyes.scan(image))
+        if (page.has('^养成结束确认$',0,89) and page.has('养成结束',954,1165,341,697)
+                and page.has('^技能$',900,1220,40,350)
+                and page.has(re.escape(runner.plan['name']),691,1000,0,345)
+                and not page.has('账号|登录|密码|验证码|充值|支付|购买|重试|协议|聊天|昵称|其他设备')):
+            return image
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, RecursionError, cv2.error):
+        pass  # Diagnostic evidence cannot authorize input or replace the original failure.
+    return None
+
+
 class TerminalSkills:
     def skill_rules(self):
         return self.plan.get('skill_rules')
@@ -56,8 +145,15 @@ class TerminalSkills:
         identity=terminal_identity(self.eyes,p,self.plan['name'])
         self.log.event('skill-session',message='终局学技 · 按清单扫描全表，购买后复核剩余 Pt')
         self.save(skills_started=True)
+        active_batch = None
         def progress(batch,remaining):
+            nonlocal active_batch
             self.log.check()
+            if self.scenario == 'uaf' and isinstance(batch, str) and re.fullmatch(r'batch_[0-9]{3,4}', batch):
+                active_batch = batch, int(time.time()*1000)
+                # The child owns the screen now. Do not attach our entry HUD
+                # to a later failure after a purchase or a page change.
+                self.dev.last_frame = None
             desc=f'剩余 {remaining} Pt' if remaining is not None else '核对当前技能点'
             self.log.event('skill-batch',batch=batch,message=f'共用技能执行器 · {batch} · {desc}')
         report,code=run_listed_terminal(
@@ -69,6 +165,13 @@ class TerminalSkills:
         if code or not report.get('ready_to_finish'):
             msg=report.get('stop_reason','未收到可确认回执')
             self.log.event('skill-block',reason=msg)
+            if active_batch and msg == ('terminal_skill_stopped:ValueError:terminal_skill_worker_failed:'
+                                        'ValueError:fresh_terminal_not_verified'):
+                batch, started = active_batch
+                self.dev.last_frame = _failed_points_frame(self, report, batch, started)
+                detail = ('多次读取后仍未核实剩余技能点' if self.dev.last_frame is not None
+                          else '未核实养成结束页或剩余技能点')
+                raise Hold(f'第 {int(batch[6:])} 批学技前{detail}，已保留购买回执')
             raise Hold('共用学技暂未完成，已保留现场和购买回执')
         if report.get('ready_reason')=='degraded_terminal_skill_selection_skipped':
             if report.get('unconfirmed_retry_available') is True:

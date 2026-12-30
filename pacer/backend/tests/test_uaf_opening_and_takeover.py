@@ -1592,3 +1592,54 @@ def test_formation_never_hits_neighbor_and_rechecks_turn(tmp_path,monkeypatch):
         c._opening(home)
     assert not c.state.get('locked_deck')
     assert c.state['turn']==1 and len(c.taps)==3
+
+
+@pytest.mark.parametrize('result', [True, False])
+@pytest.mark.parametrize('outcome', ['ready', 'wrong_color', 'wrong_count', 'permanent'])
+def test_consult_milestone_hides_title_wait_only(tmp_path, monkeypatch, result, outcome):
+    from core.uaf_cn import training
+    pilot = _make_pilot(tmp_path)
+    after = ['yellow', 'yellow', 'yellow', 'red', 'yellow']
+    record = dict(turn=10, before=['blue', 'yellow', 'yellow', 'red', 'blue'],
+                  after=after, count=1, cost=1)
+    pilot.state.update(entered=True, turn=10, conversion=record)
+    toast = _opening_screen(('完成！', 654, 73), ('失败率', 600, 923),
+                            ('决定', 604, 1134), ('返回', 81, 1230))
+    result_page = _opening_screen(('已更换竞技训练项目', 300, 485))
+    clear = _opening_screen(('训练', 43, 22))
+    seen = []
+
+    def capture(wait):
+        seen.append(wait)
+        if result and len(seen) == 2:
+            return result_page.im
+        return toast.im if len(seen) < 8 or outcome == 'permanent' else clear.im
+
+    pilot.dev.capture = capture
+    pilot.eyes.scan = lambda im: result_page.info if im is result_page.im else toast.info
+    monkeypatch.setattr(training, 'selected_slot', lambda eyes, im: 4 if im is clear.im else None)
+    tab = dict(colors=record['before'] if outcome == 'wrong_color' else after,
+               consults=1 if outcome == 'wrong_count' else None)
+    pilot.wait_preview = lambda slot, **kw: (clear.im, tab)
+    if outcome == 'ready':
+        assert pilot._wait_consult_result(10, after, 1) == tab
+        assert pilot.state['converted_turn'] == 10 and not pilot.state.get('conversion')
+    else:
+        with pytest.raises(Hold, match='不重复发送'):
+            pilot._wait_consult_result(10, after, 1)
+        assert pilot.state.get('conversion') == record
+    assert len(seen) <= 14
+    assert [a for a, _ in pilot.taps] == (['consult-result'] if result else [])
+
+
+def test_consult_unidentified_page_does_not_extend_or_resubmit(tmp_path, monkeypatch):
+    from core.uaf_cn import training
+    pilot = _make_pilot(tmp_path)
+    frame = _opening_screen(('购买', 363, 475))
+    seen = []
+    pilot.dev.capture = lambda wait: seen.append(wait) or frame.im
+    pilot.eyes.scan = lambda im: frame.info
+    monkeypatch.setattr(training, 'selected_slot', lambda *args: None)
+    with pytest.raises(Hold, match='不重复发送'):
+        pilot._wait_consult_result(10, ['yellow'] * 5, 1)
+    assert len(seen) == 6 and not pilot.taps

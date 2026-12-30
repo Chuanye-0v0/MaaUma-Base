@@ -573,7 +573,10 @@ def prepare_uaf_failure(root,value):
         details.append(f"第 {info['turn']}/78 回合")
     elif info.get('last_turn'):
         details.append(f"最近记录：第 {info['last_turn']}/78 回合")
-    if info.get('stage'):
+    if reason == '已按要求暂停':
+        # A pause marker says nothing about who requested it or why.
+        details.append('停止类型：收到暂停请求，未判定为程序故障')
+    elif info.get('stage'):
         details.append('失败阶段：'+info['stage'])
     details.append('停止原因：'+_uaf_reason(reason))
     version=value.get('app_version')

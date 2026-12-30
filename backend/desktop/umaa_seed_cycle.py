@@ -23,11 +23,13 @@ REASONS['seed_already_collected'] = '已确认空仓并返回主页。旧批次�
 REASONS['seed_crop_missing_not_a_completed_cycle'] = '没有找到原育成。若已手动收完，请回主页，在「开种 → 上次育成」归档旧记录。'
 REASONS['seed_uncertain_input_or_account_pause'] = '上次操作结果未确认，请先检查游戏和消耗。已手动处理的，可回主页到「开种 → 上次育成」归档。'
 REASONS['seed_input_unconfirmed'] = '上次点击结果未确认，请核对游戏进度和消耗，未重复点击。手动收尾后可回主页，在「开种 → 上次育成」归档。'
+REASONS['seed_child_endpoint_unverified'] = '未确认当前画面来自原模拟器，已保留原批次。请切回原设备后点「继续原任务」。'
+REASONS['seed_input_without_result_requires_review'] = '上次操作缺少结果回执，已保留原批次。请核对游戏进度和消耗，手动收尾后才可回主页归档。'
 REASONS['seed_previous_navigation_home_required'] = '上次开种准备尚未完成。请到「开种 → 上次育成」继续原任务，或回游戏主页后放弃旧准备。'
 REASONS['operator_abandon_preparation'] = '已放弃未提交的开种准备，原记录和累计消耗保留'
 REASONS['seed_resume_target_changed'] = '上次开种记录已变化或不存在。请核对设备，在「开种 → 上次育成」重新选择「继续原任务」。未启动新一局。'
 REASONS['seed_training_wait_timeout'] = '等待成熟超过 6 小时，进度已保存。点「继续原任务」可重新检查成熟状态。'
-REASONS['seed_account_requires_user'] = '账号连接冲突。请先恢复原账号，若在收菜入口中断，可回主页后在开种设置点「核实收菜账号冲突」。'
+REASONS['seed_account_requires_user'] = '账号状态未确认。请先恢复原账号。若收菜前中断且尚未手动收菜，请回主页，在「开种 → 上次育成」核实收菜账号冲突。'
 REASONS['account_connection_conflict'] = REASONS['seed_account_requires_user']
 REASONS['seed_harvest_conflict_reviewed'] = '已核实收菜入口中断，原批仍暂停，可点「继续原任务」。'
 WAIT_LIMIT = 6 * 3600
@@ -322,6 +324,8 @@ def _scenario_child_readonly(source, result, *, reviewed_conflict=False):
                     value = _reviewed_conflict_fields(value)
                     if _public_start_consuming_evidence(value):
                         return False
+                if not reviewed_conflict and isinstance(value, dict) and _account_interrupted(value):
+                    return False
                 if not isinstance(value, dict) or _public_start_input_evidence(value) or _public_start_unresolved(value):
                     return False
     except (OSError, ValueError, TypeError):
@@ -371,6 +375,10 @@ def _public_fresh_start_guard(engine, state, directory):
         boundary_path = source / 'recovery/last-action.json'
         boundary = read(boundary_path) if boundary_path.exists() else {}
         if any((_public_start_unresolved(row) for row in (prior, context, boundary))):
+            raise RuntimeError(reason)
+        # An identity interruption may have no receipt and zero input attempts.
+        # That is still an unresolved owner, not evidence for starting over.
+        if any(_account_interrupted(row) for row in (prior or {}, context, boundary)):
             raise RuntimeError(reason)
         if prior is not None:
             if prior.get('current_account_only') is not True:
@@ -563,10 +571,21 @@ def _inspect_current(value):
 
 
 def _account_interrupted(prior):
+    # last-action.json stores the outcome directly, adapter results nest it.
+    outcome = prior.get('action_outcome') or prior
+    observed = prior.get('last_observation') or {}
     return (prior.get('reason') == 'account_connection_conflict'
             or prior.get('account_conflict') or prior.get('account_paused')
-            or (prior.get('action_outcome') or {}).get('decision') in ('pause_account', 'identity_required')
-            or (prior.get('action_outcome') or {}).get('observed_page') in ('auth_blocked', 'connection_conflict'))
+            or isinstance(observed, dict) and observed.get('page') in ('auth_blocked', 'connection_conflict')
+            or isinstance(outcome, dict) and (
+                outcome.get('decision') in ('pause_account', 'identity_required')
+                or outcome.get('observed_page') in ('auth_blocked', 'connection_conflict')))
+
+
+def _unconfirmed_input(result):
+    outcome = result.get('action_outcome')
+    return outcome is not None and (not isinstance(outcome, dict)
+        or outcome.get('execution_status') not in (None, 'not_executed', 'executed'))
 
 
 def _review_harvest_conflict(value):
@@ -906,11 +925,21 @@ class SeedCycle:
                 save()
                 if stop.is_set():
                     raise RuntimeError('operator_stop')
-                if result.get('account_conflict') or result.get('account_paused') or result.get('action_outcome', {}).get('decision') == 'pause_account':
+                if _account_interrupted(result):
+                    if result.get('reason') == 'account_connection_conflict':
+                        raise RuntimeError('account_connection_conflict')
                     raise RuntimeError('seed_account_requires_user')
+                if _unconfirmed_input(result):
+                    raise RuntimeError('seed_input_unconfirmed')
                 if task == 'plant' and cycle['adopt_existing'] and current['number'] == 1 and (not collected_during_plant):
-                    obs_page = (result.get('last_observation') or {}).get('page')
-                    if result.get('ok') is False and obs_page in {'history_summary', 'skill_learn', 'training_complete', 'factor_result'} and result.get('device_actions') == 0 and (not result.get('records')):
+                    observed = result.get('last_observation') or {}
+                    if (result.get('ok') is False and observed.get('page') in {
+                            'history_summary', 'skill_learn', 'training_complete', 'factor_result'}
+                            and result.get('device_actions') == 0 and not result.get('records')):
+                        if observed.get('endpoint') != self.endpoint:
+                            raise RuntimeError('seed_child_endpoint_unverified')
+                        if result.get('device_action_count_complete') is False or not _scenario_child_readonly(source, result):
+                            raise RuntimeError('seed_input_unconfirmed')
                         current['adopted_existing'] = True
                         current.update(phase='harvest')
                         current.pop('attempt', None)
@@ -1079,14 +1108,23 @@ class SeedCycle:
             raise RuntimeError('tp_refill_result_unverified')
         if source.exists():
             receipts = list(source.rglob('*-receipt.json'))
-            if prior is None and receipts:
+            boundary_path = source / 'recovery/last-action.json'
+            if boundary_path.exists():
+                boundary = json.loads(boundary_path.read_bytes())
+                if not isinstance(boundary, dict):
+                    raise RuntimeError('seed_input_unconfirmed')
+                if _account_interrupted(boundary):
+                    raise RuntimeError('seed_account_requires_user')
+            if prior is None and (receipts or not _scenario_child_readonly(source, None)):
                 raise RuntimeError('seed_input_without_result_requires_review')
             if prior:
                 if _account_interrupted(prior):
                     raise RuntimeError('seed_account_requires_user')
-                if prior.get('action_outcome', {}).get('execution_status') == 'uncertain':
+                if _unconfirmed_input(prior):
                     from desktop.umaa_plant_setup_resume import uncertain_setup_proven
-                    if task != 'plant' or not uncertain_setup_proven(source, self.endpoint):
+                    if (task != 'plant' or not isinstance(prior.get('action_outcome'), dict)
+                            or prior['action_outcome'].get('execution_status') != 'uncertain'
+                            or not uncertain_setup_proven(source, self.endpoint)):
                         raise RuntimeError('seed_input_unconfirmed')
                     setup_origin = source
                 context_path = source / 'context.json'
@@ -1111,6 +1149,10 @@ class SeedCycle:
                     if setup_origin is None and not proven(source, self.endpoint):
                         raise RuntimeError('seed_plant_preparation_requires_review')
                     kwargs['resume_plant_setup_from'] = source
+                elif prior.get('device_action_count_complete') is False or not _scenario_child_readonly(source, prior):
+                    # No submission or navigation receipt to reconcile. A pending
+                    # operation cannot become permission for a second start.
+                    raise RuntimeError('seed_input_unconfirmed')
                 fresh = directory / 'tasks' / str(time.time_ns()) / task
                 state['current']['attempt'].update(output=str(fresh), options=options)
                 if setup_origin is not None:

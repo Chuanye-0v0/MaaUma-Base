@@ -238,7 +238,15 @@ def uaf_failure(root, run, number, expected_at):
             actions.append(label)
     info = dict(run=run, round=number, trace_sha256=digest, at=stamp)
     info.update(_context(root, run, number, last_turn, failure))
-    return info, stop.get('message'), actions[-8:]
+    # Only the current pause can identify these read failures. An earlier
+    # consultation may be complete even when a later training action fails.
+    reason = stop.get('message')
+    if not info.get('stage') and isinstance(reason, str):
+        if reason.startswith('商量已发送，'):
+            info['stage'] = '商量结果核对'
+        elif reason.startswith(('未确认竞技详情已打开', '竞技详情尚未读全')):
+            info['stage'] = '竞技详情'
+    return info, reason, actions[-8:]
 
 
 def image_for(root, report):

@@ -186,6 +186,115 @@ def test_resume_after_overnight_pause_rechecks_same_crop_once(seed, backend, mat
     assert result['tp_spent']==7 and result['jewel_spent']==5
 
 
+@pytest.mark.parametrize('extra, reason', [
+    (dict(action_outcome=dict(execution_status='uncertain', action_id='confirm_start',
+                              input_attempts=1)), 'seed_input_unconfirmed'),
+    (dict(action_outcome=dict(execution_status='partial')), 'seed_input_unconfirmed'),
+    (dict(action_outcome=dict(decision='identity_required', execution_status='not_executed')),
+     'seed_account_requires_user'),
+    (dict(action_outcome=dict(observed_page='connection_conflict')), 'seed_account_requires_user'),
+    (dict(pending=True), 'seed_input_unconfirmed'),
+    (dict(device_action_count_complete=False), 'seed_input_unconfirmed'),
+    (dict(tp_refill={'pending': True}), 'seed_input_unconfirmed'),
+    (dict(last_observation={'page':'factor_result','endpoint':'127.0.0.1:15556'}),
+     'seed_child_endpoint_unverified'),
+])
+def test_adopt_existing_cannot_clear_an_unresolved_attempt(seed, extra, reason):
+    seed.request['cycle']['adopt_existing'] = True
+    report = dict(ok=False, current_account_only=True, device_actions=0, records=[],
+                  last_observation=dict(page='factor_result', endpoint=ENDPOINT))
+    report.update(extra)
+    seed.engine._attempt.return_value = report
+    result = seed.engine.run(seed.request, lambda _:None, Event(), execute=True)
+    assert not result['ok'] and result['stop_queue'] and result['reason'] == reason
+    assert (result['tp_spent'], result['jewel_spent'], result['completed_cycles']) == (7, 5, 0)
+    assert seed.engine._attempt.call_count == 1 and seed.engine._attempt.call_args.args[2] == 'plant'
+    current = json.loads((seed.batch/'state.json').read_bytes())['current']
+    assert current['phase'] == 'plant' and 'adopted_existing' not in current
+    assert Path(current['attempt']['output']).is_relative_to(seed.batch)
+
+
+def test_verified_readonly_existing_settlement_still_adopts(seed):
+    seed.request['cycle']['adopt_existing'] = True
+    seed.engine._attempt.side_effect = [
+        dict(ok=False, device_actions=0, records=[], current_account_only=True,
+             last_observation=dict(page='factor_result', endpoint=ENDPOINT)),
+        _mature(),
+    ]
+    result = seed.engine.run(seed.request, lambda _:None, Event(), execute=True)
+    assert result['ok'] and result['completed_cycles'] == 1
+    assert [call.args[2] for call in seed.engine._attempt.call_args_list] == ['plant', 'harvest']
+    assert (result['tp_spent'],result['jewel_spent']) == (7,5)
+
+
+@pytest.mark.parametrize('interruption', [
+    dict(decision='identity_required', execution_status='not_executed', input_attempts=0),
+    dict(observed_page='auth_blocked', execution_status='not_executed', input_attempts=0),
+    dict(execution_status='uncertain', action_id='confirm_start', input_attempts=1),
+    dict(execution_status='partial', action_id='confirm_start'),
+])
+def test_unclear_owner_neither_restarts_nor_replays(seed, backend, interruption):
+    source = seed.batch/'tasks/123/plant'
+    seed.state['current']['attempt'] = dict(output=str(source), options=seed.state['config']['plant'])
+    _write(seed.batch/'state.json', seed.state)
+    _write(source/'adapter_result.json', dict(
+        ok=False, reason='interrupted', current_account_only=True, device_actions=0,
+        device_action_count_complete=True, records=[], action_outcome=interruption,
+        last_observation=dict(page='unknown', endpoint=ENDPOINT)))
+    _write(source/'context.json', dict(mode='start',start_submitted=False))
+    original = _files(source)
+    saved = _files(seed.engine.root)
+    fresh = seed.engine.run(seed.raw, lambda _: None, Event(), execute=True)
+    assert not fresh['ok'] and fresh['reason'] == 'seed_new_start_previous_transaction_unverified'
+    assert fresh['device_actions'] == 0 and _files(seed.engine.root) == saved
+    seed.engine._attempt = backend.SeedCycle._attempt.__get__(seed.engine)
+    seed.engine.executor = Mock(side_effect=AssertionError('unexpected replay'))
+    result = seed.engine.run(seed.request, lambda _: None, Event(), execute=True)
+    assert result['reason'] == ('seed_account_requires_user'
+        if interruption['execution_status'] == 'not_executed' else 'seed_input_unconfirmed')
+    assert (result['tp_spent'],result['jewel_spent']) == (7,5)
+    seed.engine.executor.assert_not_called()
+    assert _files(source) == original
+
+
+@pytest.mark.parametrize('missing', [False, True])
+def test_pending_without_navigation_or_start_receipt_cannot_retry(seed, backend, missing):
+    source = seed.batch/'tasks/123/plant'
+    seed.state['current']['attempt'] = dict(output=str(source), options=seed.state['config']['plant'])
+    _write(seed.batch/'state.json', seed.state)
+    if not missing:
+        _write(source/'adapter_result.json', dict(ok=False, pending=True, reason='interrupted',
+            current_account_only=True, device_actions=0, records=[]))
+    _write(source/'context.json', dict(mode='start',start_submitted=False,pending=True))
+    saved = _files(source)
+    seed.engine._attempt = backend.SeedCycle._attempt.__get__(seed.engine)
+    seed.engine.executor = Mock(side_effect=AssertionError('unexpected replay'))
+    result = seed.engine.run(seed.request, lambda _: None, Event(), execute=True)
+    assert result['reason'] == ('seed_input_without_result_requires_review' if missing else 'seed_input_unconfirmed')
+    assert not result['ok'] and _files(source) == saved
+    seed.engine.executor.assert_not_called()
+
+
+def test_interrupted_last_action_without_adapter_report_stays_paused(seed, backend):
+    source = seed.batch/'tasks/123/plant'
+    seed.state['current']['attempt'] = dict(output=str(source), options=seed.state['config']['plant'])
+    _write(seed.batch/'state.json', seed.state)
+    _write(source/'recovery/last-action.json', dict(
+        execution_status='not_executed', input_attempts=0, acknowledged_inputs=0,
+        decision='identity_required', observed_page='auth_blocked'))
+    original = _files(source)
+    assert not backend._scenario_child_readonly(source, None)
+    fresh = seed.engine.run(seed.raw, lambda _: None, Event(), execute=True)
+    assert fresh['reason'] == 'seed_new_start_previous_transaction_unverified'
+    seed.engine._attempt = backend.SeedCycle._attempt.__get__(seed.engine)
+    seed.engine.executor = Mock(side_effect=AssertionError('unexpected start'))
+    result = seed.engine.run(seed.request, lambda _: None, Event(), execute=True)
+    assert not result['ok'] and result['reason'] == 'seed_account_requires_user'
+    assert (result['tp_spent'], result['jewel_spent']) == (7, 5)
+    assert _files(source) == original
+    seed.engine.executor.assert_not_called()
+
+
 def test_active_wait_still_times_out_and_operator_stop_wins(seed, backend):
     seed.state.update(current=dict(number=1, phase='wait', due_at=7, wait_deadline=6))
     _write(seed.batch/'state.json', seed.state)

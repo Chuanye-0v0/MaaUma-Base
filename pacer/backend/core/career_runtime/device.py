@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 
 from ..adb_raw_capture import parse_adb_raw_screencap
+from ..auto_trainer.global_home_layout import has_completion_banner
 from .screen import Hold, Halt, canonical
 from .timing import count, mark, measure, timed
 
@@ -495,6 +496,10 @@ def _panel_thumbnail(im):
     return cv2.resize(im,(72,128),interpolation=cv2.INTER_AREA)
 
 
+_BANNER_READS = 16
+_BANNER_INTERVAL = .25
+
+
 class Device:
     """Only the chosen device. Never resend an input or reset a shared server."""
     def __init__(self, adb, serial, log):
@@ -753,6 +758,28 @@ class Device:
             self.log.event('navigation-frame-recheck',purpose=purpose,reads=reads)
         return frame
 
+    def _wait_for_clear_header(self, image):
+        """Drop covered frames; never advance the game to clear a toast."""
+        self.last_frame = None
+        self.banner_epoch = getattr(self, 'banner_epoch', 0) + 1
+        self.log.event('header-banner-wait', message='顶部提示遮挡画面，等待提示消失')
+        deadline = time.monotonic() + _BANNER_READS * _BANNER_INTERVAL
+        for n in range(_BANNER_READS):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self.log.wait(min(_BANNER_INTERVAL, remaining))
+            frame = self._grab_raw_frame()
+            self.log.check()
+            if frame.shape[1::-1] != self.size:
+                raise Halt('等待顶部提示时画面方向或分辨率改变，未操作')
+            image = canonical(frame)
+            if not has_completion_banner(image, require_strip=True):
+                self.log.event('header-banner-cleared', reads=n + 1)
+                return image
+        self.log.shot(image, 'header-banner-timeout')
+        raise Halt('顶部提示持续遮挡，已暂停，未重复操作')
+
     @timed('capture.prepare')
     def capture(self, delay=0.0, *, allow_landscape_skip=True):
         if delay:
@@ -770,15 +797,20 @@ class Device:
                 if self.size and self.size != wh:
                     raise Halt('设备分辨率已经改变，请核对模拟器')
                 self.size = wh
-                self.last_frame = canonical(frame)
-                return self.last_frame
+                image = canonical(frame)
+                break
             except Halt:
                 raise
             except (Hold, cv2.error) as exc:
                 if attempt == 2:
                     raise Hold('同一实例连续三次无法读取画面') from exc
                 self.log.wait((.25,.8)[attempt])
-        raise Hold('截图失败')
+        # The stall watchdog and manual-finish probe need the raw observation.
+        # Keep banner waits outside transport retries so the budget cannot renew.
+        if allow_landscape_skip and has_completion_banner(image, require_strip=True):
+            image = self._wait_for_clear_header(image)
+        self.last_frame = image
+        return image
 
     def _input(self, purpose, points, *, duration=None):
         if not self.size or self.last_frame is None:

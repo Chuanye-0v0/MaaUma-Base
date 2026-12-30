@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.41",
+  "based_on_version": "0.8.42",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -3179,6 +3179,7 @@
     "tests/test_bridge_sync_guard.py",
     "tests/test_build_paths.py",
     "tests/test_capture_path_guards.py",
+    "tests/test_career_banner.py",
     "tests/test_career_factor_push.py",
     "tests/test_career_review_export_expectation_and_strategy.py",
     "tests/test_career_series_services.py",
@@ -3358,6 +3359,7 @@
     "tests/test_uaf_restricted_policy.py",
     "tests/test_uaf_restricted_training.py",
     "tests/test_uaf_stop_feedback_0838.py",
+    "tests/test_uaf_terminal_probe_failure.py",
     "tests/test_uaf_training_stall.py",
     "tests/test_uaf_transitions.py",
     "tests/test_uaf_w2_career.py",
