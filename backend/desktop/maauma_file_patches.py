@@ -388,15 +388,24 @@ def prepare_transfer(root, stage, *, kind, full, source_version, trace_id, publi
     # One explicit choice may prefer the mirror before transferring a valid
     # incremental. Keep that incremental ready for a free fallback.
     mirrored = False
-    if entry is not None and community and mirror is not None and mirror.prefer_full:
+    native_patch = False
+    if entry is not None and community and mirror is not None and (mirror.prefer_full or mirror.prefer_incremental):
         components._public_download_url(full, 'umaa-public')
-        if progress is not None:progress.transfer(item,'full',full['size_bytes'])
-        mirrored = mirror.try_download(full,Path(stage)/(kind+'.zip'),progress)
+        if mirror.prefer_incremental:
+            accepted = mirror.try_download(full, Path(stage)/'base.zip', progress,
+                                           basis=(root, entry, Path(stage)/'base-patch.zip'))
+            native_patch = accepted and mirror.update_type == 'incremental'
+            mirrored = accepted and not native_patch
+        else:
+            if progress is not None:progress.transfer(item,'full',full['size_bytes'])
+            mirrored = mirror.try_download(full,Path(stage)/(kind+'.zip'),progress)
         if mirrored:entry = None
     if entry is not None:
-        if progress is not None:progress.transfer(item,'file_patch',entry['size_bytes'] if kind=='base' else None)
+        if progress is not None and not native_patch:
+            progress.transfer(item,'file_patch',entry['size_bytes'] if kind=='base' else None)
         path=Path(stage)/(kind+'-patch.zip')
-        components.download(root,entry,path,product=entry['product_id'],public=kind=='base',progress=progress,item_id=item)
+        if not native_patch:
+            components.download(root,entry,path,product=entry['product_id'],public=kind=='base',progress=progress,item_id=item)
         row={'kind':kind,'delivery':'file_patch','file':path.name,'entry':full,'patch_entry':entry,
              'from_version':source_version,'trace_id':trace_id}
         if kind=='pacer':row.update(personal_sha256=_hash(path),personal_size_bytes=path.stat().st_size)

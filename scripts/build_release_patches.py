@@ -154,7 +154,11 @@ def archive_inventory(zf: ZipFile, mc) -> dict[str, dict]:
                 'sha256': hashlib.file_digest(fd, 'sha256').hexdigest(),
                 'size_bytes': info.file_size,
             }
-    manifest_files = set(json.loads(zf.read(MANIFEST))['files']) | {MANIFEST}
+    manifest = json.loads(zf.read(MANIFEST))
+    manifest_files = set(manifest['files']) | {MANIFEST}
+    if 'mirror_file_inventory' in manifest:
+        if manifest['mirror_file_inventory'] != {name: row for name, row in entries.items() if name != MANIFEST}:
+            raise ValueError('mirror_file_inventory_mismatch')
     if set(entries) != manifest_files:
         raise ValueError('archive_manifest_file_set_mismatch')
     return entries

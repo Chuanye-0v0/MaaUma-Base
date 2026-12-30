@@ -110,7 +110,8 @@ def _verify_prepared_base(root, stage, ticket, patch, progress):
         patches.close([plan])
 
 
-def prepare(root,*,mode=None,progress=None,mirrorchyan_cdk=None,mirrorchyan_prefer_full=False):
+def prepare(root,*,mode=None,progress=None,mirrorchyan_cdk=None,mirrorchyan_prefer_full=False,
+            mirrorchyan_prefer_incremental=False):
     updates.require_primary_update()
     community=updates.community_installation(root)
     if mode is None:mode='update' if community else 'pacer'
@@ -125,7 +126,10 @@ def prepare(root,*,mode=None,progress=None,mirrorchyan_cdk=None,mirrorchyan_pref
         source_config = service.config(root)
         if mirrorchyan_cdk and (route := service.mirrorchyan_route(source_config)):
             from desktop.mirrorchyan import FullDownload
-            mirror = FullDownload(route, mirrorchyan_cdk, prefer_full=mirrorchyan_prefer_full)
+            if mirrorchyan_prefer_full is True and mirrorchyan_prefer_incremental is True:
+                raise service.ServiceError('invalid_download_source')
+            mirror = FullDownload(route, mirrorchyan_cdk, prefer_full=mirrorchyan_prefer_full,
+                                  prefer_incremental=mirrorchyan_prefer_incremental)
         original_manifest, candidate = begin_preparation(root, name, source_config)
     cleanup_staged_updates(root)
     current={'components':{}} if community else state(root)
@@ -245,6 +249,7 @@ def prepare(root,*,mode=None,progress=None,mirrorchyan_cdk=None,mirrorchyan_pref
         if mirror is not None:
             context['mirrorchyan_status']=mirror.status
             if mirror.reason:context['mirrorchyan_reason']=mirror.reason
+            if mirror.update_type:context['mirrorchyan_update_type']=mirror.update_type
         return {'ok':True,'status':'prepared','ticket':str(stage/'ticket.json'),'version':target_version,
                 'components':['pacer'] if component_entry else [],'requires_exit':True,**context}
     finally:

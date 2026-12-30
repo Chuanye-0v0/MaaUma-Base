@@ -19,7 +19,7 @@ namespace MFAAvalonia.Helper;
 /// <summary>Shared suite updates and maintenance. No Pacer control or business dependency.</summary>
 public sealed partial class MaaUmaActivationView : UserControl
 {
-    public const string UpdateNotice="请在“系统设置 → 更新与反馈”中检查整包更新。";
+    public const string UpdateNotice="请在“系统设置 → 更新与反馈”中检查更新。";
     public const string DefaultServiceUrl="https://maauma-community-updates.2234198378.workers.dev";
     public const string FeedbackUrl="https://api.maauma.top/feedback";
     public static Func<Task<bool>>? AdditionalIdleCheck { get; set; }
@@ -34,7 +34,7 @@ public sealed partial class MaaUmaActivationView : UserControl
     private readonly Action<ProcessStartInfo> openFeedback;
     private readonly TextBox address = new() { Name="MaaUmaServiceUrl", Text=DefaultServiceUrl, Watermark="维护者预置的 HTTPS 服务地址" };
     private readonly ComboBox channel = new() { Name="MaaUmaChannel", ItemsSource=new[]{"稳定版","预览版"}, SelectedIndex=1 };
-    private readonly ComboBox downloadSource = new() { Name="MaaUmaDownloadSource", ItemsSource=new[]{"自动（国内优先）","国内下载（腾讯云）","原下载通道"}, SelectedIndex=0 };
+    private readonly ComboBox downloadSource = new() { Name="MaaUmaDownloadSource" };
     private readonly Expander mirrorOption = new() {
         Name="MaaUmaMirrorOption", Header="Mirror 酱下载加速（可选）", IsVisible=false,
         HorizontalAlignment=HorizontalAlignment.Stretch, HorizontalContentAlignment=HorizontalAlignment.Stretch
@@ -42,6 +42,12 @@ public sealed partial class MaaUmaActivationView : UserControl
     private readonly TextBox mirrorCdk = new() {
         Name="MaaUmaMirrorCdk", PasswordChar='●', IsUndoEnabled=false, MaxLength=256,
         Watermark="输入 Mirror 酱 CDK，留空使用免费更新"
+    };
+    private readonly CheckBox mirrorIncremental = new() {
+        Name="MaaUmaMirrorIncremental", Content=new TextBlock {
+            Text="优先用 Mirror 酱（支持增量，可能返回完整包并消耗下载次数）", TextWrapping=TextWrapping.Wrap
+        },
+        IsChecked=false, IsEnabled=false
     };
     private readonly CheckBox mirrorFull = new() {
         Name="MaaUmaMirrorFull", Content="仅本次优先用 Mirror 酱下载完整包（可能消耗下载次数）",
@@ -139,6 +145,10 @@ public sealed partial class MaaUmaActivationView : UserControl
         foreach(var button in new[]{refresh,prepare,install,retryApply,repairRollback,feedback,announcement,networkCheck}){button.Margin=new Thickness(0,0,12,8);actions.Children.Add(button);}
         var updateBody=new StackPanel {Spacing=8,Children={actions, BuildInstallNotice()}};
         communityUpdates=!StrategyPackCatalog.IsSessionLaunch && IsCommunityPackage();
+        downloadSource.ItemsSource=communityUpdates
+            ? new[]{"自动（GitHub 优先，COS 备用）","腾讯云 COS（兼容）","原下载通道（兼容）"}
+            : new[]{"自动（国内优先）","国内下载（腾讯云）","原下载通道"};
+        downloadSource.SelectedIndex=0;
         // Injected test transports have an isolated user directory and cannot access the desktop CDK.
         mirrorStore=new MirrorSubscription(!communityUpdates ? null :
             service==null && progressService==null ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
@@ -155,14 +165,18 @@ public sealed partial class MaaUmaActivationView : UserControl
             PacerPolishTheme.Secondary(saveMirror);
             PacerPolishTheme.Secondary(forgetMirror);
             mirrorOption.Content=new StackPanel { Spacing=6, Children={
-                PacerPolishTheme.TextBlock("MaaUma 免费使用，CDK 只用于完整包加速。默认优先使用免费增量包。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub),
+                PacerPolishTheme.TextBlock("默认优先使用免费补丁。输入 CDK 或勾选已保存的 CDK 后，若需完整包会尝试用 Mirror 酱，可能消耗下载次数。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub),
                 mirrorCdk,
                 new WrapPanel{Children={saveMirror,forgetMirror}},
                 mirrorStorage,
                 useSavedMirror,
+                PacerPolishTheme.TextBlock("以下两项仅本次有效，最多选一项。都不选时仍优先使用免费补丁。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub),
+                mirrorIncremental,
                 mirrorFull,
-                PacerPolishTheme.TextBlock("直接检查更新只用本次输入。保存后下次自动使用，完整包优先选项仅本次有效。加速失败自动切回免费渠道。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub)
+                PacerPolishTheme.TextBlock("临时输入仅用于本次更新。保存后下次自动勾选，可取消。Mirror 酱不可用时自动切回免费渠道。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub)
             }};
+            mirrorIncremental.IsCheckedChanged+=(_,_)=>{if(mirrorIncremental.IsChecked==true)mirrorFull.IsChecked=false;};
+            mirrorFull.IsCheckedChanged+=(_,_)=>{if(mirrorFull.IsChecked==true)mirrorIncremental.IsChecked=false;};
             mirrorCdk.TextChanged+=(_,_)=>RefreshMirrorControls();
             useSavedMirror.IsCheckedChanged+=(_,_)=>RefreshMirrorStorage();
             saveMirror.Click+=(_,_)=>SaveMirrorCode();
@@ -171,8 +185,7 @@ public sealed partial class MaaUmaActivationView : UserControl
             RefreshMirrorStorage();
             mirrorOption.PropertyChanged+=(_,change)=>{
                 if(change.Property==Expander.IsExpandedProperty && !mirrorOption.IsExpanded){
-                    mirrorCdk.Clear();
-                    mirrorFull.IsChecked=false;
+                    ClearMirrorInput();
                 }
             };
             updateBody.Children.Add(mirrorOption);
@@ -203,7 +216,9 @@ public sealed partial class MaaUmaActivationView : UserControl
         var serviceFields=new StackPanel {Spacing=10,Children={
             PacerPolishTheme.TextBlock("服务地址"),address,PacerPolishTheme.TextBlock("更新频道"),channel,
             PacerPolishTheme.TextBlock("下载渠道"),downloadSource,
-            PacerPolishTheme.TextBlock("更改下载渠道后请先保存，再检查更新。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub),configure}};
+            PacerPolishTheme.TextBlock(communityUpdates
+                ?"更改后请先保存，再检查更新。选择“自动”可使用 Mirror 酱。"
+                :"更改下载渠道后请先保存，再检查更新。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub),configure}};
         serviceFields.Bind(IsVisibleProperty,settings.GetObservable(Expander.IsExpandedProperty));
         settings.Content=serviceFields;
         body.Children.Add(settings);
@@ -383,15 +398,15 @@ public sealed partial class MaaUmaActivationView : UserControl
         var typed=!string.IsNullOrWhiteSpace(mirrorCdk.Text);
         saveMirror.IsEnabled=typed && mirrorStore.Supported;
         useSavedMirror.IsEnabled=!typed;
-        mirrorFull.IsEnabled=typed || (useSavedMirror.IsChecked==true && useSavedMirror.IsVisible);
-        if(!mirrorFull.IsEnabled)mirrorFull.IsChecked=false;
+        mirrorIncremental.IsEnabled=mirrorFull.IsEnabled=typed || (useSavedMirror.IsChecked==true && useSavedMirror.IsVisible);
+        if(!mirrorFull.IsEnabled)mirrorIncremental.IsChecked=mirrorFull.IsChecked=false;
     }
 
     private void RefreshMirrorStorage(string? notice=null)
     {
         var saved=mirrorStore.Exists;
         mirrorOption.Header=saved && useSavedMirror.IsChecked==true
-            ?"Mirror 酱下载加速 · 已保存":"Mirror 酱下载加速（可选）";
+            ?"Mirror 酱 · 已勾选本机 CDK（免费补丁优先）":"Mirror 酱下载加速（可选）";
         forgetMirror.IsVisible=useSavedMirror.IsVisible=saved;
         saveMirror.Content=saved?"替换本机 CDK":"保存到本机";
         mirrorCdk.Watermark=saved?"输入其他 CDK 可临时使用，也可点替换":"输入 Mirror 酱 CDK，留空使用免费更新";
@@ -425,16 +440,20 @@ public sealed partial class MaaUmaActivationView : UserControl
             return;
         }
         useSavedMirror.IsChecked=false;
-        mirrorCdk.Clear();
-        mirrorFull.IsChecked=false;
+        ClearMirrorInput();
         RefreshMirrorStorage("已清除本机 CDK，将使用免费更新。");
+    }
+
+    private void ClearMirrorInput()
+    {
+        mirrorIncremental.IsChecked=mirrorFull.IsChecked=false;
+        mirrorCdk.Clear();
     }
 
     private void ClearMirrorSelection()
     {
-        mirrorFull.IsChecked=false;
-        mirrorCdk.Clear();
-        mirrorOption.IsExpanded=false;
+        if(mirrorOption.IsExpanded)mirrorOption.IsExpanded=false;
+        else ClearMirrorInput();
         mirrorNotice.IsVisible=false;
         mirrorNotice.Text=null;
     }

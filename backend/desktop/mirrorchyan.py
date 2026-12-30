@@ -1,4 +1,4 @@
-"""Optional single-use transport for an already selected community full ZIP.
+"""Optional single-use transport for a catalog-bound full ZIP or native delta.
 
 The MaaUma catalog alone chooses the release. Never persist an API response,
 CDK, signed URL or transport exception in settings, logs, or update tickets.
@@ -113,8 +113,8 @@ def _request(url, *, api, hosts=()):
         raise _Unavailable('unavailable') from None
 
 
-def _metadata(route, cdk, entry):
-    query = dict(current_version='', channel=route.channel, user_agent='maauma_desktop')
+def _metadata(route, cdk, entry, current_version=''):
+    query = dict(current_version=current_version, channel=route.channel, user_agent='maauma_desktop')
     if cdk: query['cdk'] = cdk
     platform = {k: v for k, v in (('os', route.os_name), ('arch', route.arch)) if v}
     query.update(platform)
@@ -141,20 +141,30 @@ def _metadata(route, cdk, entry):
     return data
 
 
-def _offer(route, cdk, entry):
+def _offer(route, cdk, entry, current_version=''):
     # A release may already be on GitHub/COS while the mirror still carries
     # the previous version. Query public metadata before sending any code.
-    _metadata(route, None, entry)
-    data = _metadata(route, cdk, entry)
+    _metadata(route, None, entry, current_version)
+    data = _metadata(route, cdk, entry, current_version)
     if not data.get('url'):
         raise _Unavailable('unavailable')
     sha = data.get('sha256')
     size = data.get('filesize', entry['size_bytes'])
-    if (data.get('update_type') != 'full'
-            or type(size) is not int or size != entry['size_bytes']
-            or not isinstance(sha, str) or sha.lower() != entry['sha256']):
+    kind = data.get('update_type')
+    if not isinstance(sha, str) or not re.fullmatch('[a-fA-F0-9]{64}', sha):
         raise _Unavailable('mismatch')
-    return _checked_download_url(data['url'], route.download_hosts)
+    if kind == 'incremental' and current_version:
+        # Only the provider knows the compressed delta size and digest.
+        # Its contents must ALSO reconstruct the catalog's exact file patch.
+        size = data.get('filesize')
+        if (type(size) is not int or not 0 < size < entry['size_bytes']
+                or data.get('from_version', current_version) != current_version):
+            raise _Unavailable('mismatch')
+    elif (kind != 'full' or type(size) is not int or size != entry['size_bytes']
+          or sha.lower() != entry['sha256']):
+        raise _Unavailable('mismatch')
+    return (_checked_download_url(data['url'], route.download_hosts), kind,
+            {'size_bytes': size, 'sha256': sha.lower()})
 
 
 def _stream(response, output, entry, progress):
@@ -187,14 +197,18 @@ def _stream(response, output, entry, progress):
 class FullDownload:
     """Single attempt scoped to one explicit prepare action, never an installer."""
 
-    def __init__(self, route, cdk, *, prefer_full=False):
+    def __init__(self, route, cdk, *, prefer_full=False, prefer_incremental=False):
         self.route = route
         self.prefer_full = prefer_full is True
+        self.prefer_incremental = prefer_incremental is True and not self.prefer_full
+        self.update_type = None
         self._cdk = cdk
         self.status = 'not_needed'
         self.reason = None
 
-    def try_download(self, entry, target, progress):
+    def try_download(self, entry, target, progress, *, basis=None):
+        # basis is provided only after validating the installed version, local
+        # manifest digest, channel and the official source -> target descriptor.
         if self.status != 'not_needed':
             return False
         cdk, self._cdk = self._cdk, None
@@ -210,11 +224,27 @@ class FullDownload:
                 or not re.fullmatch('[0-9a-f]{64}', str(entry.get('sha256', '')))):
             self.reason = 'mismatch'
             return False
-        if progress is not None:
-            progress.start_item('base')
+        current_version = ''
+        if basis is not None:
+            root, patch_entry, patch_target = basis
+            source = patch_entry.get('from_version')
+            if (not self.prefer_incremental or not isinstance(source, str)
+                    or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?', source)
+                    or not product_updates.newer(entry['version'], source)
+                    or patch_entry.get('version') != entry['version']
+                    or patch_entry.get('target_archive_sha256') != entry['sha256']
+                    or patch_entry.get('product_id') != 'umaa-public'):
+                self.reason = 'mismatch'
+                return False
+            current_version = self.route.version_prefix + source
         try:
             try:
-                url = _offer(self.route, cdk, entry)
+                url, kind, expected = _offer(self.route, cdk, entry, current_version)
+                if progress is not None:
+                    if basis is not None:
+                        progress.transfer('base','file_patch' if kind=='incremental' else 'full',
+                                          expected['size_bytes'])
+                    progress.start_item('base')
                 response = _request(url, api=False, hosts=self.route.download_hosts)
             except _NETWORK_ERRORS:
                 raise _Unavailable('unavailable') from None
@@ -222,8 +252,15 @@ class FullDownload:
             try:
                 with response, NamedTemporaryFile(dir=Path(target).parent, delete=False) as temp:
                     part = Path(temp.name)
-                    _stream(response, temp, entry, progress)
-                part.replace(target)
+                    _stream(response, temp, expected, progress)
+                if kind == 'incremental':
+                    from desktop import mirrorchyan_delta
+                    try:
+                        mirrorchyan_delta.convert(root, part, patch_target, patch_entry)
+                    except product_updates.UpdateError:
+                        raise _Unavailable('mismatch') from None
+                else:
+                    part.replace(target)
             finally:
                 if part is not None:
                     part.unlink(missing_ok=True)
@@ -233,4 +270,5 @@ class FullDownload:
         if progress is not None:
             progress.transferred()
         self.status = 'used'
+        self.update_type = kind
         return True

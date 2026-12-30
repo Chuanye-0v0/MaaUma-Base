@@ -129,6 +129,16 @@ def _check_metadata(z, version):
 
     base = updates.validate_manifest(read(BASE))
     updates.require_community_target(base)
+    if updates.newer(version, '0.8.42'):
+        adapter = 'backend/desktop/mirrorchyan_delta.py'
+        require(adapter in base['files'] and z.getinfo(adapter).file_size > 0, 'update_module_missing')
+        index = base.get('mirror_file_inventory')
+        require(isinstance(index, dict) and set(index) == set(base['files']), 'missing_mirror_inventory')
+        for path, row in index.items():
+            require(isinstance(row, dict) and set(row) == {'sha256', 'size_bytes'}
+                    and type(row['size_bytes']) is int and row['size_bytes'] == z.getinfo(path).file_size
+                    and isinstance(row['sha256'], str) and re.fullmatch('[a-f0-9]{64}', row['sha256']),
+                    'invalid_mirror_inventory')
     require(UPDATE_MODULES.issubset(base['files'])
             and all(z.getinfo(n).file_size > 0 for n in UPDATE_MODULES), 'update_module_missing')
     for name, fields in PUBLIC_CONFIG.items():

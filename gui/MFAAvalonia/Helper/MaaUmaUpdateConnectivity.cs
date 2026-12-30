@@ -8,12 +8,13 @@ namespace MFAAvalonia.Helper;
 /// <summary>Whitelist-only display of updater network stages. Never shows raw exceptions or URLs.</summary>
 public static class MaaUmaUpdateConnectivity
 {
-    private static readonly HashSet<string> Phases=new(){"public_catalog","patch_catalog","package_download","public_cos_download","service_request"};
+    private static readonly HashSet<string> Phases=new(){"public_catalog","patch_catalog","package_download","public_cos_download","public_github_download","service_request"};
     private static readonly HashSet<string> Causes=new(){"timeout","dns","tls_certificate","tls_connection","connection","invalid_response","authorization_rejected","http_error","transport_error"};
     private static string? Text(JObject? value,string key)=>value?[key] is JValue token&&token.Type==JTokenType.String?(string?)token:null;
     private static string Phase(string? phase)=>phase switch {
         "public_catalog"=>"获取基础版本信息","patch_catalog"=>"查询增量更新",
         "package_download"=>"连接更新文件",
+        "public_github_download"=>"连接 GitHub 文件",
         "public_cos_download"=>"连接腾讯云文件",_=>"连接更新服务"};
     private static string Cause(string? cause)=>cause switch {
         "timeout"=>"连接超时","dns"=>"域名解析失败","tls_certificate"=>"安全证书验证失败",
@@ -53,12 +54,12 @@ public static class MaaUmaUpdateConnectivity
         if(result?["checks"] is not JArray checks)return "网络检查未完成；当前设置和安装未修改。";
         var lines=new List<string>{"网络检查结果（不修改设置）"};
         foreach(var row in checks.OfType<JObject>()) {
-            var phase=Text(row,"phase");if(phase is not ("public_catalog" or "public_cos_download"))continue;
+            var phase=Text(row,"phase");if(phase is not ("public_catalog" or "public_cos_download" or "public_github_download"))continue;
             var route=Text(row,"route");if(route is not ("system" or "direct"))continue;
             var ok=row["ok"] is JValue token&&token.Type==JTokenType.Boolean&&(bool)token;
             lines.Add((route=="system"?"系统连接":"直连")+" · "+Phase(phase)+"："+(ok?"可用":Cause(Text(row,"cause")))+"。");
         }
-        lines.Add("版本查询和文件下载使用不同服务，请分别检查连通性。");
+        lines.Add("版本查询和文件下载分别检测。单项失败只表示这条连接本次未通过，请同时查看其他渠道的结果。");
         return string.Join(Environment.NewLine,lines);
     }
 }

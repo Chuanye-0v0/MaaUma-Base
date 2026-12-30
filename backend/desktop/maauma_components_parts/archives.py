@@ -1,12 +1,15 @@
 """Inspect component archives and download authenticated update packages."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
-from http.client import IncompleteRead
+from http.client import HTTPException, IncompleteRead
 import json
+import os
 from pathlib import Path
 import re
 import stat
+import tempfile
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, ProxyHandler
 from zipfile import BadZipFile, ZipFile
@@ -152,6 +155,105 @@ def _anonymous_download(url):
     return _open_cos_download(url)
 
 
+_RELEASE = re.compile(r'(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}')
+_GITHUB = 'https://github.com/Chuanye-0v0/MaaUma-Base/releases/download'
+
+
+def _github_release_url(cfg, entry, public_url=None):
+    """Only the published community feed can opt into the fixed release layout."""
+    channel, version = cfg.get('channel'), entry.get('version')
+    if (cfg.get('base_url') != service.COMMUNITY_ORIGIN or cfg.get('download_source') != 'auto'
+            or os.environ.get('MAAUMA_SESSION_CATALOG', '').strip()
+            or channel not in ('stable', 'preview') or entry.get('channel') != channel
+            or entry.get('product_id') != 'umaa-public' or entry.get('component_id') not in (None, 'base')
+            or not isinstance(version, str) or not _RELEASE.fullmatch(version)):
+        return None
+    url = entry.get('url')
+    prefix = service.COMMUNITY_ORIGIN + '/v1/public/'
+    if not isinstance(url, str) or not url.startswith(prefix):
+        return None
+    if entry.get('transfer') == 'file_patch':
+        old, patch_id = entry.get('from_version'), entry.get('patch_id')
+        if (entry.get('schema_version') != 'maauma.file_patch.v1' or entry.get('component_id') != 'base'
+                or entry.get('base_version') != version or not isinstance(old, str) or not _RELEASE.fullmatch(old)
+                or not updates.newer(version, old) or not isinstance(patch_id, str)
+                or not re.fullmatch('fp_[a-f0-9]{32}', patch_id) or url != prefix+'patches/'+patch_id+'/download'):
+            return None
+        suffix = '-stable' if channel == 'stable' else ''
+        name = f'maauma-community-{old}-to-{version}{suffix}.zip'
+    elif (not entry.get('transfer') and entry.get('platform') == 'windows-x64'
+          and re.fullmatch(r'downloads/[1-9][0-9]{0,19}', url[len(prefix):])):
+        name = f'maauma-community-{version}-windows-x64.zip'
+    else:
+        return None
+    if public_url is not None and public_url != f'https://{PUBLIC_DOWNLOAD_HOST}/public/{version}/{name}':
+        _error('invalid_public_download_url')
+    if (type(entry.get('size_bytes')) is not int or not 0 < entry['size_bytes'] <= MAX_ARCHIVE
+            or not isinstance(entry.get('sha256'), str) or not re.fullmatch('[0-9a-f]{64}', entry['sha256'])):
+        _error('package_integrity_failed')
+    return f'{_GITHUB}/v{version}/{name}'
+
+
+def _open_github_download(url, *, method='GET', direct=False):
+    # Probe callers receive a URL. Check the exact tag, asset name and both
+    # version components here too, before the first outbound request.
+    match = re.fullmatch(
+        re.escape(_GITHUB) + r'/v(?P<version>[0-9.]+)/maauma-community-'
+        r'(?:(?P=version)-windows-x64|(?P<old>[0-9.]+)-to-(?P=version)(?:-stable)?)\.zip',
+        url if isinstance(url, str) else '')
+    if (method not in ('GET','HEAD') or not match or not _RELEASE.fullmatch(match['version'])
+            or match['old'] and (not _RELEASE.fullmatch(match['old'])
+                                 or not updates.newer(match['version'], match['old']))):
+        _error('invalid_public_download_url')
+    # A release redirects once to its signed CDN URL. Do not inherit any
+    # request headers or expose the signed destination in diagnostics.
+    def request(location):
+        return Request(location, method=method, headers={'Accept':'application/octet-stream','User-Agent':'MaaUma-Suite/1'})
+
+    class AssetRedirect(service.NoRedirect):
+        max_redirections = 1
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if (req.full_url != url or not isinstance(newurl, str) or not newurl.isascii()
+                    or not re.fullmatch(r'https://release-assets\.githubusercontent\.com/[^\\#\x00-\x20\x7f]+', newurl)):
+                if fp is not None:
+                    fp.close()
+                _error('service_redirect_rejected')
+            return request(newurl)
+
+    try:
+        handlers = (AssetRedirect(), ProxyHandler({})) if direct else (AssetRedirect(),)
+        return build_opener(*handlers).open(request(url), timeout=6 if method=='HEAD' else 10)
+    except (HTTPException, OSError, ValueError) as exc:
+        if isinstance(exc, HTTPError):
+            exc.close()
+            if 300 <= exc.code < 400:
+                raise updates.UpdateError('service_redirect_rejected') from None
+        raise transport_failure(service.ServiceError('service_unavailable'),exc,phase='package_download') from None
+
+
+def _github_head(url, *, direct=False):
+    """Anonymous connectivity probe. The caller checks status and the expected size."""
+    from desktop.update_progress import content_length
+    with _open_github_download(url, method='HEAD', direct=direct) as response:
+        return response.status, content_length(response) or 0
+
+
+@contextmanager
+def _download_output(target, verify):
+    if not verify:
+        with Path(target).open('wb') as output:
+            yield output
+        return
+    # Each source starts from zero; a timeout, cancellation or failed digest
+    # must not expose or retain a partially written large package.
+    with tempfile.TemporaryDirectory(dir=Path(target).parent, prefix='.transfer-') as folder:
+        path = Path(folder)/'payload'
+        with path.open('wb') as output:
+            yield output
+        path.replace(target)
+
+
 @observed_phase('public_cos_download')
 def _open_cos_download(url,*handlers):
     # Deliberately independent of service configuration, device identity and
@@ -170,36 +272,57 @@ def download(root,entry,target,*,product,public=False,progress=None,item_id=None
         from desktop import maauma_direct_delivery
         return maauma_direct_delivery.download(root,entry,target,progress=progress,item_id=item_id)
     public_url=_public_download_url(entry,product) if source!='origin' else None
-    direct_cos=(public_url is not None and public and cfg.get('api_transport','cn')=='cn'
-                and updates.community_installation(root))
+    community = public and updates.community_installation(root)
+    direct_cos = public_url is not None and community and cfg.get('api_transport','cn')=='cn'
+    github = _github_release_url(cfg,entry,public_url) if community else None
     if source=='cos' and product=='umaa-public' and public_url is None:
         raise service.ServiceError('source_unavailable')
-    # Only public base files can go directly to COS. An authorized extension
-    # always stays on the signed service route, including an explicit source.
-    attempts=[('cos',public_url)] if public_url is not None else [(source,None)]
-    if public_url is not None and source=='auto':attempts.append(('origin',None))
+    # Only canonical community entries have a GitHub route. Keep explicit
+    # source selections, local fixtures and authorized delivery isolated.
+    attempts=[]
+    if github:attempts.append(('github',github))
+    if public_url:attempts.append(('cos',public_url))
+    if not attempts or source=='auto':
+        attempts.append(('origin' if attempts else source,None))
+    mismatch = 'patch_integrity_failed' if entry.get('transfer')=='file_patch' else 'package_integrity_failed'
     for index,(selected,url) in enumerate(attempts):
         if progress is not None:progress.start_item(item_id)
         size=0
+        hasher=hashlib.sha256() if github else None
         try:
-            if url is not None:
+            if selected=='github':
+                response=_open_github_download(url)
+            elif url is not None:
                 response=_open_cos_download(url,ProxyHandler({})) if direct_cos else _anonymous_download(url)
             else:
                 path=_entry_url(root,entry)
                 response=(service.public_wire(root,path,binary=True,timeout=90,download_source=selected) if public else
                           service.wire(root,path,product=product,binary=True,timeout=90,download_source=selected))
-            with response,Path(target).open('wb') as output:
+            with response,_download_output(target,github is not None) as output:
                 expected=content_length(response)
+                if github:
+                    if (getattr(response,'status',200)!=200 or
+                            (getattr(response,'headers',{}).get('Content-Length') is not None
+                             and expected!=entry['size_bytes'])):
+                        _error(mismatch)
+                    expected=entry['size_bytes']
                 if progress is not None:progress.connected(expected)
                 while True:
                     try:block=read_chunk(response)
-                    except IncompleteRead:raise
-                    except OSError as error:raise transport_failure(service.ServiceError('service_unavailable'),error,phase='package_download') from None
+                    except IncompleteRead:
+                        if github:_error(mismatch)
+                        raise
+                    except (OSError,HTTPException) as error:raise transport_failure(service.ServiceError('service_unavailable'),error,phase='package_download') from None
                     if not block:break
                     size+=len(block)
                     if size>MAX_ARCHIVE:_error('package_too_large')
+                    if hasher is not None:
+                        if size>expected:_error(mismatch)
+                        hasher.update(block)
                     output.write(block)
                     if progress is not None:progress.received(len(block))
+                if hasher is not None and (size!=expected or hasher.hexdigest()!=entry['sha256']):
+                    _error(mismatch)
                 if expected is not None and size!=expected:raise IncompleteRead(b'',max(0,expected-size))
         except (service.ServiceError,IncompleteRead) as error:
             if index+1<len(attempts):continue

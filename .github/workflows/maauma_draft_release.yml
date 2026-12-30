@@ -61,6 +61,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B tests/test_tag_release_pipeline.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B -m pytest tests/test_community_update.py tests/test_mirrorchyan_update.py tests/test_mirrorchyan_native_update.py tests/test_github_release_download.py tests/test_github_catalog.py tests/test_mirrorchyan_delta.py tests/test_mirrorchyan_release.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B -m pytest tests/test_strategy_extension_spi.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B -m pytest tests/test_uaf_35th_0816_regressions.py

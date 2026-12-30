@@ -159,7 +159,10 @@ public sealed partial class MaaUmaActivationView
             if(!string.IsNullOrEmpty(code)){
                 input["mirrorchyan_cdk"]=code;
                 requestedMirror=true;
-                if(mirrorOption.IsExpanded && mirrorFull.IsChecked==true)input["mirrorchyan_prefer_full"]=true;
+                if(mirrorOption.IsExpanded){
+                    if(mirrorIncremental.IsChecked==true)input["mirrorchyan_prefer_incremental"]=true;
+                    else if(mirrorFull.IsChecked==true)input["mirrorchyan_prefer_full"]=true;
+                }
             }
         }
         ClearMirrorSelection();
@@ -181,7 +184,11 @@ public sealed partial class MaaUmaActivationView
     private void ShowMirrorResult(JObject result)
     {
         mirrorNotice.Text=result.Str("mirrorchyan_status") switch {
-            "used"=>"已通过 Mirror 酱下载并校验完整包。",
+            "used"=>result.Str("mirrorchyan_update_type") switch {
+                "incremental"=>"已通过 Mirror 酱下载并校验增量包。",
+                "full"=>"已通过 Mirror 酱下载并校验完整包。",
+                _=>"已通过 Mirror 酱下载并校验更新包。"
+            },
             "not_needed"=>"本次已是最新版、复用缓存或使用免费增量，未使用 Mirror 酱。",
             "fallback"=>result.Str("mirrorchyan_reason") switch {
                 "credential"=>"Mirror 酱 CDK 无效或已过期，已切回免费渠道。",

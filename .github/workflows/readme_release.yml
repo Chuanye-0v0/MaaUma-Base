@@ -28,11 +28,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -IB scripts/prepare_github_draft.py sync-readme
-      - name: Commit only the download links
+      - name: Commit verified GitHub catalogs and download links
         run: |
-          if git diff --quiet -- README.md; then exit 0; fi
-          git diff --check -- README.md
+          files=(README.md release/github-stable.json release/github-preview.json)
+          if git diff --quiet -- "${files[@]}"; then exit 0; fi
+          git diff --check -- "${files[@]}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "docs: sync stable release downloads" -- README.md
+          git commit -m "docs: sync stable release downloads" -- "${files[@]}"
           git push origin HEAD:main

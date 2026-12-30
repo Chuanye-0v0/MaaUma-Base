@@ -10,6 +10,7 @@ import re
 import subprocess
 import time
 import uuid
+from http.client import IncompleteRead
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
@@ -30,6 +31,9 @@ COMMUNITY_CATALOGS={
     '/v1/public/catalog?channel=preview': COMMUNITY_PREVIEW_CATALOG,
     '/v1/public/catalog?channel=stable': COMMUNITY_STABLE_CATALOG,
 }
+GITHUB_FEED='https://raw.githubusercontent.com'
+GITHUB_CATALOGS={f'/v1/public/catalog?channel={channel}':f'{GITHUB_FEED}/Chuanye-0v0/MaaUma-Base/main/release/github-{channel}.json'
+                 for channel in ('preview','stable')}
 CONFIG='config/private-service.json'
 AUTH='config/private-service-auth.json'
 RECEIPT='config/distribution-receipt.json'
@@ -286,12 +290,28 @@ def _wire_origin(root,base,path,body=None,*,authenticated=True,product='umaa-pub
     return value
 
 
+def github_catalog_enabled(root,cfg):
+    return (cfg.get('base_url') == COMMUNITY_ORIGIN and cfg.get('download_source') == 'auto'
+            and not os.environ.get('MAAUMA_SESSION_CATALOG','').strip()
+            and community_installation(root))
+
+
 @observed_request
 def public_wire(root,path,*,timeout=45,binary=False,download_source=None):
     cfg=config(root)
     if cfg['base_url']==COMMUNITY_ORIGIN:
         origins=(COMMUNITY_ORIGIN,)
         if not binary and path in COMMUNITY_CATALOGS:
+            if github_catalog_enabled(root, cfg):
+                try:
+                    return _public_wire_origin(root, GITHUB_FEED, path, timeout=min(timeout, 8))
+                except ServiceError as exc:
+                    # GitHub may be unreachable or the new catalog not published
+                    # yet. Do not silently replace a malformed or untrusted feed.
+                    status = getattr(exc, 'network_diagnostics', {}).get('http_status')
+                    if (not getattr(exc, 'maauma_transport_retryable', False)
+                            and status not in (403, 404, 408, 429, 500, 502, 503, 504)):
+                        raise
             origins=((COMMUNITY_ORIGIN, COMMUNITY_COS) if cfg.get('api_transport')=='overseas'
                      else (COMMUNITY_COS, COMMUNITY_ORIGIN))
     else:
@@ -306,7 +326,11 @@ def _public_wire_origin(root,base,path,*,timeout=45,binary=False,download_source
     cfg=config(root)
     headers={'Accept':'application/octet-stream' if binary else 'application/json','User-Agent':'MaaUma-Suite/1'}
     if binary:headers['X-MaaUma-Download-Source']=_download_source(cfg['download_source'] if download_source is None else download_source)
-    if base==COMMUNITY_COS:
+    if base==GITHUB_FEED:
+        if binary or path not in GITHUB_CATALOGS:
+            raise ServiceError('invalid_public_service_path')
+        url = GITHUB_CATALOGS[path]
+    elif base==COMMUNITY_COS:
         if binary or path not in COMMUNITY_CATALOGS:
             raise ServiceError('invalid_public_service_path')
         url=COMMUNITY_CATALOGS[path]
@@ -315,7 +339,8 @@ def _public_wire_origin(root,base,path,*,timeout=45,binary=False,download_source
     request=Request(url,headers=headers,method='GET')
     try:
         direct_cos=base==COMMUNITY_COS and cfg.get('api_transport','cn')=='cn'
-        handlers=(ProxyHandler({}),) if direct_cos or transport.direct_cn_api(dict(cfg,base_url=base),binary=binary) else ()
+        handlers=(ProxyHandler({}),) if direct_cos or (base != GITHUB_FEED and
+            transport.direct_cn_api(dict(cfg,base_url=base),binary=binary)) else ()
         response=build_opener(NoRedirect(),*handlers).open(request,timeout=timeout)
         if binary:return response
         with response:raw=response.read(2*1024**2+1)
@@ -325,8 +350,17 @@ def _public_wire_origin(root,base,path,*,timeout=45,binary=False,download_source
         try:code=json.loads(error.read(8192)).get('code')
         except (ValueError,OSError):code=None
         raise transport.mark(transport_failure(ServiceError(code if isinstance(code,str) and re.fullmatch('[a-z0-9_]{1,80}',code) else 'service_unavailable'),error),error,code) from None
+    except IncompleteRead as error:
+        raise transport.mark(transport_failure(ServiceError('service_unavailable'),error),ConnectionError()) from None
     except (OSError,ValueError) as error:raise transport.mark(transport_failure(ServiceError('service_unavailable'),error),error) from None
     if not isinstance(value,dict) or value.get('ok') is not True:raise ServiceError('service_mismatch')
+    if base==GITHUB_FEED:
+        expected = path.rsplit('=',1)[-1]
+        if (value.get('channel') != expected or value.get('schema_version')!='maauma.public_catalog.v1'
+                or value.get('components') != [] or not isinstance(value.get('patches'),dict)
+                or not isinstance(value.get('base'),dict) or value['base'].get('channel') != expected
+                or value['base'].get('product_id') != 'umaa-public'):
+            raise ServiceError('service_mismatch')
     return value
 
 
@@ -654,7 +688,8 @@ def dispatch(root,value,*,progress=None):
         cdk=value.get('mirrorchyan_cdk')
         if isinstance(cdk,str) and cdk.strip() and community_installation(root):
             return components.prepare(root,mode='update',progress=progress,mirrorchyan_cdk=cdk.strip(),
-                                      mirrorchyan_prefer_full=value.get('mirrorchyan_prefer_full') is True)
+                                      mirrorchyan_prefer_full=value.get('mirrorchyan_prefer_full') is True,
+                                      mirrorchyan_prefer_incremental=value.get('mirrorchyan_prefer_incremental') is True)
     if action in {'prepare_pacer','prepare_update'}:return components.prepare(root,mode='pacer' if action=='prepare_pacer' else 'update',progress=progress)
     if action=='install':return components.launch_install(root,value.get('ticket'),parent_pid=value.get('parent_pid'))
     if action=='apply':return components.apply_prepared(root,value.get('ticket'),parent_pid=value.get('parent_pid'))

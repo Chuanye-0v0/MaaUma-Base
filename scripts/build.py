@@ -911,6 +911,13 @@ def assemble_release(
     )
     pub.setdefault('source_origins', {}).update(origin)
     pub.update(uaf_release_metadata())
+    # The official patch descriptor pins the manifest digest. Native deltas
+    # can reuse this inventory instead of reading user settings or hashing
+    # the installation twice. The manifest itself is outside its own file list.
+    pub['mirror_file_inventory'] = {
+        name: {'sha256': digest(output / name), 'size_bytes': (output / name).stat().st_size}
+        for name in all_files
+    }
     write(output / 'public-package-manifest.json', pub)
 
     _scan_release_hygiene(output)

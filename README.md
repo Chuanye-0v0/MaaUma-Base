@@ -12,7 +12,9 @@ MaaUma 是面向《闪耀！优俊少女》国服的 Windows 桌面工具，支�
 
 0.8.41 起，日活与育成中心共用部分运行库和支援卡图库。首次使用请完整解压到新目录，保留 `runtime`、`runtimes`、`backend` 和 `pacer` 的相对位置。老版本请用内置更新器升级，避免手动覆盖后留下旧依赖。
 
-GitHub 和国内下载继续免费提供。Mirror 酱下载加速为可选项（[前往 Mirror 酱项目页高速下载](https://mirrorchyan.com/zh/projects?rid=MaaUma-Base) · [接入说明](docs/MIRRORCHYAN.md)），CDK 可单次输入或加密保存至当前 Windows 账户。镜像未同步时会自动回退到免费渠道。
+从 0.8.43 开始，自动更新优先从 GitHub 下载免费补丁，腾讯云作为备用。旧版本请继续使用原更新入口。过渡期从 0.8.43 正式发布时起至少两周，期满先复核，未确认切换前保留原线路。
+
+Mirror 酱下载加速为可选项（[前往 Mirror 酱项目页高速下载](https://mirrorchyan.com/zh/projects?rid=MaaUma-Base) · [接入说明](docs/MIRRORCHYAN.md)），CDK 可单次输入或加密保存至当前 Windows 账户。如需 Mirror 酱原生增量，在「系统设置 → 更新与反馈」中选「自动」，展开加速设置并勾选「优先用 Mirror 酱」。服务端也可能返回完整包。使用订阅可能消耗下载次数，镜像未同步或不适用时会回退到免费渠道。
 
 | 当前情况 | 操作 |
 | --- | --- |

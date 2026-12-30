@@ -163,14 +163,14 @@ def test_configure_preserves_old_data(api):
 
 
 def test_fresh_public_wire_has_no_identity_headers(api,monkeypatch):
-    response=io.BytesIO(json.dumps({'ok':True,'schema_version':'maauma.public_catalog.v1',
-                                   'components':[],'base':None}).encode())
+    payload = json.loads((ROOT/'release/github-preview.json').read_bytes())
+    response=io.BytesIO(json.dumps(payload).encode())
     opener=Mock()
     opener.open.return_value=response
     monkeypatch.setattr(api.s, 'build_opener', Mock(return_value=opener))
-    assert api.s.dispatch(api.root,dict(action='catalog'))['base'] is None
+    assert api.s.dispatch(api.root,dict(action='catalog'))['base']==payload['base']
     req=opener.open.call_args.args[0]
-    assert req.full_url==api.s.COMMUNITY_COS+'/public/community/preview/catalog.json'
+    assert req.full_url==api.s.GITHUB_CATALOGS['/v1/public/catalog?channel=preview']
     assert api.s.config(api.root)['base_url']==api.s.COMMUNITY_ORIGIN
     assert set(k.lower() for k in req.headers)=={'user-agent','accept'}
 
@@ -396,6 +396,10 @@ def domestic(api,monkeypatch):
     def opener(*handlers):
         def get(request,timeout):
             url=request.full_url
+            # This fixture exercises the original domestic fallback without a
+            # GitHub catalog. The primary path has its own integration tests.
+            if url in api.s.GITHUB_CATALOGS.values():
+                raise TimeoutError()
             state.seen.append(url)
             assert set(k.lower() for k in request.headers)=={'user-agent','accept'}
             if url==lookup:
@@ -613,8 +617,7 @@ def test_direct_cos_catalog_and_archive_without_worker(api,domestic,has_patch):
 def test_connectivity_probes_preferred_catalog_and_head_only(api,domestic,monkeypatch,preference):
     import urllib.request
     api.s.configure(api.root,api.s.COMMUNITY_ORIGIN,api_transport=preference)
-    url=(api.s.COMMUNITY_PREVIEW_CATALOG if preference=='cn'
-         else api.s.COMMUNITY_ORIGIN+'/v1/public/catalog?channel=preview')
+    url=api.s.GITHUB_CATALOGS['/v1/public/catalog?channel=preview']
     def probe(request,timeout):
         domestic.seen.append((request.method,request.full_url))
         if request.method=='GET':
@@ -712,10 +715,10 @@ def test_community_archive_and_patch_never_use_old_service(api, monkeypatch):
 def test_community_catalog_transport_fallback(api, monkeypatch):
     error=api.s.ServiceError('service_unavailable')
     error.maauma_transport_retryable=True
-    wire=Mock(side_effect=[error,{'ok':True}])
+    wire=Mock(side_effect=[error,error,{'ok':True}])
     monkeypatch.setattr(api.s,'_public_wire_origin',wire)
     api.s.public_wire(api.root,'/v1/public/catalog?channel=preview')
-    assert [call.args[1] for call in wire.call_args_list]==[api.s.COMMUNITY_COS,api.s.COMMUNITY_ORIGIN]
+    assert [call.args[1] for call in wire.call_args_list]==[api.s.GITHUB_FEED,api.s.COMMUNITY_COS,api.s.COMMUNITY_ORIGIN]
 
 def test_upgrade_without_public_settings_uses_community_defaults(api,monkeypatch):
     stale_component(api)
@@ -727,19 +730,17 @@ def test_upgrade_without_public_settings_uses_community_defaults(api,monkeypatch
     active=api.s.info(api.root)
     assert not active['configured'] and active['base_url']==api.s.COMMUNITY_ORIGIN
     opener=Mock()
-    opener.open.return_value=io.BytesIO(json.dumps(dict(ok=True,schema_version='maauma.public_catalog.v1',
-                                                     components=[],base=None)).encode())
+    opener.open.return_value=io.BytesIO((ROOT/'release/github-preview.json').read_bytes())
     monkeypatch.setattr(api.s,'build_opener',Mock(return_value=opener))
-    assert api.s.public_catalog(api.root)['base'] is None
+    assert api.s.public_catalog(api.root)['channel']=='preview'
     request=opener.open.call_args.args[0]
-    assert request.full_url==api.s.COMMUNITY_COS+'/public/community/preview/catalog.json'
+    assert request.full_url==api.s.GITHUB_CATALOGS['/v1/public/catalog?channel=preview']
     assert not request.has_header('Authorization')
     assert not (api.root/api.s.PUBLIC_CONFIG).exists()
     api.s.configure(api.root,api.s.COMMUNITY_ORIGIN,'stable','auto','cn')
-    opener.open.return_value=io.BytesIO(json.dumps(dict(ok=True,schema_version='maauma.public_catalog.v1',
-                                                       components=[],base=None)).encode())
-    assert api.s.public_catalog(api.root)['base'] is None
-    assert opener.open.call_args.args[0].full_url==api.s.COMMUNITY_COS+'/public/community/stable/catalog.json'
+    opener.open.return_value=io.BytesIO((ROOT/'release/github-stable.json').read_bytes())
+    assert api.s.public_catalog(api.root)['channel']=='stable'
+    assert opener.open.call_args.args[0].full_url==api.s.GITHUB_CATALOGS['/v1/public/catalog?channel=stable']
     api.s.configure(api.root,api.s.COMMUNITY_ORIGIN,'preview','origin','overseas')
     assert api.s.config(api.root)['download_source']=='origin'
     assert read(api.root/api.s.CONFIG)['base_url']=='https://old.invalid'

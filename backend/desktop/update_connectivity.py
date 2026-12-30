@@ -12,7 +12,7 @@ _logger = logging.getLogger(__name__)
 
 SCHEMA='maauma.update_connectivity.v1'
 PHASES={'public_catalog','authorized_catalog','patch_catalog','license_check','activation',
-        'package_download','public_cos_download','service_request'}
+        'package_download','public_cos_download','public_github_download','service_request'}
 CAUSES={'timeout','dns','tls_certificate','tls_connection','connection','invalid_response',
         'authorization_rejected','http_error','transport_error'}
 STATUSES={'requesting','received','failed'}
@@ -98,7 +98,7 @@ def observed_request(function):
     return call
 
 def diagnose(root):
-    """Two anonymous public-control reads, and allowlisted COS HEAD if declared.
+    """Anonymous catalog reads and HEAD-only probes for the selected delivery routes.
 
     This does not renew a license, change proxy/configuration, prepare a ticket,
     or select a download transport for subsequent update operations.
@@ -111,26 +111,50 @@ def diagnose(root):
     cfg=service.config(root)
     path='/v1/public/catalog?'+urlencode({'channel':cfg['channel']})
     catalog_url=cfg['base_url']+path
-    if (cfg['base_url']==service.COMMUNITY_ORIGIN and cfg['channel']=='preview'
-            and cfg.get('api_transport','cn')=='cn'):
-        catalog_url=service.COMMUNITY_PREVIEW_CATALOG
+    github = service.github_catalog_enabled(root, cfg)
+    if github:
+        catalog_url = service.GITHUB_CATALOGS[path]
+    elif cfg['base_url']==service.COMMUNITY_ORIGIN and cfg.get('api_transport','cn')=='cn':
+        catalog_url=service.COMMUNITY_CATALOGS[path]
     def probe(route):
         opener=build_opener(service.NoRedirect(),*([ProxyHandler({})] if route=='direct' else []))
         rows=[]
-        try:
-            request=Request(catalog_url,headers={'Accept':'application/json','User-Agent':'MaaUma-Suite/1'},method='GET')
+        def catalog(url):
+            request=Request(url,headers={'Accept':'application/json','User-Agent':'MaaUma-Suite/1'},method='GET')
             with opener.open(request,timeout=8) as response:raw=response.read(2*1024**2+1)
             if len(raw)>2*1024**2:raise ValueError('invalid_response')
             value=json.loads(raw.decode('utf-8-sig'))
             if not isinstance(value,dict) or value.get('ok') is not True or value.get('schema_version')!='maauma.public_catalog.v1':
                 raise ValueError('invalid_response')
+            return value
+        try:
+            value = catalog(catalog_url)
             rows.append({'phase':'public_catalog','route':route,'ok':True})
         except (OSError,ValueError) as error:
             row={'phase':'public_catalog','route':route,'ok':False,'cause':classify(error)}
             if isinstance(error,HTTPError):row['http_status']=error.code
-            return [row]
+            rows.append(row)
+            if not github:
+                return rows
+            try:
+                value = catalog(service.COMMUNITY_CATALOGS[path])
+            except (OSError,ValueError):
+                return rows
         entry=components._base_entry(value)
         url=components._public_download_url(entry,'umaa-public') if entry else None
+        if github and entry:
+            from desktop.maauma_components_parts import archives
+            gh_url = archives._github_release_url(cfg,entry,url)
+            if gh_url:
+                try:
+                    status, size = archives._github_head(gh_url, direct=route=='direct')
+                    if status != 200 or size != entry['size_bytes']:
+                        raise ValueError('unexpected_github_response')
+                    rows.append({'phase':'public_github_download','route':route,'ok':True})
+                except (OSError, ValueError, service.ServiceError, service.UpdateError) as error:
+                    diagnostic = failure_details(error).get('network', {})
+                    rows.append({'phase':'public_github_download','route':route,'ok':False,
+                                 'cause':diagnostic.get('cause', classify(error))})
         if url is None:return rows
         try:
             request=Request(url,headers={'Accept':'application/octet-stream','User-Agent':'MaaUma-Suite/1'},method='HEAD')

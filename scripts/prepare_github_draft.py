@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -42,6 +43,86 @@ def _domestic_size(url: str) -> int:
         return int(response.headers['Content-Length'])
 
 
+def sync_public_catalogs(root: Path, release: dict) -> dict:
+    """Publish both public channels only after GitHub and the new baseline agree."""
+    tag = release['tag_name']
+    if (release['draft'] or release['prerelease'] or not release['published_at']
+            or not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag)):
+        return {'changed': False, 'reason': 'not_stable'}
+    version = tag[1:]
+    folder = root / 'release'
+    store = _read_json(folder / 'baselines.json')
+    versions = store['versions']
+    if version not in versions:
+        return {'changed': False, 'reason': 'waiting_for_baseline'}
+    window = sorted(versions, key=lambda v: tuple(map(int, v.split('.'))), reverse=True)
+    if window[0] != version:
+        return {'changed': False, 'reason': 'older_version'}
+    if len(window) != 13 or store.get('window_size') != 12:
+        raise ValueError('incomplete_update_window')
+    items = {r['name']: r for r in release['assets'] if r.get('state') == 'uploaded'}
+    if len(items) != len(release['assets']):
+        raise ValueError('release_assets_ambiguous')
+    origin = 'https://maauma-community-updates.2234198378.workers.dev/v1/public'
+    full_name = f'maauma-community-{version}-windows-x64.zip'
+    def asset(name):
+        row = items.get(name, {})
+        digest, size = row.get('digest'), row.get('size')
+        if (not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest)
+                or type(size) is not int or not 0 < size <= 2**31):
+            raise ValueError('release_asset_missing_or_invalid:' + name)
+        return dict(product_id='umaa-public', version=version, sha256=digest[7:], size_bytes=size,
+                    public_download_url=f'{COS_ORIGIN}/public/{version}/{name}')
+    full = asset(full_name)
+    if full['sha256'] != versions[version]['source_sha256']:
+        raise ValueError('release_package_baseline_mismatch')
+    notes = ' '.join(line[2:].strip() for line in release['body'].splitlines() if line.startswith('- '))
+    if not notes or len(notes) > 16000:
+        raise ValueError('release_notes_invalid')
+    output = {}
+    for channel in ('stable', 'preview'):
+        asset_id = int(full['sha256'][:13], 16) or 1
+        base = dict(full, channel=channel, platform='windows-x64', notes=notes,
+                    url=f'{origin}/downloads/{asset_id}')
+        patches = {}
+        for previous in window[1:]:
+            edge = f'base:{previous}:{version}:{version}:{channel}'
+            key = 'fp_' + hashlib.sha256(edge.encode()).hexdigest()[:32]
+            suffix = '-stable' if channel == 'stable' else ''
+            patch = asset(f'maauma-community-{previous}-to-{version}{suffix}.zip')
+            a = versions[previous]['source_manifest_sha256']
+            b = versions[version]['source_manifest_sha256']
+            if (not all(re.fullmatch('[0-9a-f]{64}', h) for h in (a, b))
+                    or patch['size_bytes'] >= full['size_bytes']):
+                raise ValueError('release_patch_invalid')
+            patches[previous] = dict(patch, channel=channel, schema_version='maauma.file_patch.v1',
+                transfer='file_patch', component_id='base', patch_id=key, from_version=previous,
+                base_version=version, from_manifest_sha256=a, target_manifest_sha256=b,
+                target_archive_sha256=full['sha256'], url=f'{origin}/patches/{key}/download')
+        data = dict(ok=True, schema_version='maauma.public_catalog.v1', channel=channel,
+                    base=base, components=[], patches=patches)
+        path = folder / f'github-{channel}.json'
+        # This is a review date, not an expiry. Never remove a legacy route on a timer.
+        if version == '0.8.43':
+            started = datetime.fromisoformat(release['published_at'].replace('Z', '+00:00'))
+            if started.tzinfo is None:
+                raise ValueError('missing_release_timezone')
+            data['cos_transition'] = dict(first_version=version, published_at=release['published_at'],
+                review_after=(started.astimezone(timezone.utc)+timedelta(days=14)).isoformat(),
+                policy='keep_until_manual_review')
+        elif path.exists():
+            prior = _read_json(path).get('cos_transition')
+            if prior:
+                data['cos_transition'] = prior
+        output[path] = (json.dumps(data, ensure_ascii=False, indent=2)+'\n').encode()
+    changed = []
+    for path, data in output.items():
+        if not path.exists() or path.read_bytes() != data:
+            path.write_bytes(data)
+            changed.append(path.name)
+    return {'changed': bool(changed), 'files': changed, 'tag': tag}
+
+
 def sync_readme(root: Path, release: dict) -> dict:
     """Only advertise a published stable release with both download sources ready."""
     tag = release['tag_name']
@@ -74,7 +155,7 @@ def sync_readme(root: Path, release: dict) -> dict:
     if _domestic_size(urls['domestic']) != assets[name]['size']:
         raise ValueError('domestic_package_size_mismatch')
     links = (
-        f"**社区版 {tag}**　[国内完整包]({urls['domestic']}) · [GitHub 完整包]({urls['github']})"
+        f"**社区版 {tag}**　[GitHub 完整包]({urls['github']}) · [国内备用完整包]({urls['domestic']})"
         f" · [更新说明]({urls['notes']}) · [SHA-256 校验]({urls['checksums']})"
     )
     start, end = matches[0].span(1)
@@ -291,7 +372,9 @@ def main() -> None:
         )
     elif args.action == 'sync-readme':
         latest = json.loads(_gh('api', f'repos/{REPO}/releases/latest', timeout=30))
-        res = sync_readme(Path(__file__).resolve().parents[1], latest)
+        root = Path(__file__).resolve().parents[1]
+        res = sync_readme(root, latest)
+        res['catalogs'] = sync_public_catalogs(root, latest)
     else:
         res = publish_draft(stage_dir=args.stage_dir, version=args.version, repo=args.repo)
     print(json.dumps(res, ensure_ascii=False, indent=2))
