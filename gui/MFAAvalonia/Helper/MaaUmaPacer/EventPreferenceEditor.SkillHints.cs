@@ -79,6 +79,7 @@ public sealed partial class EventPreferenceEditor
             "custom" => "按下方名单挑选事件提示。切换模式会保留自定义内容。",
             "list" when hintList.Selected == null => "还没有可用清单，按普通事件收益判断。",
             "list" => "优先获取所选档及之前各档的技能提示。禁买项在事件中视为“本次不需要”。",
+            _ when !useLarcEvents => "终局按清单学技时，自动跟随终局清单的截止档和禁买项。没有启用清单时，按事件收益判断。",
             _ => "根据事件收益自动判断，不额外偏好或忽略指定技能。"
         };
         var avoid = (hintList.Selected?["avoid"] as JArray)?.Values<string>().OfType<string>().ToArray() ?? [];
@@ -100,7 +101,6 @@ public sealed partial class EventPreferenceEditor
         hintFields.Children.Add(ignoredSummary);
         var body = new StackPanel { Spacing = 9, Children = { row, hintExplanation, hintFields } };
         var hintCard=PacerPolishTheme.Card(body,16);
-        larcEventControls.Add(hintCard);
         eventColumn.Children.Add(hintCard);
         priorityCard.VerticalAlignment = ignoredCard.VerticalAlignment = VerticalAlignment.Top;
         customHints.ColumnDefinitions = new("*,*");

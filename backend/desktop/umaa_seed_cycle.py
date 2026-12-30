@@ -15,7 +15,8 @@ from core.harvest_presets import catalog, validate_snapshot
 _logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1]
 SETTINGS = ROOT / 'runs/seed-cycle-settings.json'
-DEFAULTS = dict(max_cycles=1, targets=[], total_tp_budget=0, total_jewel_budget=0, resume=False, adopt_existing=False, integrated=False)
+DEFAULTS = dict(max_cycles=1, targets=[], total_tp_budget=0, total_jewel_budget=0,
+                resume=False, adopt_existing=False, harvest_after_single=False, integrated=False)
 REASONS = dict(operator_stop='已手动停止，进度已保存', seed_total_tp_budget_exhausted='本次TP总预算已用尽，未再次开种', seed_factor_result_incomplete='因子结果尚未完整核实，保留现场与进度', seed_crop_missing_not_a_completed_cycle='没有找到原育成，不计入已完成轮数', seed_current_account_changed='当前账号已改变，停止操作', seed_uncertain_input_or_account_pause='存在未确认操作或账号暂停，需要先核实')
 REASONS['seed_scenario_observation_unverified'] = '开种页面尚未切换到预期步骤，请等画面稳定后点「继续原任务」。原进度已保留。'
 REASONS['seed_new_start_previous_transaction_unverified'] = '上次开种尚未核实。请到「开种 → 上次育成」继续原任务，已手动处理完的可回主页后归档。'
@@ -61,7 +62,7 @@ def settings(value, library=None, *, require_targets=True):
     for key, low, high in [('max_cycles', 1, 100), ('total_tp_budget', 0, 9999), ('total_jewel_budget', 0, 9999)]:
         if type(result[key]) is not int or not low <= result[key] <= high:
             raise ValueError('轮数或本次资源总上限无效')
-    if any((type(result[key]) is not bool for key in ('resume', 'adopt_existing', 'integrated'))):
+    if any(type(result[key]) is not bool for key in ('resume', 'adopt_existing', 'harvest_after_single', 'integrated')):
         raise ValueError('连续任务启动方式无效')
     if result['targets'] or (require_targets and (not result['integrated'])):
         result['targets'] = validate_targets(result['targets'], {r['key'] for r in library['factors']})
@@ -814,6 +815,8 @@ class SeedCycle:
                             device_actions=0, device_action_count_complete=True)
             old = deepcopy(state['config'])
             old['cycle'].setdefault('integrated', False)
+            # A saved run predating single-round collection only authorized planting.
+            old['cycle'].setdefault('harvest_after_single', False)
             compatible = deepcopy(old)
             compatible['cycle']['integrated'] = config['cycle']['integrated']
             compatible['cycle']['adopt_existing'] = config['cycle']['adopt_existing']
@@ -956,9 +959,13 @@ class SeedCycle:
                 if task == 'plant' and self._verified(task, result) and (not collected_during_plant):
                     adopting = result.get('skipped') is True and cycle['adopt_existing'] and current['number'] == 1
                     if cycle['integrated'] and cycle['max_cycles'] == 1 and not adopting:
-                        state.update(status='completed', reason='single_plant_complete', target_met=False)
-                        save()
-                        return self._summary(state, directory)
+                        # This opt-in covers only a new, verified start. Waiting on an
+                        # existing training is still controlled by adopt_existing.
+                        if (not cycle.get('harvest_after_single') or result.get('skipped')
+                                or result.get('reason') != 'started_home_verified'):
+                            state.update(status='completed', reason='single_plant_complete', target_met=False)
+                            save()
+                            return self._summary(state, directory)
                     if result.get('skipped') and not adopting:
                         raise RuntimeError('已有育成已保留；请先收菜或在开种设置勾选等待已有自主育成完成后收菜并继续')
                     if adopting:
@@ -1309,10 +1316,12 @@ class SeedCycle:
         complete = state['status'] == 'completed'
         empty = state['status'] == 'ended' and state.get('reason') in ('seed_already_collected', 'ordinary_career_in_progress')
         cycle = state['config']['cycle']
-        single_adopted = complete and cycle['integrated'] and cycle['max_cycles'] == 1 and state['current'].get('adopted_existing') is True
+        single_collected = (complete and cycle['integrated'] and cycle['max_cycles'] == 1
+                            and state['completed_cycles'] == 1)
         return dict(kind='seed_cycle', ok=complete or empty, skipped=empty, game_task_complete=complete,
                     seed_phase=state['current'].get('phase'), seed_round=state['current'].get('number'),
-                    seed_total=cycle['max_cycles'], stop_queue=not empty and state.get('reason') != 'single_plant_complete' and not single_adopted, reason=state.get('reason'), reason_text=REASONS.get(state.get('reason'), state.get('reason')), completed_cycles=state['completed_cycles'], target_met=state.get('target_met', False), tp_spent=state['tp_spent'], jewel_spent=state['jewel_spent'], output_dir=str(directory), history=state['history'])
+                    seed_total=cycle['max_cycles'], stop_queue=not empty and state.get('reason') != 'single_plant_complete' and not single_collected,
+                    reason=state.get('reason'), reason_text=REASONS.get(state.get('reason'), state.get('reason')), completed_cycles=state['completed_cycles'], target_met=state.get('target_met', False), tp_spent=state['tp_spent'], jewel_spent=state['jewel_spent'], output_dir=str(directory), history=state['history'])
 
 def main():
     try:

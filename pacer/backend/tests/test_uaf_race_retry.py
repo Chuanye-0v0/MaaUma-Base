@@ -375,6 +375,84 @@ def test_lost_ack_does_not_replay_old_prompt_or_charge_twice(tmp_path):
     assert ledger(resumed).used==1 and ledger(resumed).retry_pending
 
 
+@pytest.fixture
+def style_plan(tmp_path):
+    from core.uaf_cn.plan import compile_request
+    roster=[dict(card_id=cid,name="测试",outfit=f"测试{cid}") for cid in (104601,104602)]
+    goals=[dict(type='debut',turn=11),dict(type='condition',turn=23,condition_type=3),
+           dict(type='race',turn=30),dict(type='branch',turn=31),dict(type='final',turn=73)]
+    for key,items in (('roster',roster),('supports',[]),('goals',[
+            dict(card_id=104601,goals=goals),dict(card_id=104602,goals=[dict(type='debut',turn=11)])])):
+        (tmp_path/f'{key}.json').write_text(json.dumps(dict(entries=items)),encoding='utf8')
+    def build(**changes):
+        request=dict(schema='maauma.uaf.request.v1',mode='parent',strategy_id='uaf.r3.gauge_ue',
+                     character_id='104601',races=['race.4514.junior.11.second','race.1010.classic.05.second'])
+        request.update(changes)
+        return compile_request(request,reference=tmp_path)
+    return build
+
+
+def test_style_plan_roundtrip_and_verified_identity(style_plan):
+    from core.uaf_cn.plan import resolve_race_style as resolve
+    dirt='race.4514.junior.11.second'
+    derby='race.1010.classic.05.second'
+    old=style_plan()
+    assert old==style_plan(running_style='inherit',race_running_styles={'goal.30':'inherit',derby:'auto'})
+    assert resolve(old,30,goal=True) is None and resolve(old,33,race_id=derby) is None
+    plan=style_plan(running_style='front',race_running_styles={dirt:'leader',derby:'keep','goal.30':'chaser'})
+    assert plan['max_risk']==old['max_risk'] and plan['skill_target']==old['skill_target']
+    plan=json.loads(json.dumps(plan))
+    assert resolve(plan,21,race_id=dirt)=='leader'
+    assert resolve(plan,30,goal=True)=='back'
+    assert resolve(plan,33,race_id=derby)=='keep'
+    assert resolve(plan,33,race_id='race.1009.classic.05.second')=='front'
+    assert resolve(plan,21,race_id='race.4511.junior.11.second')=='front'
+    assert resolve(plan,33,goal=True)=='front'
+    assert resolve(plan,33)=='front'
+    assert resolve(plan,30,goal=False)=='front'
+    assert resolve(dict(plan,uma_id=104602),30,goal=True)=='front'
+    assert resolve(dict(plan,uma_id=None,race_style_uma_id=None),30,goal=True)=='front'
+    assert resolve(dict(plan,schedule={}),21,race_id=dirt)=='front'
+    assert resolve(plan,None,goal=True) is None and resolve(plan,True) is None
+    # Different callers may explicitly retain the in-game tactic on a single race.
+    active=style_plan(mode='regular',strategy_id='uaf.n1l.reserve',fan_race=dirt,
+                      race_running_styles={dirt:'betweener','goal.30':'keep'})
+    assert resolve(active,21,race_id=dirt)=='middle'
+    assert resolve(active,30,goal=True)=='keep'
+    assert resolve(active,33,race_id=derby) is None
+
+
+@pytest.mark.parametrize('invalid',[
+    {'running_style':'bogus'}, {'race_running_styles':[]},
+    {'race_running_styles':{'goal.30':True}},
+    {'character_id':'104602','race_running_styles':{'goal.30':'back'}},
+    *[{'race_running_styles':{key:'leader'}} for key in (
+        'goal.11','goal.23','goal.31','goal.33','goal.73','goal.030','scenario.derby','1010',
+        'race.1009.classic.05.second','race.4511.junior.11.second','race.1010.classic.05.second ')]
+])
+def test_style_plan_refuses_unscheduled_or_unconfirmed_races(style_plan,invalid):
+    with pytest.raises(Hold,match='跑法'):
+        style_plan(**invalid)
+
+
+@pytest.mark.parametrize('mode',['direct_career','parent_career'])
+def test_uaf_workflow_preserves_style_keys_without_expanding_larc(mode):
+    from core.career_workflow_library_v2_parts.compiler import _preview_document
+    dirt='race.4514.junior.11.second'
+    recipe=dict(setup={'character_id':'104601'},running_style='betweener',custom_races=[dirt],
+                race_running_styles={'goal.30':'keep',dirt:'chaser'})
+    def options(scenario,r):
+        return _preview_document(dict(scenario_id=scenario,recipe=r),mode)['policies']['default']['career_options']
+    saved=options('uaf',recipe)
+    assert saved['running_style']=='middle'
+    assert saved['race_running_styles']=={'goal.30':'keep',dirt:'back'}
+    assert saved['custom_races']==[dirt]
+    with pytest.raises(ValueError):options('larc',dict(recipe,custom_races=[]))
+    with pytest.raises(ValueError):options('uaf',dict(recipe,race_running_styles={'goal.78':'front'}))
+    assert options('larc',dict(recipe,custom_races=[],race_running_styles={'scenario.derby':'back'}))[
+        'race_running_styles']=={'scenario.derby':'back'}
+
+
 @pytest.mark.parametrize("cid",["104601","104602"])
 def test_junior_dirt_preop_both_falcon_costumes(tmp_path,cid):
     from core.uaf_cn.plan import race_map, calendar
@@ -996,6 +1074,97 @@ def _placement_host(tmp_path):
     h=_shortfall_host(tmp_path)
     h.state.update(turn=29,pending={"turn":29,"action":"rest"},wins=[10])
     return h
+
+
+def _race_recommendation(*extra, button="确定"):
+    # Locations from the initial December fan shortfall, before the race list.
+    p=frame(("赛事推荐功能",361,66),("定位舞台中心路线",310,304),
+            ("知名优俊少女路线",309,546),("孤高自我之旅路线",310,789),
+            ("今后不再弹出该提示",407,1037),(button,360,1184),*extra)
+    p.im[1145:1218]=244
+    p.im[1145:1218,219:501]=(64,209,73)
+    return p
+
+
+@pytest.mark.parametrize("placement", [False,True])
+def test_race_recommendation_preserves_shortfall_until_dated_list(tmp_path,placement):
+    from copy import deepcopy
+    if placement:
+        h=_placement_host(tmp_path)
+        warning=_placement_warning()
+        sheet=_placement_list()
+        expected="阿灵顿杯"
+    else:
+        h=_shortfall_host(tmp_path)
+        h.state["pending"]["action"]="consult:yellow:blue+train:0"
+        h.plan["schedule"]={"22":"race.1022.junior.12.first"}
+        warning=frame(("目标粉丝数不足",361,330),("距离目标期限还剩3回合",358,410),
+                      ("通过参赛获得粉丝吧。",238,796),("取消",201,919),("前往赛事",519,919))
+        warning.im[880:956,377:659]=(64,209,73)
+        sheet=_shortfall_list(suitable=True)
+        expected="朝日杯未来锦标赛"
+    assert h.race_screen(warning)
+    before=deepcopy(h.state)
+    # A resumed worker has only the persisted search, no previous tap in memory.
+    resumed=host(tmp_path)
+    resumed.plan=h.plan
+    resumed.state=deepcopy(before)
+    resumed._align_resume=True
+    modal=_race_recommendation()
+    assert resumed.in_career_screen(modal) and resumed.route(modal)
+    assert names(resumed)==["race-suggestions-default"]
+    assert resumed.tap.call_args.args[1]==(360,1184)
+    assert resumed.state==before and not resumed.log.save.called
+    assert resumed.race_screen(sheet)
+    assert resumed.state["turn"]==before["turn"]+1 and resumed.state["pending"] is None
+    assert resumed.state["actions"]==[before["pending"]]
+    assert resumed.state["race"]["name"]==expected and resumed.state["fan_search"] is None
+    assert names(resumed)==["race-suggestions-default","select-planned"]
+
+
+@pytest.mark.parametrize("owner",["menu","recheck"])
+def test_race_recommendation_confirms_only_current_setting(tmp_path,owner):
+    h=_shortfall_host(tmp_path)
+    h.state.update(pending=None)
+    if owner=="menu":
+        h.state["race"]=dict(turn=21,phase="menu",name="京都初级锦标赛",goal=False)
+    else:
+        h.state["fan_search"]={"turn":21}
+    p=_race_recommendation()
+    # A lingering modal is observed again, not immediately tapped a second time.
+    h.prev=None
+    h.dev.tap=Mock()
+    h.tap.side_effect=lambda *args,**kwargs: Pilot.tap(h,*args,**kwargs)
+    assert h.race_screen(p)
+    assert h.race_screen(p)
+    assert names(h)==["race-suggestions-default"] and not h.log.save.called
+    h.dev.tap.assert_called_once_with("race-suggestions-default",360,1184)
+
+
+@pytest.mark.parametrize("case",["no_search","stale","submitted","payment","retry","entry","cancel",
+                                 "wrong_label","disabled","wrong_layout","no_routes"])
+def test_race_recommendation_rejects_unowned_or_unsafe_modal(tmp_path,case):
+    h=_shortfall_host(tmp_path)
+    h.state["fan_search"]={"opened":True}
+    if case=="no_search":
+        h.state["fan_search"]=None
+    elif case=="stale":
+        h.state["fan_search"]={"turn":20}
+    elif case=="submitted":
+        h.state["race"]=dict(turn=21,phase="submitted",name="京都初级锦标赛")
+    warning={"payment":"消耗萝卜","retry":"使用闹钟","entry":"参赛确认","cancel":"取消"}.get(case)
+    p=_race_recommendation(*([(warning,200,870)] if warning else []),
+                           button="继续" if case=="wrong_label" else "确定")
+    if case=="disabled":
+        p.im[1145:1218]=100
+    elif case=="wrong_layout":
+        p.im[500:740]=0
+    elif case=="no_routes":
+        p=frame(("赛事推荐功能",361,66),("确定",360,1184))
+        p.im[1145:1218]=244
+        p.im[1145:1218,219:501]=(64,209,73)
+    assert not h.race_screen(p)
+    assert not h.tap.called and not h.log.save.called
 
 
 def test_placement_warning_after_rest_resumes_and_submits_only_matching_grade(tmp_path):
@@ -1902,3 +2071,107 @@ def test_fan_shortfall_alone_never_indicates_a_debut_loss(tmp_path):
         h.inspect_home=lambda p:(p,dict(turn=12,race_day=False,clinic_bright=False,vital=100))
         h.home(p)
     assert h.state['race'] is None and 'open-race' not in names(h)
+
+
+def _style_host(tmp_path,style_plan,*,extra=False,style="front",default="leader"):
+    rid="race.1010.classic.05.second"
+    h=host(tmp_path)
+    h.plan=style_plan(running_style=default,race_running_styles={rid if extra else "goal.30":style})
+    turn,name=(33,"") if extra else (30,None)
+    h.state.update(turn=turn)
+    if extra:name=h._scheduled_race_row()["name_zh_cn"]
+    h.state.update(pending={"turn":turn,"action":"race:"+(name or "goal")},
+                   race={"turn":turn,"phase":"submitted","name":name,"goal":not extra})
+    return h
+
+
+def _lineup_frame(style="居中",*,custom=True):
+    p=frame(("查看结果",253,1174),("前往赛事",467,1174),("适应性",401,452),
+            ("中距离",548,497),("A",594,497), (style,540,532),("A",594,532),
+            ("后追",480,681),("跟前",601,681),("领跑",663,681),
+            *((("更改战术",576,745),) if custom else ()))
+    p.im[718:769,512:634]=(51,193,83)
+    return p
+
+
+def _style_modal(selected="middle", *, extra=(), unclear=False):
+    from core.auto_trainer.larc_race_tactics import STYLE_CENTERS,STYLE_LABELS
+    p=frame(("战术",360,329),("已选择",271,842),("取消",200,919),("确定",518,919),
+            *((STYLE_LABELS[k],x,777) for k,x in STYLE_CENTERS.items()), *extra)
+    p.im[300:352,12:703]=(54,206,66)
+    p.im[886:948,392:642]=(54,206,66)
+    for key in ([selected,"leader"] if unclear else [selected]):
+        x=STYLE_CENTERS[key]
+        for top in (732,813):
+            for left in (x-61,x+46):p.im[top:top+10,left:left+12]=(54,206,66)
+    return p
+
+
+@pytest.mark.parametrize('extra',[False,True])
+@pytest.mark.parametrize('sid,label,x',[('front','跟前',436),('leader','领跑',590),('back','后追',130),('middle','居中',283)])
+def test_uaf_style_reread_before_viewing_result(tmp_path,style_plan,extra,sid,label,x):
+    h=_style_host(tmp_path,style_plan,extra=extra,style=sid)
+    before=h.state["pending"].copy()
+    start='middle' if sid!='middle' else 'front'
+    first=_lineup_frame("居中" if start=='middle' else "跟前")
+    assert h.race_screen(first)
+    assert h.race_screen(first)  # preview animation
+    assert h.race_screen(_style_modal(start))
+    assert h.race_screen(_style_modal(start))
+    assert h.tap.call_args.args==("race-style-select",(x,777))
+    assert h.race_screen(_style_modal(sid))
+    assert h.race_screen(_style_modal(sid))
+    assert h.race_screen(first)  # stale preview after confirm
+    assert names(h)==["race-style-open","race-style-select","race-style-confirm"]
+    assert h.state["race"]["phase"]=="submitted"
+    assert h.race_screen(_lineup_frame(label))
+    assert names(h)[-1]=="view-race-result" and h.state["race"]["phase"]=="result"
+    assert h.state["pending"]==before
+    h.state["race"].update(phase="submitted",attempts=1)
+    assert h.race_screen(first)
+    assert names(h)[-1]=="race-style-open"
+
+
+@pytest.mark.parametrize('style,default', [('keep','back'),('inherit','middle'),('inherit','keep'),('inherit','inherit')])
+def test_uaf_style_keep_or_already_correct_advances(tmp_path,style_plan,style,default):
+    h=_style_host(tmp_path,style_plan,style=style,default=default)
+    assert h.race_screen(_lineup_frame())
+    assert names(h)==["view-race-result"]
+
+
+def test_uaf_style_preview_read_never_infers_from_other_runners(tmp_path,style_plan):
+    h=_style_host(tmp_path,style_plan)
+    for _ in range(8):assert h.race_screen(_lineup_frame(""))
+    with pytest.raises(Hold,match="跑法"):h.race_screen(_lineup_frame(""))
+    assert not names(h)
+
+
+def test_uaf_style_unrelated_or_ambiguous_modal_not_tapped(tmp_path,style_plan):
+    h=_style_host(tmp_path,style_plan)
+    assert h.race_screen(_style_modal(unclear=True))
+    with pytest.raises(Hold,match="确认提示"):
+        h.race_screen(_style_modal(extra=(("消耗",371,576),)))
+    assert not names(h)
+
+
+@pytest.mark.parametrize("kind",["fan","stale","replacement","untracked","manual","turn","switched"])
+def test_uaf_style_does_not_assign_unbound_races(tmp_path,style_plan,kind):
+    h=_style_host(tmp_path,style_plan,extra=kind in ("fan","replacement"),default="keep")
+    if kind=="fan":h.state["race"]["fan_card"]={"name":h.state["race"]["name"]}
+    if kind=="stale":h.state["pending"]["action"]="race:other"
+    if kind=="replacement":h.state["uaf_schedule"]={}
+    if kind=="untracked":h.state["race"]=None
+    if kind=="manual":h.state["pending"]=None
+    if kind=="turn":h.state["turn"]+=1
+    if kind=="switched":h.plan["uma_id"]+=1
+    assert not h._lineup_style(_lineup_frame())
+    assert not h._lineup_style(_style_modal())
+    assert not names(h)
+
+
+def test_uaf_style_resume_from_selected_modal(tmp_path,style_plan):
+    h=_style_host(tmp_path,style_plan)
+    assert h.race_screen(_style_modal("front"))
+    assert names(h)==["race-style-confirm"]
+    assert h.race_screen(_lineup_frame("跟前"))
+    assert names(h)==["race-style-confirm","view-race-result"]

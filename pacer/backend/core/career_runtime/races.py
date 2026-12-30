@@ -190,6 +190,37 @@ def fan_scroll_available(p):
 
 
 class RaceControls:
+    def _race_recommendation_button(self, p):
+        """The route selector can precede the very first list, even before we know a race."""
+        race = self.state.get('race')
+        search = self.state.get('fan_search') or {}
+        turn = self.state.get('turn')
+        # A shortfall warning opens the list before we can read the new date.
+        # A later search from home already has a date and must still match it.
+        if race:
+            if race.get('phase') != 'menu' or race.get('turn') != turn:
+                return None
+        elif 'turn' in search:
+            if search['turn'] != turn or type(turn) is not int:
+                return None
+        elif search.get('opened') is not True:
+            return None
+        if (not p.has('^赛事推荐功能$', 0, 140) or not p.has('路线', 220, 960)
+                or p.has('取消|消耗|消费|支付|购买|充值|萝卜|使用道具|闹钟|重赛|重新挑战|参赛确认|出赛确认|连续参赛|是否参赛|放弃')):
+            return None
+        pos = p.point('^确定$', 1126, 1240, 270, 450)
+        if not pos or not bright_green(p.im, *pos):
+            return None
+        # Reuse L'Arc's three-card layout and button check. Never select a
+        # route, toggle "do not show again" or trust a textless green patch.
+        from ..auto_trainer.safe_advance import SafeAdvancePlanner
+        evidence = {'screen_text': {'normalized_text': p.text}}
+        button = SafeAdvancePlanner._race_recommendation_top_confirm_button(
+            evidence, {}, p.im, current_setting_only=True)
+        if button and abs(button[0]-pos[0]) <= 48 and abs(button[1]-pos[1]) <= 24:
+            return pos
+        return None
+
     def _advance_display(self, purpose, point):
         # Let an already tapped presentation fade. Animation frames and
         # blinking labels do not represent new inputs. A different control
@@ -231,6 +262,14 @@ class RaceControls:
         self.save(race={**race, 'phase':'ranked'})
 
     def race_screen(self,p):
+        if '赛事推荐功能' in p.text:
+            point = self._race_recommendation_button(p)
+            if not point:
+                return False
+            # The next dated list, not this modal, settles a pending turn.
+            self._advance_display('race-suggestions-default', point)
+            self.log.wait(.55)
+            return True
         race = self.state.get('race') or {}
         if (race.get('phase') in ('submitted', 'result')
                 and ((getattr(self, 'plan', {}).get('race_retry') or {}).get('enabled')
@@ -306,11 +345,6 @@ class RaceControls:
                 return True
             return False
         turn,name=r['turn'],r['name']
-        if (r['phase']=='menu' and p.has('赛事推荐功能',0,140) and p.has('路线')
-                and (pos:=p.point('^确定$',1080,1240,210,510)) and bright_green(p.im,*pos)):
-            self.tap('race-suggestions-default',pos,limit=4)
-            self.log.wait(.55)
-            return True
         if p.has('^参赛确认$|^出赛确认$') and p.has('参加比赛|是否参赛|要参赛'):
             if r['phase'] not in ('menu','ready'):
                 raise Hold('比赛已经提交，不重复确认')

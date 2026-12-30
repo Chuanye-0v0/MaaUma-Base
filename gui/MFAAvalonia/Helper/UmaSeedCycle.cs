@@ -86,7 +86,8 @@ public static class UmaSeedCycle
         }
     }
     public static void Apply(List<MaaProcessor.NodeAndParam> nodes) => Apply(nodes,"");
-    public static void Apply(List<MaaProcessor.NodeAndParam> nodes,string instanceId) {
+    public static void Apply(List<MaaProcessor.NodeAndParam> nodes,string instanceId) => Apply(nodes,instanceId,null);
+    internal static void Apply(List<MaaProcessor.NodeAndParam> nodes,string instanceId,Action<string>? warn) {
         var resumeCycle=!string.IsNullOrWhiteSpace(instanceId) && RequestedModes.TryRemove(instanceId,out var requested) && requested;
         var plants=nodes.Where(n=>n.Entry=="UmaPlant").ToArray();
         if(plants.Length==0) {
@@ -106,6 +107,19 @@ public static class UmaSeedCycle
         var count=ConfigureIntegratedCycle(cycle);
         OrderIntegratedSelection(nodes,count);
         var harvest=HarvestSettings(nodes);
+        // First freeze explicitly selected harvest options. A separate harvest
+        // after this cycle could only recheck the just-collected crop.
+        if (cycle.Bool("harvest_after_single")==true && nodes.Any(n=>n.Entry=="UmaHarvest")) {
+            if (cycle.Bool("adopt_existing")==true) {
+                nodes.RemoveAll(n=>n.Entry=="UmaHarvest");
+                warn?.Invoke("已合并「收菜」和「开种」。已有自主育成计入本次，收菜后不再开新局。");
+            } else {
+                foreach (var independent in nodes.SkipWhile(n=>n!=plants[0]).Where(n=>n.Entry=="UmaHarvest").ToArray()) {
+                    nodes.Remove(independent);
+                    nodes.Insert(nodes.IndexOf(plants[0]),independent);
+                }
+            }
+        }
         if (harvest["preset"] == null) {
             var storePath=Path.Combine(UmaPublicRuntime.BackendRoot,"runs","harvest-presets.json");
             var preset=SharedSkillUse.HarvestSnapshot(File.Exists(storePath)?JObject.Parse(File.ReadAllText(storePath)):null);
@@ -143,10 +157,12 @@ public static class UmaSeedCycle
     // Only the user's saved opt-in can adopt an existing autonomous career.
     // Continue uses its original snapshot instead of this fresh-start path.
     private static int ConfigureIntegratedCycle(JObject cycle) {
+        var count=(int?)cycle["max_cycles"] ?? 1;
         cycle["integrated"]=true;
         cycle["adopt_existing"]=cycle["adopt_existing"]?.Type==JTokenType.Boolean && (bool?)cycle["adopt_existing"]==true;
+        cycle["harvest_after_single"]=count==1 && cycle["harvest_after_single"]?.Type==JTokenType.Boolean && (bool?)cycle["harvest_after_single"]==true;
         cycle["resume"]=false;
-        return (int?)cycle["max_cycles"] ?? 1;
+        return count;
     }
     private static JObject ReadResumeSnapshot() {
         var connection=JObject.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"config","public-connection.json")));
@@ -521,26 +537,64 @@ public static class UmaSeedCycle
         var root=new StackPanel { Spacing=8,Margin=new Thickness(0,8,0,16) };
         if(abandonConnection!=null)
             root.Children.Add(RecoveryPanel(running,resumeCycle,abandonConnection,ownerState));
+        root.Children.Add(CycleSettings(running,req=>UmaPublicRuntime.Request(req,"desktop.umaa_seed_cycle")));
+        return root;
+    }
+    internal static Control CycleSettings(Func<bool> running, Func<JObject,Task<JArray>> request) {
+        var root=new StackPanel { Spacing=8 };
         var title=new TextBlock { Text="育成次数",FontSize=15,FontWeight=FontWeight.SemiBold };
-        var count=new NumericUpDown { Minimum=1,Maximum=100,Value=1,FormatString="0",Width=120 };
-        var adopt=new CheckBox { Content="等待已有自主育成完成后收菜并继续",IsChecked=false };
+        var count=new NumericUpDown { Name="SeedCycleCount",Minimum=1,Maximum=100,Value=1,FormatString="0",Width=120 };
+        var single=new CheckBox { Name="SeedHarvestAfterSingle",Content="新开 1 局，完成后自动收菜",IsChecked=false };
+        var adopt=new CheckBox { Name="SeedAdoptExisting",Content="等待已有自主育成，收菜后计为第 1 局",IsChecked=false };
         ToolTip.SetTip(adopt,"仅首次发现已有自主育成时等待，不重复开种。已有育成收菜后计为第一轮。");
-        var save=new Button { Content="保存育成次数及等待设置" };
-        var hint=new TextBlock { Text="1 次只开种，2 次起按收菜设置循环执行。勾选等待后，首次遇到的已有育成会收菜并计入第一轮。",TextWrapping=TextWrapping.Wrap };
+        var save=new Button { Name="SeedCycleSave",Content="保存育成次数和收菜设置",IsEnabled=false };
+        var hint=new TextBlock { Name="SeedCycleHint",TextWrapping=TextWrapping.Wrap };
         JObject? data=null;
-        root.Children.Add(title);root.Children.Add(count);root.Children.Add(adopt);root.Children.Add(save);root.Children.Add(hint);
+        root.Children.Add(title);root.Children.Add(count);root.Children.Add(single);root.Children.Add(adopt);root.Children.Add(save);root.Children.Add(hint);
+        void Explain(bool saved=false) {
+            var one=(count.Value ?? 1)==1;
+            single.IsVisible=one;
+            var mode=!one ? "每局完成后自动收菜，达到总目标会提前停止。"
+                : single.IsChecked==true ? "新开 1 局，自动收菜后停止。" : "新开 1 局后停止，不等待收菜。";
+            var existing=adopt.IsChecked==true
+                ? (one ? "若已有自主育成，只收已有这一局。" : "已有自主育成计入总次数。")
+                : "不主动接管已有自主育成。";
+            hint.Text=(saved?"已保存。":"")+mode+existing+
+                (!one || single.IsChecked==true || adopt.IsChecked==true ? "沿用「收菜」设置，只需勾选「开种」。" : "");
+        }
+        count.ValueChanged+=(_,_)=>Explain();
+        single.IsCheckedChanged+=(_,_)=>Explain();
+        adopt.IsCheckedChanged+=(_,_)=>Explain();
+        Explain();
         save.Click+=async(_,_)=> {
-            if(running()){hint.Text="请停止任务后修改次数；运行中的任务设置保持不变。";return;}
+            if(running()){hint.Text="请停止任务后再修改开种设置。";return;}
             if(data==null)return;
-            var draft=(JObject)data.DeepClone();draft["max_cycles"]=(int)(count.Value ?? 1);draft["integrated"]=true;draft["adopt_existing"]=adopt.IsChecked==true;
-            save.IsEnabled=false;
-            try {await UmaPublicRuntime.Request(new JObject { ["action"]="save",["settings"]=draft },"desktop.umaa_seed_cycle");data=draft;hint.Text="已保存；直接勾选开种，再点右上角开始。技能和因子沿用收菜设置。"+(adopt.IsChecked==true ? " 已允许等待首次已有自主育成；无需另勾收菜。" : " 不主动接管已有自主育成。") ;}
+            var draft=(JObject)data.DeepClone();
+            draft["max_cycles"]=(int)(count.Value ?? 1);
+            draft["adopt_existing"]=adopt.IsChecked==true;
+            draft["harvest_after_single"]=single.IsChecked==true;
+            ConfigureIntegratedCycle(draft);
+            root.IsEnabled=false;
+            try {
+                await request(new JObject { ["action"]="save",["settings"]=draft });
+                data=draft;
+                single.IsChecked=(bool)draft["harvest_after_single"]!;
+                Explain(true);
+            }
             catch(Exception error){hint.Text="未保存："+error.Message;}
-            finally{save.IsEnabled=true;}
+            finally{root.IsEnabled=true;}
         };
         root.AttachedToVisualTree+=async(_,_)=> {
-            try {data=(await UmaPublicRuntime.Request(new JObject { ["action"]="load" },"desktop.umaa_seed_cycle")).FirstOrDefault().RequireObj("settings");count.Value=(decimal)data["max_cycles"]!;adopt.IsChecked=data["adopt_existing"]?.Type==JTokenType.Boolean && (bool?)data["adopt_existing"]==true;}
-            catch(Exception error){hint.Text="次数及等待设置读取失败："+error.Message;save.IsEnabled=false;adopt.IsEnabled=false;}
+            root.IsEnabled=false;
+            try {
+                data=(await request(new JObject { ["action"]="load" })).FirstOrDefault().RequireObj("settings");
+                count.Value=ConfigureIntegratedCycle(data);
+                adopt.IsChecked=(bool)data["adopt_existing"]!;
+                single.IsChecked=(bool)data["harvest_after_single"]!;
+                Explain();
+                save.IsEnabled=root.IsEnabled=true;
+            }
+            catch(Exception error){hint.Text="开种设置读取失败："+error.Message;}
         };
         return root;
     }

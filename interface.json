@@ -1,7 +1,7 @@
 {
   "interface_version": 2,
   "name": "MaaUma 普通版",
-  "version": "0.8.43",
+  "version": "0.8.44",
   "rid": "umaa-public",
   "mirrorchyan_rid": "MaaUma-Base",
   "mirrorchyan_multiplatform": true,
@@ -40,12 +40,12 @@
         "赛程来源",
         "活动加速（消耗2倍训练值）"
       ],
-      "description": "育成次数在开种设置中选择。1次只开种；2次及以上沿用收菜的技能、因子方案循环种收，达标提前停止。缺TP先用TP药，确认无药才用萝卜。"
+      "description": "育成次数设为 1 时默认只开种，可勾选「新开 1 局，完成后自动收菜」。2 次及以上自动循环种收，达标提前停止。收菜沿用技能和因子设置。缺 TP 先用 TP 药，确认无药才用萝卜。"
     },
     {
       "name": "收菜",
       "entry": "UmaHarvest",
-      "description": "仅当前登录账号。勾选加入队列，点击项目调整设置；预览不收取真实奖励。",
+      "description": "只检查当前账号一次，尚未完成时跳过。若要等育成完成后自动收菜，请在「开种」里设置。预览不会收取奖励。",
       "option": [
         "技能学习",
         "结算技能进化",

@@ -88,16 +88,37 @@ def observe(runner,p):
 def receipt(learn):
     """Only describe a change if the completed worker confirmed the same cart."""
     import json
+    import re
     from pathlib import Path
     try:
         def read(path):return json.loads(path.read_text(encoding="utf-8-sig"))
-        folder=(learn/"skills").resolve()
+        root=learn.resolve()
+        folder=root/"skills"
+        session=root/"session/terminal_skills.json"
+        if session.is_file():
+            if session.resolve()!=session:return None
+            active=Path(read(session)["report_path"])
+            if active.parent.parent!=root or active.name!="report.json" or not re.fullmatch(
+                    r'skills|s(?:[2-9]|[1-9][0-9])?',active.parent.name):return None
+            folder=active.parent
+        if (folder/'report.json').resolve()!=folder/'report.json':return None
         end=read(folder/'report.json')
-        last=Path(end["final_worker_report_path"]).resolve(strict=True)
-        if not (end.get('ready_to_finish') is True and last.is_relative_to(folder)
-                and last.name=='worker_report.json'):return None
+        last=Path(end["final_worker_report_path"])
+        if not (end.get('ready_to_finish') is True and last.parent.parent==folder
+                and last.name=='worker_report.json' and last.resolve(strict=True)==last):return None
         record=read(last)
-        data=read(last.parent/'transaction/race_preference/parent_ue.json')
+        pref=last.parent/'transaction/race_preference'
+        if (pref/'parent_ue.json').resolve()!=pref/'parent_ue.json':return None
+        data=read(pref/'parent_ue.json')
+        if folder!=root/'skills':
+            from .parent_ue import _history
+            marker=root/'progress.json'
+            if marker.resolve()!=marker:return None
+            progress=read(marker)
+            if (progress.get('scenario_id')!='uaf' or progress.get('next_turn')!=77
+                    or progress.get('run_session_id')!=root.name):return None
+            paid,_=_history(root,pref,progress,record,end['remaining_skill_points'],ready=True)
+            if data.get('applied') and len(paid)<=len(record['selected_skills']):return None
         if not data.get('applied'):
             reason=data.get('reason')
             return dict(applied=False,reason=reason,estimate=data.get("estimate"),
@@ -117,5 +138,5 @@ def receipt(learn):
                     stats_source=data["stats_source"],message=(
                      f"种马终局冲 UE · 已按新单学技，估分 {data['estimate']} → {data['projected']}，"
                      f"余 {data['remaining']} Pt，最终以评级页为准"))
-    except (OSError,KeyError,TypeError,ValueError,AttributeError):
+    except (OSError,KeyError,TypeError,ValueError,AttributeError,ImportError,RuntimeError):
         return None

@@ -325,7 +325,6 @@ public sealed partial class UmaCustomRaceCalendarEditor
                 Padding = new Thickness(6, 2),
                 FontSize = 11.5,
             };
-            turnStyleCombo.IsVisible=!uaf;
             turnStyleCombo.SelectionChanged += (_, _) =>
             {
                 if (suppressEvents || turnStyleCombo.SelectedIndex < 0 || turnStyleCombo.SelectedIndex >= PerRaceRunningStyles.Length)

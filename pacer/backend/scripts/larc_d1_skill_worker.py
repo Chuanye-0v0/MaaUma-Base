@@ -777,6 +777,10 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
         if (progress.get("scenario_id")=="uaf" and progress.get("next_turn")==77
                 and root.name=="learn" and arc_policy.get("spend_down") is True):
             api.uaf_parent_ue_root=root
+        if (progress.get("scenario_id")=="uaf" and progress.get("next_turn")==77
+                and root.name=="learn" and not clean_excluded and expected_unspent_points is None
+                and (output.name=="batch_001" or (readonly_saved is not None and output.name=="batch_002"))):
+            api.first_uaf_cart_root=root
         report.update(context=context, preference_path=None)
         device.context.update(mode="harvest", harvest_active=True, harvest_summary=identity)
         report.update(stage="open_skills_pending", input_may_have_occurred=True)

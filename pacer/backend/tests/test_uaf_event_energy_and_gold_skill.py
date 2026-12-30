@@ -75,6 +75,28 @@ def _make_host(plan: dict, state: dict | None = None, weights=None):
 
 
 class TestUafEventEnergyAndGoldSkill(unittest.TestCase):
+    def test_additional_training_uses_event_gauge_or_manual_choice_not_cached_hp(self):
+        story = '501032715'
+        page = _make_page('追加的自主训练', '随她去', '阻止她')
+        for gauge, forced, expected in [
+            ((85,113,0),None,2), ((112,113,0),None,2), ((113,113,0),None,1),
+            ((None,None,None),None,2), ((100,None,0),None,2), ((113,113,-7),None,2),
+            ((60,113,0),1,1), ((113,113,0),2,2),
+        ]:
+            plan = dict(uma_id=103202, mode='parent', event_choices={story:forced} if forced else {})
+            actor = _make_host(plan, dict(turn=20, hp=113, uaf_fixed=[21,22]))
+            with (self.subTest(gauge=gauge, forced=forced),
+                  patch.object(ev, 'lookup', return_value=dict(story_id=story,name='追加的自主训练')),
+                  patch.object(ev, 'button_points', return_value=[(310,710),(310,830)]),
+                  patch.object(ev, 'vitality', return_value=gauge) as read):
+                self.assertTrue(ev.Events.handle_options(actor, page))
+                self.assertEqual(actor.log.event.call_args.kwargs['chosen'], expected)
+                self.assertEqual(actor.tap.call_args.args[1], (310,710 if expected==1 else 830))
+                if forced:
+                    read.assert_not_called()
+                else:
+                    read.assert_called_once()
+
     def test_r65_standard_meals_keep_explicit_choices_and_other_strategies(self):
         from core.uaf_cn.assets import load_strategy
 

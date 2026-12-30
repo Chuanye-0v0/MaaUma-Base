@@ -171,3 +171,135 @@ def test_never_attach_previous_or_untrusted_image(probe,case):
     assert ('第 2 批' in message) == (case != 'invalid-reason')
     assert p.host.dev.last_frame is None and p.child.call_count==2
     assert not p.host.state.get('skills_done')
+
+
+@pytest.fixture
+def recovery(tmp_path):
+    """A scroll interrupted before selection, then the first real purchase."""
+    with backend_imports(ROOT/'pacer/backend'):
+        from core.uaf_cn import parent_ue, ue_panel
+        root=tmp_path.resolve()/'learn'
+        progress=dict(run_session_id='learn',device=DEVICE,scenario_id='uaf',next_turn=77)
+        write(root/'progress.json',progress)
+        def worker(folder):
+            return dict(run_session_id='learn',run_root=str(root),output_dir=str(folder),
+                        turn_index=77,turn_id='learn_turn77_terminal_'+folder.name,
+                        endpoint=DEVICE,finish_identity=IDENTITY)
+        original=root/'skills/batch_001'
+        first=root/'s2/batch_002'
+        second=root/'s2/batch_003'
+        failed=original/'worker_report.json'
+        earlier=first/'worker_report.json'
+        last=second/'worker_report.json'
+        (original/'transaction/prepare').mkdir(parents=True)
+        write(failed,dict(worker(original),ok=False,stage='learning_pending',
+                          before=dict(current_skill_points=3945)))
+        write(original/'capture/1-receipt.json',dict(endpoint=DEVICE,action_id='open_skills',performed=True))
+        write(original/'capture/2-receipt.json',dict(endpoint=DEVICE,action_id='scroll_skill_overlap'))
+        prior=original.parent/'report.json'
+        report=first.parent/'report.json'
+        state=root/'session/terminal_skills.json'
+        journal=dict(schema_version='maauma.terminal-skills.v1',run_session_id='learn',scenario='uaf',
+                     turn_index=77,device=DEVICE,ready_to_finish=False,report_path=str(prior),batches=[str(failed)])
+        write(prior,journal)
+        def debit(folder,key,points,cost):
+            proof=folder/'transaction/return/proof.json'
+            write(proof,dict(ok=True))
+            write(folder/'worker_report.json',dict(worker(folder),ok=True,stage='complete',
+                reason='race_skill_learning_verified',return_proof_path=str(proof),
+                return_proof_sha256=sha256(proof.read_bytes()).hexdigest(),
+                before=dict(current_skill_points=points),remaining_skill_points=points-cost,
+                after=dict(current_skill_points=points-cost),selected_skills=[dict(skill_id=key,display_cost=cost)]))
+        def publish(number=3,ready=False):
+            active=first if number==2 else second
+            (active/'transaction/race_preference').mkdir(parents=True,exist_ok=True)
+            paths=[str(failed)]
+            if number==3 or ready:
+                debit(first,'a',3945,3000)
+                paths.append(str(earlier))
+                write(first/'transaction/race_preference/skill_inventory.packet.json',dict(
+                    current_skill_points=3945,owned_skill_ids=['mid'],capture_binding=dict(turn_id=worker(first)['turn_id'])))
+            data=dict(journal,report_path=str(report),batches=paths,readonly_prepare_recoveries=[
+                dict(prior_worker=str(failed),prior_report=str(prior),purchase_replayed=False)])
+            if ready:
+                debit(second,'b',945,900)
+                paths.append(str(last))
+                data.update(ready_to_finish=True,remaining_skill_points=45,final_worker_report_path=str(last))
+                write(second/'transaction/race_preference/parent_ue.json',dict(applied=True,after=['b'],estimate=28750,
+                    projected=28850,remove=['c'],add=['b'],remaining=45,stats_source='terminal_numeric'))
+            write(report,data)
+            write(state,dict(run_session_id='learn',device=DEVICE,turn_index=77,status='ready' if ready else 'pending',
+                             worker_report_path=str(active/'worker_report.json'),report_path=str(report)))
+        def history(folder=second,points=945):
+            return parent_ue._history(root,folder/'transaction/race_preference',progress,worker(folder),points)
+        publish()
+        yield SimpleNamespace(**locals())
+
+
+def test_readonly_rescan_requires_first_real_purchase(recovery):
+    r=recovery
+    r.publish(2)
+    with pytest.raises(ValueError,match='first_purchase'):
+        r.history(r.first,3945)
+    with pytest.raises(ValueError,match='wallet_changed'):
+        r.history(r.first,3944)
+    r.publish()
+    assert r.history()==(['a'],['mid'])
+    with pytest.raises(ValueError,match='wallet_changed'):
+        r.history(points=944)
+    assert r.ue_panel.receipt(r.root) is None
+    r.publish(ready=True)
+    assert r.ue_panel.receipt(r.root)['applied']
+    write(r.failed,dict(r.parent_ue._read(r.failed),confirmation_opened=True))
+    assert r.ue_panel.receipt(r.root) is None
+
+
+def test_recovered_first_purchase_never_claims_ue_replacement(recovery):
+    r=recovery
+    report=r.parent_ue._read(r.report)
+    write(r.report,dict(report,ready_to_finish=True,remaining_skill_points=945,final_worker_report_path=str(r.earlier)))
+    write(r.state,dict(r.parent_ue._read(r.state),status='ready',worker_report_path=str(r.earlier)))
+    info=r.first/'transaction/race_preference/parent_ue.json'
+    write(info,dict(applied=False,reason='first_purchase'))
+    assert r.ue_panel.receipt(r.root)['reason']=='first_purchase'
+    write(info,dict(applied=True,after=['a'],estimate=28750,projected=28850,
+                    remove=['c'],add=['a'],remaining=945,stats_source='terminal_numeric'))
+    assert r.ue_panel.receipt(r.root) is None
+
+
+def test_existing_skill_directory_keeps_its_receipt_contract(recovery):
+    r=recovery
+    r.debit(r.original,'first',3945,3000)
+    assert r.history(r.original.parent/'batch_002',945)==(['first'],[])
+    write(r.state,dict(report_path=str(r.prior)))
+    write(r.prior,dict(ready_to_finish=True,final_worker_report_path=str(r.failed),remaining_skill_points=945))
+    write(r.original/'transaction/race_preference/parent_ue.json',dict(applied=False,reason='first_batch'))
+    assert r.ue_panel.receipt(r.root)['reason']=='first_batch'
+
+
+@pytest.mark.parametrize('case',['selection','confirmation','return','purchase','receipt','identity','wallet',
+                                 'other-run','other-device','previous-path','sequence','retry-flag','missing-proof',
+                                 'invalid-proof','invalid-stage','false-success','other-turn','state','prior-report'])
+def test_ambiguous_history_never_unlocks_ue(recovery,case):
+    r=recovery
+    def update(path,**fields):
+        write(path,dict(r.parent_ue._read(path),**fields))
+    if case in ('selection','confirmation','return'):(r.original/'transaction'/case).mkdir()
+    if case=='purchase':update(r.failed,purchase_executed=True)
+    if case=='receipt':update(r.original/'capture/2-receipt.json',action_id='skill_purchase.final_confirm')
+    if case=='identity':update(r.failed,finish_identity=dict(name='other'))
+    if case=='wallet':update(r.failed,before=dict(current_skill_points=3944))
+    if case=='other-run':update(r.failed,run_root=str(r.root.parent/'round-0003/learn'))
+    if case=='other-device':update(r.earlier,endpoint='other')
+    if case=='previous-path':update(r.report,batches=[str(r.root.parent/'learn2/skills/batch_001/worker_report.json'),str(r.earlier)])
+    if case=='sequence':update(r.report,batches=[str(r.earlier),str(r.failed)])
+    if case=='retry-flag':update(r.report,readonly_prepare_recoveries=[dict(
+        prior_worker=str(r.failed),prior_report=str(r.prior),purchase_replayed=True)])
+    if case=='missing-proof':update(r.earlier,return_proof_path=str(r.root/'absent.json'))
+    if case=='invalid-proof':update(r.earlier,return_proof_sha256='0'*64)
+    if case=='invalid-stage':update(r.earlier,stage='loading')
+    if case=='false-success':update(r.earlier,ok=False)
+    if case=='other-turn':update(r.state,turn_index=76)
+    if case=='state':update(r.state,status='ready')
+    if case=='prior-report':update(r.prior,ready_to_finish=True)
+    with pytest.raises(ValueError):r.history()

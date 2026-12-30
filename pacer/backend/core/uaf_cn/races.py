@@ -479,6 +479,7 @@ class Races(RaceControls):
                        and self._meet_broadcast_skip(p, playing=False) is not None))
         search = self.state.get('fan_search') or {}
         return bool(fan_warning_button(p) or placement_warning(p) or in_meet
+                    or self._race_recommendation_button(p)
                     or (fan_list_visible(p) and (fan_gap(p) or placement_gap(p) or search.get('placement'))))
 
     def _fan_race(self,p):
@@ -603,7 +604,93 @@ class Races(RaceControls):
             return True
         return super().race_screen(p)
 
+    def _lineup_style(self, p):
+        """Change a requested style only on this already-submitted race's lineup."""
+        from ..career_runtime.presentation import _view_result_point
+        from ..auto_trainer.larc_race_tactics import race_tactic_control, STYLE_LABELS
+        from .plan import resolve_race_style
+
+        r = self.state.get('race') or {}
+        pending = self.state.get('pending') or {}
+        turn = self.state.get('turn')
+        if (r.get('phase') not in ('submitted','result','ranked') or type(turn) is not int
+                or r.get('turn') != turn or pending.get('turn') != turn
+                or pending.get('action') != 'race:'+(r.get('name') or 'goal')):
+            return False
+        modal = p.has('^战术$', 300, 358, 260, 460)
+        if not modal and not _view_result_point(p):
+            return False
+        fixed = self.state.get('uaf_fixed',self.plan.get('goals',()))
+        goal = r.get('goal') is True and not r.get('name') and turn in fixed
+        planned = None
+        if (r.get('goal') is False and not r.get('fan_card') and r.get('name')
+                and turn not in fixed and not self.state.get('fan_search')):
+            planned = self._planned_race_row(r['name'])
+        desired=resolve_race_style(self.plan,turn,goal=goal,race_id=(planned or {}).get('race_id'))
+        if desired in (None,'keep'):
+            return False
+        if p.has('购买|支付|充值|消耗|使用道具|重赛|闹钟|放弃|重试|重新挑战|回溯时间|删除数据'):
+            raise Hold('赛前出现其他确认提示，未更改跑法')
+
+        # The current style is printed on the aptitude row. The four entries
+        # below are opponents' counts and cannot prove the selected style.
+        def line(y0,y1):
+            return ''.join(text for x,text in sorted((x,text) for text,x,y in p.labels
+                                                    if 490<=x<=650 and y0<=y<y1))
+        key=(turn,r.get('name'),r.get('attempts',0),desired)
+        if getattr(self,'_tactic_key',None)!=key:
+            self._tactic_key=key
+            self._tactic_actions=set()
+            self._tactic_waits=0
+        def wait():
+            self._tactic_waits+=1
+            if self._tactic_waits>8:
+                raise Hold(f'未核实本场跑法「{STYLE_LABELS[desired]}」，请检查赛前战术')
+            self.log.wait(.30)
+            return True
+
+        if modal:
+            if not (p.has('取消',866,966,53,341) and p.has('确定',866,966,374,676)):
+                return wait()
+            text=''.join(t for t,x,y in p.labels if 295<=y<=962)
+        else:
+            if p.has('取消|确定|确认|关闭'):
+                return wait()
+            distance,style=line(478,515),line(515,555)
+            if (not re.fullmatch(r'(短距离|英里|中距离|长距离)[SABCDEFG]?',distance)
+                    or not re.fullmatch(r'(领跑|跟前|居中|后追)[SABCDEFG]',style)):
+                return wait()
+            text=distance+style
+            if p.has('更改战术',711,782,483,667):
+                text+='更改战术'
+        control=race_tactic_control(p.im,text,desired,preview=not modal,
+                                    modal_closing='confirm' in self._tactic_actions)
+        kind=(control or {}).get('kind')
+        if kind=='ready' and not modal:
+            if 'ready' not in self._tactic_actions:
+                self.log.event('race-style',turn=turn,style=desired,
+                               message=f'已核实本场跑法 · {STYLE_LABELS[desired]}')
+            self._tactic_actions={'ready'}
+            self._tactic_waits=0
+            return False  # Only the normal result owner may start this race.
+        if kind not in ('select','confirm','open') or kind in self._tactic_actions:
+            return wait()
+        if (kind=='open')==modal or 'confirm' in self._tactic_actions:
+            return wait()
+        self.log.check()
+        self.tap('race-style-'+kind,control['point'],limit=1)
+        self._tactic_actions.add(kind)
+        self._tactic_waits=0
+        self.log.wait(.45)
+        return True
+
     def race_screen(self,p):
+        if '赛事推荐功能' in p.text:
+            # A list or warning still visible behind the modal does not own this tap.
+            return super().race_screen(p)
+        if ((self.plan.get('running_style') not in (None,'keep') or self.plan.get('race_running_styles'))
+                and self._lineup_style(p)):
+            return True
         from ..auto_trainer.larc_first_win import first_win_required
         decision=self._fan_race(p)
         if decision is not None:

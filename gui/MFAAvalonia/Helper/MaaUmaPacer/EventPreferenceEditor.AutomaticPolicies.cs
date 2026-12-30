@@ -25,9 +25,25 @@ public sealed partial class EventPreferenceEditor
 
     internal void SetLarcEventRules(bool enabled)
     {
+        if (useLarcEvents == enabled) return;
         useLarcEvents = enabled;
         foreach (var control in larcEventControls) control.IsVisible = enabled;
-        automaticBody.IsVisible = enabled;
+        RenderHints();
+        // The keys are shared. Leave scenario-specific milestones out of UAF.
+        var previous = updating;
+        var selected = breakChainCombo.SelectedIndex;
+        updating = true;
+        try
+        {
+            breakChainCombo.ItemsSource = breakChainOptions.Select(option => enabled ? option.Label : option.Key switch
+            {
+                "senior_6_first" => "资深级 6 月上起",
+                "classic_10_second" => "经典级 10 月下起",
+                _ => option.Label
+            }).ToArray();
+            breakChainCombo.SelectedIndex = selected;
+        }
+        finally { updating = previous; }
     }
 
     private readonly Button withClearBtn;

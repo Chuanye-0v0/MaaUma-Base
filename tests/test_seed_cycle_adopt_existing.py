@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 BASE = Path(__file__).resolve().parents[1] / 'backend'
@@ -52,7 +53,7 @@ class AdoptExistingTests(unittest.TestCase):
         sys.modules.update(cls._saved)
         sys.path[:] = cls._path
 
-    def run_cycle(self, count, adopt, steps, *, resume=False):
+    def run_cycle(self, count, adopt, steps, *, harvest_after_single=None, retry=False):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
             actions=[]; waits=[]; t=[0]
@@ -64,10 +65,86 @@ class AdoptExistingTests(unittest.TestCase):
                 expected,response=steps[len(actions)-1]; self.assertEqual(task,expected)
                 return response
             engine._attempt=attempt
-            options={'cycle':mod.settings({'max_cycles':count,'integrated':True,'adopt_existing':adopt,'resume':resume}, {'factors':[]}), 'plant':{}, 'harvest':{'preset':{}}}
+            cycle=dict(max_cycles=count,integrated=True,adopt_existing=adopt)
+            if harvest_after_single is not None:
+                cycle['harvest_after_single']=harvest_after_single
+            options={'cycle':mod.settings(cycle, {'factors':[]}), 'plant':{}, 'harvest':{'preset':{}}}
             report=engine._run(options, lambda _:None, threading.Event())
+            if retry:
+                self.assertFalse(report['ok'])
+                self.assertEqual(report['completed_cycles'], 0)
+                directory=Path(report['output_dir'])
+                if harvest_after_single is None:
+                    legacy=json.loads((directory/'state.json').read_text(encoding='utf8'))
+                    legacy['config']['cycle'].pop('harvest_after_single', None)
+                    mod._save(directory/'state.json', legacy)
+                options['cycle']['resume']=True
+                options['resume_target']=dict(endpoint=ENDPOINT,batch_id=directory.name)
+                frozen=dict(options['cycle'],harvest_after_single=not options['cycle']['harvest_after_single'])
+                with self.assertRaises(ValueError):
+                    engine._run(dict(options,cycle=frozen),lambda _:None,threading.Event())
+                self.assertEqual(actions,['plant','harvest'])
+                report=engine._run(options, lambda _:None, threading.Event())
+                self.assertEqual(Path(report['output_dir']),directory)
             manifest=json.loads((Path(report['output_dir'])/'state.json').read_text())
             return report,actions,waits,manifest
+
+    def test_single_harvest_editor_defaults_off_and_preserves_limits(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(mod, 'SETTINGS', Path(temp)/'settings.json'), \
+                patch.object(mod, 'catalog', return_value={'factors':[]}):
+            old=dict(integrated=True, max_cycles=1, total_tp_budget=15, total_jewel_budget=0)
+            mod._save(mod.SETTINGS, old)
+            draft=mod.editor_request({'action':'load'})['results'][0]['settings']
+            self.assertIs(draft['harvest_after_single'],False)
+            for value in (True,False):
+                draft['harvest_after_single']=value
+                mod.editor_request({'action':'save','settings':draft})
+                saved=mod.editor_request({'action':'load'})['results'][0]['settings']
+                self.assertIs(saved['harvest_after_single'],value)
+                self.assertIs(saved['adopt_existing'],False)
+                self.assertEqual((saved['total_tp_budget'],saved['total_jewel_budget']),(15,0))
+            for invalid in (None,0,1,'true','false'):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    mod.settings(dict(old,harvest_after_single=invalid),{'factors':[]})
+
+    def test_single_harvest_is_independent_of_adopting_existing(self):
+        from desktop.receipts import receipt_text
+        for adopt,existing in ((False,False),(True,False),(True,True)):
+            with self.subTest(adopt=adopt,existing=existing):
+                steps=[('plant',plant(existing)),('harvest',waiting(20)),('harvest',harvest())]
+                r,a,w,s=self.run_cycle(1,adopt,steps,harvest_after_single=True)
+                self.assertTrue(r['ok'])
+                self.assertEqual((a,sum(w),r['completed_cycles']),(['plant','harvest','harvest'],20,1))
+                self.assertFalse(r['stop_queue'])
+                self.assertIn('已完成 1 局并收菜', receipt_text({'type':'finished','message':r}))
+                self.assertEqual(s['current'].get('adopted_existing',False),existing)
+        r,a,w,s=self.run_cycle(1,False,[('plant',plant(True))],harvest_after_single=True)
+        self.assertTrue(r['ok'])
+        self.assertEqual(r['reason'],'single_plant_complete')
+        self.assertEqual((a,w,r['completed_cycles']),(['plant'],[],0))
+        self.assertFalse(s['current'].get('adopted_existing',False))
+
+    def test_single_harvest_retry_does_not_replant_or_double_charge(self):
+        for legacy in (False,True):
+            with self.subTest(legacy=legacy):
+                failed=dict(ok=False,reason='interrupted',factor_selection=dict(tp_spent=10,jewel_spent=0))
+                completed=harvest()
+                completed['factor_selection'].update(tp_spent=10,jewel_spent=0)
+                steps=[('plant',plant(legacy)),('harvest',failed),('harvest',completed)]
+                r,a,_,s=self.run_cycle(1,legacy,steps,harvest_after_single=None if legacy else True,retry=True)
+                self.assertTrue(r['ok'])
+                self.assertEqual(a,['plant','harvest','harvest'])
+                self.assertEqual((r['completed_cycles'],r['tp_spent'],r['jewel_spent']),(1,10,0))
+                self.assertEqual(len(s['history']),1)
+
+    def test_single_switch_does_not_skip_last_harvest_in_multi_cycle(self):
+        for value in (False,True):
+            with self.subTest(value=value):
+                steps=[('plant',plant()),('harvest',harvest())]*2
+                r,a,_,_=self.run_cycle(2,False,steps,harvest_after_single=value)
+                self.assertEqual(a,['plant','harvest']*2)
+                self.assertEqual(r['completed_cycles'],2)
+
     def test_default_preserves_existing_without_wait(self):
         r,actions,waits,state=self.run_cycle(1,False,[('plant',plant(True))]); self.assertTrue(r['ok']); self.assertEqual(r['reason'],'single_plant_complete'); self.assertFalse(r['stop_queue']); self.assertEqual(actions,['plant']); self.assertEqual(waits,[])
     def test_one_opted_existing_waits_and_harvests_then_continues_queue(self):

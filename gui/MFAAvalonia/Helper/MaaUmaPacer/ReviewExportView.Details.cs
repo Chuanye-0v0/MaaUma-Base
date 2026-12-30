@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.IO;
 using System.Text;
 using Avalonia;
@@ -92,9 +94,33 @@ internal sealed partial class ReviewExportView
             VerticalContentAlignment=VerticalAlignment.Stretch};
         Grid.SetRow(tabs,1);Grid.SetRow(surface,2);
         wrapper.Children.Add(tabs);wrapper.Children.Add(surface);
-        string[] labels=["回合记录",$"已学技能  {SkillCount(data)}",$"因子对比  {data.Factors.Length}",run.Uaf?"导出":"导出与试算"];
-        string[] keys=["Turns","Skills","Factors","Tools"];
-        var visible=StrategyPackCatalog.IsSessionLaunch?3:4;
+        const int availableIndex=2;
+        string[] labels=["回合记录",$"已学技能  {SkillCount(data)}","可学技能",$"因子对比  {data.Factors.Length}",run.Uaf?"导出":"导出与试算"];
+        string[] keys=["Turns","Skills","Available","Factors","Tools"];
+        var visible=StrategyPackCatalog.IsSessionLaunch?keys.Length-1:keys.Length;
+        var ticket=generation;
+        Task<JArray>? scans=null;
+        Control? available=null;
+        async Task LoadAvailable()
+        {
+            if(available!=null){surface.Content=available;return;}
+            surface.Content=Empty("正在读取可学技能…","仅查看本局已有的扫描记录。");
+            try {
+                // Keep scans local to this record. Do not add them to exports or feedback.
+                scans??=Task.Run(()=>CareerReviewSkills.ReadAvailable(run.Folder??"",run.Uaf));
+                var batches=await scans;
+                if(ticket!=generation||page!=availableIndex||available!=null)return;
+                available=AvailableSkills(batches,data.Skills,out var count);
+                if(count>0){
+                    labels[availableIndex]=$"可学技能  {count}";
+                    ((Button)tabs.Children[availableIndex]).Content=labels[availableIndex];
+                }
+                surface.Content=available;
+            } catch(Exception) {
+                if(ticket==generation&&page==availableIndex)
+                    surface.Content=Empty("未能读取可学技能","请刷新记录重试。");
+            }
+        }
         void Select(int value)
         {
             page=value;
@@ -108,10 +134,11 @@ internal sealed partial class ReviewExportView
                 button.Click+=(_,_)=>Select(index);
                 tabs.Children.Add(button);
             }
-            if(value==3){
+            if(value==availableIndex){_ = LoadAvailable();return;}
+            if(value==keys.Length-1){
                 if(tools.Parent is Border parent)parent.Child=null;
                 surface.Content=Scroll("ReviewExportScroll",T.Card(tools));
-            }else surface.Content=value switch { 1=>Skills(data),2=>Factors(data),_=>Turns(data) };
+            }else surface.Content=value switch { 1=>Skills(data),3=>Factors(data),_=>Turns(data) };
         }
         Select(Math.Min(page,visible-1));
         detail.Content=wrapper;
@@ -171,6 +198,56 @@ internal sealed partial class ReviewExportView
         return (batch["spent"]!=null?$"消耗 {batch["spent"]} Pt":"")+balance;
     }
 
+    // Use only the explicit lower IDs in the shared catalog. Similar names and
+    // reused icons are not sufficient evidence of an upgrade.
+    private static readonly Lazy<(string Lower,string Upper)[]> Upgrades=new(()=>
+        SharedSkillAssets.Catalog.OfType<JObject>()
+            .Where(row=>row["i"]?.Type==JTokenType.String)
+            .SelectMany(row=>(row["l"] as JArray??[]).Values<string>()
+                .Where(id=>!string.IsNullOrWhiteSpace(id)&&id!=(string)row["i"]!)
+                .Select(id=>(Lower:id!,Upper:(string)row["i"]!)))
+            .Distinct().ToArray());
+
+    private static string RelatedSkillHint(string id) =>
+        string.Join("　",Upgrades.Value.Where(p=>id==p.Lower||id==p.Upper)
+            .Select(p=>id==p.Lower ? "上位 · "+SharedSkillAssets.Name(p.Upper)
+                                  : "下位 · "+SharedSkillAssets.Name(p.Lower)));
+
+    private static Control? UpgradeSummary(JArray receipts,HashSet<string>? matches=null)
+    {
+        // Only show an upgrade as completed when there are two verified debits.
+        // An upper-only purchase can contain the lower cost already.
+        var paid=receipts.OfType<JObject>().SelectMany((b,index)=>
+            (b["skills"] as JArray??[]).OfType<JObject>()
+                .Select(s=>(Id:(string)s["id"]!,Label:(string)b["label"]!,Index:index,Cost:(int?)s["cost"])))
+            .GroupBy(s=>s.Id,StringComparer.Ordinal).Where(g=>g.Count()==1)
+            .ToDictionary(g=>g.Key,g=>g.First(),StringComparer.Ordinal);
+        var lines=new StackPanel{Spacing=8};
+        foreach(var (lower,upper) in Upgrades.Value){
+            if(matches!=null&&!matches.Contains(lower)&&!matches.Contains(upper))continue;
+            if(!paid.TryGetValue(lower,out var first)||!paid.TryGetValue(upper,out var second)
+                ||first.Index==second.Index)continue;
+            var row=new WrapPanel();
+            void Step(string id,string label,int? points){
+                var item=new StackPanel{Orientation=Orientation.Horizontal,Spacing=6,Margin=new Thickness(0,2,10,2)};
+                var icon=SharedSkillAssets.Icon(id,21);
+                if(icon.Source!=null)item.Children.Add(icon);
+                item.Children.Add(Heading(SharedSkillAssets.Name(id),14));
+                item.Children.Add(T.TextBlock(label+(points is int cost?$" · {cost} Pt":""),12,T.Sub));
+                row.Children.Add(item);
+            }
+            Step(lower,first.Label,first.Cost);
+            row.Children.Add(Heading("→  ",15,T.Accent));
+            Step(upper,second.Label,second.Cost);
+            if(first.Cost is int a&&second.Cost is int b)
+                row.Children.Add(Badge($"合计 {(long)a+b} Pt",T.Ok,T.OkSoft));
+            lines.Children.Add(row);
+        }
+        if(lines.Children.Count==0)return null;
+        lines.Children.Insert(0,Heading("本局技能升级",15));
+        return T.Card(lines,14);
+    }
+
     private static Control Skills(CareerReviewData data)
     {
         if(data.Skills.Count==0)return Empty("暂无学技回执","没有已确认的购买明细，技能清单不会当作已学技能。");
@@ -178,6 +255,7 @@ internal sealed partial class ReviewExportView
         var batches=data.Skills.OfType<JObject>().ToArray();
         var sum=batches.Sum(b=>(long?)b["spent"]??0);
         body.Children.Add(T.TextBlock($"{batches.Length} 批，共学 {SkillCount(data)} 项 · 实际花费 {sum} Pt",14,T.Sub));
+        if(UpgradeSummary(data.Skills) is Control summary)body.Children.Add(summary);
         foreach(var batch in data.Skills.OfType<JObject>()){
             var stack=new StackPanel {Spacing=10};
             var title=new WrapPanel{Children={Heading($"{batch["label"]}　",16),T.TextBlock(BatchSummary(batch),14,T.Sub)}};
@@ -192,13 +270,129 @@ internal sealed partial class ReviewExportView
                 var name=T.TextBlock((string?)skill["name"]??"未识别",14);name.MaxWidth=230;
                 row.Children.Add(name);
                 if((int?)skill["cost"] is int points)row.Children.Add(T.TextBlock($"{points} Pt",12,T.Sub));
-                chips.Children.Add(Chip(row));
+                var chip=Chip(row);
+                var related=RelatedSkillHint((string)skill["id"]!);
+                if(related.Length>0)ToolTip.SetTip(chip,related);
+                chips.Children.Add(chip);
             }
             stack.Children.Add(chips);
             if((string?)batch["note"] is string note&&note.Length>0)stack.Children.Add(T.TextBlock(note,13,T.Sub));
             body.Children.Add(T.Card(stack,15));
         }
         return Scroll("ReviewSkillRows",body);
+    }
+
+    private static Control AvailableSkills(JArray batches,JArray receipts,out int count)
+    {
+        var groups=batches.OfType<JObject>().Select(b=>(
+            Label:(string?)b["label"]??"学技",
+            Points:(int?)b["before"],
+            Rows:((JArray?)b["skills"]??[]).OfType<JObject>().ToArray()
+        )).Where(b=>b.Rows.Length>0).ToArray();
+        var all=groups.SelectMany(b=>b.Rows).ToArray();
+        count=all.Select(s=>(string)s["id"]!).Distinct(StringComparer.Ordinal).Count();
+        if(count==0)return Empty("暂无可学技能记录","这局没有保留可读取的技能扫描记录。已学技能可在相邻页签查看。");
+
+        var catalog=SharedSkillAssets.Catalog.OfType<JObject>()
+            .ToDictionary(s=>(string)s["i"]!,StringComparer.Ordinal);
+        string Name(JObject s){
+            var id=(string)s["id"]!;
+            if(catalog.TryGetValue(id,out var entry))return (string)entry["n"]!;
+            return (string?)s["name"]??(id.StartsWith("cn:",StringComparison.Ordinal)?id[3..]:id);
+        }
+        bool Gold(JObject s) => (string?)s["rarity"]=="gold" ||
+            (catalog.TryGetValue((string)s["id"]!,out var entry)&&(bool?)entry["g"]==true);
+        var bought=groups.SelectMany(b=>b.Rows.Where(s=>(bool?)s["purchased"]==true)
+            .Select(s=>(Id:(string)s["id"]!,b.Label)))
+            .GroupBy(x=>x.Id,StringComparer.Ordinal)
+            .ToDictionary(g=>g.Key,g=>g.First().Label,StringComparer.Ordinal);
+        var search=new TextBox{Name="ReviewAvailableSearch",Watermark="搜索技能名，同时查看上下位技能",MinWidth=90};
+        var filter=new ComboBox{Name="ReviewAvailableFilter",MinWidth=128,
+            ItemsSource=new[]{"全部技能","金技能","本批已学","未见购买","待核实","上下位技能"},SelectedIndex=0};
+        var controls=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=10};
+        controls.Children.Add(search);Grid.SetColumn(filter,1);controls.Children.Add(filter);
+        var note=T.TextBlock($"本局共识别 {count} 项技能。各批显示当时的价格，已学标记以购买回执为准。",13,T.Sub);
+        note.TextWrapping=TextWrapping.Wrap;
+        var list=new StackPanel{Spacing=12};
+        var scroll=Scroll("ReviewAvailableRows",list);
+        var body=new Grid{RowDefinitions=new("Auto,Auto,*"),RowSpacing=9};
+        body.Children.Add(controls);Grid.SetRow(note,1);body.Children.Add(note);
+        Grid.SetRow(scroll,2);body.Children.Add(scroll);
+
+        // A single gold debit covers its lower row. Do not fabricate a second purchase.
+        var covered=Upgrades.Value.Where(p=>bought.ContainsKey(p.Upper))
+            .Select(p=>p.Lower).ToHashSet(StringComparer.Ordinal);
+        var relatedIds=Upgrades.Value.SelectMany(p=>new[]{p.Lower,p.Upper}).ToHashSet(StringComparer.Ordinal);
+        void Filter(){
+            var keys=(search.Text??"").Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
+            list.Children.Clear();
+            bool Matches(string id,string name) => keys.Any(key=>name.Contains(key,StringComparison.OrdinalIgnoreCase)
+                ||id.Contains(key,StringComparison.OrdinalIgnoreCase));
+            HashSet<string>? matches=null;
+            if(keys.Length>0){
+                matches=all.Where(s=>Matches((string)s["id"]!,Name(s))).Select(s=>(string)s["id"]!)
+                    .ToHashSet(StringComparer.Ordinal);
+                foreach(var (lower,upper) in Upgrades.Value)
+                    if(Matches(lower,SharedSkillAssets.Name(lower))||Matches(upper,SharedSkillAssets.Name(upper))){
+                        matches.Add(lower);matches.Add(upper);
+                    }
+            }
+            if(filter.SelectedIndex is 0 or 5 && UpgradeSummary(receipts,matches) is Control summary)
+                list.Children.Add(summary);
+            foreach(var batch in groups){
+                var chips=new WrapPanel();
+                int hits=0;
+                foreach(var skill in batch.Rows){
+                    var id=(string)skill["id"]!;
+                    var name=Name(skill);
+                    if(matches!=null&&!matches.Contains(id))continue;
+                    var gold=Gold(skill);
+                    var learned=(bool?)skill["purchased"]==true;
+                    var uncertain=(bool?)skill["uncertain"]==true;
+                    if(filter.SelectedIndex switch {
+                        1=>!gold,2=>!learned,3=>bought.ContainsKey(id)||covered.Contains(id),4=>!uncertain,5=>!relatedIds.Contains(id),_=>false
+                    })continue;
+                    var row=new StackPanel{Spacing=6,Orientation=Orientation.Horizontal};
+                    var icon=SharedSkillAssets.Icon(id,22);
+                    if(icon.Source!=null)row.Children.Add(icon);
+                    var text=T.TextBlock(name,14,gold?T.Warn:T.Text);
+                    text.MaxWidth=172;text.MaxLines=1;text.TextTrimming=TextTrimming.CharacterEllipsis;
+                    row.Children.Add(text);
+                    if(gold&&icon.Source==null)row.Children.Add(Badge("金",T.Warn,T.WarnSoft));
+                    var price=(int?)skill["cost"] is int cost?$"{cost} Pt":"— Pt";
+                    row.Children.Add(T.TextBlock(price,13,T.Sub));
+                    if((int?)skill["discount"] is int off&&off>0)row.Children.Add(Heading($"-{off}%",12,T.Accent));
+                    if(learned)row.Children.Add(Badge("本批已学",T.Ok,T.OkSoft));
+                    else if(bought.TryGetValue(id,out var purchase)){
+                        var label=purchase.StartsWith("终局第 ",StringComparison.Ordinal)
+                            &&batch.Label.StartsWith("终局第 ",StringComparison.Ordinal)?purchase[2..]:purchase;
+                        row.Children.Add(Badge(label+"已学"));
+                    }
+                    else if(covered.Contains(id))row.Children.Add(Badge("上位已学"));
+                    if(uncertain)row.Children.Add(Badge("待核",T.Warn,T.WarnSoft));
+                    var chip=Chip(row);
+                    var hint=(int?)skill["hint"] is int level?$" · 启发等级 {level}":"";
+                    var relation=RelatedSkillHint(id);
+                    ToolTip.SetTip(chip,name+" · "+price+hint+(uncertain?" · 扫描信息不完整":"")
+                        +(relation.Length>0?"\n"+relation:""));
+                    chips.Children.Add(chip);
+                    hits++;
+                }
+                if(hits==0)continue;
+                var total=batch.Rows.Length;
+                var header=new WrapPanel();
+                header.Children.Add(Heading(batch.Label+"　",16));
+                var points=batch.Points.HasValue?$"　扫描时 {batch.Points} Pt":"";
+                header.Children.Add(T.TextBlock((hits==total?$"{total} 项":$"{hits} / {total} 项")+points,14,T.Sub));
+                list.Children.Add(T.Card(new StackPanel{Spacing=10,Children={header,chips}},15));
+            }
+            if(list.Children.Count==0)list.Children.Add(Empty("没有匹配的技能","试试其他名称或切回全部技能。"));
+            scroll.Offset=default;
+        }
+        search.TextChanged+=(_,_)=>Filter();
+        filter.SelectionChanged+=(_,_)=>Filter();
+        Filter();
+        return body;
     }
 
     private static Border Chip(Control content)

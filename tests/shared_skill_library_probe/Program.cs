@@ -30,6 +30,97 @@ static void Check(bool value, string title)
 }
 var runs = Path.Combine(UmaPublicRuntime.BackendRoot, "runs");
 Directory.CreateDirectory(runs);
+if (args.Contains("--one-harvest"))
+{
+    ProbeSingleHarvest(runs);
+    return;
+}
+
+static void ProbeSingleHarvest(string runs)
+{
+    const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+    var path = Path.Combine(runs, "seed-cycle-settings.json");
+    JObject data = new() { ["max_cycles"]=1, ["targets"]=new JArray(), ["total_jewel_budget"]=0 };
+    bool active=false;
+    int saves=0;
+    Task<JArray> Request(JObject req)
+    {
+        if ((string?)req["action"]=="save")
+        {
+            saves++;
+            data=(JObject)req["settings"]!.DeepClone();
+            File.WriteAllText(path,data.ToString());
+        }
+        return Task.FromResult(new JArray(new JObject { ["settings"]=data.DeepClone() }));
+    }
+    Window Open()
+    {
+        var settings=typeof(UmaSeedCycle).GetMethod("CycleSettings",flags)!;
+        var form=(Control)settings.Invoke(null,[(Func<bool>)(()=>active),(Func<JObject,Task<JArray>>)Request])!;
+        var w=new Window {Content=form,Width=430,Height=410};
+        w.Show();
+        Dispatcher.UIThread.RunJobs();
+        return w;
+    }
+    Window window=Open();
+    T Field<T>(string name) where T:Control => window.GetLogicalDescendants().OfType<T>().Single(c=>c.Name==name);
+    CheckBox Auto()=>Field<CheckBox>("SeedHarvestAfterSingle");
+    CheckBox Adopt()=>Field<CheckBox>("SeedAdoptExisting");
+    void Save()=>Field<Button>("SeedCycleSave").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    DailyNode Node(string entry)=>new(){Entry=entry,Param=entry=="UmaHarvest"
+        ? """[{"UmaHarvest":{"custom_action_param":{"learn_skills":false,"skill_recheck_min_pt":40}}}]"""
+        : entry=="UmaPlant" ? """[{"UmaPlant":{"custom_action_param":{"scenario":"uaf"}}}]""" : "[]"};
+    var warnings=new List<string>();
+    JObject Launch(List<DailyNode> tasks)
+    {
+        var apply=typeof(UmaSeedCycle).GetMethod("Apply",flags)!;
+        apply.Invoke(null,[tasks,"offline",(Action<string>)warnings.Add]);
+        var seed=tasks.Single(t=>t.Entry=="UmaSeedCycle");
+        Check(seed.Count==1,"one owner node per launch");
+        return (JObject)JArray.Parse(seed.Param!).Last!["UmaSeedCycle"]!["custom_action_param"]!;
+    }
+    Check(Auto().IsVisible && Auto().IsChecked==false && Adopt().IsChecked==false,"legacy save has two independent opt-ins off");
+    Check((bool?)Launch([Node("UmaPlant")]).SelectToken("cycle.harvest_after_single")==false,"missing single-harvest setting stays off");
+    Auto().IsChecked=true;
+    active=true;
+    Save();
+    Check(saves==0,"running tasks retain frozen settings");
+    active=false;
+    Save();
+    Check(saves==1 && (bool?)data["harvest_after_single"]==true && (bool?)data["adopt_existing"]==false &&
+          (int?)data["total_jewel_budget"]==0,"single harvest opt-in saves without adopting or raising budgets");
+    window.Close();
+    window=Open();
+    Check(Auto().IsChecked==true && Adopt().IsChecked==false,"reload restores single-harvest preference");
+    var queue=new List<DailyNode> {Node("UmaPlant"),Node("UmaJjc")};
+    var request=Launch(queue);
+    Check((bool?)request.SelectToken("cycle.harvest_after_single")==true &&
+        (int?)request.SelectToken("cycle.max_cycles")==1 &&
+        queue.Select(n=>n.Entry).SequenceEqual(["UmaSeedCycle","UmaJjc"]),"single cycle keeps other dailies in user order");
+    queue=[Node("UmaPlant"),Node("UmaJjc"),Node("UmaHarvest")];
+    request=Launch(queue);
+    Check(queue.Select(n=>n.Entry).SequenceEqual(["UmaHarvest","UmaSeedCycle","UmaJjc"]) &&
+        (bool?)request.SelectToken("harvest.learn_skills")==false,"explicit harvest precedes automatic planting, retaining skill settings");
+    Adopt().IsChecked=true;
+    Save();
+    queue=[Node("UmaHarvest"),Node("UmaJjc"),Node("UmaPlant")];
+    request=Launch(queue);
+    Check(queue.Select(n=>n.Entry).SequenceEqual(["UmaJjc","UmaSeedCycle"]) && warnings.Count==1 &&
+        (bool?)request.SelectToken("cycle.adopt_existing")==true &&
+        (bool?)request.SelectToken("harvest.learn_skills")==false,"combined existing harvest is counted once and announced");
+    Field<NumericUpDown>("SeedCycleCount").Value=2;
+    Check(!Auto().IsVisible,"multiple cycles already harvest automatically");
+    Save();
+    queue=[Node("UmaPlant"),Node("UmaJjc"),Node("UmaHarvest")];
+    request=Launch(queue);
+    Check(queue.Select(n=>n.Entry).SequenceEqual(["UmaJjc","UmaHarvest","UmaSeedCycle"]) &&
+        (bool?)request.SelectToken("cycle.harvest_after_single")==false &&
+        (bool?)request.SelectToken("cycle.adopt_existing")==true,"multiple-cycle behavior remains intact");
+    Field<NumericUpDown>("SeedCycleCount").Value=1;
+    Save();
+    Check((bool?)data["adopt_existing"]==true && (bool?)data["harvest_after_single"]==false,"adoption remains independent");
+    window.Close();
+}
 var oldHarvest = Path.Combine(runs, "harvest-presets.json");
 const string legacy = """{"skills":[{"name":"旧收菜 · 英里常用","skill_ids":["cn:弧线大师","cn:弧线大师","历史未识别技能"]},{"name":"旧收菜 · 长距离种马历战方案","skill_ids":["cn:速度之星"]}]}""";
 File.WriteAllText(oldHarvest, legacy);

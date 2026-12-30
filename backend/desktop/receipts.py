@@ -53,6 +53,10 @@ def receipt_text(event, account=''):
             text = '原育成已空仓，本轮未计入收菜次数。旧批次已结束，可重新开种。'
         elif message.get('reason') == 'single_plant_complete':
             text = '开种完成／已有育成已保留；未等待收菜，后续项目可继续'
+        elif (message.get('kind') == 'seed_cycle' and message.get('game_task_complete') is True
+              and message.get('seed_total') == 1 and message.get('completed_cycles') == 1
+              and message.get('stop_queue') is False):
+            text = '已完成 1 局并收菜，后续日活可继续'
         elif message.get('kind') == 'seed_cycle':
             text = f"连续种马：已完成 {message.get('completed_cycles', 0)} 轮；" + ('目标因子全部达标，已停止' if message.get('ok') and message.get('target_met') else '达到最大轮数，已停止（未达标）' if message.get('ok') else '已停止并保留进度：' + str(message.get('reason_text') or message.get('reason', '结果未确认')))
         elif message.get('reason') == 'harvest_home_requested':

@@ -77,7 +77,7 @@ public sealed class EventSettingsTabs : UserControl
     }
 
     internal bool Uaf { get; set; }
-    public void ShowEvents()=>Show(events,Uaf?"UAF 使用已识别事件的手动指定选项和节约体力偏好。":"手动指定的事件优先。技能提示仅影响事件取舍，不会购买技能。");
+    public void ShowEvents()=>Show(events,Uaf?"UAF 优先使用手动指定选项。未指定时参考体力和技能提示偏好，购技清单不受影响。":"手动指定的事件优先。技能提示仅影响事件取舍，不会购买技能。");
     public void ShowMidSkills()
     {
         if(skills!=null)Show(skills,"按日期设置学技时机与终局收尾方式，未选清单或空清单均跳过购买。");

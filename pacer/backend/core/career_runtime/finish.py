@@ -18,6 +18,17 @@ def manual_finish_home(page):
     return vivid(page.im,(436,972,658,998),157,179,sat=110,val=170)<.45
 
 
+def guard_gallery(page, *, returning=False, turn=None):
+    """The gallery can open the same character sheet as the reward flow."""
+    gallery = (page.has('名人堂.*一览', 0, 130)
+               and page.has('统一收藏|特殊转队|报名数'))
+    detail = (returning and page.has('^优俊少女详情$|^赛马娘详情$', 0, 135)
+              and page.has('养成信息|育成信息|场地适应性|继承|^更改$'))
+    if gallery or detail:
+        raise ManualHandoff('已切到名人堂，已停止操作。请回游戏主页后点「继续本轮」核对进度。',
+                            point='finish_return', turn=turn, notify=False)
+
+
 def free_finish_button(p):
     # Require both distinct paths. The left option consumes a pass or jewels.
     if (p.has('^养成结束确认$',235,460) and p.has('确定要结束|确定结束|结束养成',350,600)
@@ -99,6 +110,17 @@ class FreeFinish:
         if self.state.get('factor_worker') or (self.state.get('picker_only') and not self.state.get('factor_submitted')):
             from .factors import execute_factors
             return execute_factors(self)
+        if self.state.get('factor_submitted'):
+            guard_gallery(p, returning=self.state.get('returning_home'), turn=self.state.get('turn'))
+            # Only an observed, unobstructed lobby may seal a run. A stale
+            # close button, a selected footer or a completed reward is not proof.
+            if manual_finish_home(p):
+                if self.state.get('pending') and self.state['turn']==self.final_turn:
+                    self.advance(self.final_turn+1)
+                self.save(done=True,final_page='home',endpoint=self.dev.serial,
+                          owner_plan_key=self.owner_plan_key)
+                self.log.event('complete',message='已确认返回游戏主页，本局结束')
+                return True
         if (p.has('^指定因子确认$', 340, 480)
                 and p.has('尚未指定因子|直接完成养成', 560, 750)):
             want_designation = bool(
@@ -193,11 +215,11 @@ class FreeFinish:
                     and bright_green(p.im, *pos)):
                 self.tap('next-activity-points', pos, limit=3)
                 return True
-            if p.has('^完成养成$') and p.has('活动首页') and (pos:=p.point('^取消$|^关闭$|^前往主页$',580,1002,55,355)):
-                self.tap('dismiss-event-offer',pos)
-                return True
-            if p.has('^完成养成$') and p.has('团队编成|编入队伍') and (pos:=p.point('^关闭$|^前往主页$|^取消$',580,1002,55,355)):
-                self.tap('close-team-offer',pos)
+            if (p.has('^完成养成$') and p.has('活动首页|团队编成|编入队伍')
+                    and (pos:=p.point('^取消$|^关闭$|^前往主页$',580,1002,55,355))):
+                if not self.state.get('returning_home'):
+                    self.save(returning_home=True)
+                self.tap('dismiss-event-offer' if p.has('活动首页') else 'close-team-offer',pos)
                 return True
             if (p.has('^获得誉名$|^获得称号$',0,150) and (pos:=p.point('^确定!?$',1070,1260,211,509))
                     and bright_green(p.im,*pos)):
@@ -214,12 +236,5 @@ class FreeFinish:
                        'exam' if p.has('考试|总分|获得分数') else
                        'record' if p.has('历代评分|更新') else 'career')
                 self.tap('next-'+phase,pos,limit=3)
-                return True
-            if home_portal(p) and not p.has('^继续养成$|养成中断'):
-                if self.state.get('pending') and self.state['turn']==self.final_turn:
-                    self.advance(self.final_turn+1)
-                self.save(done=True,final_page='home',endpoint=self.dev.serial,
-                          owner_plan_key=self.owner_plan_key)
-                self.log.event('complete',message='已确认返回游戏主页，本局结束')
                 return True
         return False

@@ -32,6 +32,18 @@ public sealed partial class UmaCustomRaceCalendarEditor
     }
 
     // Dates in the game calendar are zero based. The catalog is shared, availability is not.
+    private static IEnumerable<JObject> UafRaceGoals(JArray goals) => goals.OfType<JObject>()
+        .Where(g => g.Str("type") == "race" && (int?)g["turn"] is >= 12 and < 72);
+
+    // Keep fixed objectives visible and reserved even when a branch makes goal.<turn> ambiguous.
+    internal static HashSet<int> UafStyleGoals(JArray goals)
+    {
+        var turns = UafRaceGoals(goals).Select(g => (int)g["turn"]!).ToHashSet();
+        foreach (var goal in goals.OfType<JObject>())
+            if (goal.Str("type") == "branch" && (int?)goal["turn"] is int day) turns.Remove(day);
+        return turns;
+    }
+
     private static Dictionary<int,LarcFixedGoal> UafFixedGoals(string? cardId)
     {
         var fixedRaces=new Dictionary<int,LarcFixedGoal>();
@@ -39,11 +51,12 @@ public sealed partial class UmaCustomRaceCalendarEditor
         var entry=UmaUafPreviewCatalog.Entries(AppContext.BaseDirectory,"goals.json")
             .FirstOrDefault(v=>v.Str("card_id")==cardId);
         if(entry?["goals"] is not JArray goals)return fixedRaces;
-        foreach(var g in goals.OfType<JObject>().Where(g=>g.Str("type")=="race")){
-            int turn=(int?)g["turn"]??-1;
-            if(turn is <12 or >=72)continue;
+        var styleDays=UafStyleGoals(goals);
+        foreach(var g in UafRaceGoals(goals)){
+            int turn=(int)g["turn"]!;
             fixedRaces[turn]=new(g.Str("name")??"个人目标",g.Str("grade")??"目标",
-                g.Str("description")??"按目标参赛","goal."+turn,"#9F1239","#E11D48",g.Str("race_id"));
+                g.Str("description")??"按目标参赛","goal."+turn,"#9F1239","#E11D48",g.Str("race_id"),
+                CanSetStyle:styleDays.Contains(turn));
         }
         return fixedRaces;
     }

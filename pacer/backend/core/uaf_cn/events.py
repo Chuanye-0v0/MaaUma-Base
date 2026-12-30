@@ -13,9 +13,11 @@ from ..auto_trainer.larc_scenario_events import (
     NEEDLE_REFUSE, NEEDLE_PROCEED, acupuncture_title, acupuncture_five_options,
     acupuncture_followup_options)
 from .device import Hold, norm
+from .event_routes import choice_reason, preferred_options, route_advice
 from .vision import numeric_stats, vitality
 
 _MEAL_STRATEGIES = {'uaf.r65.gauge_ue': 'R6.5', 'uaf.n1p0.gauge_ue': 'N1'}
+_UNLOCK_OUTING = re.compile('一起外出|可以.*外出|开启外出|外出变得可')
 
 
 @lru_cache(maxsize=2)
@@ -355,30 +357,27 @@ def _bond_coeff(turn) -> float:
     return 0.15
 
 
-def choose_additional_training_option(hp, cap=100, *, turn=None, race_turns=(), race_streak=0) -> tuple[int, str]:
-    """Choose top (autonomous training) at high HP ratio, else bottom (preserve energy)."""
-    eff_cap = max(100, int(cap or 100))
-    hp_ratio = hp / eff_cap
-    adj_consec_races = type(turn) is int and (
-        ((turn + 1) in race_turns and (turn + 2) in race_turns)
-        or (turn in race_turns and (turn + 1) in race_turns)
-        or (int(race_streak or 0) >= 1 and (turn + 1) in race_turns)
-    )
-    if hp_ratio >= 0.72 and not (adj_consec_races and hp_ratio < 0.86):
-        return 0, '追加的自主训练 · 自主训练'
-    return 1, '追加的自主训练 · 保留体力'
+def choose_additional_training_option(hp, cap=None) -> tuple[int, str]:
+    """Only forgo the recovery when the current event gauge is verifiably full."""
+    if type(hp) is not int or type(cap) is not int or cap < 100 or not 0 <= hp <= cap:
+        return 1, '追加的自主训练 · 体力未读清，保留体力'
+    if hp == cap:
+        return 0, f'追加的自主训练 · 体力已满 {hp}/{cap}，自主训练'
+    return 1, f'追加的自主训练 · 体力 {hp}/{cap}，保留体力'
 
 
-def rank_effect(text, mood, hp, weights, cap=100, conserve=True, *, turn=None, race_turns=(), distance_type='any'):
+def rank_effect(text, mood, hp, weights, cap=100, conserve=True, *, turn=None, race_turns=(), distance_type='any',
+                hint_weights=None):
     """Score local effect descriptions and visible OCR with the same weights."""
-    if re.search('一起外出|可以.*外出|开启外出|外出变得可', text):
+    if _UNLOCK_OUTING.search(text):
         return 500.
     if not text.strip():
         return 0.0
     eff_cap = max(100, int(cap or 100))
     outcomes = [v.strip() for v in re.split(r'分[歧岐支]\s*[1-9]',text) if v.strip()]
     if len(outcomes)>1:
-        values=[rank_effect(v,mood,hp,weights,eff_cap,conserve,turn=turn,race_turns=race_turns,distance_type=distance_type) for v in outcomes]
+        values=[rank_effect(v,mood,hp,weights,eff_cap,conserve,turn=turn,race_turns=race_turns,
+                            distance_type=distance_type,hint_weights=hint_weights) for v in outcomes]
         return round(.5*min(values)+.5*sum(values)/len(values),2)
     total=0.
     coeff = dict(zip(('速度','耐力','力量','毅力','智力'), weights))
@@ -394,7 +393,8 @@ def rank_effect(text, mood, hp, weights, cap=100, conserve=True, *, turn=None, r
             continue
         if word=='友情槽' and ('未编入卡组'in text or '理事长'in text):
             continue
-        total += (1 if sign=='+' else -1)*number*coeff[word]
+        unit = next(hint_weights,4.5) if hint_weights is not None and word=='启发等级' and sign=='+' else coeff[word]
+        total += (1 if sign=='+' else -1)*number*unit
     for sign,value in re.findall(r'全部竞技等级([+\-])(\d{1,2})',text):
         total += (1 if sign=='+' else -1)*min(int(value),10)*15.0
     for sign,value,cnt in re.findall(r'随机属性([+\-])(\d{1,3})×([1-5])',text):
@@ -406,8 +406,10 @@ def rank_effect(text, mood, hp, weights, cap=100, conserve=True, *, turn=None, r
     return round(total,2)
 
 
-def select_effects(opts, mood, hp, weights, cap=100, conserve=True, *, turn=None, race_turns=(), bonuses=None, distance_type='any'):
-    scores=[rank_effect(t,mood,hp,weights,cap,conserve,turn=turn,race_turns=race_turns,distance_type=distance_type) for t in opts]
+def select_effects(opts, mood, hp, weights, cap=100, conserve=True, *, turn=None, race_turns=(), bonuses=None,
+                   distance_type='any', advice=None, observed_hp=None):
+    scores=[rank_effect(t,mood,hp,weights,cap,conserve,turn=turn,race_turns=race_turns,distance_type=distance_type,
+                        hint_weights=iter(advice['rows'][i]['weights']) if advice else None) for i,t in enumerate(opts)]
     if bonuses and len(bonuses)==len(scores):
         scores=[round(s+b,2) for s,b in zip(scores,bonuses)]
     allowed=list(range(len(scores)))
@@ -416,6 +418,8 @@ def select_effects(opts, mood, hp, weights, cap=100, conserve=True, *, turn=None
               and not re.search('长胖|事件终止|事件中断|不擅长训练',t)]
         if safe:
             allowed=safe
+    if advice and not any(_UNLOCK_OUTING.search(t) for t in opts):
+        allowed=preferred_options(advice,allowed,opts,observed_hp,cap)
     return max(allowed,key=scores.__getitem__),scores
 
 
@@ -610,18 +614,15 @@ class Events:
                 _store_cached_event(self.log.root.parent,ckey,opts)
         scores=[]
         meal=None
+        advice=None
         idx=0
         if forced:
             idx,source=forced-1,'针灸 · 默认拒绝' if forced==5 and acupuncture_title([title]) else '方案指定'
         elif extra:
-            hp,cap,_=vitality(p.im)
-            fixed_turns = self.state.get('uaf_fixed', self.plan.get('goals') or ())
-            sched_turns = self.state.get('uaf_schedule', self.plan.get('schedule') or {})
-            race_turns = frozenset(int(x) for x in fixed_turns) | frozenset(int(k) for k in sched_turns)
-            eff_hp = self.state.get('hp', 70) if hp is None else hp
-            idx,source=choose_additional_training_option(
-                eff_hp, cap or 100, turn=self.state.get('turn'),
-                race_turns=race_turns, race_streak=self.state.get('race_streak', 0))
+            # The cached value predates this training. A dark, unsettled cost
+            # segment can also make the previous full bar look current.
+            hp,cap,cost=vitality(p.im)
+            idx,source=choose_additional_training_option(hp if cost == 0 else None, cap)
         elif _ryoka_unlock(known,names):
             # On this two-choice event the first option is the unlock. A missed
             # BOSS glyph must not send the choice to generic stat scoring.
@@ -635,6 +636,12 @@ class Events:
             sched_turns = self.state.get('uaf_schedule', self.plan.get('schedule') or {})
             race_turns = frozenset(int(x) for x in fixed_turns) | frozenset(int(k) for k in sched_turns)
             bonuses = _skill_preference_bonuses(known, self.plan, len(opts))
+            prefs=self.plan.get('event_skill_preferences')
+            if prefs:
+                advice=route_advice(known,opts,prefs,self.state,self.log.root.name)
+                if advice:
+                    # The old 830161003 bonus must not reward a disabled hint.
+                    bonuses=[0. if row['ignored'] else b for row,b in zip(advice['rows'],bonuses)]
             base_weights = self.policy.profile.get('weights', [1., 1.25, 1., .85, 1.])
             if self.plan.get('mode') == 'parent':
                 cur_stats = None
@@ -656,8 +663,11 @@ class Events:
                                       eff_weights,cap or 100,
                                       self.plan.get('conserve_energy',True),
                                       turn=self.state.get('turn'),race_turns=race_turns,
-                                      bonuses=bonuses,distance_type=distance_type)
+                                      bonuses=bonuses,distance_type=distance_type,
+                                      advice=advice,observed_hp=hp if cap else None)
             source=resolved_source or '游戏内选项效果'
+            if advice:
+                source+=' · '+choice_reason(advice,idx)
             # A forced choice, extra training and unlock events take precedence above.
             meal_strategy = _MEAL_STRATEGIES.get(self.plan.get('strategy_id'))
             if self.plan.get('mode')=='parent' and meal_strategy:
@@ -676,6 +686,7 @@ class Events:
                        visible_effects=[] if resolved_source else opts,local_effects=opts if resolved_source else from_library,
                        scores=scores,chosen=idx+1,source=source,
                        message=f'事件 {title[:19]} · 第 {idx+1} 项 · {source}',
+                       **({'skill_route':advice['rows']} if advice else {}),
                        **({'meal':meal} if meal is not None else {}))
         dialog_lines = [s for s, _, yy in p.labels if 880 <= yy <= 1140]
         sig = hashlib.blake2s('|'.join([title, *names, *dialog_lines]).encode('utf-8'), digest_size=3).hexdigest()

@@ -196,17 +196,15 @@ class ScenarioEvolutionTests(unittest.TestCase):
 
 
 class EventsOptimizationTests(unittest.TestCase):
-    def test_additional_training_hp_ratio(self):
-        idx_hi, src_hi = events.choose_additional_training_option(85, 113, turn=20, race_turns=(30,))
-        self.assertEqual(idx_hi, 0)
-        self.assertIn("自主训练", src_hi)
-
-        idx_lo, src_lo = events.choose_additional_training_option(65, 113, turn=20, race_turns=(30,))
-        self.assertEqual(idx_lo, 1)
-        self.assertIn("保留体力", src_lo)
-
-        idx_race, _ = events.choose_additional_training_option(83, 113, turn=20, race_turns=(21, 22))
-        self.assertEqual(idx_race, 1)
+    def test_additional_training_requires_full_current_bar(self):
+        for hp, cap in [(85,113), (99,100), (100,113), (112,113), (None,113),
+                        (100,None), (0,0), (101,100), ('100',100), (True,True)]:
+            with self.subTest(hp=hp, cap=cap):
+                idx, source = events.choose_additional_training_option(hp, cap)
+                self.assertEqual(idx, 1)
+                self.assertIn("保留体力", source)
+        for cap in (100,113,123):
+            self.assertEqual(events.choose_additional_training_option(cap, cap)[0], 0)
 
     def test_long_distance_bonus_scoped(self):
         s_any = events.rank_effect("长距离弯道 启发等级+1", 5, 80, [1.0] * 5, distance_type="any")

@@ -147,6 +147,7 @@ def _advance_post_career_tail(runner, page):
 
 def _verify_next_round_home(runner,index):
     """An empty state file is created before the first frame, even on a failed connection."""
+    from core.career_runtime.finish import guard_gallery
     from core.career_runtime.screen import Hold,home_portal
     state=runner.state
     if index==1 or state.get('batch_home_verified') is True:
@@ -162,6 +163,7 @@ def _verify_next_round_home(runner,index):
     for _ in range(8):
         if page.has('^继续养成$|养成中断|养成中$'):
             break
+        guard_gallery(page, returning=True)
         if home_portal(page):
             runner.save(batch_home_verified=True)
             return
@@ -237,7 +239,9 @@ def main(argv=None):
             from core.career_runtime.finish import manual_finish_home
             # Binding a legacy snapshot may normalize deck fields. Neither
             # that normalization nor a landscape skip belongs to this check.
-            snapshot=SimpleNamespace(root=directory,load=lambda name:dict(state),save=lambda *args:None)
+            # page() checks the series pause flag after capture and OCR, even in round-N.
+            snapshot=SimpleNamespace(root=directory,load=lambda name:dict(state),
+                                     save=lambda *args:None,check=owner.log.check)
             readonly=SimpleNamespace(serial=device.serial,
                                      capture=lambda delay:device.capture(delay,allow_landscape_skip=False))
             check=scenario.build(frozen,snapshot,readonly,fresh=False)
@@ -292,6 +296,12 @@ def main(argv=None):
     except Exception as exc:
         msg=_pause_message(exc)
         if log is not None:
+            from core.career_runtime.notices import ManualHandoff
+            if isinstance(exc, ManualHandoff) and exc.point == 'finish_return':
+                # The user is browsing the gallery. Preserve the stopped round
+                # without capturing their gallery or offering a crash report.
+                log.event('waiting-home',message=msg)
+                return 2
             frame=log.shot(device.last_frame,'hold') if (device is not None and device.last_frame is not None
                         and type(exc).__name__!='Halt') else None
             log.event('pause',message=msg,frame=frame)

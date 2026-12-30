@@ -436,6 +436,28 @@ def apply_race_preference(api, prepared, output, context, preference_path):
         except (ValueError,KeyError,OSError,TypeError,ImportError,AttributeError,RuntimeError) as exc:
             # Nothing has been sent to selection. Keep the original valid plan.
             (output/"ue-skip.txt").write_text(type(exc).__name__,encoding="utf-8")
+    # Only a trusted terminal worker can request coalescing. A second scan or
+    # an unconfirmed selection retry retains its original count and receipts.
+    root=getattr(api,"first_uaf_cart_root",None)
+    if (root is not None and target_enabled and context.get("terminal_build") is True
+            and target_diagnostic and not excluded_ids):
+        try:
+            plan=_read(Path(root).parent/"plan.json")
+            guard=None
+            if plan.get("mode")=="parent" and plan.get("uaf_parent_ue_finish") is True:
+                # Preserve an end-of-run UE opportunity. The first scan has no
+                # prior purchase receipt; a forecast can only veto a merge.
+                if _read(output/"parent_ue.json").get("reason") not in {"first_batch","first_purchase"}:
+                    raise ValueError("ue_history_not_ready")
+                guard=lambda alt: helper.merged_above_goal(root,plan,context,alt)
+            target=_target_policy()
+            report=_cart.combine_terminal_cart(api,prepared,output,context,preference_path,
+                target_diagnostic,catalog,report,target.validate_target_plan,guard,
+                target.load_knowledge(context["planner_catalog"]))
+        except (ValueError,KeyError,OSError,TypeError,ImportError,AttributeError,RuntimeError) as exc:
+            # No valid extension. Do not repeat a capture, change an existing
+            # plan or infer that a purchase happened.
+            (output/"combine-skip.txt").write_text(type(exc).__name__,encoding="utf-8")
     result = api.publish(output, report, manifest)
     if timing is not None:
         result["classic_policy_path"] = str(output / "classic_policy.json")

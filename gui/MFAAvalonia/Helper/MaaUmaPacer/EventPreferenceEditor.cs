@@ -189,7 +189,7 @@ public sealed partial class EventPreferenceEditor:Expander
         RefreshLegacyMei();
         var special=new StackPanel {Name="LarcSpecialEvents",Spacing=9,Children={
             SectionHeading("特殊事件"),needleRow,withCard,meiSection,Divider()}};
-        larcEventControls.AddRange(new Control[]{special,withCard,preserve,breakChainRow});
+        larcEventControls.AddRange(new Control[]{special,withCard,preset});
         var guardCard=PacerPolishTheme.Card(new StackPanel {Spacing=9,Children={
             special,SectionHeading("自动取舍"),conserve,preserve,breakChainRow}},14);
         guardCard.Name="EventInlineGuardsCard";guardCard.VerticalAlignment=VerticalAlignment.Top;

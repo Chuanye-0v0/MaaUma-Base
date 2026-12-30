@@ -91,7 +91,8 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
         string SpecialKey,
         string AccentStartHex,
         string AccentEndHex,
-        string? ImageCode = null);
+        string? ImageCode = null,
+        bool CanSetStyle = true);
 
     private static readonly Dictionary<int, LarcFixedGoal> LarcFixedGoals = new()
     {
@@ -227,6 +228,19 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
 
     public IReadOnlyList<string> SelectedRaceIds => selectedRaceIds;
 
+    // UAF goal keys identify a day in one trainee's schedule, not a race across trainees.
+    internal static void ClearUafGoalStyles(JObject options)
+    {
+        if (options["race_running_styles"] is not JObject map) return;
+        foreach (var key in map.Properties().Where(p => p.Name.StartsWith("goal.", StringComparison.Ordinal)).ToArray())
+            key.Remove();
+        if (!map.HasValues) options.Remove("race_running_styles");
+    }
+
+    private bool ActiveStyleKey(string key) => uaf
+        ? selectedRaceIds.Contains(key) || fixedGoals.Values.Any(goal => goal.CanSetStyle && goal.SpecialKey == key)
+        : kind != "career" || key.StartsWith("scenario.", StringComparison.Ordinal) || selectedRaceIds.Contains(key);
+
     private void LoadStateFromOptions()
     {
         selectedRaceIds.Clear();
@@ -238,7 +252,7 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
             foreach (var prop in styleMap.Properties())
             {
                 var norm = NormalizeRunningStyle(prop.Value?.ToString());
-                if (norm != null)
+                if (norm != null && (!uaf || ActiveStyleKey(prop.Name)))
                     raceRunningStyles[prop.Name] = norm;
             }
         }
@@ -284,9 +298,9 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
         };
     }
 
-    private void WriteStateToOptions()
+    private void WriteStateToOptions(bool scheduleChanged = true)
     {
-        if (kind == "career")
+        if (kind == "career" && scheduleChanged)
         {
             var ordered = selectedRaceIds
                 .Where(id => byId.ContainsKey(id))
@@ -300,11 +314,9 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
             options["custom_races"] = arr;
         }
 
-        if (uaf) return; // UAF uses the in-game style. Leave dormant overrides untouched.
-        var activeCustomSet = new HashSet<string>(selectedRaceIds, StringComparer.Ordinal);
         foreach (var key in raceRunningStyles.Keys.ToArray())
         {
-            if (!key.StartsWith("scenario.", StringComparison.Ordinal) && kind == "career" && !activeCustomSet.Contains(key))
+            if (!ActiveStyleKey(key))
                 raceRunningStyles.Remove(key);
         }
 
@@ -348,7 +360,8 @@ public sealed partial class UmaCustomRaceCalendarEditor : StackPanel
         else
             raceRunningStyles[raceKey] = norm;
 
-        WriteStateToOptions();
+        // Absent custom_races can enable the UAF fan-race suggestion. A style edit must preserve that.
+        WriteStateToOptions(scheduleChanged: !uaf);
         SyncSpecialStyleCombos();
         var styleText = PerRaceRunningStyles.FirstOrDefault(p => p.Id == (norm ?? "inherit")).Label ?? "跟随默认跑法";
         SetStatus($"「{displayTitle}」跑法已设为：{styleText}（请保存配置）。");

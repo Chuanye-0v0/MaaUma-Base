@@ -36,6 +36,7 @@ public sealed partial class UmaWorkflowLibraryView
         var current=EnsureBuildDraft(buildId);
         var next=(JObject)current.DeepClone();
         var target=OrdinaryObject(next,"recipe");
+        var raceOwner = (selected.Contains("Races") ? recipe : target).SelectToken("setup.character_id")?.ToString();
         static void Transfer(JObject? source,JObject target,string[] keys)
         {
             foreach(var key in keys){
@@ -49,6 +50,9 @@ public sealed partial class UmaWorkflowLibraryView
             if(part.Setup.Length>0)Transfer(recipe["setup"] as JObject,OrdinaryObject(target,"setup"),part.Setup);
             Transfer(recipe,target,part.Recipe);
         }
+        if (ScenarioId=="uaf" && (selected.Contains("Horse") || selected.Contains("Races"))
+            && (raceOwner is null or "" or "current" || raceOwner != target.SelectToken("setup.character_id")?.ToString()))
+            UmaCustomRaceCalendarEditor.ClearUafGoalStyles(target);
         if(JToken.DeepEquals(next,current))return false;
         buildDrafts[buildId]=next;
         LoadSelection();

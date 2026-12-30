@@ -197,24 +197,109 @@ def _constraints_safe(before,after,req):
     return all(c1[k]>=min(c0[k],limit) for k,limit in req.items())
 
 
-def _history(root, folder, progress, context, current):
+def _session_batches(root, batch, device, *, ready):
+    """Reconstruct the persisted journal. Never discover sibling batches by glob."""
+    def read_bound(path):
+        _required(path.resolve()==path and path.is_file(),"unbound_session_path")
+        return _read(path)
+
+    active=batch.parent
+    state=read_bound(root/'session/terminal_skills.json')
+    _required(active.parent==root and re.fullmatch(r's(?:[2-9]|[1-9][0-9])?',active.name)
+              and state.get("status")==("ready" if ready else "pending")
+              and state.get("run_session_id")==root.name and state.get("device")==device
+              and state.get("turn_index")==77 and state.get("report_path")==str(active/"report.json")
+              and state.get("worker_report_path")==str(batch/"worker_report.json"),"session_binding")
+
+    def journal(stage, finished):
+        path=stage/'report.json'
+        data=read_bound(path)
+        _required(data.get("schema_version")=="maauma.terminal-skills.v1" and data.get("scenario")=="uaf"
+                  and data.get("run_session_id")==root.name and data.get("device")==device
+                  and data.get("turn_index")==77 and data.get("report_path")==str(path)
+                  and data.get("ready_to_finish") is finished,"journal_binding")
+        return data
+
+    report=journal(active,ready)
+    paths=report["batches"]
+    n=int(batch.name[6:])
+    _required(isinstance(paths,list) and len(paths)==n-1+int(ready) and batch.name==f"batch_{n:03d}"
+              and (not ready or report.get("final_worker_report_path")==paths[-1]),"journal_sequence")
+    retries=report.get("readonly_prepare_recoveries",[])
+    _required(isinstance(retries,list) and len(retries)<n and paths,"journal_sequence")
+    stage=root/'s' if Path(paths[0]).parent.parent==root/'s' else root/'skills'
+    batches=[]
+    for index, retry in enumerate(retries):
+        prior=journal(stage,False)
+        stop=len(prior["batches"])
+        _required(len(batches)<stop<n and prior["batches"]==paths[:stop]
+                  and prior.get("readonly_prepare_recoveries",[])==retries[:index]
+                  and retry.get("prior_report")==str(stage/'report.json')
+                  and retry.get("prior_worker")==paths[stop-1] and retry.get("purchase_replayed") is False,
+                  "interrupted_session_mismatch")
+        for i in range(len(batches)+1,stop+1):
+            batches.append((stage/f'batch_{i:03d}',i==stop))
+        stage=root/f's{stop+1}'
+    _required(stage==active,"journal_sequence")
+    for i in range(len(batches)+1,len(paths)+1):
+        batches.append((active/f'batch_{i:03d}',False))
+    _required(paths==[str(p/'worker_report.json') for p,_ in batches],"journal_sequence")
+    return batches
+
+
+def _readonly_interruption(path, worker, identity):
+    # D1 owns the 'scripts' package in the isolated worker. Load our existing
+    # read-only admission check by trusted source path, never from run data.
+    import importlib.util
+    source=Path(__file__).resolve().parents[2]/"scripts/larc_d1_skill_worker.py"
+    spec=importlib.util.spec_from_file_location("_ue_terminal_worker",source)
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    output=path.parent
+    capture=output/"capture"
+    prepare=output/"transaction/prepare"
+    _required(capture.resolve()==capture and prepare.resolve()==prepare and prepare.is_dir()
+              and (prepare/'skill_prepare.report.json').resolve()==prepare/'skill_prepare.report.json'
+              and all(p.resolve()==p for p in capture.glob('*-receipt.json'))
+              and identity and worker.get("finish_identity")==identity
+              and not any(worker.get(k) for k in ("selection_result","selected_skills","selected_action_ids",
+                  "return_proof_path","purchase_executed","confirmation_opened","child_plan_path"))
+              and module.readonly_prepare_failure_state(path,run_root=output.parent.parent,
+                  endpoint=worker["endpoint"],turn_id=worker["turn_id"])==worker,"unverified_interruption")
+    return worker["before"]["current_skill_points"]
+
+
+def _history(root, folder, progress, context, current, *, ready=False):
     """Only earlier, successful purchases made by this same terminal session."""
     batch=folder.parent.parent
-    _required(root.name=="learn" and batch.parent==root/"skills" and
+    _required(root.name=="learn" and batch.parent.parent==root and
               folder.name=="race_preference" and folder.parent.name=="transaction","bad_stage_path")
     match=re.fullmatch('batch_([0-9]{3,})',batch.name)
     _required(match and context.get('turn_id')==f'{root.name}_turn77_terminal_{batch.name}',"batch_binding")
     n=int(match[1]);_required(1<n<=99,"first_batch")
+    recovered=batch.parent!=root/'skills'
+    if recovered:
+        _required(folder.resolve()==folder,"bad_stage_path")
+        batches=_session_batches(root,batch,progress['device'],ready=ready)
+    else:
+        batches=[(root/'skills'/f'batch_{i:03d}',False) for i in range(1,n)]
     previous=[];balance=None;already=[]
-    for i in range(1,n):
-        prior=root/'skills'/f'batch_{i:03d}'
+    for prior,interrupted in batches:
         path=prior/'worker_report.json'
         _required(path.resolve().is_relative_to(root) and path.is_file(),"missing_prior_receipt")
+        if recovered:_required(path.resolve()==path,"receipt_binding")
         r=_read(path)
         _required(r.get("run_session_id")==root.name and Path(r['run_root']).resolve()==root
                   and Path(r['output_dir']).resolve()==prior and r.get("turn_index")==77
                   and r.get("turn_id")==f'{root.name}_turn77_terminal_{prior.name}'
                   and r.get('endpoint')==progress['device'],"receipt_binding")
+        if interrupted:
+            cash=_readonly_interruption(path,r,context.get('finish_identity'))
+            _required(balance is None or cash==balance,"wallet_changed")
+            balance=cash
+            continue
+        if recovered:
+            _required(r.get("ok") is True and r.get("stage")=="complete","ambiguous_earlier_batch")
         if r.get("ok") is not True:
             # An unconfirmed reset never counts as spending or a first purchase.
             if r.get('input_may_have_occurred') is False and r.get('stage')=='loading':continue
@@ -244,6 +329,7 @@ def _history(root, folder, progress, context, current):
                 already=list(first.get('owned_skill_ids') or [])
         balance=r['remaining_skill_points']
         previous.extend(x['skill_id'] for x in rows)
+    if recovered:_required(balance==current,"wallet_changed")
     _required(previous,"first_purchase")
     _required(balance==current and len(previous)==len(set(previous)),"wallet_changed")
     return previous,already
@@ -441,6 +527,27 @@ def narrowed(profile, eligible, picks):
 def _emit(p,value):
     p.parent.mkdir(parents=True,exist_ok=True)
     p.write_text(json.dumps(value,ensure_ascii=False,indent=2,allow_nan=False)+"\n",encoding="utf-8")
+
+
+def merged_above_goal(root,plan,context,report):
+    """Only skip the separate UE pass if the merged choice already clears it."""
+    st=_read(root.parent/'state.json')
+    local=Path(__file__).resolve().parents[2]
+    folder=local/'data/skills/cn_uaf_end'
+    if (Path(context['planner_catalog']).resolve()!=folder/'cn_skill_planner_catalog.json'
+            or not st.get('ue_finish_aptitudes') or (plan.get('mid_skill_learning') or {}).get('enabled')
+            or not st.get('skills_started') or st.get('skills_done') or st.get('turn')!=77
+            or st.get('strategy_id')!=plan.get('strategy_id')):
+        return False
+    db=index_master(_read(folder/'cn_skill_master.json'))
+    order=report['batch_plan']['selected_action_ids']
+    active=_merge(db,order)
+    if len(active)!=len(order):return False
+    panel,_=project_panel(st,context)
+    evo=_read(local/'data/cn_uaf_end/evolution.json')
+    changed,offset,_=_evolution_map(plan,active,evo,db,st)
+    total=sum(_rate(changed.get(group,row),st['ue_finish_aptitudes']) for group,row in active.items())
+    return sum(map(stat_rating,panel))+5*170+offset+total>=GOAL+CUSHION
 
 
 def recommend(api,root,plan,prepared,output,context,preference_path,diag,report,check_target):

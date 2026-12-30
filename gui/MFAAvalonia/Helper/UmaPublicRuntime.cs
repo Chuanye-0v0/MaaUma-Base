@@ -229,7 +229,7 @@ public static class UmaPublicRuntime
             UmaHarvestPresets.Apply(nodes);
             if (nodes.Any(n=>n.Entry=="UmaPlant")) UmaPublicPlant.Apply(nodes);
         }
-        UmaSeedCycle.Apply(nodes, instanceId);
+        UmaSeedCycle.Apply(nodes, instanceId, warn);
         try {
             var generation = attempt?.Generation ?? Guid.NewGuid().ToString("N");
             File.WriteAllText(Path.Combine(runs, "queue-generation.txt"), generation);

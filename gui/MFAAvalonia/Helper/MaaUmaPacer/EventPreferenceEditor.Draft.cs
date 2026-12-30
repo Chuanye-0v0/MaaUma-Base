@@ -52,15 +52,14 @@ public sealed partial class EventPreferenceEditor
     private JObject BuildCurrentPayload()
     {
         var preferences=(JObject?)saved?.DeepClone() ?? new JObject();
-        // These are the only event preferences read by the UAF runner. Preserve
-        // inactive fields without migrating them or adding L'Arc defaults.
+        // Keep the manual skill lists independent of the active hint mode.
         preferences["manual_choices"]=rules.DeepClone();
         preferences["conserve_energy"]=conserve.IsChecked==true;
-        if(!useLarcEvents)return preferences;
         preferences["target_skills"]=targets.Values;
         preferences["ignored_skills"]=ignored.Values;
         preferences["prioritize_target_routes"]=preserve.IsChecked==true;
         preferences["target_skill_break_chain_from"]=SelectedBreakChainKey();
+        if(!useLarcEvents)return preferences;
         preferences["with_priority"]=new JArray(withPriorityList);
         preferences.Remove("with_target");
         preferences["acupuncture_policy"]=inlineAcupuncture.DeepClone();
@@ -98,7 +97,9 @@ public sealed partial class EventPreferenceEditor
         PreferencesChanged?.Invoke();
         try {
             var preferences=BuildCurrentPayload();
-            var response=await bridge.Request(new JObject {["action"]="validate_event_preferences",["preferences"]=preferences});
+            var request=new JObject {["action"]="validate_event_preferences",["preferences"]=preferences};
+            if(!useLarcEvents)request["scenario_id"]="uaf";
+            var response=await bridge.Request(request);
             preferences=response.RequireObj("preferences");
             PersistPortableFallback(preferences);
             saved=(JObject)preferences.DeepClone();
@@ -115,7 +116,7 @@ public sealed partial class EventPreferenceEditor
             savedForm=CaptureForm();updating=false;dirty=false;HeaderText();RefreshActiveOverrides();
             if(writeProfileDraft!=null)writeProfileDraft(preferences);
             if(saveProfileCallback!=null)await saveProfileCallback();
-            message(useLarcEvents ? $"已保存 {rules.Count} 项事件指定，技能提示采用「{hintMode.SelectedItem}」。" : $"已保存 {rules.Count} 项事件指定和体力偏好。");if(collapseAfterSave)IsExpanded=false;
+            message($"已保存 {rules.Count} 项事件指定，技能提示采用「{hintMode.SelectedItem}」。");if(collapseAfterSave)IsExpanded=false;
             PreferencesChanged?.Invoke();
         } catch(Exception error){ShowSaveError(error.Message);}
         finally {updating=false;polishSaving=false;choicesBody.IsEnabled=automaticBody.IsEnabled=buttons.IsEnabled=true;save.IsEnabled=true;PreferencesChanged?.Invoke();}

@@ -119,6 +119,7 @@ def session(app,tmp_path,monkeypatch):
     seen=[]
     arrival=SimpleNamespace(home=False,interrupted=False,im=np.zeros((1280,720,3),np.uint8))
     arrival.has=lambda *_:arrival.interrupted
+    home_portal=app.screen.home_portal
     monkeypatch.setattr(app.screen,'home_portal',lambda page:page.home)
     monkeypatch.setattr('core.career_runtime.finish.home_portal',app.screen.home_portal)
 
@@ -353,6 +354,64 @@ def test_manual_stop_after_honoured_across_storage_cut(app,session,monkeypatch,c
     app.notifications.send_event.assert_not_called()
 
 
+@pytest.mark.parametrize('case',['home','resume_badge','pause_capture','pause_scan'])
+def test_manual_finish_real_page_checks_batch_pause_in_later_round(app,session,monkeypatch,case):
+    s=session
+    flags=stopped_finish(app,s,monkeypatch)
+    assert s.main('--resume',*flags)==2  # arrive at the second stopped final turn
+    current=s.root/'round-0002'
+    flags=(flags[0],'2',flags[2],json.loads((current/'state.json').read_bytes())['key'])
+    original={f:f.read_bytes() for f in (s.root/'series.json',current/'state.json')}
+    # Restore actual page and home checks. Only the capture and OCR are synthetic.
+    monkeypatch.setattr(s.Runner,'page',app.PortraitCareer.page)
+    monkeypatch.setattr('core.career_runtime.finish.home_portal',s.home_portal)
+    frame=s.arrival.im
+    frame[::2]=120
+    frame[1152:]=255
+    frame[1152:,255:465]=(235,124,25)
+    tokens=[token('主页',1235),token('赛事',1235),dict(token('养成',1080),bbox=[450,1050,630,1110])]
+    if case=='resume_badge':
+        tokens.append(token('继续养成',985))
+
+    def capture(wait,*,allow_landscape_skip):
+        assert not allow_landscape_skip
+        if case=='pause_capture':(s.root/'pause.flag').touch()
+        return frame
+
+    def scan(image):
+        if case=='pause_scan':(s.root/'pause.flag').touch()
+        return dict(tokens=tokens)
+
+    eyes=SimpleNamespace(scan=Mock(side_effect=scan))
+    def build(*args,**kwargs):
+        runner=s.build(*args,**kwargs)
+        runner.eyes=eyes
+        runner.save(observed_only=True)  # legacy normalization must stay in memory
+        return runner
+    monkeypatch.setattr(s.scenario,'build',build)
+    s.fake.foreground.reset_mock()
+    s.fake.capture=Mock(side_effect=capture)
+    assert s.main('--resume',*flags)==(0 if case=='home' else 2)
+    s.fake.capture.assert_called_once()
+    assert eyes.scan.call_count==(0 if case=='pause_capture' else 1)
+    assert s.fake.action_count==0 and len(s.seen)==2
+    if case=='home':
+        receipt=json.loads((current/'complete.json').read_bytes())
+        assert receipt['stop_reason']=='manual_finish_home_verified' and receipt['manual_finish']['round']==2
+        assert 'observed_only' not in json.loads((current/'state.json').read_bytes())
+        batch=json.loads((s.root/'series.json').read_bytes())['career_batch']
+        assert batch['completed']==2 and batch['tp_items_used']==2 and batch['carrots_used']==0
+        assert s.main('--resume',*flags)==2
+        s.fake.capture.assert_called_once()
+    else:
+        assert s.fake.foreground.call_count==1
+        assert not (current/'complete.json').exists()
+        assert all(f.read_bytes()==before for f,before in original.items())
+        last=json.loads((s.root/'trace.jsonl').read_text('utf8').splitlines()[-1])
+        assert last['kind']=='pause'
+        assert ('已按要求暂停' if case.startswith('pause_') else '未确认干净的游戏主页') in last['message']
+
+
 def test_manual_capture_blocks_landscape_skip(app,session,monkeypatch):
     s=session
     flags=stopped_finish(app,s,monkeypatch)
@@ -376,3 +435,157 @@ def test_ordinary_resume_prompts_for_operator_confirmation_before_factor_worker(
     session.arrival.home=True
     with pytest.raises(app.screen.Hold,match='已手动收尾'):
         FreeFinish.terminal(runner,session.arrival)
+
+
+def _settlement_runner(app):
+    runner=app.Pilot.__new__(app.Pilot)
+    runner.state=dict(entered=True,turn=77,finishing=True,skills_done=True,
+                      factor_submitted=True,actions=[],pending=dict(turn=77,action='race:goal'))
+    runner.plan={}
+    runner.log=Mock(root=Path('mock-logs'))
+    runner.owner_plan_key='bound'
+    runner.dev=SimpleNamespace(serial='offline',capture=Mock())
+    runner.eyes=SimpleNamespace(scan=Mock())
+    runner.tap=Mock()
+    runner.idle=0
+    runner.unchanged_story=0
+    runner.prev=None
+    runner.run_label=lambda:'offline'
+    runner.save=lambda **updates:runner.state.update(updates)
+    return runner
+
+
+def _lobby_frame():
+    im=np.full((1280,720,3),170,dtype=np.uint8)
+    im[::2]=120
+    im[1152:]=255
+    im[1152:,255:465]=(235,124,25)
+    return im
+
+
+def _lobby_words(*overlays):
+    return dict(tokens=[token('主页',1235),token('赛事',1235),
+                        dict(token('养成',1080),bbox=[450,1050,630,1110]),
+                        *(token(*row) for row in overlays)])
+
+
+@pytest.mark.parametrize('offer,action',[('活动首页','dismiss-event-offer'),('团队编成','close-team-offer')])
+def test_return_window_brief_home_settles_pending_once(app,offer,action):
+    runner=_settlement_runner(app)
+    page=app.screen.Page(_lobby_frame(),dict(tokens=[token('完成养成',330),token(offer,540),
+                         dict(token('取消',835),bbox=[105,797,298,872])]))
+    assert runner.terminal(page)
+    assert runner.state['returning_home'] and runner.state['pending']
+    runner.tap.assert_called_once_with(action,(201,834))
+    runner.tap.reset_mock()
+    home=_lobby_frame()
+    runner.dev.capture.side_effect=[home,AssertionError('must not require a second home frame')]
+    runner.eyes.scan.return_value=_lobby_words()
+    runner.run(max_steps=2)
+    runner.tap.assert_not_called()
+    assert runner.dev.capture.call_args.args[0]<=.15
+    assert runner.dev.capture.call_args.kwargs=={'allow_landscape_skip':False}
+    runner.eyes.scan.assert_called_once_with(home)
+    assert runner.state['done'] and runner.state['final_page']=='home'
+    assert runner.state['turn']==78 and runner.state['pending'] is None
+    assert len(runner.state['actions'])==1
+    assert [x.args[0] for x in runner.log.event.call_args_list].count('complete')==1
+
+
+def test_return_window_observes_during_loading_without_extra_ocr(app,monkeypatch):
+    runner=_settlement_runner(app)
+    runner.state['returning_home']=True
+    clock=[0.]
+    home=_lobby_frame()
+    loading=np.zeros_like(home)
+    monkeypatch.setattr('core.career_runtime.portrait.time',SimpleNamespace(monotonic=lambda:clock[0]))
+    def capture(delay,*,allow_landscape_skip):
+        assert not allow_landscape_skip
+        clock[0]+=delay
+        return home if .28<clock[0]<.44 else loading
+    runner.dev.capture.side_effect=capture
+    runner.eyes.scan.return_value=_lobby_words()
+    runner._wait('加载',25,.6)
+    runner.run(max_steps=2)
+    runner.eyes.scan.assert_called_once_with(home)
+    assert runner.state['done'] and runner.dev.capture.call_count==2
+    runner.tap.assert_not_called()
+
+
+@pytest.mark.parametrize('case',['footer_only','resume','date','badge','payment','pause','blank','overlay'])
+def test_return_window_no_false_completion(app,case):
+    runner=_settlement_runner(app)
+    runner.state['returning_home']=True
+    home=_lobby_frame()
+    terms={'resume':[('继续养成',965)],'payment':[('购买确认',470)],
+           'overlay':[('确定',1050)]}
+    words=_lobby_words(*terms.get(case,[]))
+    if case=='footer_only':words['tokens'].pop()
+    if case=='date':words['tokens'].append(dict(token('初级12月',995),bbox=[420,980,620,1010]))
+    if case=='badge':home[972:998,436:658]=(70,20,249)
+    if case=='blank':home[:]=0
+    runner.dev.capture.return_value=home
+    runner.eyes.scan.return_value=words
+    if case=='pause':
+        runner.log.check.side_effect=app.screen.Hold('operator')
+    if case in ('payment','pause'):
+        with pytest.raises(app.screen.Hold):
+            runner._observe_route()
+        if case=='pause':runner.eyes.scan.assert_not_called()
+    else:
+        page=runner._observe_route()
+        assert not runner.terminal(page)
+        assert runner.eyes.scan.call_count==1 and runner.dev.capture.call_count<=6
+    runner.tap.assert_not_called()
+    assert not runner.state.get('done') and runner.state['pending']
+
+
+@pytest.mark.parametrize('sheet',[True,False])
+def test_return_window_gallery_stops_without_closing_or_starting(app,sheet):
+    from core.career_runtime.notices import ManualHandoff
+    runner=_settlement_runner(app)
+    runner.state['returning_home']=True
+    tokens=([token('优俊少女详情',68),token('养成信息',560),token('关闭',1183)] if sheet else
+            [token('名人堂优俊少女一览',31),token('统一收藏',57),token('主页',1240)])
+    page=app.screen.Page(_lobby_frame(),dict(tokens=tokens))
+    with pytest.raises(ManualHandoff,match='游戏主页') as info:
+        runner.terminal(page)
+    assert not info.value.notify
+    assert not runner.state.get('done') and runner.state['pending']
+    runner.state={}
+    runner.page=Mock(return_value=page)
+    runner.return_from_lobby=Mock()
+    with pytest.raises(ManualHandoff,match='游戏主页'):
+        app.career_session._verify_next_round_home(runner,2)
+    runner.return_from_lobby.assert_not_called()
+    runner.tap.assert_not_called()
+
+
+def test_return_window_initial_summary_and_regular_captures_unchanged(app):
+    runner=_settlement_runner(app)
+    runner.dev.capture.return_value=_lobby_frame()
+    runner.eyes.scan.return_value=dict(tokens=[token('优俊少女详情',68),token('养成信息',550),token('关闭',1183)])
+    assert runner.terminal(runner._observe_route())
+    runner.dev.capture.assert_called_once_with(.35)
+    runner.tap.assert_called_once_with('close-summary',(360,1183))
+    runner._wait('transition',10,.45)
+    runner.log.wait.assert_called_once_with(.45)
+
+
+def test_return_window_cli_keeps_round_without_failure_report(app,session,monkeypatch):
+    from core.career_runtime.finish import guard_gallery
+    def show_gallery(runner,*,allow_start):
+        session.fake.last_frame=_lobby_frame()
+        page=app.screen.Page(session.fake.last_frame,
+                             dict(tokens=[token('名人堂优俊少女一览',28),token('特殊转队',1080)]))
+        guard_gallery(page,returning=True)
+    monkeypatch.setattr(session.Runner,'run',show_gallery)
+    assert session.main('--start')==2
+    series=json.loads((session.root/'series.json').read_bytes())['career_batch']
+    assert series['completed']==0 and series['started']==1
+    assert series['runs'][0]['status']=='stopped'
+    assert not (session.root/'round-0002').exists()
+    assert not (session.root/'complete.json').exists()
+    last=json.loads((session.root/'trace.jsonl').read_text(encoding='utf8').splitlines()[-1])
+    assert last['kind']=='waiting-home' and '继续本轮' in last['message'] and 'frame' not in last
+    app.notifications.send_event.assert_not_called()

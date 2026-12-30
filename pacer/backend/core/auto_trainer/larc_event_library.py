@@ -97,10 +97,10 @@ def _current_larc_calendar_day(state):
     return period_ordinal(val)
 
 
-def normalize_preferences(value):
+def normalize_skill_preferences(value, skills, *, from_list=False):
+    """Resolve a scenario's event targets using its own skill catalogue."""
     if not isinstance(value,dict):raise ValueError('事件目标应为配置对象。')
     result=deepcopy(value)
-    library=default_library()
     for field in ('target_skills','ignored_skills'):
         values=result.get(field,[])
         if isinstance(values,str):values=values.splitlines()
@@ -111,20 +111,39 @@ def normalize_preferences(value):
             key=str(raw).strip()
             if not key:continue
             lookup=next((name for alias,name in ALIASES.items() if skill_name_key(alias)==skill_name_key(key)),key)
-            try:identity=library.skills.get(lookup)['skill_id']
+            try:identity=skills.get(lookup)['skill_id']
             except ValueError as error:
+                # A purchase list can contain a newer skill. Never guess its
+                # route or prevent a previously valid run from starting.
+                if from_list and str(error) in ('skill_identity_unknown','skill_identity_ambiguous'):
+                    continue
                 if str(error)=='skill_identity_ambiguous':
                     raise ValueError(f'技能名有多个匹配：{key}；请填写完整技能名或编号。') from None
                 raise ValueError(f'技能库未找到：{key}；请使用国服技能名或编号。') from None
             if identity not in resolved:resolved.append(identity)
         result[field]=resolved
     overlap=set(result['target_skills'])&set(result['ignored_skills'])
-    if overlap:raise ValueError('同一技能不能同时设为目标和不需要。')
+    if overlap:
+        if not from_list:raise ValueError('同一技能不能同时设为目标和不需要。')
+        result['target_skills']=[k for k in result['target_skills'] if k not in overlap]
     for field,default in (('conserve_energy',False),('prioritize_target_routes',True)):
         item=result.get(field,default)
         if type(item) is not bool:raise ValueError('事件取舍开关应为true或false。')
         result[field]=item
     result['target_skill_break_chain_from']=normalize_target_skill_break_chain_from(result.get('target_skill_break_chain_from'))
+    return result
+
+
+def normalize_preferences(value, *, scenario_id=None):
+    if not isinstance(value,dict):raise ValueError('事件目标应为配置对象。')
+    skills=None
+    if value.get('target_skills') or value.get('ignored_skills'):
+        if scenario_id=='uaf':
+            from core.uaf_cn.event_routes import skill_library
+            skills=skill_library()
+        else:
+            skills=default_library().skills
+    result=normalize_skill_preferences(value, skills)
     choices=result.get('manual_choices',{})
     if not isinstance(choices,dict) or any(not isinstance(key,str) or not key or type(index) is not int or not 1<=index<=5 for key,index in choices.items()):
         raise ValueError('事件指定请选择上、中、下或对应序号；恢复自动请移除此项。')

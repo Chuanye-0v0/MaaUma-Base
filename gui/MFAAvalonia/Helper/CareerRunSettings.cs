@@ -83,6 +83,27 @@ internal static class CareerRunSettings
         }
         if(config["manual_handoff"] is JObject manual)request["manual_handoff"]=manual.DeepClone();
         request["conserve_energy"]=(bool?)config.SelectToken("event_preferences.conserve_energy")??true;
+        // SharedSkillUse has already resolved the active mode and saved list
+        // for this launch. Never copy special L'Arc policies or live list links.
+        var preferences=config["event_preferences"] as JObject;
+        var mode=(string?)config.SelectToken("event_skill_hints.mode");
+        var targets=preferences?["target_skills"] as JArray;
+        var ignored=preferences?["ignored_skills"] as JArray;
+        if (mode==null && (targets is { Count:>0 } || ignored is { Count:>0 })) mode="custom";
+        if (mode!=null || preferences?["prioritize_target_routes"]!=null || preferences?["target_skill_break_chain_from"]!=null)
+        {
+            var hints=new JObject {
+                ["mode"]=mode ?? "auto",
+                ["prioritize_target_routes"]=(bool?)preferences?["prioritize_target_routes"] ?? true,
+                ["target_skill_break_chain_from"]=(string?)preferences?["target_skill_break_chain_from"] ?? "senior_4_second"
+            };
+            // An intentionally empty list/custom selection must not inherit the terminal list.
+            if (mode is "list" or "custom") {
+                hints["target_skills"]=targets?.DeepClone() ?? new JArray();
+                hints["ignored_skills"]=ignored?.DeepClone() ?? new JArray();
+            }
+            request["event_skill_preferences"]=hints;
+        }
         if(config.SelectToken("event_preferences.manual_choices") is JObject choices){
             var result=new JObject();
             foreach(var p in choices.Properties()){

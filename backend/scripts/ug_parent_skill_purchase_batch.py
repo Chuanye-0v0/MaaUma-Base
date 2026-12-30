@@ -334,11 +334,36 @@ class _LiveBatchAdapter:
             raise ValueError('source geometry alignment not verified')
         return state
 
+    def _bind_settled_reveal(self) -> None:
+        """After a bottom reveal, parse only the newest settled list image."""
+        from core.skill_scroll import reviewed_list_displacement, skill_list_frames_match
+        _, previous = self._capture_raw_frame()
+        for _ in range(3):
+            time.sleep(0.08)
+            path, current = self._capture_raw_frame()
+            delta = reviewed_list_displacement(previous, current)
+            if ((delta is not None and abs(delta) <= 4)
+                    or (delta is None and skill_list_frames_match(previous, current))):
+                # _capture_page_once binds this same PNG to the regular row,
+                # price and balance checks. Motion alone cannot authorize a tap.
+                self._reverse_pending_frame = (path, current)
+                return
+            previous = current
+        raise ValueError('skill_reveal_still_moving')
+
     def _nudge_and_capture(self, active_item_ids: tuple[str, ...], *, require_full_rows: bool=False, retry_partial_evidence: tuple[str, int, int, int | None, int | None] | None=None) -> dict[str, Any]:
         self._invalidate_reverse_frame(lost_alignment=True)
-        self.adb.swipe(360, 860, 360, 720, duration_ms=250, scaled=False)
+        overlap_reveal = require_full_rows and self.swipe_profile == SKILL_OVERLAP_SWIPE['name']
+        if overlap_reveal and callable(getattr(self.adb, 'swipe_skill_nudge', None)):
+            moved = self.adb.swipe_skill_nudge(reverse=False, travel_px=140)
+        else:
+            moved = self.adb.swipe(360, 860, 360, 720, duration_ms=250, scaled=False)
+        if overlap_reveal and moved is not True:
+            raise ValueError('skill_nudge_swipe_failed')
         self.alignment_swipe_count += 1
         time.sleep(0.8)
+        if overlap_reveal:
+            self._bind_settled_reveal()
         state = self._capture_page_once(active_item_ids)
         if retry_partial_evidence is not None and self.alignment_swipe_count == 1 and (_reveal_bottom_partial_evidence(state, active_item_ids) == retry_partial_evidence):
             self._invalidate_reverse_frame(lost_alignment=True)

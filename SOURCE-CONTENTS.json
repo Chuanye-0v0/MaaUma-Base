@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.43",
+  "based_on_version": "0.8.44",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2580,6 +2580,7 @@
     "pacer/backend/core/uaf_cn/adapter.py",
     "pacer/backend/core/uaf_cn/assets.py",
     "pacer/backend/core/uaf_cn/device.py",
+    "pacer/backend/core/uaf_cn/event_routes.py",
     "pacer/backend/core/uaf_cn/events.py",
     "pacer/backend/core/uaf_cn/final_ue.py",
     "pacer/backend/core/uaf_cn/finish.py",
@@ -3085,6 +3086,7 @@
     "pacer/backend/scripts/ug_parent_supervised_run.py",
     "pacer/backend/scripts/validate_event_knowledge.py",
     "pacer/backend/tests/test_uaf_event_energy_and_gold_skill.py",
+    "pacer/backend/tests/test_uaf_event_routes.py",
     "pacer/backend/tests/test_uaf_fan_plaque.py",
     "pacer/backend/tests/test_uaf_grade_ribbon.py",
     "pacer/backend/tests/test_uaf_host_patch_r4.py",

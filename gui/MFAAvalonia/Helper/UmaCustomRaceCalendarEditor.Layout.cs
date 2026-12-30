@@ -135,7 +135,7 @@ public sealed partial class UmaCustomRaceCalendarEditor
         var visibleSpecials = kind == "cut"
             ? specialTargets.Where(t => t.Id == "scenario.debut").ToArray()
             : specialTargets;
-        if (visibleSpecials.Length > 0)
+        if (!uaf && visibleSpecials.Length > 0)
         {
             var specialsWrap = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
             var specialTitle = PacerPolishTheme.TextBlock(kind == "cut" ? "特定比赛" : "关键战跑法", PacerPolishTheme.HintSize, PacerPolishTheme.Sub);
@@ -185,8 +185,10 @@ public sealed partial class UmaCustomRaceCalendarEditor
             styleWrap.Children.Add(specialsWrap);
         }
 
+        if (uaf)
+            styleWrap.Children.Add(PacerPolishTheme.TextBlock("目标赛和加赛可单独设置。选“保持游戏当前”时，本场不切换跑法。",
+                PacerPolishTheme.HintSize, PacerPolishTheme.Sub));
         styleCard.Child = styleWrap;
-        styleCard.IsVisible=!uaf;
         if(uaf)
         {
             var falcon=options.SelectToken("setup.character_id")?.ToString() is "104601" or "104602";

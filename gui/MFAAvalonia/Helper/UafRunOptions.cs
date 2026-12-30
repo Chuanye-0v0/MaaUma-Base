@@ -383,6 +383,21 @@ internal sealed class UafRunOptions
             ["evolution_policy"]=config.SelectToken("arc_policy.evolution_policy")?.DeepClone(),
             ["skill_target"]=config.SelectToken("arc_policy.final_target")?.DeepClone()
         };
+        if (UmaCustomRaceCalendarEditor.NormalizeRunningStyle(config.Str("running_style")) is string style)
+            request["running_style"] = style;
+        if (config["race_running_styles"] is JObject styles)
+        {
+            var active = selected.Values.ToHashSet(StringComparer.Ordinal);
+            var cardId = (string)request["character_id"]!;
+            if (cardId == setup.Str("character_id") && goals.TryGetValue(cardId, out var rows))
+                foreach (var turn in UmaCustomRaceCalendarEditor.UafStyleGoals(rows))
+                    active.Add("goal." + turn);
+            var perRace = new JObject();
+            foreach (var item in styles.Properties())
+                if (active.Contains(item.Name) && UmaCustomRaceCalendarEditor.NormalizeRunningStyle(item.Value.ToString()) is string pick)
+                    perRace[item.Name] = pick;
+            if (perRace.HasValues) request["race_running_styles"] = perRace;
+        }
         if(parent && lastBet?.Value is string mode)request[UafLastBet.Key]=mode;
         if(proposedFanRace!=null&&selected.ContainsValue(proposedFanRace))request["fan_race"]=proposedFanRace;
         if(finish.SelectedIndex==2){

@@ -2,6 +2,7 @@
 from desktop.umaa_public_context import endpoint as _public_endpoint
 import json
 import hashlib
+import subprocess
 from pathlib import Path
 import threading
 import time
@@ -377,6 +378,50 @@ def _settle_borrowed_support(observed, context, capture, stop):
     return observed
 
 
+def _reconcile_skill_scroll(before, capture, stop, endpoint):
+    """Read back one unacknowledged forward scan. Never send a second gesture."""
+    from core.autonomous_training.harvest_skills import _observed_fresh_frame
+    from core.skill_scroll import SKILL_OVERLAP_SWIPE, measure_skill_overlap, reviewed_list_displacement
+
+    points = before.get('current_skill_points')
+
+    def image_of(obs):
+        if (not isinstance(obs, dict) or obs.get('endpoint') != endpoint
+                or obs.get('page') != 'skills' or obs.get('skill_list_navigation_verified') is not True
+                or obs.get('skill_cart_disabled') is not True
+                or type(obs.get('current_skill_points')) is not int or obs['current_skill_points'] != points
+                or not _observed_fresh_frame(obs)):
+            return None
+        return read_image(obs['screenshot_path'])
+
+    source = image_of(before)
+    if source is None or source.shape != (1280, 720, 3):
+        return None
+    previous = None
+    for attempt in range(3):
+        if stop.wait(.25):
+            raise RuntimeError('operator_stop')
+        started = time.monotonic()
+        observed = capture()
+        if stop.is_set():
+            raise RuntimeError('operator_stop')
+        image = image_of(observed)
+        if (image is None or observation_is_stale(observed, 'scroll_skill_overlap')
+                or observed['captured_monotonic'] < started):
+            return None
+        if previous is not None and skill_list_frames_match(previous, image):
+            # Reject static lists, backwards motion and ambiguous repeated rows.
+            # The normal scan also validates overlap against its saved page.
+            shift = reviewed_list_displacement(source, image)
+            if shift is not None and shift < -SKILL_OVERLAP_SWIPE['start_nudge_px']:
+                coverage = measure_skill_overlap(source, image)
+                if coverage.get('verified') and abs(coverage['shift'] + shift) <= 2:
+                    return observed, dict(exit_code=255, reads=attempt + 1, overlap=coverage,
+                                          verified_frame_sha256=observed['frame_sha256'])
+        previous = image
+    return None
+
+
 class AutonomousDevice(SupportDevice):
 
     def __init__(self, endpoint, adb_path, output_dir):
@@ -622,8 +667,19 @@ class AutonomousDevice(SupportDevice):
             attempts[boundary] = attempts.get(boundary, 0) + 1 if before.get(boundary) is None else 0
         x, y = candidate['point']
         self._last_scroll_observation = None
+        recovered = None
         if action_id == 'scroll_skill_overlap':
-            self.command('-s', self.endpoint, 'shell', skill_overlap_shell(travel_px=y - candidate['end'][1]))
+            try:
+                self.command('-s', self.endpoint, 'shell', skill_overlap_shell(travel_px=y - candidate['end'][1]))
+            except subprocess.CalledProcessError as error:
+                if error.returncode != 255 or not scroll_only:
+                    raise
+                try:
+                    recovered = _reconcile_skill_scroll(before, capture, stop, self.endpoint)
+                finally:
+                    self._last_scroll_observation = None
+                if recovered is None:
+                    raise RuntimeError('skill_scroll_unverified_after_adb_255') from None
         elif action_id == 'scroll_skill_up':
             if candidate.get('point') != [360, 610] or candidate.get('end') != [360, 900]:
                 raise RuntimeError('skill_rewind_profile_mismatch')
@@ -646,9 +702,12 @@ class AutonomousDevice(SupportDevice):
             else 0.7 if action_id == 'advance_skill_evolution'
             else 1
         )
-        if stop.wait(initial_wait):
-            raise RuntimeError('operator_stop')
-        after = capture()
+        if recovered is None:
+            if stop.wait(initial_wait):
+                raise RuntimeError('operator_stop')
+            after = capture()
+        else:
+            after, receipt['scroll_reconciliation'] = recovered
         if action_id.startswith('inspect_trainee_'):
             for _ in range(4):
                 if stop.wait(0.3):

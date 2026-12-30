@@ -140,17 +140,18 @@ public sealed partial class UmaCustomRaceCalendarEditor
         var goalCombo = new ComboBox
         {
             Name = prefix + "GoalTurnStyleCombo",
-            ItemsSource = PerRaceRunningStyles.Select(p => "跑法·" + p.Label).ToArray(),
+            IsVisible = goal.CanSetStyle,
+            ItemsSource = PerRaceRunningStyles.Select(p => p.Label).ToArray(),
             SelectedIndex = ovIdx,
-            MinWidth = 172,
+            MinWidth = 138,
+            Padding = new Thickness(8, 2),
             Height = 30,
             MinHeight = 0,
             FontSize = 12,
         };
-        goalCombo.IsVisible=!uaf;
-            goalCombo.SelectionChanged += (_, _) =>
+        goalCombo.SelectionChanged += (_, _) =>
         {
-            if (suppressEvents || goalCombo.SelectedIndex < 0 || goalCombo.SelectedIndex >= PerRaceRunningStyles.Length)
+            if (!goal.CanSetStyle || suppressEvents || goalCombo.SelectedIndex < 0 || goalCombo.SelectedIndex >= PerRaceRunningStyles.Length)
                 return;
             var picked = PerRaceRunningStyles[goalCombo.SelectedIndex].Id;
             SetPerRaceRunningStyle(goal.SpecialKey, picked, goal.Title);
@@ -182,30 +183,28 @@ public sealed partial class UmaCustomRaceCalendarEditor
             VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                new StackPanel
+                new WrapPanel
                 {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 6,
                     Children =
                     {
                         new Border
                         {
                             Background = GoalTagBg,
+                            Margin = new Thickness(0, 0, 6, 2),
                             CornerRadius = new CornerRadius(9),
                             Padding = new Thickness(7, 1),
                             Child = new TextBlock { Text = "剧本目标", FontSize = 10, FontWeight = FontWeight.Bold, Foreground = Brushes.White },
                         },
-                        new TextBlock { Text = goal.Subtitle, FontSize = 12, FontWeight = FontWeight.SemiBold },
+                        new TextBlock { Text = goal.Subtitle, FontSize = 12, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap },
                     },
                 },
-                new StackPanel
+                new WrapPanel
                 {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 8,
                     VerticalAlignment = VerticalAlignment.Center,
                     Children =
                     {
-                        new TextBlock { Text = "本战单独跑法：", FontSize = 11.5, Opacity = 0.82, VerticalAlignment = VerticalAlignment.Center },
+                        new TextBlock { Text = goal.CanSetStyle ? "本战单独跑法" : "同日有分支目标，沿用默认跑法",
+                            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 8, 3), FontSize = 11.5, Opacity = 0.82, VerticalAlignment = VerticalAlignment.Center },
                         goalCombo,
                     },
                 },
@@ -321,7 +320,6 @@ public sealed partial class UmaCustomRaceCalendarEditor
                 VerticalAlignment = VerticalAlignment.Center,
             };
             var captured = entry;
-            chipStyleCombo.IsVisible=!uaf;
             chipStyleCombo.SelectionChanged += (_, _) =>
             {
                 if (suppressEvents || chipStyleCombo.SelectedIndex < 0 || chipStyleCombo.SelectedIndex >= PerRaceRunningStyles.Length)

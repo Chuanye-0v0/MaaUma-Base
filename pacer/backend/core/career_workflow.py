@@ -392,8 +392,11 @@ def normalize(document):
                 from core.auto_trainer.larc_custom_race_catalog import normalize_running_style
                 options['running_style'] = normalize_running_style(options['running_style'])
             if options.get('race_running_styles') is not None:
-                from core.auto_trainer.larc_custom_race_catalog import normalize_race_running_styles
-                options['race_running_styles'] = normalize_race_running_styles(options['race_running_styles'])
+                if result.get('scenario_id')=='uaf':
+                    from core.uaf_cn.plan import normalize_race_styles
+                else:
+                    from core.auto_trainer.larc_custom_race_catalog import normalize_race_running_styles as normalize_race_styles
+                options['race_running_styles'] = normalize_race_styles(options['race_running_styles'])
             if options.get('custom_races') is not None:
                 from core.auto_trainer.larc_custom_race_catalog import normalize_custom_races
                 options['custom_races'] = normalize_custom_races(options['custom_races'],scenario=result.get('scenario_id','larc'))
@@ -407,7 +410,8 @@ def normalize(document):
             if preferences is not None:normalize_preferences(preferences)
             from core.auto_trainer.larc_event_library import normalize_preferences as normalize_event_preferences
             if options.get('event_preferences') is not None:
-                options['event_preferences']=normalize_event_preferences(options['event_preferences'])
+                options['event_preferences']=normalize_event_preferences(
+                    options['event_preferences'],scenario_id=result.get('scenario_id'))
             if isinstance(options.get('cut'),dict) and options['cut'].get('event_preferences') is not None:
                 options['cut']['event_preferences']=normalize_event_preferences(options['cut']['event_preferences'])
     nodes, edges = graph.get('nodes'), graph.get('edges')

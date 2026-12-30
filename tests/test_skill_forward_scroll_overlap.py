@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import subprocess
+import time
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -110,3 +112,176 @@ def test_transport_defaults_use_shared_shorter_gesture(backend):
     assert 'motionevent UP 360 500' in adb._run.call_args.args[-1]
     assert backend.adb.ADB.swipe_skill_overlap(adb, reverse=True, travel_px=490)
     assert 'motionevent UP 360 940' in adb._run.call_args.args[-1]
+
+
+@pytest.mark.parametrize('case',[
+    'advanced','delayed','static','backwards','overshoot','unsettled','points','missing_pt',
+    'cart','unknown_cart','nudge_only','other_page','other_device','stale','bad_hash','operator_stop','other_exit','acknowledged',
+])
+def test_forward_scroll_transport_readback(backend, tmp_path, monkeypatch, case):
+    import cv2
+    import numpy as np
+    live = importlib.import_module('core.autonomous_training.live')
+    perf = importlib.import_module('core.skill_ocr_performance')
+    monkeypatch.setattr(perf, 'active_harvest_ocr', lambda: {})
+    dev = object.__new__(live.AutonomousDevice)
+    dev.endpoint = backend.public.endpoint()
+    dev.output_dir = tmp_path
+    dev.context = {'mode': 'harvest', 'harvest_active': True}
+    action = 'scroll_skill_overlap'
+    stop = SimpleNamespace(is_set=lambda:False, wait=lambda _:case=='operator_stop')
+    # Fixed ink on a long synthetic list. Positive travel moves rows up.
+    data = np.random.default_rng(29).integers(0, 256, (1200, 320), dtype=np.uint8)
+    def encoded(shift):
+        image = np.full((1280,720,3),245,dtype=np.uint8)
+        image[468:956,145:465] = data[200+shift:688+shift,:,None]
+        return cv2.imencode('.png', image)[1].tobytes()
+    seq = []
+    def sample(shift):
+        raw = encoded(shift)
+        path = tmp_path/f'{len(seq)}.png'
+        path.write_bytes(raw)
+        now = int(time.time()*1000)
+        obs = dict(page='skills', endpoint=dev.endpoint, skill_list_navigation_verified=True,
+                   current_skill_points=3945, skill_list_at_bottom=False, skill_list_at_top=False,
+                   skill_cart_disabled=True, frame_sha256=hashlib.sha256(raw).hexdigest(),
+                   screenshot_path=str(path), captured_at_unix_ms=now, expires_at_unix_ms=now+30000,
+                   captured_monotonic=time.monotonic(),
+                   actions={action:dict(gesture='swipe',point=[360,860],end=[360,500])})
+        seq.append(obs)
+        return obs
+    dev._last_scroll_observation = sample(0)
+    def read(**kwargs):
+        assert kwargs['skill_scroll_only']
+        shift = {'static':0, 'backwards':-100, 'overshoot':420, 'nudge_only':12, 'unsettled':80*len(seq),
+                 'delayed':0 if len(seq)==1 else 291}.get(case,291)
+        obs = sample(shift)
+        if case=='points':obs['current_skill_points']-=1
+        if case=='missing_pt':obs['current_skill_points']=None
+        if case=='cart':obs['skill_cart_disabled']=False
+        if case=='unknown_cart':obs.pop('skill_cart_disabled')
+        if case=='other_page':obs['page']='skill_confirmation'
+        if case=='other_device':obs['endpoint']='other'
+        if case=='stale':obs['captured_monotonic']=seq[0]['captured_monotonic']
+        if case=='bad_hash':obs['frame_sha256']='0'*64
+        return obs
+    dev.capture = Mock(side_effect=read)
+    dev.command = Mock(return_value=b'')
+    if case!='acknowledged':
+        dev.command.side_effect = subprocess.CalledProcessError(1 if case=='other_exit' else 255, 'offline')
+    if case in ('advanced','delayed','acknowledged'):
+        result = dev.step(action, stop)
+        assert result['observation']==seq[-1] and result['execution_status']=='executed'
+        if case=='acknowledged':
+            assert 'scroll_reconciliation' not in result and len(seq)==2
+        else:
+            proof = result['scroll_reconciliation']
+            assert proof['exit_code']==255 and proof['reads']==(3 if case=='delayed' else 2)
+            assert proof['verified_frame_sha256']==seq[-1]['frame_sha256']
+            assert proof['overlap']['verified'] and abs(proof['overlap']['shift']-291)<=2
+    else:
+        if case=='other_exit':
+            with pytest.raises(subprocess.CalledProcessError):
+                dev.step(action,stop)
+            dev.capture.assert_not_called()
+        else:
+            reason = 'operator_stop' if case=='operator_stop' else 'skill_scroll_unverified_after_adb_255'
+            with pytest.raises(RuntimeError,match=reason):
+                dev.step(action,stop)
+        assert dev.last_action_outcome['execution_status']=='uncertain'
+        assert dev._last_scroll_observation is None
+    dev.command.assert_called_once_with('-s',dev.endpoint,'shell',backend.scroll.skill_overlap_shell())
+    assert dev.last_action_outcome['input_attempts']==1
+    assert dev.last_action_outcome['acknowledged_inputs']==int(case=='acknowledged')
+    assert len(seq)<=4
+
+
+def _partial_adapter(backend, tmp_path, monkeypatch, shifts, *, profile=None, transport='held', result='ok'):
+    import numpy as np
+    module = importlib.import_module('scripts.ug_parent_skill_purchase_batch')
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    profile = profile or backend.scroll.SKILL_OVERLAP_SWIPE['name']
+    # Same printed rows move across the viewport; footer animation is independent.
+    ink = np.random.default_rng(44).integers(0, 256, (950, 320), dtype=np.uint8)
+    images = []
+    for index, shift in enumerate([0, *shifts]):
+        if shift is None:
+            images.append(None)
+            continue
+        im = np.full((1280, 720, 3), 245, dtype=np.uint8)
+        im[468:956, 145:465] = ink[100+shift:588+shift,:,None]
+        im[963:1029, :] = index * 20
+        images.append(im)
+    adb = SimpleNamespace(screenshot=Mock(side_effect=images), swipe=Mock(return_value=True),
+                          tap=Mock(side_effect=AssertionError("unexpected input")))
+    if transport != 'fallback':
+        adb.swipe_skill_nudge = Mock(return_value=transport == 'held')
+
+    partial = dict(fresh=True, rows=[], selected_item_ids=[], current_skill_points=2523,
+                   target_candidates=[dict(item_id='gold', reason='row_partially_visible_bottom')])
+    row = dict(item_id='gold', plus_control={'x':660,'y':603}, observed_final_cost=255)
+    full = dict(fresh=result!='stale', rows=[row], current_skill_points=2523, selected_item_ids=[])
+    if result=='partial':
+        full=partial
+    if result=='wrong':
+        row['item_id']='other'
+    first = full if result=='visible' else partial
+    session=SimpleNamespace(capture=Mock(side_effect=[first,full]))
+    adapter=module._LiveBatchAdapter(adb=adb, session=session, review={}, screenshot_dir=tmp_path,
+                                    checkpoint=tmp_path/'checkpoint.json', swipe_profile=profile)
+    return adapter
+
+
+@pytest.mark.parametrize('shifts',[(110,110), (298,339,339), (290,330,330), (112,116)])
+def test_clipped_overlap_uses_held_nudge_and_binds_latest_stable_frame(backend,tmp_path,monkeypatch,shifts):
+    adapter=_partial_adapter(backend,tmp_path,monkeypatch,shifts)
+    result=adapter.capture_page(('gold',))
+    adapter.adb.swipe_skill_nudge.assert_called_once_with(reverse=False,travel_px=140)
+    adapter.adb.swipe.assert_not_called()
+    assert adapter.alignment_swipe_count==1
+    assert adapter.adb.screenshot.call_count==1+len(shifts)
+    assert adapter.session.capture.call_count==2  # Intermediate probes have no OCR.
+    assert adapter.session.capture.call_args.args[0]==tmp_path/f'batch_{len(shifts)+1:03d}.png'
+    assert adapter._reverse_pending_frame is None
+    assert result['rows'][0]['plus_control']=={'x':660,'y':603}
+    adapter.adb.tap.assert_not_called()
+
+
+@pytest.mark.parametrize('shifts,transport,result,error',[
+    ((0,0),'held','partial','partial target not fully revealed'),
+    ((100,141,182,223),'held','ok','skill_reveal_still_moving'),
+    ((110,None),'held','ok','adb_screenshot_failed'),
+    ((110,110),'held','stale','partial target not fully revealed'),
+    ((110,110),'held','wrong','partial target not fully revealed'),
+    ((),'failed','ok','skill_nudge_swipe_failed'),
+])
+def test_clipped_overlap_fails_without_stable_verified_target(backend,tmp_path,monkeypatch,
+                                                               shifts,transport,result,error):
+    adapter=_partial_adapter(backend,tmp_path,monkeypatch,shifts,transport=transport,result=result)
+    with pytest.raises((ValueError,RuntimeError),match=error):
+        adapter.capture_page(('gold',))
+    adapter.adb.swipe_skill_nudge.assert_called_once_with(reverse=False,travel_px=140)
+    adapter.adb.swipe.assert_not_called()
+    adapter.adb.tap.assert_not_called()
+    assert adapter._reverse_pending_frame is None
+    assert adapter.adb.screenshot.call_count==1+len(shifts)
+    assert adapter.session.capture.call_count==(2 if result!='ok' else 1)
+
+
+def test_clipped_legacy_transport_waits_for_stable_rows_without_held_control(backend,tmp_path,monkeypatch):
+    adapter=_partial_adapter(backend,tmp_path,monkeypatch,(290,330,330),transport='fallback')
+    assert adapter.capture_page(('gold',))['rows']
+    adapter.adb.swipe.assert_called_once_with(360,860,360,720,duration_ms=250,scaled=False)
+    assert adapter.session.capture.call_args.args[0]==tmp_path/'batch_004.png'
+    assert adapter.session.capture.call_count==2
+
+
+@pytest.mark.parametrize('profile,result,extra',[('full-page','ok',1),('reveal-bottom','ok',1),
+                                                  (None,'visible',0)])
+def test_unchanged_reveal_profiles_and_visible_rows(backend,tmp_path,monkeypatch,profile,result,extra):
+    adapter=_partial_adapter(backend,tmp_path,monkeypatch,(110,),profile=profile,result=result)
+    assert adapter.capture_page(('gold',))['rows']
+    adapter.adb.swipe_skill_nudge.assert_not_called()
+    assert adapter.adb.swipe.call_count==extra
+    assert adapter.adb.screenshot.call_count==adapter.session.capture.call_count==1+extra
+    adapter.adb.tap.assert_not_called()

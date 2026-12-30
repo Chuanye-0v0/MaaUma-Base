@@ -10,6 +10,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import time
 
 from .flow import NEXT_HANDLER, REOBSERVE, PageRoute, save_consumption
 from .notices import ManualHandoff
@@ -117,8 +118,33 @@ class PortraitCareer:
         self.log.save('state.json',candidate)
         self.state=candidate
 
+    def _watching_home(self):
+        st=self.state
+        return (st.get('returning_home') and st.get('finishing') and st.get('factor_submitted')
+                and not st.get('factor_worker') and not st.get('done'))
+
+    def _observe_route(self):
+        if not self._watching_home():
+            return self.page()
+        # Use the existing transition wait to catch a brief visit to Home.
+        # The footer only selects a frame for normal OCR and safety checks.
+        from .screen import home_layout_anchors
+        budget=.35 + getattr(self, '_return_wait', 0)
+        self._return_wait=0
+        deadline=time.monotonic()+budget
+        for _ in range(5):
+            left=max(0,deadline-time.monotonic())
+            im=self.dev.capture(min(.15,left),allow_landscape_skip=False)
+            self.log.check()
+            if time.monotonic()>=deadline or home_layout_anchors(im)[1]:
+                return self._read_page(im)
+        im=self.dev.capture(max(0,deadline-time.monotonic()),allow_landscape_skip=False)
+        return self._read_page(im)
+
     def page(self, wait=.35):
-        im=self.dev.capture(wait)
+        return self._read_page(self.dev.capture(wait))
+
+    def _read_page(self, im):
         # A pause can arrive during a capture or a full OCR pass. Check before
         # dispatching handlers, never between recording a choice and sending it.
         self.log.check()
@@ -269,7 +295,7 @@ class PortraitCareer:
                              dismiss_unowned_reversible_modal, resume_interrupted_career)
         route = PageRoute(
             checkpoint=lambda ctx: ctx.log.check(),
-            observe=lambda ctx,index:ctx.page(),limit=max_steps,
+            observe=lambda ctx,index:ctx._observe_route(),limit=max_steps,
             handlers=(handle_passive_guide, cls._loading, handler(dismiss_date_change),
                       cls._opening, cls._mid_visit, cls._finish,
                       cls._active_turn, handler(cls.route),
@@ -299,7 +325,10 @@ class PortraitCareer:
         self.idle+=1
         if self.idle>limit:
             raise _navigation_limit(self, msg)
-        self.log.wait(seconds)
+        if self._watching_home():
+            self._return_wait=seconds
+        else:
+            self.log.wait(seconds)
         return REOBSERVE
 
     def _unrecognized(self, p):

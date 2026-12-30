@@ -222,7 +222,8 @@ class StandaloneHost(PacerHost):
             return pushplus_settings.test_notification(self.root)
         if request.get('action')=='validate_event_preferences':
             from core.auto_trainer.larc_event_library import normalize_preferences
-            return {'preferences':normalize_preferences(request.get('preferences',{}))}
+            return {'preferences':normalize_preferences(
+                request.get('preferences',{}),scenario_id=request.get('scenario_id'))}
         if request.get('action')=='search_events':
             from core.auto_trainer.larc_event_catalog import search_events
             return search_events(request.get('query',''),keys=request.get('keys'),limit=request.get('limit',40))

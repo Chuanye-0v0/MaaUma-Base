@@ -406,6 +406,9 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         void SelectCharacter(UmaTraineeChoice c)
         {
             if(c==current)return;
+            if (kind=="career" && document.Str("scenario_id")=="uaf" && settings.Str("character_id")!=c.CardId
+                && settings.Parent?.Parent is JObject options)
+                UmaCustomRaceCalendarEditor.ClearUafGoalStyles(options);
             current=c;
             settings["character_id"]=c.CardId;
             if(kind=="cut")settings["validation_mode"]=!c.CutPreset;

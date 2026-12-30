@@ -61,6 +61,54 @@ def calendar(records,requested):
     return sorted(fixed),sorted(branches),schedule
 
 
+def normalize_race_styles(value, *, goals=None, schedule=None):
+    """Validate editable UAF keys, then narrow them to the frozen career at startup."""
+    from ..auto_trainer.larc_custom_race_catalog import normalize_running_style, SCENARIO_RACE_KEYS
+    if value is None or value=={}:
+        return {}
+    if not isinstance(value,dict):
+        raise ValueError('单场跑法应按比赛设置')
+    if goals is None and schedule is None:
+        # The editor can still change outfits and presets. Retain legacy L'Arc
+        # keys in shared documents, but never admit them into a UAF run.
+        allowed=set(race_map()).union(SCENARIO_RACE_KEYS)
+        turns=range(12,72)
+    else:
+        allowed=set(schedule.values())
+        turns={g['turn'] for g in goals if g['type']=='race' and 12<=g['turn']<72}
+        turns.difference_update(g['turn'] for g in goals if g['type']=='branch')
+    allowed.update(f'goal.{t}' for t in turns)
+    result={}
+    for key,raw in value.items():
+        if key not in allowed:
+            raise ValueError('单场跑法与当前马娘的目标赛或自选赛程不匹配')
+        style=normalize_running_style(raw)
+        if style is not None:
+            result[key]=style
+    return result
+
+
+def resolve_race_style(plan,turn,*,goal=False,race_id=None):
+    """Only a verified fixed goal or exact planned ID overrides the global style."""
+    from ..auto_trainer.larc_custom_race_catalog import SUPPORTED_RUNNING_STYLES
+    if type(turn) is not int or not 0<=turn<78:
+        return None
+    default=plan.get('running_style')
+    styles=plan.get('race_running_styles')
+    if isinstance(styles,dict) and 12<=turn<72:
+        key=None
+        if (goal is True and race_id is None and turn in plan.get('goals',())
+                and turn not in plan.get('branch_days',())
+                and type(plan.get('uma_id')) is int and plan.get('race_style_uma_id')==plan['uma_id']):
+            key=f'goal.{turn}'
+        elif (goal is False and isinstance(race_id,str) and turn not in plan.get('goals',())
+              and plan.get('schedule',{}).get(str(turn))==race_id):
+            key=race_id
+        if key is not None and styles.get(key) in SUPPORTED_RUNNING_STYLES:
+            return styles[key]  # Explicit keep cancels a global choice.
+    return default if default in SUPPORTED_RUNNING_STYLES else None
+
+
 def profile_for(mode,request):
     base_target=list(DEFAULTS[mode][0])
     data=request.get('target')
@@ -113,6 +161,44 @@ def outfit_evolution(policy, card_id):
         return freeze_evolution(policy, str(card_id))
     except (ValueError, OSError, KeyError, TypeError) as exc:
         raise Hold('请核对当前衣装的技能进化设置和技能资料') from exc
+
+
+def _event_skill_preferences(request, terminal):
+    """Freeze event hints for this run without changing any purchase permission."""
+    prefs=request.get('event_skill_preferences',{})
+    fields=('mode','target_skills','ignored_skills','prioritize_target_routes','target_skill_break_chain_from')
+    if not isinstance(prefs,dict) or set(prefs).difference(fields):
+        raise Hold('请核对 UAF 事件技能偏好')
+    mode=prefs.get('mode','auto')
+    if mode not in ('auto','list','custom'):
+        raise Hold('请核对 UAF 事件技能提示来源')
+    prefs=dict(prefs,mode=mode)
+    if ('prioritize_target_routes' in prefs and type(prefs['prioritize_target_routes']) is not bool
+            or any(not isinstance(prefs.get(key,[]),list) for key in ('target_skills','ignored_skills'))):
+        raise Hold('请核对 UAF 事件技能偏好')
+    if mode=='auto':
+        # Only the active end-of-career list participates, never the dated
+        # mid-career list or a stale hint list from a different mode.
+        from ..shared_skill_list import selected_skills
+        selected=selected_skills(terminal)
+        prefs.update(target_skills=selected['skill_ids'],ignored_skills=selected['avoid'])
+    if not prefs.get('target_skills') and not prefs.get('ignored_skills'):
+        return None
+    from ..auto_trainer.larc_event_library import normalize_skill_preferences
+    from .event_routes import skill_library
+    try:
+        library=skill_library()
+    except FileNotFoundError:
+        if mode=='auto':
+            return None
+        raise Hold('缺少 UAF 事件技能资料，请检查安装包') from None
+    try:
+        normalized=normalize_skill_preferences(prefs,library,from_list=mode!='custom')
+    except (ValueError,TypeError) as exc:
+        raise Hold(f'请核对 UAF 事件技能偏好：{exc}') from exc
+    if normalized['target_skills'] or normalized['ignored_skills']:
+        return {key:normalized[key] for key in fields}
+    return None
 
 
 def compile_request(request,reference=REFERENCE):
@@ -205,6 +291,22 @@ def compile_request(request,reference=REFERENCE):
         raise Hold('画面卡死重启开关无效')
     if request.get('uaf_restart_on_stall'):
         local['uaf_restart_on_stall'] = True
+    if 'running_style' in request or 'race_running_styles' in request:
+        from ..auto_trainer.larc_custom_race_catalog import normalize_running_style
+        try:
+            default=normalize_running_style(request.get('running_style'))
+            styles=normalize_race_styles(request.get('race_running_styles'),goals=goals,schedule=schedule)
+        except ValueError as exc:
+            raise Hold('请核对比赛跑法、当前马娘的目标赛和自选赛程') from exc
+        if default is not None:
+            local['running_style']=default
+        if styles:
+            local['race_running_styles']=styles
+            if any(k.startswith('goal.') for k in styles):
+                local['race_style_uma_id']=int(cid)
+    hints=_event_skill_preferences(request,learn)
+    if hints:
+        local['event_skill_preferences']=hints
     return dict(**freeze_services(request),**local,schema='maauma.uaf.plan.v1',uma_id=int(cid),name=row['name'],outfit=row['outfit'],mode=mode,
                 strategy=strategy['name'],strategy_id=strategy['id'],variant=strategy['variant'],
                 profile=profile_for(mode,request),

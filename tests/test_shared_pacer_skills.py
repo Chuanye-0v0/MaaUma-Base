@@ -1,5 +1,6 @@
 """Offline coverage for shared list snapshots across Pacer workflows and D1."""
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -287,3 +288,158 @@ def test_terminal_spend_down_never_opens_mid_or_forbidden_skills(api,enabled,ter
         assert diag.get("spend_down")
         assert selected-set(diag["listed_skill_ids"]), (selected,diag.get("spend_down_skill_ids"))
         assert selected-set(diag["listed_skill_ids"])<=set(diag["spend_down_skill_ids"])
+
+
+@pytest.fixture(scope="module")
+def terminal_cart_api():
+    with backend_imports(BACKEND):
+        from scripts.larc_d1_prerace_parts import cart
+        from core.auto_trainer.larc_target_skills import validate_target_plan
+        with backend_imports(BACKEND / "bridges/skills/backend"):
+            from core import skill_batch_purchase as d1
+            yield cart, validate_target_plan, d1
+
+
+def _cart_inventory(d1, prices, points, *, capture="a"):
+    # Use real D1 packet and plan validation. Two complete offers per synthetic page.
+    pages, offers = [], []
+    for i, (sid, cost) in enumerate(prices.items()):
+        page, row = divmod(i, 2)
+        name = f"page_{page:02d}.png"
+        if not row:
+            pages.append(dict(name=name, sha256=f"{page+1:064x}"))
+        y = 480+170*row
+        offers.append(dict(skill_id=sid, display_cost=cost, cost_basis="observed_final",
+            observed_discount_percent=10, recognition_confidence=.98,
+            identity_binding=dict(status="auto_confirmed", confidence=.98, margin=.65, evidence_dimensions=4),
+            source_evidence=[dict(source_page=name, page_index=page, row_index=row,
+                                  row_bbox=[30,y,690,y+165], fragment_only=False)]))
+    return d1.build_skill_inventory_packet(
+        capture_binding=dict(schema_version="uma.skill_capture_binding.v1", turn_id="terminal",
+            capture_sha256=capture*64, captured_at_unix_ms=1000, expires_at_unix_ms=301000, page_hashes=pages),
+        planner_observation=dict(schema_version="uma.skill_planner_observation.v1",
+            current_skill_pt=points, available_skills=offers),
+        planner_plan=dict(purchases=[], resource_checks=dict(uses_skill_points_only=True, uses_carrots=False,
+            uses_clocks=False, uses_paid_currency=False)), build_context=dict(target_mode="race"))
+
+
+def test_terminal_preferences_never_invent_a_hidden_circle_price(terminal_cart_api):
+    cart, _, _ = terminal_cart_api
+    low, upper = "cn:跟前弯道○", "cn:跟前弯道◎"
+    pool = [low] + [f"ordinary_{i}" for i in range(45)]
+    profile = dict(max_batch_size=20, rules=[])
+    diag = dict(eligible_skill_ids=pool, listed_skill_ids=pool+[upper])
+    inv = dict(allowed_action_ids=pool, candidates=[dict(skill_id=sid, display_cost=84,
+               observed_discount_percent=35) for sid in pool])
+    catalog = {"skills":[dict(skill_id=low,name_zh_cn="跟前弯道○"),
+                         dict(skill_id=upper,name_zh_cn="跟前弯道◎",relations={"lower":[low]})]}
+    known = {}
+    def estimate(target, *, owned, extra_discount_percent):
+        assert (target, owned, extra_discount_percent)==(upper, (low,), 35)
+        return {"cost_pt_range":[91,91]}
+
+    first = set(pool[:20])
+    with pytest.raises(ValueError, match="needs_revealed_circle"):
+        cart._terminal_preferences(profile,diag,inv,catalog,first,known,{},SimpleNamespace(quote_cost=estimate))
+    assert known["deferred_circles"]==[dict(lower=low,upper=upper,if_same_discount=35,estimated_step_range=[91,91])]
+    assert upper not in inv["allowed_action_ids"]
+    diag["listed_skill_ids"]=pool
+    expanded, locked = cart._terminal_preferences(profile,diag,inv,catalog,first,{}, {}, None)
+    assert expanded["max_batch_size"]==40 and locked==first and profile==dict(max_batch_size=20,rules=[])
+
+
+@pytest.mark.parametrize("case", [
+    "merge", "not_full", "reserve", "budget", "not_terminal", "omitted", "lost_first",
+    "different_capture", "different_report", "changed_price", "double_charge", "remaining_60",
+    "unseen_circle", "avoid_gold", "banned_extra", "ue_veto",
+])
+def test_terminal_cart_keeps_original_or_one_verified_extension(terminal_cart_api, tmp_path, case):
+    cart, validate_target, d1 = terminal_cart_api
+    keep = [f"first_{i}" for i in range(19)]
+    low, gold = "cn:弯道恢复○", "cn:圆弧艺术家"
+    prices = {**dict.fromkeys(keep,100), low:153, gold:306, "extra":104, "replacement":100}
+    points = 19*100 + 306 + 104 + (60 if case=="remaining_60" else 59)
+    inventory = _cart_inventory(d1, prices, points)
+    original = keep + [low] if case!="not_full" else keep
+    ids = keep + [gold, "extra"]
+    catalog = {"skills":[dict(skill_id=gold, name_zh_cn="圆弧艺术家", rarity="gold",
+                              relations={"lower":[low], "supersedes":[low]})]}
+    context = dict(terminal_build=case!="not_terminal", larc_skill_purpose="arc_target",
+                   planner_catalog="offline.json", policy=dict(max_purchase_count=20, allow_gold_without_lower=True))
+    diag = dict(enabled=True, list_only=True, terminal_build=True, mode="tiered_ladder", max_batch_size=20,
+                listed_skill_ids=list(prices), eligible_skill_ids=list(prices), prerequisites_by_target={gold:[low]})
+    profile = dict(max_batch_size=20, rules=[dict(selector=dict(kind="skill_id",value=low),mode="must_buy_if_safe")])
+    if case=="reserve": context["policy"]["reserve_skill_pt"]=60
+    if case=="budget": context["policy"]["trigger_budget"]=points-100
+    if case=="avoid_gold":
+        profile["rules"].append(dict(selector=dict(kind="skill_id",value=gold),mode="avoid"))
+    if case=="banned_extra":
+        diag["eligible_skill_ids"].remove("extra")
+        profile["rules"].append(dict(selector=dict(kind="skill_id",value="extra"),mode="avoid"))
+    if case=="unseen_circle":
+        diag["listed_skill_ids"].append("cn:京都赛场◎")
+        catalog["skills"].extend([dict(skill_id=keep[0], name_zh_cn="京都赛场○"),
+            dict(skill_id="cn:京都赛场◎", name_zh_cn="京都赛场◎", relations={"lower":[keep[0]]})])
+    if case=="lost_first": ids[0]="replacement"
+    if case=="double_charge": ids=keep+[low,gold]
+
+    source=tmp_path/"original_scan.json"
+    source.write_text(json.dumps({"inventory_packet":inventory}),encoding="utf8")
+    source_digest=hashlib.sha256(source.read_bytes()).hexdigest()
+
+    def make_report(inv, chosen):
+        plan=d1.build_skill_batch_plan(inventory=inv,selected_action_ids=chosen,decision_source="local_auto")
+        assert d1.validate_skill_batch_plan(plan,inv)[0]
+        return dict(inventory_packet=inv, batch_plan=plan, source_report_sha256=source_digest,
+                    verdict={"planner_verdict":"PLANNER_READY"})
+
+    report=make_report(inventory, original)
+    pref=tmp_path/"target_preference.json"
+    pref.write_text(json.dumps(profile),encoding="utf8")
+    rel=Path("planner/fresh_skill_dry_run.report.json")
+    (tmp_path/rel).parent.mkdir()
+    (tmp_path/rel).write_text(json.dumps(report),encoding="utf8")
+    before=deepcopy((context,diag,report))
+    original_bytes=(tmp_path/rel).read_bytes()
+    calls=[]
+
+    def replan(*, source_report_path, output_dir, build_context, preference_profile, **kwargs):
+        calls.append((source_report_path, build_context, preference_profile))
+        new_prices={**prices,"extra":105} if case=="changed_price" else prices
+        inv=_cart_inventory(d1,new_prices,points,capture="b" if case=="different_capture" else "a")
+        alt=make_report(inv,ids)
+        if case=="different_report": alt["source_report_sha256"]="e"*64
+        if case=="omitted": alt["batch_plan_omitted_action_ids"]=["extra"]
+        (output_dir/rel).parent.mkdir()
+        (output_dir/rel).write_text(json.dumps(alt),encoding="utf8")
+        return alt
+
+    api=SimpleNamespace(validate=d1.validate_skill_batch_plan, replan=replan,
+                        load_preference=lambda path:json.loads(path.read_bytes()))
+    result=cart.combine_terminal_cart(api,{"planner_report_path":source},tmp_path,context,pref,
+        diag,catalog,report,validate_target,ue_guard=lambda _:case!="ue_veto")
+    info=json.loads((tmp_path/"terminal_merge.json").read_bytes())
+    assert info["combined"]==(case=="merge"),info
+    assert report==before[2] and json.loads(pref.read_bytes())==profile
+    assert hashlib.sha256(source.read_bytes()).hexdigest()==source_digest
+    assert not list(tmp_path.glob("combine-*"))
+    if case=="merge":
+        (origin,expanded,locked),=calls
+        assert origin==source and expanded["policy"]["max_purchase_count"]==len(prices)
+        required={r["selector"]["value"] for r in locked["rules"] if r["mode"]=="must_buy_if_safe"}
+        assert required==set(keep+[gold])
+        assert result["batch_plan"]["selected_action_ids"]==ids
+        assert result["batch_plan"]["spent_skill_points"]==19*100+306+104
+        assert result["batch_plan"]["expected_remaining_skill_points"]==59
+        assert context["policy"]["max_purchase_count"]==diag["max_batch_size"]==len(prices)
+        assert json.loads((tmp_path/rel).read_bytes())==result
+    else:
+        assert result is report and (context,diag)==before[:2]
+        assert (tmp_path/rel).read_bytes()==original_bytes
+        assert not (tmp_path/"combined_preference.json").exists()
+        if case in ("not_full","reserve","budget","not_terminal","unseen_circle","avoid_gold"):
+            assert not calls
+        else:
+            assert len(calls)==1 and info["reason"] not in ("AssertionError","KeyError","TypeError")
+        if case=="unseen_circle": assert info["reason"]=="needs_revealed_circle"
+        if case=="ue_veto": assert info["reason"]=="keep_ue_review"

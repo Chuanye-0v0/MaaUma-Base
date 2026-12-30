@@ -131,7 +131,7 @@ internal static class SharedSkillUse
                 || (string?)hints["mode"] is not ("list" or "auto"))continue;
             var target=key=="cut_options" && phase["cut"] is JObject cut ? cut : phase;
             var original=target["event_preferences"] as JObject ?? phase["event_preferences"] as JObject;
-            if(original is not { Count:>0 })original=sharedDefaults;
+            if(original is not { Count:>0 })original=(string?)snapshot["scenario_id"]=="uaf"?null:sharedDefaults;
             var prefs=original?.DeepClone() as JObject ?? new JObject();
             var list=(string?)hints["mode"]=="list" ? hints["list"] as JObject : null;
             prefs["target_skills"]=new JArray(Skills(list));

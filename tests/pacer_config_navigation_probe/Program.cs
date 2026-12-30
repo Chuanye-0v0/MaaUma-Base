@@ -96,10 +96,43 @@ if(args.Contains("--review-history"))
             """{"at":"2026-12-28 13:56:06","kind":"input","purpose":"event-2"}""",
             """{"kind":"complete"}""",
             """{"kind":"input","purpose":"execute-power"}"""]);
+        void Mid(int turn,string id,int cost){
+            var mid=Path.Combine(folder,"m",$"t{turn:D2}","worker");
+            var path=Path.Combine(mid,"support_preference");
+            Directory.CreateDirectory(path);
+            var receipt=new {ok=true,stage="complete",reason="prerace_skills_learned",turn_index=turn,
+                before=new {current_skill_points=350},remaining_skill_points=350-cost,
+                selected_action_ids=new[]{id},selected_skills=new[]{new{skill_id=id,display_cost=cost}}};
+            File.WriteAllText(Path.Combine(mid,"worker_report.json"),JObject.FromObject(receipt).ToString());
+            var packet=new {schema_version="uma.skill_inventory_packet.v1",current_skill_points=350,
+                allowed_action_ids=new[]{id},candidates=new[]{new{skill_id=id,display_cost=cost}}};
+            File.WriteAllText(Path.Combine(path,"skill_inventory.packet.json"),JObject.FromObject(packet).ToString());
+        }
+        Mid(30,"cn:领跑直线○",91);
+        Mid(54,"cn:领跑直线◎",98);
         var learn=Path.Combine(folder,"learn","skills","batch_001");
         Directory.CreateDirectory(learn);
         File.WriteAllText(Path.Combine(learn,"worker_report.json"),
              """{"ok":true,"stage":"complete","reason":"race_skill_learning_verified","before":{"current_skill_points":130},"remaining_skill_points":10,"selected_action_ids":["cn:弯道恢复○"],"selected_skills":[{"skill_id":"cn:弯道恢复○","display_cost":120}]}""");
+        void Scan(string dir,int pt,string json){
+            var path=Path.Combine(dir,"transaction","race_preference");
+            Directory.CreateDirectory(path);
+            var packet=new JObject {["schema_version"]="uma.skill_inventory_packet.v1",["current_skill_points"]=pt,
+                ["allowed_action_ids"]=new JArray("cn-db:202801","cn-db:202802","cn:弯道恢复○"),
+                ["candidates"]=JArray.Parse(json)};
+            File.WriteAllText(Path.Combine(path,"skill_inventory.packet.json"),packet.ToString());
+        }
+        Scan(learn,130,"""
+        [{"skill_id":"cn-db:202801","display_cost":304,"observed_discount_percent":10,"observed_hint_level":1},
+         {"skill_id":"cn-db:202801","display_cost":304,"observed_discount_percent":10,"observed_hint_level":1},
+         {"skill_id":"cn:弯道恢复○","display_cost":120},
+         {"skill_id":"cn:样例待核","risk_flags":["partial"]}]
+        """);
+        var follow=Path.Combine(folder,"learn","skills","batch_002");
+        Directory.CreateDirectory(follow);
+        File.WriteAllText(Path.Combine(follow,"worker_report.json"),
+            """{"ok":true,"stage":"complete","reason":"no_purchase_return_verified","before":{"current_skill_points":10},"remaining_skill_points":10}""");
+        Scan(follow,10,"""[{"skill_id":"cn-db:202801","display_cost":144,"observed_discount_percent":10}]""");
         File.WriteAllText(Path.Combine(folder,"complete.json"),"""{"career_complete":true,"final_page":"home"}""");
     }
     var reviewType=typeof(UmaPacerView).Assembly.GetType("UmaCutPanel.ReviewExportView",true)!;
@@ -141,6 +174,48 @@ if(args.Contains("--review-history"))
     }
     Select("ReviewTabSkills");Shot("skills");
     Check(view.GetLogicalDescendants().OfType<TextBlock>().Any(t=>t.Text=="120 Pt"),"Actual purchased skill cost");
+    Select("ReviewTabAvailable");
+    Pump(()=>Part<TextBox>("ReviewAvailableSearch")!=null,"Available skill scans loaded");
+    string[] Observed()=>Part<ScrollViewer>("ReviewAvailableRows")!.GetLogicalDescendants()
+        .OfType<TextBlock>().Select(t=>t.Text??"").ToArray();
+    var names=Observed();
+    Check(Part<Button>("ReviewTabAvailable")!.Content!.ToString()!.Contains("5")
+        &&names.Count(n=>n=="抢占先机")==2&&names.Contains("304 Pt")&&names.Contains("144 Pt")
+        &&names.Count(n=>n=="-10%")==2,"Preserve prices across scans, resolve missing names and merge duplicate rows");
+    Check(names.Count(n=>n=="本批已学")==3&&names.Contains("待核"),"Only verified receipts count as learned");
+    Shot("available");
+    var search=Part<TextBox>("ReviewAvailableSearch")!;
+    var filter=Part<ComboBox>("ReviewAvailableFilter")!;
+    Check(names.Any(n=>n.Trim()=="经典年 4 月上")&&names.Any(n=>n.Trim()=="资深年 4 月上")&&names.Contains("合计 189 Pt"),
+        "UAF dates and separate upgrade receipts");
+    search.Text="领跑直线◎";
+    Pump(()=>Observed().Contains("91 Pt")&&Observed().Contains("98 Pt")&&!Observed().Contains("304 Pt"),
+        "Linked circle skills");
+    search.Text="初期能手";
+    Pump(()=>Observed().Contains("304 Pt")&&!Observed().Contains("领跑直线◎")&&!Observed().Contains("初期能手"),
+        "Linked gold lookup does not invent unscanned white skill");
+    search.Text="抢占";
+    Pump(()=>!Observed().Contains("弯道恢复○")&&Observed().Contains("抢占先机"),"Available skill search");
+    search.Text="抢占 弯道";
+    Pump(()=>Observed().Contains("抢占先机")&&Observed().Contains("弯道恢复○")&&!Observed().Contains("样例待核"),
+        "Space separated skill comparison");
+    search.Text="抢占";
+    filter.SelectedIndex=2;
+    Pump(()=>Observed().Contains("没有匹配的技能"),"Empty search result");
+    search.Text="";
+    Pump(()=>Observed().Contains("弯道恢复○")&&!Observed().Contains("抢占先机"),"Purchase filter");
+    filter.SelectedIndex=1;
+    Pump(()=>!Observed().Contains("弯道恢复○")&&Observed().Contains("抢占先机"),"Gold filter from catalog");
+    filter.SelectedIndex=0;
+    Select("ReviewTabSkills");
+    Check(!view.GetLogicalDescendants().OfType<TextBlock>().Any(x=>x.Text=="抢占先机"),"Learning view never imports unbought scans");
+    Select("ReviewTabAvailable");
+    Check(Part<TextBox>("ReviewAvailableSearch")==search,"Reuse current record when changing tabs");
+    historyList.SelectedItem=historyList.Items.Cast<object>().First(item=>item.GetType().GetProperty("Index")?.GetValue(item) is 2);
+    Pump(()=>view.GetLogicalDescendants().OfType<TextBlock>().Any(t=>t.Text=="暂无可学技能记录"),"Sibling has no scan history");
+    Check(Part<TextBox>("ReviewAvailableSearch")==null,"Clear previous round when selecting a sibling");
+    historyList.SelectedItem=historyList.Items.Cast<object>().First(item=>item.GetType().GetProperty("Index")?.GetValue(item) is 1);
+    Pump(()=>Part<TextBox>("ReviewAvailableSearch")!=null,"Reload available skills in original record");
     Select("ReviewTabFactors");Shot("factors");
     var words=view.GetLogicalDescendants().OfType<TextBlock>().Select(c=>c.Text??"").ToArray();
     Check(words.Contains("保留")&&words.Contains("放弃")&&words.Contains("73.6 分"),"Kept and rejected groups with scores");
@@ -155,7 +230,7 @@ if(args.Contains("--review-history"))
     reviewType.GetField("sendReview",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(view,receive);
     Select("PrepareFeedback");
     var report=Part<TextBlock>("FeedbackOutcome")!.Text!;
-    Check(report.Contains("放弃")&&report.Contains("弯道恢复○")&&report.Contains("73.6 分")&&
+    Check(!report.Contains("抢占先机")&&!report.Contains("样例待核")&&report.Contains("放弃")&&report.Contains("弯道恢复○")&&report.Contains("73.6 分")&&
         Part<TextBlock>("FeedbackSteps")!.Text!.Contains("回家"),"Preview selected run only");
     Check(!Part<Button>("SubmitFeedback")!.IsEnabled&&deliveries.Count==0,"Preview is local and opt in");
     Shot("submission");
@@ -188,7 +263,7 @@ if(args.Contains("--review-history"))
         Select("ExportReview");
         Pump(()=>Part<TextBox>("ReviewOutput")?.IsVisible==true,"Local export ready");
         var exported=File.ReadAllText(Part<TextBox>("ReviewOutput")!.Text!);
-        Check(new[]{"回家","弯道恢复○","73.6 分","放弃"}.All(exported.Contains),"Export spans the selected run");
+        Check(!exported.Contains("样例待核")&&new[]{"回家","弯道恢复○","73.6 分","放弃"}.All(exported.Contains),"Export spans the selected run");
     }
     Select("ReviewTabTurns");
     frame.Width=706;Update();Shot("compact");
@@ -200,6 +275,188 @@ if(args.Contains("--review-history"))
         Check(Part<Control>("ReviewFeedbackScroll")!.IsEffectivelyVisible,"Feedback opens");
         Select("ReviewFeedback");
     }
+    frame.Close();
+    return;
+}
+if(args.Contains("--uaf-race-styles") || args.Contains("--uaf-events"))
+{
+    if(sourceArg>=0)throw new InvalidOperationException("Use the synthetic calendar fixture alone");
+    var assets=Path.Combine(root,"pacer","backend","core","auto_trainer","assets");
+    Directory.CreateDirectory(assets);
+    var asm=typeof(UmaCustomRaceCalendarEditor).Assembly;
+    using(var catalog=asm.GetManifestResourceStream("cn_larc_custom_races_v1.json")!)
+    using(var file=File.Create(Path.Combine(assets,"cn_larc_custom_races_v1.json")))catalog.CopyTo(file);
+    File.WriteAllText(Path.Combine(uafData,"roster.json"),"""
+    {"schema":1,"entries":[{"card_id":"100601","character_id":1006,"name":"测试角色","outfit":"初始装"},
+      {"card_id":"100602","character_id":1006,"name":"测试角色","outfit":"测试服"}]}
+    """);
+    File.WriteAllText(Path.Combine(uafData,"supports.json"),"""
+    {"schema":1,"entries":[{"card_id":30001,"name":"测试支援","type":"speed","rarity":"SSR"}]}
+    """);
+    File.WriteAllText(Path.Combine(uafData,"goals.json"),"""
+    {"schema":1,"entries":[{"card_id":"100601","goals":[
+      {"turn":11,"type":"debut"},{"turn":20,"type":"condition","name":"粉丝目标"},
+      {"turn":53,"type":"race","name":"大阪杯","grade":"G1","race_id":1003},
+      {"turn":53,"type":"branch","name":"与固定目标同日的分支"},
+      {"turn":56,"type":"branch","name":"与所选加赛同日的分支"},
+      {"turn":59,"type":"race","name":"宝冢纪念","grade":"G1","race_id":1012,"description":"宝冢纪念中取得第 1 名"},
+      {"turn":71,"type":"race","name":"中山大奖赛","grade":"G1","race_id":1023},
+      {"turn":73,"type":"final","name":"URA预选赛"}]},
+      {"card_id":"100602","goals":[{"turn":59,"type":"race","name":"同日目标","grade":"G1","race_id":1012}]}]}
+    """);
+    const string extra="race.1008.senior.05.first", path="policies.default.career_options";
+    var raceBuild=UmaWorkflowLibraryModel.CreateBlankBuild("跑法测试",null);
+    raceBuild["scenario_id"]="uaf";raceBuild["purpose_id"]="parent_career";
+    raceBuild["recipe"]!["setup"]!["character_id"]="100601";
+    raceBuild["recipe"]!["custom_races"]=new JArray(extra);
+    var doc=UmaWorkflowLibraryModel.CompileV2(raceBuild,"parent_career");
+    var opts=(JObject)doc.SelectToken(path)!;
+    var make=asm.GetType("MFAAvalonia.Helper.UafRunOptions",true)!
+        .GetMethod("BuildRequest",BindingFlags.Static|BindingFlags.NonPublic)!;
+    JObject Request(JObject d)=>(JObject)make.Invoke(null,[d,"127.0.0.1:65535",true,"离线",root])!;
+    var oldRequest=Request(doc);
+    if(args.Contains("--uaf-events"))
+    {
+        var refreshEvents=asm.GetType("MFAAvalonia.Helper.SharedSkillUse",true)!
+            .GetMethod("RefreshForStartWithDefaults",BindingFlags.Static|BindingFlags.NonPublic)!;
+        JObject LaunchEvents() => Request((JObject)refreshEvents.Invoke(null,[doc,
+            JObject.Parse("""{"conserve_energy":false,"manual_choices":{"17":4},"target_skills":["cn:旧数据"]}""")])!);
+        const string field="event_skill_preferences";
+        Check(oldRequest[field]==null && LaunchEvents()[field]==null,"Unconfigured UAF leaves the request unchanged");
+        var eventDraft=JObject.Parse("""
+        {"manual_choices":{"42":2},"conserve_energy":false,"target_skills":["cn-db:210301"],"ignored_skills":["cn:耳边风"],
+         "prioritize_target_routes":false,"target_skill_break_chain_from":"classic_10_second","with_priority":["神鹰"],
+         "mei_unlock_policy":{"mode":"gamble_when_low"}}
+        """);
+        opts["event_preferences"]=eventDraft;
+        var legacyRequest=LaunchEvents();
+        Check((string?)legacyRequest[field]?["mode"]=="custom" && (string?)legacyRequest.SelectToken(field+".target_skills[0]")=="cn-db:210301" &&
+            (bool?)legacyRequest[field]?["prioritize_target_routes"]==false && (string?)legacyRequest[field]?["target_skill_break_chain_from"]=="classic_10_second",
+            "Legacy UAF custom targets and break-chain rules");
+        Check((int?)legacyRequest["event_choices"]?["42"]==2 && (bool?)legacyRequest["conserve_energy"]==false &&
+            legacyRequest[field]!.Count()==5 && legacyRequest[field]!["with_priority"]==null && legacyRequest["mei_unlock_policy"]==null,
+            "Only shared hints, manual choices and energy reach UAF");
+        var storedHints=JObject.Parse("""{"mode":"list","list":{"id":"hint_list","through":2,"tiers":[],"avoid":[]}}""");
+        opts["event_skill_hints"]=storedHints;
+        var byList=LaunchEvents()[field]!;
+        Check((string?)byList["mode"]=="list" &&
+            byList["target_skills"]!.Values<string>().SequenceEqual(["cn:弧线大师","cn:速度之星"]) &&
+            (string?)byList["ignored_skills"]?[0]=="cn:耳边风","Use latest saved list, cutoff and exclusions");
+        storedHints["list"]!["id"]="missing";
+        var missingHints=LaunchEvents()[field]!;
+        Check((string?)missingHints["mode"]=="list"&&!missingHints["target_skills"]!.Any()&&!missingHints["ignored_skills"]!.Any(),
+            "Deleted list remains explicitly empty");
+        storedHints["mode"]="auto";
+        var autoHints=LaunchEvents()[field]!;
+        Check((string?)autoHints["mode"]=="auto" && autoHints.Count()==3 && autoHints["target_skills"]==null &&
+            (bool?)autoHints["prioritize_target_routes"]==false,"Automatic hints use terminal policy, not stale custom picks");
+        storedHints["mode"]="custom";
+        Check(JToken.DeepEquals(LaunchEvents(),legacyRequest),"Switching back to custom preserves draft targets");
+        opts.Remove("event_preferences");
+        Check((string?)LaunchEvents()[field]?["mode"]=="custom" && !LaunchEvents()[field]!["target_skills"]!.Any(),"Explicit empty custom stays empty");
+        storedHints["mode"]="list";
+        var standalone=LaunchEvents();
+        Check((bool?)standalone["conserve_energy"]==true && standalone["event_choices"]==null,"UAF cannot inherit standalone L'Arc defaults");
+        var eventEdit=new EventPreferenceEditor(root,bridge,_=>{},collapseAfterSave:false);
+        void Scenario(bool arc)=>typeof(EventPreferenceEditor).GetMethod("SetLarcEventRules",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(eventEdit,[arc]);
+        var tabsHost=new EventSettingsTabs(eventEdit);
+        var eventWindow=new Window {Width=1080, Height=845,Content=tabsHost};
+        eventWindow.Show();
+        Scenario(false);
+        JObject? modifiedPrefs=null;
+        JObject? modeDraft=new JObject {["mode"]="auto"};
+        eventEdit.BindWorkflowSkillHints(()=>modeDraft,x=>modeDraft=x);
+        eventEdit.BindWorkflowProfile(()=>eventDraft,x=>modifiedPrefs=x,()=>"UAF");
+        void LayoutEvents(){Dispatcher.UIThread.RunJobs();eventWindow.UpdateLayout();}
+        T E<T>(string name) where T:Control=>tabsHost.GetLogicalDescendants().OfType<T>().Single(c=>c.Name==name);
+        LayoutEvents();
+        var eventMode=E<ComboBox>("EventSkillHintMode");
+        var keepHints=E<CheckBox>("EventPreserveTargets");
+        var startBreak=E<ComboBox>("EventTargetBreakChainFrom");
+        Check(modifiedPrefs==null && eventMode.IsEffectivelyVisible && keepHints.IsEffectivelyVisible && startBreak.IsEffectivelyVisible &&
+            !E<Control>("LarcSpecialEvents").IsEffectivelyVisible && !E<Control>("EventInlineWithCard").IsEffectivelyVisible &&
+            !E<Control>("MeiUnlockGamble").IsEffectivelyVisible,"UAF shows only supported controls without writing an old draft");
+        Check(!startBreak.IsEnabled && !startBreak.Items.Cast<string>().Any(x=>x.Contains("远征")||x.Contains("首凯")),"UAF break dates are scenario-neutral");
+        eventMode.SelectedIndex=1; LayoutEvents();
+        Check(E<Control>("EventHintListFields").IsEffectivelyVisible && (string?)modeDraft?["mode"]=="list","Event list mode visible");
+        eventMode.SelectedIndex=2; LayoutEvents();
+        Check(E<Control>("EventCustomHints").IsEffectivelyVisible && !E<Control>("EventMilePreset").IsEffectivelyVisible &&
+            (string?)modeDraft?["mode"]=="custom","Event custom mode visible without L'Arc preset");
+        keepHints.IsChecked=true;startBreak.SelectedIndex=1;
+        Check((bool?)modifiedPrefs?["prioritize_target_routes"]==true &&
+              (string?)modifiedPrefs?["target_skill_break_chain_from"]=="off" &&
+              (string?)modifiedPrefs?["target_skills"]?[0]=="cn-db:210301","UAF editor writes target settings and retains UAF skill IDs");
+        Scenario(true); LayoutEvents();
+        Check(E<Control>("LarcSpecialEvents").IsEffectivelyVisible && E<Control>("EventMilePreset").IsEffectivelyVisible &&
+            startBreak.Items.Cast<string>().Any(x=>x.Contains("首凯")),"L'Arc event controls restored when switching back");
+        eventWindow.Close();
+        return;
+    }
+    var calendar=new UmaCustomRaceCalendarEditor(opts,"career","Run",()=>{},uaf:true);
+    var frame=new Window{Width=1190,Height=825,Content=new Border{Padding=new Thickness(12),Child=calendar}};
+    void Tick(){for(int i=0;i<3;i++){Dispatcher.UIThread.RunJobs();frame.UpdateLayout();}}
+    T Get<T>(string suffix) where T:Control=>calendar.GetLogicalDescendants().OfType<T>().Single(c=>c.Name=="Run"+suffix);
+    void SelectDay(string suffix){Get<Button>(suffix).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Tick();}
+    void Pick(string suffix,int index){
+        var c=Get<ComboBox>(suffix);
+        Check(c.IsEffectivelyVisible&&c.IsEffectivelyEnabled&&c.Bounds.Width>0,"Editable "+suffix);
+        c.SelectedIndex=index;Tick();
+    }
+    frame.Show();Tick();
+    SelectDay("CalYearTab3");SelectDay("CalSlot_59");
+    Check(Get<ComboBox>("GoalTurnStyleCombo").SelectedIndex==0 && oldRequest["running_style"]==null
+        &&oldRequest["race_running_styles"]==null&&JToken.DeepEquals(oldRequest,Request(doc)),"Opening a UAF goal keeps old requests unchanged");
+    Pick("RunningStyleCombo",1);
+    Pick("GoalTurnStyleCombo",2);
+    foreach(var size in new[]{(1190,825),(790,840),(604,1100)}){
+        frame.Width=size.Item1;frame.Height=size.Item2;Tick();
+        var combo=Get<ComboBox>("GoalTurnStyleCombo");
+        var host=Get<StackPanel>("ActiveTurnListPanel");
+        var pos=combo.TranslatePoint(default,host)!.Value;
+        Check(combo.SelectedIndex==2 && pos.X>=0 && pos.X+combo.Bounds.Width<=host.Bounds.Width+1,
+            "Goal picker fits at "+size.Item1);
+        if(args.Contains("--render")){
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(2);Tick();
+            using var shot=frame.CaptureRenderedFrame()!;
+            shot.Save(Path.Combine(output,"race-goal-"+size.Item1+".png"));
+        }
+    }
+    SelectDay("CalSlot_53");
+    Check(!Get<ComboBox>("GoalTurnStyleCombo").IsVisible
+        &&Get<StackPanel>("ActiveTurnListPanel").GetLogicalDescendants().OfType<TextBlock>().Any(t=>t.Text=="大阪杯"),
+        "A branch on the same day keeps the fixed goal card but disallows its override");
+    SelectDay("CalSlot_56");Pick("TurnRaceStyle_"+extra.Replace('.','_'),3);
+    SelectDay("RightTabSelected");
+    Check(Get<ComboBox>("ChipStyle_"+extra.Replace('.','_')).SelectedIndex==3,"Add-on race run style synced across views");
+    Pick("ChipStyle_"+extra.Replace('.','_'),5);
+    UmaWorkflowLibraryModel.CaptureV2(raceBuild,"parent_career",doc);
+    var reopened=UmaWorkflowLibraryModel.CompileV2(JObject.Parse(raceBuild.ToString()),"parent_career");
+    var request=Request(reopened);
+    Check((string?)request["running_style"]=="leader" && request["race_running_styles"] is JObject {Count:2} map
+        && (string?)map["goal.59"]=="front" && (string?)map[extra]=="keep"
+        && JToken.DeepEquals(request["races"],oldRequest["races"]),"Goal and explicit keep survive save, reload and request");
+    JObject? switched=null;
+    var deckView=new UmaWorkflowRunConfigurationEditor(reopened,value=>switched=value,section:"deck");
+    deckView.GetLogicalDescendants().OfType<Button>().Single(b=>b.Name?.EndsWith("Outfit100602")==true)
+        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    var next=Request(switched!);
+    Check((string?)next["character_id"]=="100602" && next["race_running_styles"] is JObject {Count:1} retainedStyles
+        && (string?)retainedStyles[extra]=="keep" && (string?)next["running_style"]=="leader",
+        "Changing trainee clears same-day goal overrides, keeps default and active extra");
+    var stale=(JObject)reopened.SelectToken(path+".race_running_styles")!;
+    foreach(var id in new[]{"goal.11","goal.20","goal.53","goal.56","goal.73","scenario.derby","race.1012.classic.06.second"})stale[id]="back";
+    Check(JToken.DeepEquals(Request(reopened),request),"Exclude ambiguous goal days, non-races, unselected races and L'Arc keys, preserve active race IDs");
+    SelectDay("RemoveChip_"+extra.Replace('.','_'));SelectDay("RightTabTurn");SelectDay("CalSlot_59");
+    Check(opts["race_running_styles"] is JObject {Count:1},"Removing an extra race keeps goal style");
+    opts.Remove("custom_races");
+    Pick("GoalTurnStyleCombo",0);
+    Check(opts["race_running_styles"]==null && opts["custom_races"]==null && Request(doc)["race_running_styles"]==null,
+        "Inherit omits overrides without introducing a new schedule");
+    var larc=new JObject();
+    calendar=new UmaCustomRaceCalendarEditor(larc,"career","Run",()=>{});
+    frame.Content=calendar;Tick();
+    SelectDay("CalYearTab3");SelectDay("CalSlot_59");Pick("GoalTurnStyleCombo",4);
+    Check((string?)larc["race_running_styles"]?["scenario.takarazuka"]=="back","Existing L'Arc key remains unchanged");
     frame.Close();
     return;
 }

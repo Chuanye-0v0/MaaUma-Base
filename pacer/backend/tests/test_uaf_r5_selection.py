@@ -132,6 +132,74 @@ def test_r6_parent_uses_current_legal_menu_and_reports_actual_version(tmp_path, 
     assert fallback['risk_limit'] == 10 and fallback['dynamic_risk'] is False
 
 
+def test_uaf_follow_terminal_freezes_only_active_tiers_and_exclusions(tmp_path,monkeypatch):
+    from core.uaf_cn import event_routes
+    from core.career_runtime.screen import Hold
+
+    class Skills:
+        def get(self,key):
+            if key in ('cn:专注力','cn:抢先','cn:弯道恢复○','cn-db:202801'):
+                return {'skill_id':key}
+            if key=='抢占先机':
+                return {'skill_id':'cn-db:202801'}
+            raise ValueError('skill_identity_unknown')
+
+    monkeypatch.setattr(event_routes,'skill_library',Skills)
+    req=example(tmp_path,'parent','uaf.w2.parent')
+    req['event_choices']={'809001004':2}
+    binding=dict(id='e',name='测试',through=2,
+                 tiers=[dict(skills=['cn:专注力','cn:抢先']),dict(skills=['cn:专注力','抢占先机']),
+                        dict(skills=['cn:弯道恢复○'])],avoid=['cn:抢先'])
+    req.update(finish='list',skill_list=binding)
+    plan=compile_request(req,reference=tmp_path)
+    assert plan['max_risk']==9
+    assert plan['event_choices']==req['event_choices']
+    assert plan['event_skill_preferences']==dict(mode='auto',target_skills=['cn:专注力','cn-db:202801'],
+        ignored_skills=['cn:抢先'],prioritize_target_routes=True,target_skill_break_chain_from='senior_4_second')
+    # Event hints must never widen purchase or enable a disabled list.
+    assert plan['skill_list']['through']==2 and plan['skill_list']['avoid']==['cn:抢先']
+    assert 'event_skill_preferences' not in compile_request(dict(req,finish='manual'),reference=tmp_path)
+    req['event_skill_preferences']=dict(mode='auto',prioritize_target_routes=False,
+                                        target_skill_break_chain_from='off',target_skills=['cn:弯道恢复○'])
+    auto=compile_request(req,reference=tmp_path)['event_skill_preferences']
+    assert auto['target_skills']==plan['event_skill_preferences']['target_skills']
+    assert not auto['prioritize_target_routes'] and auto['target_skill_break_chain_from']=='off'
+    for mode in ('list','custom'):
+        req['event_skill_preferences']=dict(mode=mode,target_skills=[],ignored_skills=[])
+        assert 'event_skill_preferences' not in compile_request(req,reference=tmp_path)
+        req['event_skill_preferences'].update(target_skills=['cn:弯道恢复○'],ignored_skills=['cn:专注力'])
+        other=compile_request(req,reference=tmp_path)
+        assert other['event_skill_preferences']['target_skills']==['cn:弯道恢复○']
+        assert other['event_skill_preferences']['ignored_skills']==['cn:专注力']
+        assert other['skill_list']==plan['skill_list']
+    binding['tiers'][0]['skills'].clear()
+    assert plan['event_skill_preferences']['target_skills'][0]=='cn:专注力'
+    for invalid in (None,[],dict(mode='invalid'),dict(mode='list',ignored_skills='bad'),
+                    dict(mode='auto',prioritize_target_routes=1),dict(mode='auto',unknown=1),
+                    dict(mode='custom',target_skills=['cn:不存在']),
+                    dict(mode='custom',target_skills=['抢占先机'],ignored_skills=['cn-db:202801']),
+                    dict(mode='custom',target_skills=['cn:抢先'],target_skill_break_chain_from='senior_13_first')):
+        with pytest.raises(Hold):
+            compile_request(dict(req,event_skill_preferences=invalid),reference=tmp_path)
+
+
+def test_uaf_skill_validation_does_not_change_arc_catalog(monkeypatch):
+    from core.auto_trainer import larc_event_library as arc
+    from core.uaf_cn import event_routes
+    from types import SimpleNamespace
+    def resolve(k):
+        if k=='cn-db:202801':return dict(skill_id=k)
+        raise ValueError('skill_identity_unknown')
+    def missing(k):
+        raise ValueError('skill_identity_unknown')
+    monkeypatch.setattr(event_routes,'skill_library',lambda:SimpleNamespace(get=resolve))
+    monkeypatch.setattr(arc,'default_library',lambda:SimpleNamespace(skills=SimpleNamespace(get=missing)))
+    saved=dict(target_skills=['cn-db:202801'],manual_choices={'809001004':1})
+    assert arc.normalize_preferences(saved,scenario_id='uaf')['target_skills']==['cn-db:202801']
+    with pytest.raises(ValueError):
+        arc.normalize_preferences(saved)
+
+
 def test_r65_respects_terminal_ue_opt_in_and_locked_strategy(tmp_path):
     request = example(tmp_path, 'parent', 'uaf.r65.gauge_ue')
     request.update(finish='list', skill_list=dict(id='example', name='测试', skill_ids=['1001']))
