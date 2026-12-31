@@ -399,7 +399,7 @@ internal sealed class UafRunOptions
             if (perRace.HasValues) request["race_running_styles"] = perRace;
         }
         if(parent && lastBet?.Value is string mode)request[UafLastBet.Key]=mode;
-        if(config["parent_rotation"] is JObject rotation && rotation.Value<string>("mode") is string rotMode && rotMode.Length>0 && rotMode!="current")
+        if((setup["parent_rotation"] as JObject ?? config["parent_rotation"] as JObject) is JObject rotation && rotation.Value<string>("mode") is string rotMode && rotMode.Length>0 && rotMode!="current")
             request["parent_rotation"]=rotation.DeepClone();
         if(proposedFanRace!=null&&selected.ContainsValue(proposedFanRace))request["fan_race"]=proposedFanRace;
         if(finish.SelectedIndex==2){

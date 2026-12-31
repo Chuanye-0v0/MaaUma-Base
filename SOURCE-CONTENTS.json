@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.47",
+  "based_on_version": "0.8.48",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -2596,6 +2596,7 @@
     "pacer/backend/core/uaf_cn/policy.py",
     "pacer/backend/core/uaf_cn/presets.py",
     "pacer/backend/core/uaf_cn/projection.py",
+    "pacer/backend/core/uaf_cn/quota_race.py",
     "pacer/backend/core/uaf_cn/races.py",
     "pacer/backend/core/uaf_cn/skills.py",
     "pacer/backend/core/uaf_cn/training.py",
@@ -3376,6 +3377,7 @@
     "tests/test_uaf_n1_takeover.py",
     "tests/test_uaf_n1l_ace.py",
     "tests/test_uaf_n1p0_public.py",
+    "tests/test_uaf_quota_race.py",
     "tests/test_uaf_restricted_policy.py",
     "tests/test_uaf_restricted_training.py",
     "tests/test_uaf_stop_feedback_0838.py",
@@ -3386,6 +3388,7 @@
     "tests/test_unified_stop_feedback.py",
     "tests/test_updater_bootstrap_allowlist.py",
     "tests/test_user_date_race_skills.py",
+    "tests/test_v0848_ticket_fixes.py",
     "tests/test_w6_pacer_split_compat.py",
     "tests/test_w7_advance_split_compat.py",
     "tests/test_w7_desktop_and_racing_compat.py",

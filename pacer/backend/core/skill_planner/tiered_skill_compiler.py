@@ -165,7 +165,7 @@ def normalize_ladder_policy(value=None) -> dict:
     if not isinstance(gw_raw, dict) or set(gw_raw) - _GROUNDWORK_KEYS:
         raise ValueError("arc_policy_groundwork_gate_invalid")
     groundwork_gate = {
-        "enabled": _require_bool(gw_raw.get("enabled", True), "arc_policy_groundwork_enabled_invalid"),
+        "enabled": _require_bool(gw_raw.get("enabled", False), "arc_policy_groundwork_enabled_invalid"),
         "min_sources": _require_int_range(
             gw_raw.get("min_sources", 3), 1, 6, "arc_policy_groundwork_min_sources_invalid"
         ),

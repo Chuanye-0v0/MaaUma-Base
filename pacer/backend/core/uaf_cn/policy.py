@@ -129,7 +129,9 @@ def assemble_board(plan, state, hud, tabs, grid):
     # A badge alone cannot identify a friend during a deckless takeover.
     # Accept only this career's unlock choice or a completed outing in that case.
     observed_chain = (not cards and state.get('observed_only') is True
-                      and not state.get('locked_deck') and ryoka_unlocked(state))
+                      and not state.get('locked_deck')
+                      and (ryoka_unlocked(state) if state.get('non_ryoka_friend') is True
+                           else ryoka_unlocked(state, hud)))
     unlocked = observed_chain or (has_ryoka and ryoka_unlocked(state, hud))
     # The outing list still owns node selection and confirmation. A negative
     # list observation excludes this turn, not the rest of the chain.

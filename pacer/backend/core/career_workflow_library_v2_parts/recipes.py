@@ -45,6 +45,7 @@ SETUP_KEYS = (
     'validation_character_name',
     'support_deck',
     'parent_selection',
+    'parent_rotation',
     'borrow_card_id',
     'borrow_min_level',
     'borrow_min_break',

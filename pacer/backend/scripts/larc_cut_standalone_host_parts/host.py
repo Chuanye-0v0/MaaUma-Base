@@ -247,6 +247,12 @@ class StandaloneHost(PacerHost):
         if request.get('action')=='probe_device':
             self._require_adb()
             return capture_probe(self._connection)
+        if request.get('action')=='capture_parent_picker_slot':
+            if state in ACTIVE:
+                return {'ok':False,'message':'当前育成正在运行，请暂停或结束后再读取当前种马画面。'}
+            self._require_adb()
+            from .diagnostics import capture_parent_picker_slot
+            return capture_parent_picker_slot(self._connection, expected_source=request.get('expected_source'))
         if (action in {'resume_manual_handoff','end_manual_handoff_task','update_manual_handoff_plan'}
                 and (not self._center_enabled or mode!='career')):
             raise ValueError('人工交接及暂停计划仅用于育成中心的普通育成。')

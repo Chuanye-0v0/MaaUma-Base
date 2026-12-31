@@ -24,6 +24,23 @@ BLOCK = re.compile(r'确认支付|购买确认|购买宝石|确定购买|是否�
                    r'确认出售|回复训练值|使用道具确认|训练值不足|借用确认')
 
 
+def _friend_borrow_authorized(plan, state):
+    """True only when this unstarted plan explicitly authorizes borrowing a friend parent."""
+    if not isinstance(plan, dict) or (isinstance(state, dict) and state.get('entered')):
+        return False
+    rotation = plan.get('parent_rotation')
+    if isinstance(rotation, dict):
+        rot_state = (state or {}).get('parent_rotation_state') or {}
+        if (rot_state.get('active_role') != 'fallback'
+                and not (isinstance(state, dict) and state.get('active_parent_selection'))
+                and (((rotation.get('primary') or {}).get('right') or {}).get('source') == 'friend')):
+            return True
+    selection = plan.get('parent_selection')
+    if isinstance(selection, dict) and (selection.get('right') or {}).get('source') == 'friend':
+        return True
+    return False
+
+
 def _guard_connection(p, in_story):
     """Classify the overlay before the story or setup behind it can receive input."""
     text = p.text.replace('|', '').replace('登陆', '登录')
@@ -162,6 +179,9 @@ class PortraitCareer:
             protected=PROMPT.sub('',protected)
             if self.state.get('refill_flow',{}):
                 protected=protected.replace('使用道具确认','')
+        if ('借用确认' in protected and _friend_borrow_authorized(self.plan, self.state)
+                and not p.has('宝石|购买|支付|充值|商城|商店|使用道具|回复训练值|删除|放弃')):
+            protected = protected.replace('借用确认', '')
         if BLOCK.search(protected):
             if PROMPT.search(p.text) and not BLOCK.search(PROMPT.sub('',p.text)):
                 raise Hold('开局 TP 不足或不允许补给，已暂停，未重复消费')

@@ -47,6 +47,31 @@ def capture_probe(config):
         device.close()
 
 
+def capture_parent_picker_slot(config, *, expected_source=None):
+    """Read-only single-frame capture of the green-ring-selected parent card in the picker."""
+    import time
+    from core.adb import ADB
+    from core.career_runtime.screen import Page, canonical
+    from core.uaf_capture.cn_probe import analyze_frame, build_ocr
+    from core.uaf_cn.opening import parse_selected_parent_from_picker
+
+    device = ADB(port=config['adb_port'])
+    try:
+        if not device.connect():
+            return {'ok': False, 'reason': 'adb_connect_failed', 'message': 'ADB 连接失败，请检查模拟器是否已启动。'}
+        frame = device.read_frame(deadline=time.monotonic() + 10.)
+        if frame is None or getattr(frame, 'size', 0) == 0:
+            return {'ok': False, 'reason': 'capture_empty', 'message': '未能取得模拟器画面，请稍后重试。'}
+        im = canonical(frame)
+        info = analyze_frame(im, ocr=build_ocr())
+        page = Page(im, info)
+        return parse_selected_parent_from_picker(page, expected_source=expected_source)
+    except Exception as exc:
+        return {'ok': False, 'reason': 'capture_error', 'message': f'读取失败：{exc}'}
+    finally:
+        device.close()
+
+
 def runtime_capture_info(snapshot, root):
     """Show the last completed capture, using its text report without device I/O."""
     last=(snapshot.get('record') or {}).get('last_turn') or {}

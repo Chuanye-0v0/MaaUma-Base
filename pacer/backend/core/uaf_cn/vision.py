@@ -105,12 +105,12 @@ def parse_turn(text, remaining=None, *, expected=None, countdown=None):
             return offset + 2*(int(m[2])-1) + int(m[3] in '下后')
     if '总决赛' in date or 'URA' in date:
         stage = 72 if re.search('预赛|预选', date) else 74 if re.search('半决赛|准决赛', date) else 76
-        if expected in (stage, stage+1):
-            return expected
         if '比赛日' in date:
-            return stage+1
-        if remaining == 1 and re.search('预赛|预选|半决赛|URA.*决赛', date):
+            return stage + 1
+        if remaining == 1 and re.search('预赛|预选|半决赛|准决赛|URA.*决赛', date):
             return stage
+        if expected in (stage, stage + 1):
+            return expected
     return None
 
 

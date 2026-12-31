@@ -168,7 +168,7 @@ public sealed class PacerProfileManagerWindow : Window
             });
             headerActions.Children.Add(importConfigBtn);
         }
-        if (this.onExportConfigPath != null && !StrategyPackCatalog.IsSessionLaunch)
+        if (this.onExportConfigPath != null)
         {
             exportConfigBtn = new Button
             {

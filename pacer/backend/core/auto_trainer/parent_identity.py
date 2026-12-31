@@ -145,9 +145,23 @@ def prepare_parent_target(entry, *, source='own', evidence=None):
     if not isinstance(entry, dict) or source not in ('own', 'friend'):
         raise ValueError('请从自有或已有好友中指定种马。')
     target = _fingerprint(entry)
-    if not (target.get('variant_id') or target.get('character_id') or target.get('character_name')):
+    is_lightweight = (
+        entry.get('capture_mode') == 'picker_lightweight'
+        and isinstance(target.get('score'), int)
+        and 1 <= target['score'] <= 999999
+    )
+    if not (target.get('variant_id') or target.get('character_id') or target.get('character_name') or is_lightweight):
         raise ValueError('请指定种马角色或衣装，本地成品编号不能单独用于游戏选马。')
     target['source'] = source
+    if is_lightweight:
+        target['capture_mode'] = 'picker_lightweight'
+        slot_idx = entry.get('preferred_slot_index')
+        if type(slot_idx) is int and 0 <= slot_idx < 100:
+            target['preferred_slot_index'] = slot_idx
+        if source == 'friend':
+            owner_name = _text(entry.get('owner_name'))
+            if owner_name:
+                target['owner_name'] = owner_name[:64]
     if entry.get('entry_id'):
         identifier = str(entry['entry_id'])
         if re.fullmatch(r'[a-zA-Z0-9_-]{1,96}', identifier):

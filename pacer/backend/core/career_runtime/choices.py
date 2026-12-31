@@ -66,19 +66,40 @@ def _offset(old,new):
     """Align the two overlapping views, ignoring the fixed header, rail and footer."""
     prev,current=_content(old),_content(new)
     a,b=_bar(old),_bar(new)
-    if a is None or b is None or b[0]<=a[0]:
+    if a is None or b is None:
+        raise Hold('选项效果没有滚动，未选择')
+    if b[0]<=a[0]:
+        if a[1]>=440 and b[1]>=440:
+            still = cv2.matchTemplate(prev[4:-4], current[4:-4], cv2.TM_CCOEFF_NORMED)
+            if float(cv2.minMaxLoc(still)[1]) >= 0.92:
+                return 0
         raise Hold('选项效果没有滚动，未选择')
     expected=round((b[0]-a[0])*len(prev)/(a[1]-a[0]+1))
     lo=max(1,expected-25)
     hi=min(len(prev)-52,expected+25)
+    if hi>=lo:
+        crop=current[4:len(prev)-hi-4]
+        scores=cv2.matchTemplate(prev[4+lo:len(prev)-4],crop,cv2.TM_CCOEFF_NORMED)
+        score,(_,shift)=cv2.minMaxLoc(scores)[1::2]
+        if score>=.80:
+            return lo+shift
+    for lo_w, hi_cap, thresh in ((0, 160, 0.90), (160, 320, 0.92)):
+        hi_w = min(len(prev) - 52, hi_cap)
+        if hi_w < lo_w or (lo_w > 0 and len(prev) <= 360):
+            continue
+        crop_w = current[4:len(prev) - hi_w - 4]
+        if crop_w.shape[0] < 16:
+            continue
+        hay_w = prev[4 + lo_w:len(prev) - 4]
+        if hay_w.shape[0] < crop_w.shape[0]:
+            continue
+        scores_w = cv2.matchTemplate(hay_w, crop_w, cv2.TM_CCOEFF_NORMED)
+        score_w, (_, shift_w) = cv2.minMaxLoc(scores_w)[1::2]
+        if score_w >= thresh:
+            return lo_w + shift_w
     if hi<lo:
         raise Hold('选项效果分页缺少重叠')
-    crop=current[4:len(prev)-hi-4]
-    scores=cv2.matchTemplate(prev[4+lo:len(prev)-4],crop,cv2.TM_CCOEFF_NORMED)
-    score,(_,shift)=cv2.minMaxLoc(scores)[1::2]
-    if score<.80:
-        raise Hold('无法核对选项效果分页，未选择')
-    return lo+shift
+    raise Hold('无法核对选项效果分页，未选择')
 
 
 def effects(p, more=()):
@@ -90,6 +111,8 @@ def effects(p, more=()):
     boundary=0
     for prior,new in zip([p,*more],more):
         shift=_offset(prior,new)
+        if shift <= 0:
+            continue
         start=offset+len(_content(p))-shift//2
         labels.extend((s,y-380+offset) for s,x,y in prior.labels
                       if boundary <= y-380+offset < start and 27<=x<687)

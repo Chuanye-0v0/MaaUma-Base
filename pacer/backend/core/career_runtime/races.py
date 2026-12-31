@@ -129,9 +129,12 @@ def fan_gap(p, *, from_warning=False):
     banner = ''.join(s for s,x,y in p.labels if 135 <= x < 711 and 60 <= y < 141)
     if '已达成' in banner or '目标达成' in banner:
         return None
-    if not from_warning and not re.search(r'获得[0-9,]+名?粉丝|粉丝(?:达到|数达到|数目标)',banner):
+    has_fan_text = bool(re.search(r'获得[0-9,]+名?粉丝|粉丝(?:达到|数达到|数目标)|粉丝', banner))
+    if not from_warning and not has_fan_text:
         return None
-    matched = re.search(r'(?:达成|参赛)条件剩余([1-9][0-9,]*)人', banner)
+    matched = re.search(r'(?:达成|参赛)条件剩余\s*([1-9][0-9,]*)人', banner)
+    if not matched and (from_warning or has_fan_text):
+        matched = re.search(r'(?:还差|还需|剩余)\s*([1-9][0-9,]*)人', banner)
     return int(matched[1].replace(',','')) if matched else None
 
 

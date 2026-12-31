@@ -155,6 +155,9 @@ def _resolve_personal(personal, reference, roster, card, events, warnings):
             candidates = []
         matches = [sid for sid in {str(value) for value in candidates} if sid.isdecimal()
                    for row in by_story.get(sid, ()) if _matches(row, titles, card, character, count)]
+        if not matches and titles:
+            matches = [sid for sid, group in by_story.items() if sid.isdecimal()
+                       for row in group if _matches(row, titles, card, character, count)]
         if not matches and roster[card].get('source') == 'tw':
             matches = _regional_training(src, by_story, character)
         if len(matches) != 1:

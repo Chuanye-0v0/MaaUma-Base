@@ -187,9 +187,11 @@ public sealed partial class EventPreferenceEditor:Expander
             PacerPolishTheme.TextBlock("当前方案不支持失败后重开。请关闭旧设置并保存后再启动。",12.5,PacerPolishTheme.Warn)}};
         void RefreshLegacyMei() => meiSection.IsVisible=meiGamble.IsEnabled=meiGamble.IsChecked==true;
         RefreshLegacyMei();
-        var special=new StackPanel {Name="LarcSpecialEvents",Spacing=9,Children={
-            SectionHeading("特殊事件"),needleRow,withCard,meiSection,Divider()}};
-        larcEventControls.AddRange(new Control[]{special,withCard,preset});
+        var larcSpecial=new StackPanel {Name="LarcSpecialEvents",Spacing=9,Children={
+            withCard,meiSection}};
+        var special=new StackPanel {Name="SharedSpecialEvents",Spacing=9,Children={
+            SectionHeading("特殊事件"),needleRow,larcSpecial,Divider()}};
+        larcEventControls.AddRange(new Control[]{larcSpecial,withCard,preset});
         var guardCard=PacerPolishTheme.Card(new StackPanel {Spacing=9,Children={
             special,SectionHeading("自动取舍"),conserve,preserve,breakChainRow}},14);
         guardCard.Name="EventInlineGuardsCard";guardCard.VerticalAlignment=VerticalAlignment.Top;

@@ -8,7 +8,7 @@ from .device import Hold, vivid
 from .opening import (
     auto_plan_dismiss_action, borrow_list_visible, bright_green, evaluate_borrow_list_frame,
     final_trainee_matches, inheritance_summary_visible, normal_tab_action,
-    parent_rotation_opening_decision, ready_to_spend, setup_action,
+    parent_borrow_confirm_point, parent_rotation_opening_decision, ready_to_spend, setup_action,
 )
 from .policy import Policy, pending_conversion, ryoka_available
 from .presets import ExistingDeck, deck_page
@@ -268,6 +268,11 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 self.tap('setup-' + pre[0], pre[1], limit=3)
                 self.log.wait(0.55)
                 return True
+            if pos := parent_borrow_confirm_point(p, self.plan, self.state):
+                self.log.event('parent-borrow-confirm', message='确认借用已核对的好友种马。')
+                self.tap('parent-borrow-confirm', pos, limit=2)
+                self.log.wait(0.55)
+                return True
             if self.plan.get('parent_rotation') and borrow_list_visible(p):
                 obs = evaluate_borrow_list_frame(p, self.plan, self.state)
                 if obs:
@@ -275,11 +280,33 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                     if obs['action'] == 'wait':
                         return self._wait(obs.get('message') or '借用列表加载中，暂不切换方案', 12, 0.5)
                     if obs['action'] == 'switch_tab':
+                        self.save(parent_list_scrolls=0, parent_list_last_sig=None)
                         self.tap('parent-tab-' + obs.get('tab', 'other'), obs['point'], limit=3)
                         self.log.wait(0.55)
                         return True
+                    if obs['action'] == 'toggle_factors_off':
+                        self.tap('parent-toggle-factors', obs['point'], limit=3)
+                        self.log.wait(0.55)
+                        return True
+                    if obs['action'] == 'scroll_parent_list':
+                        self.save(parent_list_scrolls=int(self.state.get('parent_list_scrolls') or 0) + 1,
+                                  parent_list_last_sig=obs.get('sig'),
+                                  parent_fallback_card_tapped=False,
+                                  parent_borrow_card_tapped=False,
+                                  parent_borrow_tried_points=[])
+                        self.dev.swipe('parent-list-scroll', *obs['gesture'])
+                        self.log.wait(0.65)
+                        return True
                     if obs['action'] == 'probe_borrow_card':
-                        self.save(parent_borrow_probed=True)
+                        if obs.get('tried_key') is not None:
+                            tried = list(self.state.get('parent_borrow_tried_points') or [])
+                            if obs['tried_key'] not in tried:
+                                tried.append(obs['tried_key'])
+                            self.save(parent_borrow_probed=True,
+                                      parent_borrow_tried_points=tried,
+                                      parent_borrow_card_tapped=True)
+                        else:
+                            self.save(parent_borrow_probed=True)
                         self.tap('parent-probe-borrow', obs['point'], limit=2)
                         self.log.wait(0.55)
                         return True
@@ -289,14 +316,33 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                         self.log.wait(0.55)
                         return True
                     if obs['action'] == 'confirm_parent_card':
-                        self.save(parent_fallback_card_tapped=False)
+                        is_left = (obs.get('slot') == 'left' or self.state.get('parent_picking_slot') == 'left')
+                        if is_left:
+                            self.save(parent_picking_slot=None,
+                                      parent_fallback_card_tapped=False,
+                                      parent_borrow_card_tapped=False,
+                                      parent_borrow_tried_points=[],
+                                      parent_list_scrolls=0,
+                                      parent_list_last_sig=None)
+                        else:
+                            self.save(parent_picking_slot=None,
+                                      parent_fallback_card_tapped=False,
+                                      parent_borrow_card_tapped=False,
+                                      parent_borrow_tried_points=[],
+                                      parent_list_scrolls=0,
+                                      parent_list_last_sig=None,
+                                      parent_rotation_match='matched')
                         self.tap('parent-confirm-card', obs['point'], limit=2)
                         self.log.wait(0.55)
                         return True
                     if obs['action'] == 'use_fallback':
                         self.save(active_parent_selection=obs['selection'],
                                   parent_rotation_match=None,
-                                  parent_fallback_card_tapped=False)
+                                  parent_fallback_card_tapped=False,
+                                  parent_borrow_card_tapped=False,
+                                  parent_borrow_tried_points=[],
+                                  parent_list_scrolls=0,
+                                  parent_list_last_sig=None)
                         self.log.event('parent-rotation', reason=obs['reason'],
                                        message=obs.get('message') or '已切换到双自出备用方案。')
                         return True
@@ -308,6 +354,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                         self.log.event('parent-rotation', reason=obs['reason'],
                                        message=obs.get('message') or '已在借用列表核对到目标好友种马。')
                         if obs.get('point'):
+                            self.save(parent_borrow_card_tapped=True)
                             self.tap('parent-select-borrow', obs['point'], limit=2)
                             self.log.wait(0.55)
                             return True
@@ -316,8 +363,25 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             if self.plan.get('parent_rotation') and inheritance_summary_visible(p):
                 rot = parent_rotation_opening_decision(p, self.plan, self.state)
                 if rot:
+                    if rot['action'] == 'open_slot1':
+                        self.save(parent_picking_slot='left',
+                                  parent_borrow_probed=False,
+                                  parent_fallback_card_tapped=False,
+                                  parent_borrow_card_tapped=False,
+                                  parent_borrow_tried_points=[],
+                                  parent_list_scrolls=0,
+                                  parent_list_last_sig=None)
+                        self.tap('parent-open-slot1', rot['point'], limit=2)
+                        self.log.wait(0.55)
+                        return True
                     if rot['action'] == 'open_slot2':
-                        self.save(parent_borrow_probed=False, parent_fallback_card_tapped=False)
+                        self.save(parent_picking_slot='right',
+                                  parent_borrow_probed=False,
+                                  parent_fallback_card_tapped=False,
+                                  parent_borrow_card_tapped=False,
+                                  parent_borrow_tried_points=[],
+                                  parent_list_scrolls=0,
+                                  parent_list_last_sig=None)
                         self.tap('parent-open-slot2', rot['point'], limit=2)
                         self.log.wait(0.55)
                         return True
@@ -338,6 +402,18 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                                   parent_rotation_match=None)
                         self.log.event('parent-rotation', reason=rot['reason'],
                                        message=rot.get('message') or '已切换到双自出备用方案。')
+                        return True
+                    if rot['action'] == 'needs_verify_current' and rot.get('reason') == 'verify_existing_parent':
+                        slot2_change = p.point('^更改$', 860, 922, 360, 720) or (530, 890)
+                        self.save(parent_picking_slot='right',
+                                  parent_borrow_probed=False,
+                                  parent_fallback_card_tapped=False,
+                                  parent_borrow_card_tapped=False,
+                                  parent_borrow_tried_points=[],
+                                  parent_list_scrolls=0,
+                                  parent_list_last_sig=None)
+                        self.tap('parent-verify-slot2', slot2_change, limit=2)
+                        self.log.wait(0.55)
                         return True
                     raise Hold(rot.get('message') or '请核对亲代轮换设置后继续。')
         if not self.state.get('entry_pending') and p.has('最终确认', 0, 114):
@@ -618,6 +694,42 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         elif self.state.get('bad_skin'):
             self.save(bad_skin=False)
         entry,current=self.observe(hud)
+        from .quota_race import evaluate_proactive_quota_race
+        qdec = evaluate_proactive_quota_race(
+            p, self.plan, self.state, hud, entry,
+            last_day_meet_rescue=_needs_last_day_meet_rescue(route, self.state, turn, hud),
+        )
+        if qdec and qdec.get('run'):
+            q = qdec['quota']
+            rname = qdec['race']['name_zh_cn']
+            label = f"粉丝差 {q['gap']} 人" if q['kind'] == 'fan' else f"战绩差 {q['need_races']} 场"
+            tag = '保底必跑' if qdec['urgency'] == 'deadline' else '烂回合提前补赛'
+            self.log.event(
+                'proactive-quota-race', turn=turn, kind=q['kind'], urgency=qdec['urgency'],
+                slack=qdec['slack'], eligible_left=qdec['eligible_left'], race=rname,
+                message=f"第 {turn+1} 回合 · {label} · {tag}（余量 {qdec['slack']}，参考 {rname}）",
+            )
+            self.tap('leave-train', (83, 1230))
+            home_p = self.page(.49)
+            for retry in range(8):
+                if home_p.has('使用道具|购买|支付|训练值不足'):
+                    raise Hold('切回育成主页时出现消费弹窗，未重复操作')
+                if visible_uaf_home(home_p):
+                    break
+                if retry == 7:
+                    self.save(quota_race_skipped_turn=turn)
+                    return True
+                home_p = self.page(.32)
+            if pos := home_p.point('^(赛事|比赛|出赛)$', 1010, 1203, 356, 710):
+                self.save(fan_search=dict(
+                    turn=turn, proactive=True, gap=q.get('gap'),
+                    placement=q.get('placement'), preferred_race=rname,
+                ))
+                self.tap('fan-race-menu', pos, limit=3)
+                self.log.wait(.55)
+                return True
+            self.save(quota_race_skipped_turn=turn)
+            return True
         self.execute_choice(entry,current)
         return True
 
@@ -712,6 +824,9 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                             outing_requested=None,
                             no_friend_outing_turn=self.state['turn'],
                             outings=completed, unlocked=completed > 0 or self.state.get('unlocked') is True,
+                            **({'non_ryoka_friend': True}
+                               if (not ryoka and self.state.get('observed_only') is True
+                                   and not self.state.get('locked_deck')) else {}),
                         )
                         self.log.event(
                             'outing-list-fallback-cancel',

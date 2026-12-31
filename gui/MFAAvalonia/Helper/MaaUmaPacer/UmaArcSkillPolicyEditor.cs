@@ -135,7 +135,7 @@ public sealed partial class UmaArcSkillPolicyEditor : StackPanel
         SelectedIndex = 0,
         MinWidth = 200,
     };
-    private readonly CheckBox gwEnabled = new() { Name = "ArcLadderGwEnabled", Content = "逃马凑齐地固 / 磐石触发条件后再买", IsChecked = true };
+    private readonly CheckBox gwEnabled = new() { Name = "ArcLadderGwEnabled", Content = "逃马凑齐打基础 / 磐石触发条件后再买（可选，默认关闭）", IsChecked = false };
     private readonly NumericUpDown gwMinSources = IntBox("ArcLadderGwMinSources", 1, 6, 1, 3);
     private readonly CheckBox gwReliablePair = new()
     {

@@ -588,3 +588,621 @@ def test_parent_rotation_2tab_and_exhausted_toast():
     ])
     assert borrow_list_visible(p_toast) is True
     assert parse_picker_borrow_remaining(p_toast) == 0
+
+
+def test_lightweight_picker_capture_and_abc_rotation():
+    import numpy as np
+    from core.career_runtime.screen import Page
+    from core.uaf_cn.opening import (
+        evaluate_borrow_list_frame, parse_selected_parent_from_picker,
+    )
+
+    def _tok(text, x, y):
+        return {'text': text, 'bbox': [x - 20, y - 10, x + 20, y + 10], 'confidence': 0.99}
+
+    def _make_picker_frame(tab_active='borrow', ring_col=1, score='22,804', owner='雪', rem='1/15'):
+        im = np.full((1280, 720, 3), 245, dtype=np.uint8)
+        tab_cx = 132 if tab_active == 'own' else 360 if tab_active == 'borrow' else 588
+        im[640:674, tab_cx - 60:tab_cx + 60] = (50, 210, 80)  # bright green active tab
+        if ring_col is not None:
+            cols = (88, 222, 356, 490, 625)
+            cx = cols[ring_col]
+            im[755:825, cx - 55:cx - 45] = (40, 215, 70)
+            im[755:825, cx + 45:cx + 55] = (40, 215, 70)
+        tokens = [
+            _tok('优俊少女名人堂', 132, 657),
+            _tok('借用', 360, 656),
+            _tok('活动', 588, 657),
+            _tok('移除', 88, 777),
+            _tok('显示因子', 86, 991),
+            _tok('确定', 356, 1078),
+            _tok('因子一览', 623, 1078),
+        ]
+        if ring_col is not None:
+            cx = (88, 222, 356, 490, 625)[ring_col]
+            tokens.append(_tok(score, cx, 845))
+        if tab_active == 'borrow':
+            tokens.extend([
+                _tok(owner, 577, 350),
+                _tok('今日剩余借用次数', 578, 382),
+                _tok(rem, 577, 407),
+            ])
+        return Page(im, {'tokens': tokens})
+
+    # Borrow capture reads friend target, owner, score, slot, remaining, and thumbnail.
+    p_borrow = _make_picker_frame(tab_active='borrow', ring_col=1, score='22,804', owner='雪', rem='1/15')
+    rb = parse_selected_parent_from_picker(p_borrow, expected_source='friend')
+    assert rb['ok'] is True
+    assert rb['target'] == {
+        'source': 'friend',
+        'score': 22804,
+        'preferred_slot_index': 1,
+        'capture_mode': 'picker_lightweight',
+        'owner_name': '雪',
+    }
+    assert rb['remaining'] == 1
+    assert len(rb['portrait_png_base64']) > 20
+
+    # Wrong tab and unselected ring are rejected safely.
+    assert parse_selected_parent_from_picker(p_borrow, expected_source='own')['reason'] == 'wrong_tab'
+    p_no_ring = _make_picker_frame(tab_active='borrow', ring_col=None)
+    assert parse_selected_parent_from_picker(p_no_ring, expected_source='friend')['reason'] == 'no_card_selected'
+
+    # Own capture reads own target cleanly.
+    p_own = _make_picker_frame(tab_active='own', ring_col=2, score='509')
+    ro = parse_selected_parent_from_picker(p_own, expected_source='own')
+    assert ro['ok'] is True
+    assert ro['target'] == {
+        'source': 'own',
+        'score': 509,
+        'preferred_slot_index': 2,
+        'capture_mode': 'picker_lightweight',
+    }
+
+    # normalize_parent_rotation accepts lightweight A+B+C and auto-inherits fallback.left from primary.left.
+    cfg = normalize_parent_rotation({
+        'mode': 'borrow_then_own_resume',
+        'primary': {
+            'left': ro['target'],
+            'right': rb['target'],
+        },
+        'fallback': {
+            'right': {'source': 'own', 'score': 508, 'preferred_slot_index': 1, 'capture_mode': 'picker_lightweight'},
+        },
+    })
+    assert cfg['fallback']['left'] == ro['target']
+    assert cfg['fallback']['right']['score'] == 508
+
+    # Matching lightweight B on borrow list succeeds.
+    ev_b = evaluate_borrow_list_frame(p_borrow, {'parent_rotation': cfg}, {})
+    assert ev_b['action'] == 'candidate_matched'
+    assert ev_b['index'] == 1
+
+    # Matching lightweight C on own tab when fallback active selects card 1.
+    p_own_c = _make_picker_frame(tab_active='own', ring_col=1, score='508')
+    ev_c = evaluate_borrow_list_frame(
+        p_own_c,
+        {'parent_rotation': cfg},
+        {'parent_rotation_state': {'active_role': 'fallback'}},
+    )
+    assert ev_c['action'] == 'select_parent_card'
+    assert ev_c['index'] == 1
+
+    # Scrolled-row green ring (ring_cy=835, y=785..885, score 16,667 at y=900 in col 3).
+    im_scroll = np.full((1280, 720, 3), 245, dtype=np.uint8)
+    im_scroll[640:674, 132 - 60:132 + 60] = (50, 210, 80)  # active own tab
+    cx_scroll = 490
+    im_scroll[785:885, cx_scroll - 55:cx_scroll - 45] = (40, 215, 70)
+    im_scroll[785:885, cx_scroll + 45:cx_scroll + 55] = (40, 215, 70)
+    tokens_scroll = [
+        _tok('优俊少女名人堂', 132, 657),
+        _tok('借用', 360, 656),
+        _tok('活动', 588, 657),
+        _tok('显示因子', 86, 991),
+        _tok('确定', 356, 1078),
+        _tok('因子一览', 623, 1078),
+        _tok('16,667', cx_scroll, 900),
+    ]
+    p_scroll = Page(im_scroll, {'tokens': tokens_scroll})
+    rs = parse_selected_parent_from_picker(p_scroll, expected_source='own')
+    assert rs['ok'] is True
+    assert rs['target']['source'] == 'own'
+    assert rs['target']['score'] == 16667
+    cfg_scroll = normalize_parent_rotation({
+        'mode': 'borrow_then_own_resume',
+        'primary': {'left': ro['target'], 'right': rb['target']},
+        'fallback': {'right': rs['target']},
+    })
+    ev_scroll = evaluate_borrow_list_frame(
+        p_scroll,
+        {'parent_rotation': cfg_scroll},
+        {'parent_rotation_state': {'active_role': 'fallback'}},
+    )
+    assert ev_scroll['action'] == 'select_parent_card'
+    assert ev_scroll['point'] == (490, 835)
+
+
+def test_unattended_borrow_confirm_and_exhausted_fallback_flow():
+    import numpy as np
+    from core.career_runtime.screen import Page
+    from core.uaf_cn.opening import (
+        evaluate_borrow_list_frame, parent_rotation_opening_decision,
+    )
+
+    def _tok(text, x, y):
+        return {'text': text, 'bbox': [x - 20, y - 10, x + 20, y + 10], 'confidence': 0.99}
+
+    def _frame(tab_active='borrow', ring_col=1, score='22,804', owner='雪', rem='0/15', confirm_green=False):
+        im = np.full((1280, 720, 3), 245, dtype=np.uint8)
+        tab_cx = 132 if tab_active == 'own' else 360
+        im[640:674, tab_cx - 60:tab_cx + 60] = (50, 210, 80)
+        if ring_col is not None:
+            cx = (88, 222, 356, 490, 625)[ring_col]
+            im[755:825, cx - 55:cx - 45] = (40, 215, 70)
+            im[755:825, cx + 45:cx + 55] = (40, 215, 70)
+        if confirm_green:
+            im[1050:1106, 280:432] = (50, 210, 80)
+        tokens = [
+            _tok('优俊少女名人堂', 132, 657),
+            _tok('借用', 360, 656),
+            _tok('活动', 588, 657),
+            _tok('移除', 88, 777),
+            _tok('显示因子', 86, 991),
+            _tok('返回', 115, 1078),
+            _tok('确定', 356, 1078),
+            _tok('因子一览', 623, 1078),
+        ]
+        if ring_col is not None:
+            cx = (88, 222, 356, 490, 625)[ring_col]
+            tokens.append(_tok(score, cx, 845))
+        if tab_active == 'borrow':
+            tokens.extend([
+                _tok(owner, 577, 350),
+                _tok('今日剩余借用次数', 578, 382),
+                _tok(rem, 577, 407),
+            ])
+        return Page(im, {'tokens': tokens})
+
+    cfg = normalize_parent_rotation({
+        'mode': 'borrow_then_own_resume',
+        'primary': {
+            'left': {'source': 'own', 'score': 11998, 'preferred_slot_index': 2, 'capture_mode': 'picker_lightweight'},
+            'right': {'source': 'friend', 'score': 22804, 'preferred_slot_index': 1, 'capture_mode': 'picker_lightweight', 'owner_name': '雪'},
+        },
+        'fallback': {
+            'right': {'source': 'own', 'score': 16667, 'preferred_slot_index': 1, 'capture_mode': 'picker_lightweight'},
+        },
+    })
+    plan = {'name': '特别周', 'parent_rotation': cfg}
+
+    # 1. 0/15 exhaustion on borrow tab -> use_fallback -> next frame switches to own tab (no loop)
+    st = {}
+    p_exhausted = _frame(tab_active='borrow', ring_col=1, score='22,804', owner='雪', rem='0/15')
+    d1 = evaluate_borrow_list_frame(p_exhausted, plan, st, now_ts=_ts(2026, 12, 31, 22, 0))
+    assert d1['action'] == 'use_fallback'
+    assert st['parent_rotation_state']['active_role'] == 'fallback'
+
+    d2 = evaluate_borrow_list_frame(p_exhausted, plan, st, now_ts=_ts(2026, 12, 31, 22, 0))
+    assert d2['action'] == 'switch_tab' and d2['tab'] == 'own'
+
+    # 2. On own tab: select C -> confirm green 确定 -> or gray 确定 returns 返回 (already equipped)
+    p_own_c = _frame(tab_active='own', ring_col=1, score='16,667', confirm_green=False)
+    d3 = evaluate_borrow_list_frame(p_own_c, plan, st, now_ts=_ts(2026, 12, 31, 22, 0))
+    assert d3['action'] == 'select_parent_card' and d3['index'] == 1
+
+    st['parent_fallback_card_tapped'] = True
+    p_own_c_green = _frame(tab_active='own', ring_col=1, score='16,667', confirm_green=True)
+    d4 = evaluate_borrow_list_frame(p_own_c_green, plan, st, now_ts=_ts(2026, 12, 31, 22, 0))
+    assert d4['action'] == 'confirm_parent_card' and d4['reason'] == 'confirm_fallback_own' and d4['point'] == (356, 1078)
+
+    d4b = evaluate_borrow_list_frame(p_own_c, plan, st, now_ts=_ts(2026, 12, 31, 22, 0))
+    assert d4b['action'] == 'confirm_parent_card' and d4b['reason'] == 'confirm_fallback_already_equipped' and d4b['point'] == (115, 1078)
+
+    # 3. Primary borrow B confirm flow (green 确定 and gray 确定 already equipped)
+    st_b = {}
+    p_b = _frame(tab_active='borrow', ring_col=1, score='22,804', owner='雪', rem='3/15', confirm_green=False)
+    db1 = evaluate_borrow_list_frame(p_b, plan, st_b, now_ts=_ts(2026, 12, 31, 12, 0))
+    assert db1['action'] == 'candidate_matched'
+
+    st_b['parent_borrow_card_tapped'] = True
+    p_b_green = _frame(tab_active='borrow', ring_col=1, score='22,804', owner='雪', rem='3/15', confirm_green=True)
+    db2 = evaluate_borrow_list_frame(p_b_green, plan, st_b, now_ts=_ts(2026, 12, 31, 12, 0))
+    assert db2['action'] == 'confirm_parent_card' and db2['reason'] == 'confirm_borrow_card' and db2['point'] == (356, 1078)
+
+    db2b = evaluate_borrow_list_frame(p_b, plan, st_b, now_ts=_ts(2026, 12, 31, 12, 0))
+    assert db2b['action'] == 'confirm_parent_card' and db2b['reason'] == 'confirm_borrow_already_equipped' and db2b['point'] == (115, 1078)
+
+    # 4. Post-confirm summary auto-continues when parent_rotation_match == 'matched'
+    summary = SimpleNamespace(
+        text='今日剩余借用次数 3/15',
+        labels=[('更改', 180, 890), ('更改', 540, 890)],
+        has=lambda pat, *args, **kwargs: pat in ('选择继承优俊少女|契合度', '因子一览'),
+    )
+    st_post = {'parent_rotation_match': 'matched', 'parent_rotation_state': st['parent_rotation_state']}
+    ds = parent_rotation_opening_decision(summary, plan, st_post, now_ts=_ts(2026, 12, 31, 22, 0))
+    assert ds['action'] == 'continue' and ds['point'] == (360, 1080)
+
+
+def test_picker_bilateral_ring_factors_toggle_and_auto_scroll():
+    import numpy as np
+    from core.career_runtime.screen import Page
+    from core.uaf_cn.opening import (
+        evaluate_borrow_list_frame, parse_selected_parent_from_picker,
+    )
+
+    def _tok(text, x, y):
+        return {'text': text, 'bbox': [x - 20, y - 10, x + 20, y + 10], 'confidence': 0.99}
+
+    def _base(tab_active='own', factors_on=False, scores=()):
+        im = np.full((1280, 720, 3), 245, dtype=np.uint8)
+        tab_cx = 132 if tab_active == 'own' else 360
+        im[640:674, tab_cx - 60:tab_cx + 60] = (50, 210, 80)
+        if factors_on:
+            im[965:1015, 25:220] = (50, 210, 80)
+        tokens = [
+            _tok('优俊少女名人堂', 132, 657),
+            _tok('借用', 360, 656),
+            _tok('活动', 588, 657),
+            _tok('显示因子 开' if factors_on else '显示因子 关', 115, 991),
+            _tok('返回', 115, 1078),
+            _tok('确定', 356, 1078),
+            _tok('因子一览', 623, 1078),
+        ]
+        for s, cx, y in scores:
+            tokens.append(_tok(s, cx, y))
+        if tab_active == 'borrow':
+            tokens.extend([
+                _tok('今日剩余借用次数', 578, 382),
+                _tok('3/15', 577, 407),
+            ])
+        return im, tokens
+
+    # 1. Top-left green marker alone (no right-side arc) must NOT trigger card selection.
+    im_marker, tok_marker = _base(tab_active='own', factors_on=False, scores=[('19,203', 222, 845)])
+    im_marker[755:790, 222 - 55:222 - 25] = (40, 215, 70)
+    assert parse_selected_parent_from_picker(Page(im_marker, {'tokens': tok_marker}), expected_source='own')['reason'] == 'no_card_selected'
+
+    # 2. 显示因子 开: read-only capture reports factors_display_on; automation toggles it off.
+    im_on, tok_on = _base(tab_active='own', factors_on=True, scores=[])
+    im_on[755:825, 222 - 55:222 - 45] = (40, 215, 70)
+    im_on[755:825, 222 + 45:222 + 55] = (40, 215, 70)
+    p_on = Page(im_on, {'tokens': tok_on})
+    assert parse_selected_parent_from_picker(p_on, expected_source='own')['reason'] == 'factors_display_on'
+
+    cfg = normalize_parent_rotation({
+        'mode': 'borrow_then_own_resume',
+        'primary': {
+            'left': {'source': 'own', 'score': 11998, 'preferred_slot_index': 2, 'capture_mode': 'picker_lightweight'},
+            'right': {'source': 'friend', 'score': 22804, 'preferred_slot_index': 1, 'capture_mode': 'picker_lightweight', 'owner_name': '雪'},
+        },
+        'fallback': {
+            'right': {'source': 'own', 'score': 16667, 'preferred_slot_index': 1, 'capture_mode': 'picker_lightweight'},
+        },
+    })
+    plan = {'name': '特别周', 'parent_rotation': cfg}
+    st_fb = {'parent_rotation_state': {'active_role': 'fallback'}}
+    assert evaluate_borrow_list_frame(p_on, plan, st_fb)['action'] == 'toggle_factors_off'
+
+    # 3. Target missing on current page -> scroll_parent_list; same sig next frame -> bottom stop.
+    im_off, tok_off = _base(tab_active='own', factors_on=False, scores=[('30,680', 88, 845), ('31,458', 222, 845)])
+    p_off = Page(im_off, {'tokens': tok_off})
+    d_scroll = evaluate_borrow_list_frame(p_off, plan, st_fb)
+    assert d_scroll['action'] == 'scroll_parent_list'
+    assert d_scroll['gesture'] == (360, 910, 360, 725, 480)
+    assert d_scroll['sig']
+
+    st_fb['parent_list_scrolls'] = 1
+    st_fb['parent_list_last_sig'] = d_scroll['sig']
+    d_stop = evaluate_borrow_list_frame(p_off, plan, st_fb)
+    assert d_stop['action'] == 'list_observed' and d_stop['reason'] == 'own_tab_target_not_found'
+
+    # Borrow tab missing -> also scrolls down to search.
+    im_b, tok_b = _base(tab_active='borrow', factors_on=False, scores=[('30,680', 88, 845), ('31,458', 222, 845)])
+    p_b = Page(im_b, {'tokens': tok_b})
+    db_scroll = evaluate_borrow_list_frame(p_b, plan, {})
+    assert db_scroll['action'] == 'scroll_parent_list'
+    assert db_scroll['gesture'] == (360, 910, 360, 725, 480)
+
+    # 4. Bright-green clothes inside the portrait above (18,925) must NOT hijack the real ring (16,645).
+    im_clothes, tok_clothes = _base(tab_active='own', factors_on=False, scores=[('18,925', 490, 766), ('16,645', 490, 923)])
+    im_clothes[725:755, 490 - 30:490 + 30] = (40, 215, 70)  # inner green clothes above
+    im_clothes[790:912, 490 - 55:490 - 45] = (40, 215, 70)  # real ring left arc
+    im_clothes[790:912, 490 + 45:490 + 55] = (40, 215, 70)  # real ring right arc
+    res_clothes = parse_selected_parent_from_picker(Page(im_clothes, {'tokens': tok_clothes}), expected_source='own')
+    assert res_clothes['ok'] is True
+    assert res_clothes['target']['score'] == 16645
+
+
+def test_panel_preferred_role_live_switch():
+    import numpy as np
+    from core.auto_trainer.parent_rotation import make_rotation_state, resolve_next_run
+    from core.career_runtime.screen import Page
+    from core.uaf_cn.opening import evaluate_borrow_list_frame
+
+    base = {
+        'mode': 'borrow_then_own_resume',
+        'primary': {
+            'left': {'source': 'own', 'score': 11998, 'preferred_slot_index': 2, 'capture_mode': 'picker_lightweight'},
+            'right': {'source': 'friend', 'score': 22804, 'preferred_slot_index': 1, 'capture_mode': 'picker_lightweight', 'owner_name': '雪'},
+        },
+        'fallback': {
+            'right': {'source': 'own', 'score': 16645, 'preferred_slot_index': 3, 'capture_mode': 'picker_lightweight'},
+        },
+    }
+    cfg_primary = normalize_parent_rotation({**base, 'preferred_role': 'primary'})
+    assert 'preferred_role' not in cfg_primary
+    cfg_fb = normalize_parent_rotation({**base, 'preferred_role': 'fallback'})
+    assert cfg_fb['preferred_role'] == 'fallback'
+
+    st_fb = make_rotation_state(cfg_fb)
+    assert st_fb['active_role'] == 'fallback'
+    dec = resolve_next_run(cfg_fb, st_fb, now_ts=_ts(2026, 12, 31, 14, 0), observed_remaining=5)
+    assert dec['action'] == 'use_fallback' and dec['reason'] == 'manual_fallback_selected'
+
+    def _tok(text, x, y):
+        return {'text': text, 'bbox': [x - 20, y - 10, x + 20, y + 10], 'confidence': 0.99}
+
+    im = np.full((1280, 720, 3), 245, dtype=np.uint8)
+    im[640:674, 360 - 60:360 + 60] = (50, 210, 80)  # active borrow tab
+    tokens = [
+        _tok('优俊少女名人堂', 132, 657),
+        _tok('借用', 360, 656),
+        _tok('活动', 588, 657),
+        _tok('显示因子 关', 115, 991),
+        _tok('确定', 356, 1078),
+        _tok('今日剩余借用次数', 578, 382),
+        _tok('5/15', 577, 407),
+        _tok('雪', 577, 350),
+        _tok('22,804', 222, 845),
+    ]
+    p_borrow = Page(im, {'tokens': tokens})
+
+    # With preferred_role='fallback', immediately switch to own tab even with 5/15 remaining.
+    obs_fb = evaluate_borrow_list_frame(p_borrow, {'parent_rotation': cfg_fb}, {}, now_ts=_ts(2026, 12, 31, 14, 0))
+    assert obs_fb['action'] == 'switch_tab' and obs_fb['tab'] == 'own'
+
+    # Clearing preferred_role restores normal borrow B matching.
+    obs_b = evaluate_borrow_list_frame(p_borrow, {'parent_rotation': cfg_primary}, {}, now_ts=_ts(2026, 12, 31, 14, 0))
+    assert obs_b['action'] == 'candidate_matched' and obs_b['index'] == 1
+
+
+def test_ordinary_setup_and_library_save_parent_rotation():
+    from scripts.larc_ordinary_setup import parse_ordinary_setup
+
+    left_a = {'source': 'own', 'score': 16645, 'preferred_slot_index': 3, 'capture_mode': 'picker_lightweight'}
+    right_b = {'source': 'friend', 'score': 22804, 'preferred_slot_index': 1, 'capture_mode': 'picker_lightweight', 'owner_name': '雪'}
+    right_c = {'source': 'own', 'score': 19134, 'preferred_slot_index': 1, 'capture_mode': 'picker_lightweight'}
+
+    # Partial draft (A + C without B) saves cleanly without blocking user edits
+    partial = parse_ordinary_setup({
+        'character_id': '106801',
+        'character_name': '北部玄驹',
+        'parent_selection': {'left': left_a},
+        'parent_rotation': {
+            'mode': 'borrow_then_own_resume',
+            'preferred_role': 'fallback',
+            'primary': {'left': left_a},
+            'fallback': {'left': left_a, 'right': right_c},
+        },
+    })
+    assert partial['parent_rotation']['mode'] == 'borrow_then_own_resume'
+    assert partial['parent_rotation']['preferred_role'] == 'fallback'
+    assert partial['parent_rotation']['fallback']['right']['score'] == 19134
+
+    # Full A + B + C preserves friend owner_name and preferred_role
+    full = parse_ordinary_setup({
+        'character_id': '106801',
+        'character_name': '北部玄驹',
+        'parent_selection': {'left': left_a},
+        'parent_rotation': {
+            'mode': 'borrow_then_own_resume',
+            'preferred_role': 'fallback',
+            'primary': {'left': left_a, 'right': right_b},
+            'fallback': {'left': left_a, 'right': right_c},
+        },
+    })
+    assert full['parent_rotation']['primary']['right']['owner_name'] == '雪'
+    assert full['parent_rotation']['preferred_role'] == 'fallback'
+
+
+def test_both_slots_empty_fills_slot1_then_slot2():
+    import numpy as np
+    from core.career_runtime.screen import Page
+    from core.uaf_cn.opening import (
+        _empty_slot_plus_point, evaluate_borrow_list_frame, parent_rotation_opening_decision,
+    )
+
+    plan = {
+        'name': '北部玄驹',
+        'parent_rotation': normalize_parent_rotation({
+            'mode': 'borrow_then_own_resume',
+            'primary': {
+                'left': {'source': 'own', 'score': 16645, 'preferred_slot_index': 3, 'capture_mode': 'picker_lightweight'},
+                'right': {'source': 'friend', 'score': 18016, 'preferred_slot_index': 2, 'capture_mode': 'picker_lightweight', 'owner_name': '阿帕茶切切号'},
+            },
+            'fallback': {
+                'right': {'source': 'own', 'score': 20235, 'preferred_slot_index': 0, 'capture_mode': 'picker_lightweight'},
+            },
+        }),
+    }
+
+    # Both empty -> must tap slot 1 first (game ignores slot 2 while slot 1 is empty)
+    both_empty = SimpleNamespace(
+        text='选择继承优俊少女 请选择 因子一览',
+        labels=[('请选择', 220, 770), ('请选择', 560, 770)],
+        has=lambda pat, *args, **kwargs: pat in ('选择继承优俊少女|契合度', '因子一览', '请选择'),
+    )
+    d1 = parent_rotation_opening_decision(both_empty, plan, {}, now_ts=_ts(2026, 12, 31, 20, 10))
+    assert d1['action'] == 'open_slot1' and d1['point'] == (112, 796)
+
+    # Dynamic green '+' centroid detection on synthetic 1280x720 BGR image
+    im_plus = np.full((1280, 720, 3), 245, dtype=np.uint8)
+    im_plus[788:809, 105:126] = (50, 210, 80)   # center (115, 798)
+    im_plus[788:809, 444:465] = (50, 210, 80)   # center (454, 798)
+    p_plus = SimpleNamespace(im=im_plus)
+    assert _empty_slot_plus_point(p_plus, 'left') == (115, 798)
+    assert _empty_slot_plus_point(p_plus, 'right') == (454, 798)
+
+    # Inside picker with parent_picking_slot='left': select A (16,645) then confirm slot='left'
+    def _tok(text, x, y):
+        return {'text': text, 'bbox': [x - 20, y - 10, x + 20, y + 10], 'confidence': 0.99}
+
+    im = np.full((1280, 720, 3), 245, dtype=np.uint8)
+    im[640:674, 132 - 60:132 + 60] = (50, 210, 80)  # own tab active
+    tokens = [
+        _tok('优俊少女名人堂', 132, 657),
+        _tok('借用', 360, 656),
+        _tok('显示因子 关', 115, 991),
+        _tok('确定', 356, 1078),
+        _tok('返回', 115, 1078),
+        _tok('16,645', 490, 845),
+    ]
+    st_left = {'parent_picking_slot': 'left'}
+    p_own = Page(im, {'tokens': tokens})
+    obs_sel = evaluate_borrow_list_frame(p_own, plan, st_left)
+    assert obs_sel['action'] == 'select_parent_card' and obs_sel['slot'] == 'left'
+
+    im_green = im.copy()
+    im_green[1050:1106, 280:432] = (50, 210, 80)
+    st_left['parent_fallback_card_tapped'] = True
+    obs_ok = evaluate_borrow_list_frame(Page(im_green, {'tokens': tokens}), plan, st_left)
+    assert obs_ok['action'] == 'confirm_parent_card' and obs_ok['slot'] == 'left'
+
+    # Once slot 1 is filled and slot 2 is empty -> open_slot2
+    slot1_filled = SimpleNamespace(
+        text='选择继承优俊少女 更改 请选择 因子一览',
+        labels=[('更改', 180, 890), ('请选择', 560, 770)],
+        has=lambda pat, *args, **kwargs: pat in ('选择继承优俊少女|契合度', '因子一览', '请选择'),
+    )
+    d2 = parent_rotation_opening_decision(slot1_filled, plan, {}, now_ts=_ts(2026, 12, 31, 20, 10))
+    assert d2['action'] == 'open_slot2' and d2['point'] == (451, 796)
+
+
+def test_borrow_tab_taps_score_candidate_to_verify_owner_before_scrolling():
+    import numpy as np
+    from core.career_runtime.screen import Page
+    from core.uaf_cn.opening import _picker_grid_sig, evaluate_borrow_list_frame
+
+    plan = {
+        'name': '北部玄驹',
+        'parent_rotation': normalize_parent_rotation({
+            'mode': 'borrow_then_own_resume',
+            'fallback_on_borrow_missing': True,
+            'primary': {
+                'left': {'source': 'own', 'score': 16645, 'preferred_slot_index': 3, 'capture_mode': 'picker_lightweight'},
+                'right': {'source': 'friend', 'score': 18016, 'preferred_slot_index': 2, 'capture_mode': 'picker_lightweight', 'owner_name': '阿帕茶切切号'},
+            },
+            'fallback': {
+                'left': {'source': 'own', 'score': 16645, 'preferred_slot_index': 3, 'capture_mode': 'picker_lightweight'},
+                'right': {'source': 'own', 'score': 20235, 'preferred_slot_index': 0, 'capture_mode': 'picker_lightweight'},
+            },
+        }),
+    }
+
+    def _tok(text, x, y):
+        return {'text': text, 'bbox': [x - 20, y - 10, x + 20, y + 10], 'confidence': 0.99}
+
+    base_im = np.full((1280, 720, 3), 245, dtype=np.uint8)
+    base_im[640:674, 360 - 60:360 + 60] = (50, 210, 80)  # borrow tab active
+    base_tokens = [
+        _tok('优俊少女名人堂', 132, 657),
+        _tok('借用', 360, 656),
+        _tok('剩余2次', 360, 632),
+        _tok('显示因子 关', 115, 991),
+        _tok('确定', 356, 1078),
+        _tok('返回', 115, 1078),
+        _tok('18,016', 356, 845),  # col 2, point=(356, 780)
+    ]
+
+    # 1. Score 18,016 visible without owner_name on panel -> must tap it to inspect owner name
+    st1 = {}
+    obs1 = evaluate_borrow_list_frame(Page(base_im, {'tokens': base_tokens}), plan, st1, now_ts=_ts(2026, 12, 31, 20, 30))
+    assert obs1['action'] == 'probe_borrow_card'
+    assert obs1['reason'] == 'inspect_borrow_score_candidate'
+    assert obs1['point'][0] == 356
+    assert obs1['tried_key'] == [2, 780 // 30]
+
+    # 2. Next frame shows matching owner_name '阿帕茶切切号' and bright green 确定 -> confirm!
+    im_confirm = base_im.copy()
+    im_confirm[1050:1106, 280:432] = (50, 210, 80)
+    tokens_match = base_tokens + [_tok('阿帕茶切切号', 575, 352)]
+    st2 = {'parent_borrow_card_tapped': True, 'parent_borrow_tried_points': [obs1['tried_key']]}
+    obs2 = evaluate_borrow_list_frame(Page(im_confirm, {'tokens': tokens_match}), plan, st2, now_ts=_ts(2026, 12, 31, 20, 30))
+    assert obs2['action'] == 'confirm_parent_card' and obs2['reason'] == 'confirm_borrow_card'
+
+    # 3. Different owner '路人甲' after tapping -> must NOT loop on card, must scroll down
+    tokens_wrong = base_tokens + [_tok('路人甲', 575, 352)]
+    st3 = {'parent_borrow_card_tapped': True, 'parent_borrow_tried_points': [obs1['tried_key']]}
+    obs3 = evaluate_borrow_list_frame(Page(base_im, {'tokens': tokens_wrong}), plan, st3, now_ts=_ts(2026, 12, 31, 20, 30))
+    assert obs3['action'] == 'scroll_parent_list'
+
+    # 4. At bottom of list (sig matches parent_list_last_sig) and target not found -> use_fallback
+    tokens_none = [t for t in base_tokens if t['text'] != '18,016'] + [_tok('15,000', 222, 845)]
+    p_bottom = Page(base_im, {'tokens': tokens_none})
+    st4 = {'parent_list_scrolls': 3, 'parent_list_last_sig': _picker_grid_sig(p_bottom)}
+    obs4 = evaluate_borrow_list_frame(p_bottom, plan, st4, now_ts=_ts(2026, 12, 31, 20, 30))
+    assert obs4['action'] == 'use_fallback'
+
+
+def test_friend_borrow_confirm_modal_scoped_authorization():
+    import numpy as np
+    from core.career_runtime.portrait import _friend_borrow_authorized
+    from core.career_runtime.screen import Page
+    from core.uaf_cn.opening import parent_borrow_confirm_point
+
+    def _tok(text, x, y):
+        return {'text': text, 'bbox': [x - 25, y - 12, x + 25, y + 12], 'confidence': 0.99}
+
+    plan_friend = {
+        'parent_rotation': normalize_parent_rotation({
+            'mode': 'borrow_then_own_resume',
+            'primary': {
+                'left': {'source': 'own', 'score': 16645, 'preferred_slot_index': 3, 'capture_mode': 'picker_lightweight'},
+                'right': {'source': 'friend', 'score': 18016, 'preferred_slot_index': 2, 'capture_mode': 'picker_lightweight', 'owner_name': '阿帕茶切切号'},
+            },
+            'fallback': {
+                'right': {'source': 'own', 'score': 20235, 'preferred_slot_index': 0, 'capture_mode': 'picker_lightweight'},
+            },
+        }),
+    }
+    plan_own = {
+        'parent_rotation': normalize_parent_rotation({
+            'mode': 'own_only',
+            'fallback': {
+                'left': {'source': 'own', 'score': 16645, 'preferred_slot_index': 3, 'capture_mode': 'picker_lightweight'},
+                'right': {'source': 'own', 'score': 20235, 'preferred_slot_index': 0, 'capture_mode': 'picker_lightweight'},
+            },
+        }),
+    }
+
+    assert _friend_borrow_authorized(plan_friend, {}) is True
+    assert _friend_borrow_authorized(plan_friend, {'entered': True}) is False
+    assert _friend_borrow_authorized(plan_friend, {'parent_rotation_state': {'active_role': 'fallback'}}) is False
+    assert _friend_borrow_authorized(plan_own, {}) is False
+
+    im = np.full((1280, 720, 3), 245, dtype=np.uint8)
+    im[820:880, 440:600] = (50, 210, 80)  # bright green confirm button at (520, 850)
+    modal_ok = Page(im, {'tokens': [_tok('借用确认', 360, 380), _tok('取消', 200, 850), _tok('确定', 520, 850)]})
+    assert parent_borrow_confirm_point(modal_ok, plan_friend, {}) == (520, 850)
+    assert parent_borrow_confirm_point(modal_ok, plan_own, {}) is None
+
+    modal_pay = Page(im, {'tokens': [_tok('借用确认', 360, 380), _tok('购买宝石', 360, 560), _tok('取消', 200, 850), _tok('确定', 520, 850)]})
+    assert parent_borrow_confirm_point(modal_pay, plan_friend, {}) is None
+
+
+def test_uaf_acupuncture_policy_and_followup():
+    from core.uaf_cn.events import _uaf_acupuncture_choice
+
+    p_dummy = SimpleNamespace(im=None, text='')
+    # Default -> decline (5)
+    assert _uaf_acupuncture_choice(p_dummy, {}, {}) == (5, '针灸 · 默认拒绝')
+    # Fixed -> choice 2
+    plan_fixed = {'acupuncture_policy': {'mode': 'fixed', 'fixed_choice': 2, 'rules': []}}
+    assert _uaf_acupuncture_choice(p_dummy, plan_fixed, {}) == (2, '针灸 · 固定选项')
+    # Legacy acupuncture_choice -> fixed 3
+    assert _uaf_acupuncture_choice(p_dummy, {'acupuncture_choice': 3}, {}) == (3, '针灸 · 固定选项')
+
+    # Verify NEEDLE_PROCEED vs NEEDLE_REFUSE option ordering helper behavior
+    from core.auto_trainer.larc_scenario_events import NEEDLE_PROCEED, NEEDLE_REFUSE, acupuncture_followup_options
+    assert acupuncture_followup_options(NEEDLE_PROCEED) == NEEDLE_PROCEED
+    assert acupuncture_followup_options(NEEDLE_REFUSE) == NEEDLE_REFUSE

@@ -63,6 +63,9 @@ def observe(raw, tokens):
     result = dict(page='unknown', actions={}, frame_sha256=hashlib.sha256(raw).hexdigest())
     image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
     if image is None or image.shape[:2] != (1280, 720):
+        if image is not None:
+            result['reason'] = 'portrait_720_required'
+            result['resolution'] = f'{image.shape[1]}x{image.shape[0]}'
         return result
     good = [t for t in tokens if t['confidence'] >= 0.9]
     landing = session_landing.observe(image, tokens, raw=raw)

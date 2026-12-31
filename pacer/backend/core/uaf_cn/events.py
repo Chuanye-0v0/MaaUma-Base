@@ -406,6 +406,27 @@ def choose_additional_training_option(hp, cap=None) -> tuple[int, str]:
     return 1, f'追加的自主训练 · 体力 {hp}/{cap}，保留体力'
 
 
+def _new_year_choice(known, title, opts, hp, cap, cost=0):
+    """Apply fixed 体力 > Pt > 属性 priority for New Year 3-choice events."""
+    if not isinstance(opts, (list, tuple)) or len(opts) != 3:
+        return None
+    sid = str((known or {}).get('story_id') or '')
+    tkey = _key(title)
+    if re.fullmatch(r'50\d{4}102', sid) or tkey == '新年祈福':
+        label, threshold, energy_fallback, pt_fallback = '新年祈福', 15, 0, 2
+    elif re.fullmatch(r'50\d{4}101', sid) or tkey == '新年的抱负':
+        label, threshold, energy_fallback, pt_fallback = '新年的抱负', 10, 1, 2
+    else:
+        return None
+    energy_idx = next((i for i, t in enumerate(opts) if '体力+' in str(t) and '体力-' not in str(t)), energy_fallback)
+    pt_idx = next((i for i, t in enumerate(opts) if '技能点数+' in str(t)), pt_fallback)
+    if cost == 0 and type(hp) is int and type(cap) is int and cap >= 100 and 0 <= hp <= cap:
+        if cap - hp >= threshold:
+            return energy_idx, f'{label} · 体力 {hp}/{cap}，优先体力'
+        return pt_idx, f'{label} · 体力较满 {hp}/{cap}，优先技能点数'
+    return energy_idx, f'{label} · 体力未读清，默认优先体力'
+
+
 def rank_effect(text, mood, hp, weights, cap=100, conserve=True, *, turn=None, race_turns=(), distance_type='any',
                 hint_weights=None):
     """Score local effect descriptions and visible OCR with the same weights."""
@@ -516,6 +537,40 @@ def _manual_option(plan, known, names):
     return forced
 
 
+def _uaf_acupuncture_choice(p, plan, state):
+    """Resolve user-configured acupuncture_policy for the 5-option CN event."""
+    from ..auto_trainer.larc_acupuncture_policy import configured_policy, decide, observe_date
+    policy = configured_policy(plan or {})
+    day = None
+    date_basis = None
+    pct = None
+    vit_basis = None
+    if policy['mode'] == 'rules':
+        obs = observe_date(getattr(p, 'im', None), getattr(p, 'text', '') or '')
+        day = obs.get('day')
+        date_basis = obs.get('basis')
+        if day is None:
+            turn = (state or {}).get('turn')
+            if type(turn) is int and 0 <= turn < 72:
+                day = -1 if turn < 12 else turn
+                date_basis = 'state_turn'
+        im = getattr(p, 'im', None)
+        if im is not None:
+            hp, cap, _ = vitality(im)
+            if cap and cap > 0:
+                pct = round(100.0 * hp / cap, 1)
+                vit_basis = 'vitality_bar'
+    decision = decide(policy, day=day, vitality=pct, date_basis=date_basis, vitality_basis=vit_basis)
+    reason = decision.get('reason')
+    if reason == 'acupuncture_fixed_choice':
+        label = '针灸 · 固定选项'
+    elif reason == 'acupuncture_condition_matched':
+        label = '针灸 · 命中规则'
+    else:
+        label = '针灸 · 默认拒绝'
+    return decision['choice_index'], label
+
+
 class Events:
     def handle_options(self,p):
         if p.has('^选项$') and (pos:=p.point('^关闭$',670)):
@@ -540,21 +595,29 @@ class Events:
         source='仅一个可选项'
         identity_source = None
         forced = _manual_option(self.plan,known,names)
+        acu_source = None
         needle_pair = acupuncture_followup_options(names) if len(points) == 2 else None
         if len(points)==2 and (acupuncture_title([title]) or needle_pair in (NEEDLE_REFUSE,NEEDLE_PROCEED)):
             pair=needle_pair
             if pair not in (NEEDLE_REFUSE,NEEDLE_PROCEED):
                 raise Hold('针灸确认文字未读全，不按位置猜测')
-            # Opposite button orders. This trial has no opt-in to risky acupuncture.
-            choice=0 if pair==NEEDLE_REFUSE else 1
+            pending = self.state.get('acupuncture_pending_choice')
+            if pair == NEEDLE_REFUSE:
+                choice = 0
+                purpose = 'needle-decline'
+            else:
+                choice = 0 if (type(pending) is int and 1 <= pending <= 4) else 1
+                purpose = 'needle-proceed' if choice == 0 else 'needle-decline'
+            self.save(acupuncture_pending_choice=None)
             self.log.event('event',title=title,story_id=known and known['story_id'],options=names,
                            visible_effects=[],scores=[],chosen=choice+1,source='针灸确认',
                            message='针灸确认 · '+pair[choice])
-            self.tap('needle-decline',points[choice],limit=3)
+            self.tap(purpose,points[choice],limit=3)
             self.log.wait(.47)
             return True
         if len(points)==5 and (acupuncture_title([title]) or acupuncture_five_options(names)) and forced is None:
-            forced=5
+            forced, acu_source = _uaf_acupuncture_choice(p, self.plan, self.state)
+            self.save(acupuncture_pending_choice=forced)
         evaluate=(len(points)>1 and forced is None and not extra
                   and not _ryoka_unlock(known,names) and not any('攻击BOSS' in s for s in names))
         from_library=local_effects(self.assets,known,self.plan,len(points)) if evaluate else []
@@ -598,7 +661,17 @@ class Events:
                 if not tail.has('^选项$') or not tail.has('^关闭$'):
                     raise Hold('滚动后未能确认选项效果框')
                 self.log.shot(tail.im,'effects-more')
-                _offset(more[-1] if more else detail,tail)
+                prev_page = more[-1] if more else detail
+                try:
+                    shift = _offset(prev_page, tail)
+                except Hold:
+                    retry_tail = self.page(.35)
+                    if not retry_tail.has('^选项$') or not retry_tail.has('^关闭$'):
+                        raise
+                    tail = retry_tail
+                    shift = _offset(prev_page, tail)
+                if shift == 0:
+                    break
                 more.append(tail)
             opts=effects(detail,more)
             if not more and len(opts) < len(points):
@@ -622,7 +695,17 @@ class Events:
                         if not tail.has('^选项$') or not tail.has('^关闭$'):
                             raise Hold('滚动后未能确认选项效果框')
                         self.log.shot(tail.im, 'effects-more')
-                        _offset(more[-1] if more else detail, tail)
+                        prev_page = more[-1] if more else detail
+                        try:
+                            shift = _offset(prev_page, tail)
+                        except Hold:
+                            retry_tail = self.page(.35)
+                            if not retry_tail.has('^选项$') or not retry_tail.has('^关闭$'):
+                                raise
+                            tail = retry_tail
+                            shift = _offset(prev_page, tail)
+                        if shift == 0:
+                            break
                         more.append(tail)
                     opts = effects(detail, more)
                     if len(opts) >= len(points):
@@ -720,7 +803,8 @@ class Events:
             extra = resolve_additional_training(title,len(points),{})
             forced = _manual_option(self.plan,known,names)
             if len(points)==5 and (acupuncture_title([title]) or acupuncture_five_options(names)) and forced is None:
-                forced=5
+                forced, acu_source = _uaf_acupuncture_choice(p, self.plan, self.state)
+                self.save(acupuncture_pending_choice=forced)
             ckey = _cache_key(self.plan,known,len(points)) if identity_source is None else None
             if ckey and len(opts)==len(points) and all(s.strip() for s in opts):
                 learned=dict(self.state.get('learned_events') or {})
@@ -732,7 +816,7 @@ class Events:
         advice=None
         idx=0
         if forced:
-            idx,source=forced-1,'针灸 · 默认拒绝' if forced==5 and acupuncture_title([title]) else '方案指定'
+            idx,source=forced-1,acu_source or ('针灸 · 默认拒绝' if forced==5 and acupuncture_title([title]) else '方案指定')
         elif extra:
             # The cached value predates this training. A dark, unsettled cost
             # segment can also make the previous full bar look current.
@@ -746,55 +830,59 @@ class Events:
             idx=next(i for i,s in enumerate(names) if '攻击BOSS' in s)
             source='解锁凉花外出'
         elif len(opts)==len(points) and opts:
-            hp,cap,_=vitality(p.im)
-            fixed_turns = self.state.get('uaf_fixed', self.plan.get('goals') or ())
-            sched_turns = self.state.get('uaf_schedule', self.plan.get('schedule') or {})
-            race_turns = frozenset(int(x) for x in fixed_turns) | frozenset(int(k) for k in sched_turns)
-            bonuses = _skill_preference_bonuses(known, self.plan, len(opts))
-            prefs=self.plan.get('event_skill_preferences')
-            if prefs:
-                advice=route_advice(known,opts,prefs,self.state,self.log.root.name)
-                if advice:
-                    # The old 830161003 bonus must not reward a disabled hint.
-                    bonuses=[0. if row['ignored'] else b for row,b in zip(advice['rows'],bonuses)]
-            base_weights = self.policy.profile.get('weights', [1., 1.25, 1., .85, 1.])
-            if self.plan.get('mode') == 'parent':
-                cur_stats = None
-                if p.im is not None:
-                    try:
-                        ns = numeric_stats(p.im)[:5]
-                        if len(ns) == 5 and all(type(v) is int for v in ns):
-                            cur_stats = ns
-                    except Exception:
-                        cur_stats = None
-                if cur_stats is None:
-                    cur_stats = self.state.get('stats')
-                eff_weights = parent_event_stat_weights(cur_stats, self.state.get('stat_caps'), base_weights)
-                distance_type = 'any'
+            hp,cap,cost=vitality(p.im)
+            ny = _new_year_choice(known, title, opts, hp, cap, cost) if len(points) == 3 else None
+            if ny is not None:
+                idx, source = ny
             else:
-                eff_weights = base_weights
-                distance_type = ((self.plan.get('skill_target') or {}).get('distance_type') or 'any')
-            idx,scores=select_effects(opts,self.state.get('mood',3),self.state.get('hp',70) if hp is None else hp,
-                                      eff_weights,cap or 100,
-                                      self.plan.get('conserve_energy',True),
-                                      turn=self.state.get('turn'),race_turns=race_turns,
-                                      bonuses=bonuses,distance_type=distance_type,
-                                      advice=advice,observed_hp=hp if cap else None)
-            source=resolved_source or '游戏内选项效果'
-            if advice:
-                source+=' · '+choice_reason(advice,idx)
-            # A forced choice, extra training and unlock events take precedence above.
-            meal_strategy = _MEAL_STRATEGIES.get(self.plan.get('strategy_id'))
-            if self.plan.get('mode')=='parent' and meal_strategy:
-                meal=self.policy.engine.choose_meal(
-                    story_id=(known or {}).get('story_id'), effects=opts, vitality=hp, capacity=cap,
-                    turn=self.state.get('turn'), pending=self.state.get('pending'), race_turns=race_turns,
-                    tracked_grid=self.state.get('tracked_grid'), pending_grid=self.state.get('pending_grid'),
-                    mood=self.state.get('mood'))
-                if meal and meal['choice'] in (1,2):
-                    meal['previous_choice']=idx+1
-                    idx=meal['choice']-1
-                    source=meal_strategy+' 吃饭 · '+source
+                fixed_turns = self.state.get('uaf_fixed', self.plan.get('goals') or ())
+                sched_turns = self.state.get('uaf_schedule', self.plan.get('schedule') or {})
+                race_turns = frozenset(int(x) for x in fixed_turns) | frozenset(int(k) for k in sched_turns)
+                bonuses = _skill_preference_bonuses(known, self.plan, len(opts))
+                prefs=self.plan.get('event_skill_preferences')
+                if prefs:
+                    advice=route_advice(known,opts,prefs,self.state,self.log.root.name)
+                    if advice:
+                        # The old 830161003 bonus must not reward a disabled hint.
+                        bonuses=[0. if row['ignored'] else b for row,b in zip(advice['rows'],bonuses)]
+                base_weights = self.policy.profile.get('weights', [1., 1.25, 1., .85, 1.])
+                if self.plan.get('mode') == 'parent':
+                    cur_stats = None
+                    if p.im is not None:
+                        try:
+                            ns = numeric_stats(p.im)[:5]
+                            if len(ns) == 5 and all(type(v) is int for v in ns):
+                                cur_stats = ns
+                        except Exception:
+                            cur_stats = None
+                    if cur_stats is None:
+                        cur_stats = self.state.get('stats')
+                    eff_weights = parent_event_stat_weights(cur_stats, self.state.get('stat_caps'), base_weights)
+                    distance_type = 'any'
+                else:
+                    eff_weights = base_weights
+                    distance_type = ((self.plan.get('skill_target') or {}).get('distance_type') or 'any')
+                idx,scores=select_effects(opts,self.state.get('mood',3),self.state.get('hp',70) if hp is None else hp,
+                                          eff_weights,cap or 100,
+                                          self.plan.get('conserve_energy',True),
+                                          turn=self.state.get('turn'),race_turns=race_turns,
+                                          bonuses=bonuses,distance_type=distance_type,
+                                          advice=advice,observed_hp=hp if cap else None)
+                source=resolved_source or '游戏内选项效果'
+                if advice:
+                    source+=' · '+choice_reason(advice,idx)
+                # A forced choice, extra training and unlock events take precedence above.
+                meal_strategy = _MEAL_STRATEGIES.get(self.plan.get('strategy_id'))
+                if self.plan.get('mode')=='parent' and meal_strategy:
+                    meal=self.policy.engine.choose_meal(
+                        story_id=(known or {}).get('story_id'), effects=opts, vitality=hp, capacity=cap,
+                        turn=self.state.get('turn'), pending=self.state.get('pending'), race_turns=race_turns,
+                        tracked_grid=self.state.get('tracked_grid'), pending_grid=self.state.get('pending_grid'),
+                        mood=self.state.get('mood'))
+                    if meal and meal['choice'] in (1,2):
+                        meal['previous_choice']=idx+1
+                        idx=meal['choice']-1
+                        source=meal_strategy+' 吃饭 · '+source
         elif len(points)>1:
             raise Hold('选项和收益没有逐项对应，已停止跳过')
         if not known and not forced and not extra and len(points)>1 and self.plan.get('event_choices'):
@@ -814,7 +902,7 @@ class Events:
         # CN support 10104 / 30188, 射中的是……: option 1 opens the chain.
         # Record the actual selection (including overrides), never just seeing
         # the event or an intended tap that failed.
-        if idx == 0 and _ryoka_unlock(known,names):
+        if source == '解锁凉花外出' or (idx == 0 and _ryoka_unlock(known,names)):
             self.save(unlocked=True)
         self.log.wait(.37)
         return True

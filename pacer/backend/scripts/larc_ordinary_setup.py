@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from scripts.ug_parent_one_turn_pipeline import _atomic_write_json
 
-SETUP_FIELDS = frozenset({'character_id', 'character_name', 'support_deck', 'parent_selection',
+SETUP_FIELDS = frozenset({'character_id', 'character_name', 'support_deck', 'parent_selection', 'parent_rotation',
     'borrow_card_id', 'borrow_min_level', 'borrow_min_break'})
 
 
@@ -54,6 +54,40 @@ def parse_ordinary_setup(value):
         selection = normalize_parent_selection(value['parent_selection'])
         if selection:
             result['parent_selection'] = selection
+    if value.get('parent_rotation'):
+        rot = value['parent_rotation']
+        if not isinstance(rot, dict):
+            raise ValueError('亲代轮换配置格式无效。')
+        from core.auto_trainer.parent_rotation import MODES
+        from core.auto_trainer.parent_identity import prepare_parent_target
+        mode = rot.get('mode', 'current')
+        if mode not in MODES:
+            raise ValueError(f'不支持的亲代轮换模式：{mode}')
+        if mode != 'current':
+            pref = rot.get('preferred_role')
+            if pref not in (None, 'primary', 'fallback'):
+                raise ValueError('亲代优先切换槽位无效。')
+            cleaned = {'mode': mode}
+            if pref == 'fallback' and mode == 'borrow_then_own_resume':
+                cleaned['preferred_role'] = 'fallback'
+            if type(rot.get('fallback_on_borrow_missing')) is bool:
+                cleaned['fallback_on_borrow_missing'] = rot['fallback_on_borrow_missing']
+            for pair_key in ('primary', 'fallback'):
+                raw_pair = rot.get(pair_key)
+                if not isinstance(raw_pair, dict):
+                    continue
+                pair = {}
+                for side in ('left', 'right'):
+                    slot = raw_pair.get(side)
+                    if not slot:
+                        continue
+                    if not isinstance(slot, dict):
+                        raise ValueError('亲代轮换槽位格式无效。')
+                    src = slot.get('source', 'own')
+                    pair[side] = prepare_parent_target(slot, source=src)
+                if pair:
+                    cleaned[pair_key] = pair
+            result['parent_rotation'] = cleaned
     return result
 
 

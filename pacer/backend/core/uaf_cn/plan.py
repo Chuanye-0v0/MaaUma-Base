@@ -331,6 +331,12 @@ def compile_request(request,reference=REFERENCE):
             raise Hold(str(exc)) from exc
         if rotation is not None:
             local['parent_rotation']=rotation
+    if 'acupuncture_policy' in request or 'acupuncture_choice' in request:
+        from ..auto_trainer.larc_acupuncture_policy import configured_policy
+        try:
+            local['acupuncture_policy'] = configured_policy(request)
+        except ValueError as exc:
+            raise Hold(str(exc)) from exc
     return dict(**freeze_services(request),**local,schema='maauma.uaf.plan.v1',uma_id=int(cid),name=row['name'],outfit=row['outfit'],mode=mode,
                 strategy=strategy['name'],strategy_id=strategy['id'],variant=strategy['variant'],
                 profile=profile_for(mode,request),
@@ -344,4 +350,9 @@ def compile_request(request,reference=REFERENCE):
                 **({'uaf_parent_ue_finish':True} if use_chase else {}),
                 skill_target=target,evolution_policy=evolution,event_choices=events,
                 condition_days=[r['turn'] for r in goals if r['type']=='condition'],
+                condition_goals=[
+                    {k: r.get(k) for k in ('turn', 'condition_type', 'program_id', 'condition_value', 'count', 'name')}
+                    for r in goals if r.get('type') == 'condition' and r.get('condition_type') in (2, 3)
+                ],
+                aptitude=list(row.get('aptitude') or []),
                 label=str(request.get('label',''))[:80])

@@ -118,7 +118,7 @@ def test_observed_chain_has_no_card_or_bonus(host, mode, history):
 
 
 @pytest.mark.parametrize('history, turn', [
-    ({}, 1), (dict(ryoka_contacted=True), 1), (dict(outings=5), 1),
+    (dict(non_ryoka_friend=True), 1), (dict(ryoka_contacted=True, non_ryoka_friend=True), 1), (dict(outings=5), 1),
     (dict(unlocked=True, no_friend_outing_turn=1), 1), (dict(unlocked=True), 36),
     (dict(outings=2), 60), (dict(unlocked=True, locked_deck=DECK), 1),
 ])
@@ -126,6 +126,16 @@ def test_badge_never_invents_ryoka_in_an_empty_deck(host, history, turn):
     driver, board = host('parent', history=history, turn=turn, friend_badge=True, risk=11)
     assert driver.current_menu(board, ())['friend'] is None
     assert driver.decide(board)['legal'] == [50]
+
+
+def test_badge_allows_one_ryoka_probe_in_observed_mode_until_rejected(host):
+    driver, board = host('parent', history={}, turn=1, friend_badge=True, risk=11)
+    assert board['ryoka_unlocked'] is True
+    assert board['legal_controls']['outing'] is True
+    assert driver.current_menu(board, ())['friend'] is not None
+    driver2, board2 = host('parent', history=dict(non_ryoka_friend=True), turn=1, friend_badge=True, risk=11)
+    assert board2['ryoka_unlocked'] is False
+    assert board2['legal_controls']['outing'] is False
 
 
 @pytest.mark.parametrize('mode', STRATEGIES)

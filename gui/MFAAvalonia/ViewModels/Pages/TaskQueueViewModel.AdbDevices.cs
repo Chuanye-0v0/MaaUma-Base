@@ -130,15 +130,45 @@ public partial class TaskQueueViewModel
         return -1;
     }
 
+    internal static bool IsMuMuSlot0Alias(AdbDeviceInfo candidate, AdbDeviceInfo savedDevice)
+    {
+        var a = candidate.AdbSerial?.Trim() ?? "";
+        var b = savedDevice.AdbSerial?.Trim() ?? "";
+        if (a.Length == 0 || b.Length == 0) return false;
+        static bool Is5554Or5555(string s) =>
+            string.Equals(s, "emulator-5554", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(s, "127.0.0.1:5555", StringComparison.OrdinalIgnoreCase);
+        static bool Is16384(string s) =>
+            string.Equals(s, "127.0.0.1:16384", StringComparison.OrdinalIgnoreCase);
+        if (!((Is5554Or5555(a) && Is16384(b)) || (Is16384(a) && Is5554Or5555(b)))) return false;
+
+        var rootA = MaaUmaAdbDiscovery.MuMuRoot(candidate.AdbPath);
+        var rootB = MaaUmaAdbDiscovery.MuMuRoot(savedDevice.AdbPath);
+        var sameInstall = (rootA != null && rootB != null && string.Equals(rootA, rootB, StringComparison.OrdinalIgnoreCase))
+            || string.Equals((candidate.AdbPath ?? "").Replace('\\', '/'), (savedDevice.AdbPath ?? "").Replace('\\', '/'), StringComparison.OrdinalIgnoreCase);
+        if (!sameInstall) return false;
+
+        var idxA = DeviceDisplayConverter.GetFirstEmulatorIndex(candidate.Config);
+        var idxB = DeviceDisplayConverter.GetFirstEmulatorIndex(savedDevice.Config);
+        return idxA is 0 or -1 && idxB is 0 or -1;
+    }
+
     internal static AdbDeviceInfo? FindBestFingerprintMatchedAdbDevice(IEnumerable<AdbDeviceInfo> devices, AdbDeviceInfo savedDevice)
     {
-        var exact = devices.FirstOrDefault(d => !string.IsNullOrWhiteSpace(d.AdbSerial)
+        var list = devices as IList<AdbDeviceInfo> ?? devices.ToList();
+        var exact = list.FirstOrDefault(d => !string.IsNullOrWhiteSpace(d.AdbSerial)
             && string.Equals(d.AdbSerial, savedDevice.AdbSerial, StringComparison.OrdinalIgnoreCase));
         if (exact != null) return exact;
-        var alias = devices.FirstOrDefault(d => MaaUmaSharedConnection.SameSerial(d.AdbSerial, savedDevice.AdbSerial));
+        var alias = list.FirstOrDefault(d => MaaUmaSharedConnection.SameSerial(d.AdbSerial, savedDevice.AdbSerial));
         if (alias != null) return alias;
+        var slot0Aliases = list.Where(d => IsMuMuSlot0Alias(d, savedDevice)).ToList();
+        if (slot0Aliases.Count == 1)
+        {
+            LoggerHelper.Info($"已将 MuMu 0 号实例等价串号匹配：{savedDevice.AdbSerial} <-> {slot0Aliases[0].AdbSerial}");
+            return slot0Aliases[0];
+        }
 
-        var matchedDevices = devices
+        var matchedDevices = list
             .Where(device => !string.IsNullOrWhiteSpace(device.AdbSerial) && device.MatchesFingerprint(savedDevice))
             .ToList();
 
@@ -295,6 +325,8 @@ public partial class TaskQueueViewModel
                 if (shouldKeepMatchingSavedDeviceStrictly)
                 {
                     LoggerHelper.Info("严格匹配模式下暂未匹配到已保存设备，保留等待并继续按指纹匹配。");
+                    if (currentDevices.Count == 0 && MaaUmaAdbDiscovery.HasRunningMuMuProcess())
+                        LoggerHelper.Info("检测到 MuMu 进程在运行但 ADB 返回 0 设备；若持续未连上，可点击「刷新列表」或执行 adb kill-server && adb start-server 重置 ADB 服务。");
                     DispatcherHelper.RunOnMainThread(() =>
                     {
                         _suppressAutoConnect = true;

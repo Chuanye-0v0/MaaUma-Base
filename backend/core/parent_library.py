@@ -402,6 +402,14 @@ def correct_factor(library, entry_id, node, factor_index, changes, *, note=None)
         row['corrections'].append({'before': before, 'after': after, 'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'note': _text(note, optional=True)})
     return upsert_entry(result, entry)
 
+def delete_entry(library, entry_id):
+    result = normalize_library(library)
+    before = len(result['entries'])
+    result['entries'] = [row for row in result['entries'] if row['entry_id'] != entry_id]
+    if len(result['entries']) == before:
+        raise ValueError('未找到这只成品，请刷新种马库。')
+    return result
+
 def duplicate_candidates(library, entry_id):
     rows = normalize_library(library)['entries']
     entry = next((row for row in rows if row['entry_id'] == entry_id), None)

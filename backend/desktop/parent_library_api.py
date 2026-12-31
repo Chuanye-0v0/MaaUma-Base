@@ -10,7 +10,7 @@ from core import parent_library as store
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / 'data/parent_library/factor_catalog.json'
 SCAN_ACTIONS = frozenset({'parent_library_scan_start', 'parent_library_scan_status', 'parent_library_scan_stop'})
-FIELDS = {'parent_library_list': {'query', 'requirements', 'scope', 'match_mode'}, 'parent_library_get': {'entry_id', 'requirements', 'scope', 'match_mode'}, 'parent_library_import': {'library', 'expected_revision'}, 'parent_library_export': set(), 'parent_library_planner_snapshot': {'requirements', 'scope', 'match_mode'}, 'parent_library_correct': {'entry_id', 'node', 'factor_index', 'changes', 'note', 'expected_revision'}, 'parent_library_catalog': set()}
+FIELDS = {'parent_library_list': {'query', 'requirements', 'scope', 'match_mode'}, 'parent_library_get': {'entry_id', 'requirements', 'scope', 'match_mode'}, 'parent_library_import': {'library', 'expected_revision'}, 'parent_library_export': set(), 'parent_library_planner_snapshot': {'requirements', 'scope', 'match_mode'}, 'parent_library_correct': {'entry_id', 'node', 'factor_index', 'changes', 'note', 'expected_revision'}, 'parent_library_delete': {'entry_id', 'expected_revision'}, 'parent_library_catalog': set()}
 
 FIELDS['parent_library_picker_snapshot'] = {'entry_ids'}
 
@@ -215,7 +215,7 @@ def dispatch(request, *, root=None, catalog_path=None):
             path = catalog_path if catalog_path is not None else CATALOG
             factors = store.catalog_choices(path)
             return _success({'factors': factors, 'count': len(factors), 'scenario_names': store.catalog_scenario_names(path)})
-        account_id = _bound_account(request, root, write=action in ('parent_library_correct', 'parent_library_import'))
+        account_id = _bound_account(request, root, write=action in ('parent_library_correct', 'parent_library_import', 'parent_library_delete'))
         library = store.load_library(root=root, account_id=account_id)
         if action == 'parent_library_list':
             return _success({'account_id': account_id, 'library': _metadata(library), 'version': library['revision'], 'entries': store.list_entries(library, request.get('query', ''), request.get('requirements'), request.get('scope', 'self'), request.get('match_mode', 'all')), 'scan_status': _scan_status(root, account_id=account_id)})
@@ -240,6 +240,8 @@ def dispatch(request, *, root=None, catalog_path=None):
             return _error('parent_library_revision_required', '修改种马库前请先读取当前版本，再提交对应版本号。')
         if action == 'parent_library_import':
             updated = store.import_library(request.get('library'), catalog_path=catalog_path)
+        elif action == 'parent_library_delete':
+            updated = store.delete_entry(library, request.get('entry_id'))
         else:
             updated = store.correct_factor(library, request.get('entry_id'), request.get('node'), request.get('factor_index'), request.get('changes'), note=request.get('note'))
         saved = store.save_library(updated, root=root, expected_revision=request['expected_revision'], account_id=account_id)

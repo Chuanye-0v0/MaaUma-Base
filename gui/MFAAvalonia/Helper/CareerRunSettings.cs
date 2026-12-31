@@ -93,6 +93,10 @@ internal static class CareerRunSettings
         // SharedSkillUse has already resolved the active mode and saved list
         // for this launch. Never copy special L'Arc policies or live list links.
         var preferences=config["event_preferences"] as JObject;
+        if (preferences?["acupuncture_policy"] is JObject acupuncturePolicy)
+            request["acupuncture_policy"] = acupuncturePolicy.DeepClone();
+        else if (preferences?["acupuncture_choice"] is JValue { Type: JTokenType.Integer } acupunctureChoice)
+            request["acupuncture_choice"] = acupunctureChoice.DeepClone();
         var mode=(string?)config.SelectToken("event_skill_hints.mode");
         var targets=preferences?["target_skills"] as JArray;
         var ignored=preferences?["ignored_skills"] as JArray;

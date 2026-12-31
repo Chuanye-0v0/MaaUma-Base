@@ -379,6 +379,7 @@ class Training:
         # A failed list blocks this turn only. Do not persist a badge by itself.
         persisted_unlocked = ryoka_unlocked(self.state)
         self.save(mood=board['mood'],hp=board['vital'],bad_skin=board['bad_skin'],unlocked=persisted_unlocked,bonds=bonds,
+                  friend_badge_turn=(turn if hud.get('friend_badge') else self.state.get('friend_badge_turn')),
                   stats=list(board['stats']),wins_by_color=board['wins_by_color'],stat_caps=board['stat_caps'],tracked_grid=grid)
         return entry,current
 
@@ -623,7 +624,10 @@ class Training:
                     or self.state.get('no_friend_outing_turn') == turn
                     or self.state.get('outing_requested') is not None):
                 raise Hold('外出请求与当前回合不符或已处理，未重复打开')
-            if self.state.get('observed_only') and not self.plan.get('deck') and not ryoka_unlocked(self.state):
+            if (self.state.get('observed_only') and not self.plan.get('deck')
+                    and not ryoka_unlocked(self.state)
+                    and (self.state.get('non_ryoka_friend') is True
+                         or self.state.get('friend_badge_turn') != turn)):
                 raise Hold('接管后尚未确认凉花外出解锁，未打开外出')
             if not p.has('^外出$',1090,1210,185,365):
                 raise Hold('当前没有外出入口')

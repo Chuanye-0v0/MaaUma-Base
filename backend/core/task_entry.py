@@ -5,6 +5,12 @@ from core.current_profile.public_navigation import to_home
 from core.current_profile.live import InventoryDevice
 ORDINARY_ENTRY_PAGES = {'profile', 'menu', 'uma_list', 'uma_detail', 'enhance_menu', 'uma_menu', 'profile_help', 'profile_support_help'}
 
+def _check_resolution(obs):
+    if obs.get('reason') == 'portrait_720_required':
+        res = obs.get('resolution') or 'unknown'
+        raise RuntimeError(f'unsupported_resolution:{res}:请将模拟器分辨率调整为竖屏 720×1280')
+
+
 def prepare_task_entry(device, stop, emit, *, task=None):
     ordinary_pages = {'harvest': {'trainee', 'exam_mode', 'training_menu', 'team_arena'}, 'plant': {'training_menu', 'team_arena'}}.get(task, set())
     waiting_pages = {'unknown', 'loading'} | ordinary_pages | ORDINARY_ENTRY_PAGES
@@ -14,6 +20,7 @@ def prepare_task_entry(device, stop, emit, *, task=None):
         if stop.is_set():
             raise RuntimeError('operator_stop')
         observed = device.capture()
+        _check_resolution(observed)
         if observed.get('page') == 'auth_blocked':
             raise RuntimeError('login_required')
         if observed.get('page') not in waiting_pages:
@@ -21,6 +28,7 @@ def prepare_task_entry(device, stop, emit, *, task=None):
         if navigator is None:
             navigator = InventoryDevice(device.endpoint, device.adb, device.output_dir / 'task-entry')
         ordinary = navigator.capture()
+        _check_resolution(ordinary)
         if ordinary.get('page') == 'auth_blocked':
             raise RuntimeError('login_required')
         if ordinary.get('page') not in {'unknown', 'loading'}:

@@ -377,16 +377,28 @@ public sealed partial class SharedSkillLibraryView : UserControl
 
     private async Task Export(IStorageProvider storage)
     {
-        var name = string.Concat(((string)draft["name"]!).Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+        var rawName = ((string?)draft["name"] ?? "").Trim();
+        var name = string.Concat(rawName.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim().Trim('.');
+        if (string.IsNullOrWhiteSpace(name)) name = "技能清单";
         var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = "导出当前技能清单", SuggestedFileName = name + ".json", DefaultExtension = "json", FileTypeChoices = [JsonFile]
         });
         if (file == null) return;
+        var json = SharedSkillLibraryExchange.Export(draft).ToString(Formatting.Indented);
+        if (file.TryGetLocalPath() is string localPath && !string.IsNullOrWhiteSpace(localPath))
+        {
+            var dir = Path.GetDirectoryName(localPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(localPath, json, new UTF8Encoding(false));
+            Feedback("已导出当前清单：" + localPath);
+            return;
+        }
         await using var stream = await file.OpenWriteAsync();
         stream.SetLength(0);
         await using var writer = new StreamWriter(stream, new UTF8Encoding(false));
-        await writer.WriteAsync(SharedSkillLibraryExchange.Export(draft).ToString(Formatting.Indented));
+        await writer.WriteAsync(json);
+        await writer.FlushAsync();
         Feedback("已导出当前清单。");
     }
 

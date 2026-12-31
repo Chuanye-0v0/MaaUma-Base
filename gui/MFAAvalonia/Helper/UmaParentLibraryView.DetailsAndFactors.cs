@@ -147,18 +147,25 @@ public sealed partial class UmaParentLibraryView
         ToolTip.SetTip(readBadge, readExplanation);
         headline.Children.Add(readBadge);
         var entryId = Value(selected, "entry_id", "");
-        if (assignParent != null && entryId.Length > 0)
+        if (entryId.Length > 0)
         {
             var routeBar = new WrapPanel { Orientation = Orientation.Horizontal };
-            var toA = new Button { Name = "ParentLibraryAssignParentA", Content = "→ 设为亲代 A（去配种）", Margin = new Thickness(0, 0, 8, 2) };
-            var toB = new Button { Name = "ParentLibraryAssignParentB", Content = "→ 设为亲代 B（去配种）", Margin = new Thickness(0, 0, 0, 2) };
-            CompactSecondary(toA);
-            CompactSecondary(toB);
             var titleText = EntryTitle(selected);
-            toA.Click += (_, _) => assignParent(0, entryId, titleText);
-            toB.Click += (_, _) => assignParent(1, entryId, titleText);
-            routeBar.Children.Add(toA);
-            routeBar.Children.Add(toB);
+            if (assignParent != null)
+            {
+                var toA = new Button { Name = "ParentLibraryAssignParentA", Content = "→ 设为亲代 A（去配种）", Margin = new Thickness(0, 0, 8, 2) };
+                var toB = new Button { Name = "ParentLibraryAssignParentB", Content = "→ 设为亲代 B（去配种）", Margin = new Thickness(0, 0, 8, 2) };
+                CompactSecondary(toA);
+                CompactSecondary(toB);
+                toA.Click += (_, _) => assignParent(0, entryId, titleText);
+                toB.Click += (_, _) => assignParent(1, entryId, titleText);
+                routeBar.Children.Add(toA);
+                routeBar.Children.Add(toB);
+            }
+            var removeBtn = new Button { Name = "ParentLibraryDeleteEntry", Content = "删除此记录", Margin = new Thickness(0, 0, 0, 2) };
+            CompactSecondary(removeBtn);
+            removeBtn.Click += async (_, _) => await ConfirmAndDeleteEntry(entryId, titleText);
+            routeBar.Children.Add(removeBtn);
             header.Children.Add(routeBar);
         }
         var portraitRow=new Grid{ColumnDefinitions=new("*,*,*"),ColumnSpacing=8};
@@ -180,7 +187,7 @@ public sealed partial class UmaParentLibraryView
         }
         var duplicates=result["duplicate_candidates"] as JArray;
         if(duplicates?.Count>0){
-            header.Children.Add(Text($"有 {duplicates.Count} 条相似记录待核对，未自动合并。",12));
+            header.Children.Add(Text($"有 {duplicates.Count} 条相似记录待核对，未自动合并；可点上方「删除此记录」清理重复项。",12));
             information.Children.Add(Text("相似记录编号："+string.Join("、",duplicates.Select(x=>x is JObject o?Value(o,"entry_id","未记录"):x.ToString())),12));
         }
         var recordInformation=new Expander{Header="记录信息与评估",Content=information};
@@ -339,6 +346,50 @@ public sealed partial class UmaParentLibraryView
 
     private static string MutationFailure(Exception error)=>error.Message.Contains("账号")?"种马库账号已变化，请刷新后重试。":error.Message.Contains("revision",StringComparison.OrdinalIgnoreCase)||error.Message.Contains("冲突")||error.Message.Contains("已更新")||error.Message.Contains("另一面板")||error.Message.Contains("正在保存")
         ?"另一面板已更新种马库，本次修改未覆盖。请刷新后重新校对或导入。":"保存未完成，请核对内容后重试；原记录未被替换。";
+
+    public async Task<bool> DeleteEntry(string entryId, int expectedRevision)
+    {
+        if (busy || scanRunning || revision != expectedRevision || libraryAccountId == null) return false;
+        var generation = accountGeneration;
+        Lock(true);
+        try
+        {
+            var result = await RequestBound(new JObject
+            {
+                ["action"] = "parent_library_delete",
+                ["entry_id"] = entryId,
+                ["expected_revision"] = expectedRevision,
+            }, generation);
+            if (generation != accountGeneration) return false;
+            revision = (int?)result.Obj("library").Val("revision") ?? revision;
+            selected = null;
+            status.Text = "已删除该种马记录。";
+            return true;
+        }
+        catch (Exception error)
+        {
+            if (generation == accountGeneration) status.Text = MutationFailure(error);
+            return false;
+        }
+        finally
+        {
+            if (generation == accountGeneration) Lock(false);
+        }
+    }
+
+    private async Task ConfirmAndDeleteEntry(string entryId, string titleText)
+    {
+        if (busy || scanRunning || !revision.HasValue || TopLevel.GetTopLevel(this) is not Window owner) return;
+        var expectedRevision = revision.Value;
+        var confirmed = await SharedSkillWorkspace.Confirm(
+            owner,
+            "确认删除这条种马记录？",
+            $"「{titleText}」\n仅从本地种马库移除该条记录，不会影响游戏内数据。",
+            "确认删除");
+        if (!confirmed) return;
+        if (await DeleteEntry(entryId, expectedRevision))
+            await Refresh();
+    }
 
     public async Task<bool> CorrectFactor(string entryId,string node,int index,JObject changes,int expectedRevision,string note="")
     {

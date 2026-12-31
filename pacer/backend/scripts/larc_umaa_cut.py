@@ -14,7 +14,7 @@ CUT_OPTIONS = frozenset({'character_id', 'max_attempts', 'max_tp_items', 'max_ca
     'check_mode', 'fallback_interval_turns', 'debut_clock_retry', 'retain_screenshots', 'restart_after_character_cut_miss',
     'restart_after_training_failure',
     'pushplus_token_file', 'template_root', 'validation_mode', 'validation_character_name', 'setup_confirmed',
-    'support_deck', 'borrow_card_id', 'borrow_min_level', 'borrow_min_break', 'parent_selection', 'discard_found_for_validation', 'continuation', 'decision_preferences', 'ai_options'})
+    'support_deck', 'borrow_card_id', 'borrow_min_level', 'borrow_min_break', 'parent_selection', 'parent_rotation', 'discard_found_for_validation', 'continuation', 'decision_preferences', 'ai_options'})
 
 
 def read_json(path):

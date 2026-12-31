@@ -14,6 +14,102 @@ namespace MFAAvalonia.Helper;
 internal static class MaaUmaAdbDiscovery
 {
     private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
+    private static readonly object AdbRestartLock = new();
+    private static DateTime _lastAdbRestartUtc = DateTime.MinValue;
+
+    internal static bool HasRunningMuMuProcess()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        foreach (var name in new[] { "MuMuNxMain", "MuMuNxDevice", "MuMuVMMHeadless", "MuMuPlayer" })
+        {
+            var procs = Process.GetProcessesByName(name);
+            var any = procs.Length > 0;
+            foreach (var proc in procs) proc.Dispose();
+            if (any) return true;
+        }
+        return false;
+    }
+
+    private static bool RunAdbCommand(string adb, string arguments, int timeoutMs)
+    {
+        try
+        {
+            var info = new ProcessStartInfo(adb, arguments)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            using var proc = Process.Start(info);
+            if (proc == null) return false;
+            _ = proc.StandardOutput.ReadToEndAsync();
+            _ = proc.StandardError.ReadToEndAsync();
+            return proc.WaitForExit(timeoutMs) && proc.ExitCode == 0;
+        }
+        catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception
+            or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static HashSet<int> LoopbackListeningPorts()
+    {
+        try
+        {
+            return IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
+                .Where(ep => IPAddress.IsLoopback(ep.Address))
+                .Select(ep => ep.Port)
+                .ToHashSet();
+        }
+        catch (Exception ex) when (ex is NetworkInformationException or InvalidOperationException)
+        {
+            return new HashSet<int>();
+        }
+    }
+
+    private static List<(string Endpoint, string? Status)> TryRecoverStaleAdbServer(
+        string adb, AdbDeviceInfo? saved, Dictionary<string, int> slots)
+    {
+        var online = UmaParentLibraryPage.DiscoverOnlineAdbEndpoints(new[] { adb }).ToList();
+        var ports = LoopbackListeningPorts();
+        var mumuAlive = slots.Count > 0 || (HasRunningMuMuProcess() && (ports.Contains(5555) || ports.Contains(16384)));
+        if (!mumuAlive) return online;
+
+        if (online.Count == 0 && slots.Count > 0)
+        {
+            foreach (var endpoint in slots.Keys)
+                RunAdbCommand(adb, $"connect {endpoint}", 2500);
+            online = UmaParentLibraryPage.DiscoverOnlineAdbEndpoints(new[] { adb }).ToList();
+        }
+
+        var wantsConsoleSerial = saved?.AdbSerial?.StartsWith("emulator-", StringComparison.OrdinalIgnoreCase) == true;
+        var hasConsoleSerial = online.Any(x => x.Endpoint.StartsWith("emulator-", StringComparison.OrdinalIgnoreCase));
+        var needRestart = online.Count == 0 || (wantsConsoleSerial && !hasConsoleSerial && ports.Contains(5555));
+        if (!needRestart) return online;
+
+        bool canRestart;
+        lock (AdbRestartLock)
+        {
+            var now = DateTime.UtcNow;
+            canRestart = (now - _lastAdbRestartUtc) >= TimeSpan.FromSeconds(30);
+            if (canRestart) _lastAdbRestartUtc = now;
+        }
+        if (!canRestart) return online;
+
+        LoggerHelper.Info("检测到 MuMu 模拟器正在运行但 ADB 在线设备为空或缺少 emulator 串号（疑似 adb server 抢跑），正在自动重启 ADB 服务重新扫描...");
+        RunAdbCommand(adb, "kill-server", 3000);
+        RunAdbCommand(adb, "start-server", 4000);
+        online = UmaParentLibraryPage.DiscoverOnlineAdbEndpoints(new[] { adb }).ToList();
+        if (online.Count == 0 && slots.Count > 0)
+        {
+            foreach (var endpoint in slots.Keys)
+                RunAdbCommand(adb, $"connect {endpoint}", 2500);
+            online = UmaParentLibraryPage.DiscoverOnlineAdbEndpoints(new[] { adb }).ToList();
+        }
+        return online;
+    }
 
     internal static string? MuMuRoot(string? executable)
     {
@@ -117,7 +213,7 @@ internal static class MaaUmaAdbDiscovery
 
     private static Dictionary<string,int> RunningInstances(string? root, string adb)
     {
-        if (root == null || !RunningRoots().Contains(root, Paths)) return new();
+        if (root == null || (!RunningRoots().Contains(root, Paths) && !HasRunningMuMuProcess())) return new();
         var tool = FindMuMuManager(root, adb);
         if (tool == null) return new();
         try
@@ -131,8 +227,7 @@ internal static class MaaUmaAdbDiscovery
             var output = proc.StandardOutput.ReadToEndAsync();
             _ = proc.StandardError.ReadToEndAsync();
             if (!proc.WaitForExit(3000) || proc.ExitCode != 0 || !output.Wait(500)) return new();
-            var ports = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
-                .Where(ep => IPAddress.IsLoopback(ep.Address)).Select(ep => ep.Port).ToHashSet();
+            var ports = LoopbackListeningPorts();
             return ParseInstances(output.Result, ports);
         }
         catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception
@@ -148,7 +243,9 @@ internal static class MaaUmaAdbDiscovery
     {
         var root = MuMuRoot(adb);
         var slots = RunningInstances(root, adb);
-        var online = UmaParentLibraryPage.DiscoverOnlineAdbEndpoints(new[] { adb });
+        var online = UmaParentLibraryPage.DiscoverOnlineAdbEndpoints(new[] { adb }).ToList();
+        if (online.Count == 0)
+            online = TryRecoverStaleAdbServer(adb, saved, slots);
         return Merge(adb, saved, slots, online.Select(x => x.Endpoint));
     }
 

@@ -178,7 +178,7 @@ public sealed partial class UmaArcSkillPolicyEditor
             withinOrderPicker.SelectedIndex = FindChoiceIndex(WithinTierOrders, (string?)ladder["within_tier_order"], 0);
 
             var gw = ladder["groundwork_gate"] as JObject;
-            gwEnabled.IsChecked = (bool?)gw?["enabled"] != false;
+            gwEnabled.IsChecked = (bool?)gw?["enabled"] == true;
             gwMinSources.Value = Math.Clamp((int?)gw?["min_sources"] ?? 3, 1, 6);
             gwReliablePair.IsChecked = (bool?)gw?["reliable_active_pair"] == true;
 
@@ -200,7 +200,7 @@ public sealed partial class UmaArcSkillPolicyEditor
         else
         {
             withinOrderPicker.SelectedIndex = 0;
-            gwEnabled.IsChecked = true;
+            gwEnabled.IsChecked = false;
             gwMinSources.Value = 3;
             gwReliablePair.IsChecked = false;
             staBoostEnabled.IsChecked = false;

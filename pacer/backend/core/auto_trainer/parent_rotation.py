@@ -60,7 +60,36 @@ def next_beijing_refresh_ts(now_ts: float | None = None) -> float:
     return candidate.timestamp()
 
 
+def _is_lightweight_target(raw) -> bool:
+    if not isinstance(raw, dict):
+        return False
+    if raw.get('capture_mode') == 'picker_lightweight':
+        return True
+    has_identity = any(raw.get(k) for k in ('variant_id', 'character_id', 'character_name'))
+    has_score = type(raw.get('score')) is int and 0 < raw['score'] <= 999999
+    return (not has_identity) and has_score and not raw.get('entry_id')
+
+
 def _prepare_slot_with_meta(raw, *, source: str):
+    if source not in ('own', 'friend'):
+        raise ValueError('亲代来源仅支持自有或借用。')
+    if _is_lightweight_target(raw):
+        score = raw.get('score')
+        if type(score) is not int or not (0 < score <= 999999):
+            raise ValueError('轻量种马目标必须包含有效的评价分。')
+        target = {
+            'source': source,
+            'score': score,
+            'capture_mode': 'picker_lightweight',
+        }
+        if source == 'friend':
+            owner = _norm_text(raw.get('owner_name'))
+            if owner:
+                target['owner_name'] = owner[:64]
+        slot = raw.get('preferred_slot_index')
+        if type(slot) is int and slot >= 0:
+            target['preferred_slot_index'] = slot
+        return target
     target = prepare_parent_target(raw, source=source)
     if source == 'friend':
         owner = _norm_text(raw.get('owner_name'))
@@ -72,27 +101,39 @@ def _prepare_slot_with_meta(raw, *, source: str):
     return target
 
 
-def _normalize_pair(raw, *, require_dual_own: bool = False):
+def _normalize_pair(raw, *, require_dual_own: bool = False, allow_right_only_fallback: bool = False):
     if raw is None or raw == {}:
         return None
     if not isinstance(raw, dict) or set(raw) - {'left', 'right'}:
         raise ValueError('亲代配置仅支持左、右两位。')
-    base = normalize_parent_selection(raw)
-    if not base:
-        return None
     result = {}
     for side in ('left', 'right'):
-        if side not in base:
+        slot_raw = raw.get(side)
+        if slot_raw in (None, {}):
             continue
-        source = base[side]['source']
+        if not isinstance(slot_raw, dict):
+            raise ValueError('种马选择需填写成品信息。')
+        source = slot_raw.get('source', 'own')
+        if side == 'left' and source != 'own':
+            raise ValueError('左侧种马必须为自有，好友借用请选择右侧。')
         if require_dual_own and source != 'own':
             raise ValueError('备用亲代方案的两匹都必须为自有种马。')
-        result[side] = _prepare_slot_with_meta(raw[side], source=source)
+        result[side] = _prepare_slot_with_meta(slot_raw, source=source)
+    if not result:
+        return None
     if require_dual_own:
+        if allow_right_only_fallback and set(result) == {'right'}:
+            return result
         if set(result) != {'left', 'right'}:
             raise ValueError('备用亲代方案必须同时指定左、右两匹自有种马。')
         left, right = result['left'], result['right']
         if left.get('entry_id') and left.get('entry_id') == right.get('entry_id'):
+            raise ValueError('备用亲代方案的左右两位不能是同一匹自有种马。')
+        if (left.get('capture_mode') == 'picker_lightweight'
+                and right.get('capture_mode') == 'picker_lightweight'
+                and left.get('score') == right.get('score')
+                and left.get('preferred_slot_index') is not None
+                and left.get('preferred_slot_index') == right.get('preferred_slot_index')):
             raise ValueError('备用亲代方案的左右两位不能是同一匹自有种马。')
     return result
 
@@ -112,7 +153,16 @@ def normalize_parent_rotation(value):
         return None
 
     primary = _normalize_pair(value.get('primary'), require_dual_own=False)
-    fallback = _normalize_pair(value.get('fallback'), require_dual_own=True)
+    allow_right_only = (
+        mode == 'borrow_then_own_resume'
+        and isinstance(primary, dict)
+        and isinstance(primary.get('left'), dict)
+        and primary['left'].get('source') == 'own'
+    )
+    raw_fallback = value.get('fallback')
+    if allow_right_only and isinstance(raw_fallback, dict) and raw_fallback.get('left') in (None, {}) and raw_fallback.get('right'):
+        raw_fallback = {'left': deepcopy(primary['left']), 'right': raw_fallback['right']}
+    fallback = _normalize_pair(raw_fallback, require_dual_own=True, allow_right_only_fallback=False)
 
     if mode == 'own_only':
         if fallback is None:
@@ -140,6 +190,10 @@ def normalize_parent_rotation(value):
     if type(missing_flag) is not bool:
         raise ValueError('借用失效是否切备用的开关无效。')
 
+    preferred_role = value.get('preferred_role')
+    if preferred_role not in (None, 'primary', 'fallback'):
+        raise ValueError('亲代优先切换槽位无效。')
+
     result = {
         'mode': mode,
         'primary': primary,
@@ -147,6 +201,8 @@ def normalize_parent_rotation(value):
     }
     if fallback is not None:
         result['fallback'] = fallback
+    if mode == 'borrow_then_own_resume' and preferred_role == 'fallback' and fallback is not None:
+        result['preferred_role'] = 'fallback'
     return result
 
 
@@ -279,7 +335,7 @@ def make_rotation_state(config: dict, now_ts: float | None = None) -> dict:
         preferred = right['preferred_slot_index']
     return {
         'mode': config['mode'],
-        'active_role': 'fallback' if config['mode'] == 'own_only' else 'primary',
+        'active_role': 'fallback' if (config['mode'] == 'own_only' or (config.get('preferred_role') == 'fallback' and config.get('fallback'))) else 'primary',
         'exhausted_game_day': None,
         'last_observed_remaining': None,
         'waiting_refresh_until': None,
@@ -337,6 +393,16 @@ def resolve_next_run(
             'selection': deepcopy(config['fallback']),
             'reason': 'own_only',
             'notify': False,
+        }
+    if config.get('preferred_role') == 'fallback' and config.get('fallback'):
+        state['active_role'] = 'fallback'
+        return {
+            'action': 'use_fallback',
+            'role': 'fallback',
+            'selection': deepcopy(config['fallback']),
+            'reason': 'manual_fallback_selected',
+            'notify': False,
+            'message': '面板已切换至备用自有种马 C，本局使用双自出。',
         }
 
     # Check if newly observed exhausted or already exhausted today.

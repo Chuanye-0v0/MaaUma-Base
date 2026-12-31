@@ -133,6 +133,54 @@ def _failed_points_frame(runner, report, batch, started):
     return None
 
 
+def _latest_worker_frame(runner, report, started):
+    """Best-effort recovery of the newest safe 720x1280 PNG inside the last skill batch."""
+    import cv2
+    import numpy as np
+    try:
+        root = (runner.log.root / 'learn').resolve()
+        worker_report = report.get('final_worker_report_path')
+        if not worker_report:
+            batches = report.get('batches')
+            if isinstance(batches, list) and batches:
+                worker_report = batches[-1]
+        if not worker_report:
+            return None
+        folder = Path(worker_report).parent.resolve(strict=True)
+        if not re.fullmatch(r'batch_[0-9]{3,4}', folder.name) or not folder.is_relative_to(root):
+            return None
+        min_mtime = (started / 1000.0 - 5.0) if type(started) in (int, float) and started > 0 else 0.0
+        candidates = []
+        for idx, path in enumerate(folder.rglob('*.png')):
+            if idx >= 200:
+                break
+            try:
+                if path.resolve(strict=True) != path or not path.is_file():
+                    continue
+                stat = path.stat()
+                if stat.st_size > 4 * 1024 * 1024 or (min_mtime and stat.st_mtime < min_mtime):
+                    continue
+                candidates.append((stat.st_mtime, path))
+            except OSError:
+                continue
+        for _, path in sorted(candidates, key=lambda item: item[0], reverse=True):
+            with path.open('rb') as stream:
+                raw = stream.read(4 * 1024 * 1024 + 1)
+            if (len(raw) > 4 * 1024 * 1024 or not raw.startswith(b'\x89PNG\r\n\x1a\n')
+                    or raw[16:24] != b'\x00\x00\x02\xd0\x00\x00\x05\x00'):
+                continue
+            image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+            if image is None or image.shape != (1280, 720, 3):
+                continue
+            page = Page(image, runner.eyes.scan(image))
+            if page.has('账号|登录|密码|验证码|充值|支付|购买|协议|聊天|昵称|其他设备'):
+                continue
+            return image
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, RecursionError, cv2.error):
+        pass
+    return None
+
+
 class TerminalSkills:
     def skill_rules(self):
         return self.plan.get('skill_rules')
@@ -180,6 +228,8 @@ class TerminalSkills:
                 detail = ('多次读取后仍未核实剩余技能点' if self.dev.last_frame is not None
                           else '未核实养成结束页或剩余技能点')
                 raise Hold(f'第 {int(batch[6:])} 批学技前{detail}，已保留购买回执')
+            if self.dev.last_frame is None:
+                self.dev.last_frame = _latest_worker_frame(self, report, active_batch[1] if active_batch else 0)
             raise Hold('共用学技暂未完成，已保留现场和购买回执')
         if report.get('ready_reason')=='degraded_terminal_skill_selection_skipped':
             diag = report.get('selection_diagnostics')
@@ -187,9 +237,11 @@ class TerminalSkills:
                 self.log.event('skill-selection-diag', **{
                     k: diag[k] for k in ('code', 'stage', 'batch', 'skill_name',
                                          'expected_pt', 'observed_pt', 'retry_count',
-                                         'undo_status', 'excluded_count')
+                                         'undo_status', 'excluded_count', 'error_detail')
                     if k in diag
                 })
+            if self.dev.last_frame is None:
+                self.dev.last_frame = _latest_worker_frame(self, report, active_batch[1] if active_batch else 0)
             if report.get('unconfirmed_retry_available') is True:
                 raise Hold('已撤销勾选且 Pt 未扣。点「继续原局」或「继续本轮」可核对余额并重扫一次')
             if report.get('unconfirmed_recoveries'):

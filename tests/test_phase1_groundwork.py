@@ -23,6 +23,8 @@ class _Selection(_SELECTION.SelectionPasses):
             "green_skill_quota": {},
         }
         self.terminal, self.budget, self.batch_cap = terminal, budget, cap
+        self.stage_skip = False
+        self.list_only = False
         self.owned = {sid: {"cost": {"chain": [fam]}, "type": kind} for sid, fam, kind in owned}
         self.owned_ratings = {sid: SimpleNamespace(start_requirement=0, start_source=True) for sid in self.owned}
         self.superseded_masters = self.avoid_set = set()
@@ -111,6 +113,30 @@ class TestGroundwork(unittest.TestCase):
     def test_many_expensive_sources(self):
         options = [_green(f"p{i}", 100) for i in range(120)] + [_green(s, 50, 1) for s in "abc"]
         self.assertEqual(_Selection(options, budget=430).sources(), ["a", "b", "c"])
+
+    def test_default_groundwork_gate_disabled_allows_direct_buy_and_strips_exam_badge(self):
+        import sys
+        pacer_backend = str(Path(__file__).resolve().parents[1] / "pacer/backend")
+        if pacer_backend not in sys.path:
+            sys.path.insert(0, pacer_backend)
+        from core.skill_planner.tiered_skill_compiler import normalize_ladder_policy
+        from core.skill_acquisition_parser import _normalize_ocr_text
+
+        normalized = normalize_ladder_policy({"tiers": [{"id": "T0", "label": "核心", "skills": ["cn:打基础"]}]})
+        self.assertIs(normalized["groundwork_gate"]["enabled"], False)
+
+        # Disabled gate keeps groundwork eligible even with zero owned start sources.
+        sel = _Selection([], budget=280, cap=5, reliable=False)
+        sel.ladder = {**sel.ladder, "groundwork_gate": normalized["groundwork_gate"]}
+        sel.eligible = {"gw"}
+        sel.decisions = {"gw": {}}
+        sel.bundle_groundwork()
+        self.assertIn("gw", sel.eligible)
+
+        # Exam bonus badge noise is stripped cleanly from skill titles.
+        self.assertEqual(_normalize_ocr_text("考试加成打基础"), "打基础")
+        self.assertEqual(_normalize_ocr_text("打基础考试加成"), "打基础")
+        self.assertEqual(_normalize_ocr_text("达成进化条件打基础"), "打基础")
 
 
 if __name__ == "__main__":

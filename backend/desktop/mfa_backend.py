@@ -903,7 +903,9 @@ class CurrentAccountBackend:
             if task == 'harvest' and complete:
                 result['stop_queue'] = options['return_home']
         except Exception as error:
-            entry_failure = isinstance(error, RuntimeError) and str(error).startswith(('task_entry_page_unverified:', 'return_home_'))
+            entry_failure = isinstance(error, RuntimeError) and str(error).startswith(
+                ('task_entry_page_unverified:', 'return_home_', 'unsupported_resolution:')
+            )
             try:
                 from core.action_recovery import exception_details
                 diagnostic = exception_details(error)

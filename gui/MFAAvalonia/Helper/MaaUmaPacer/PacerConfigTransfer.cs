@@ -71,8 +71,6 @@ public static class PacerConfigTransfer
 
     public static JObject CreateExportEnvelope(JObject sourceBuild)
     {
-        if (StrategyPackCatalog.IsSessionLaunch)
-            throw new InvalidOperationException("此会话只允许在本机使用配置。");
         if (sourceBuild == null)
             throw new ArgumentNullException(nameof(sourceBuild));
 
@@ -83,8 +81,22 @@ public static class PacerConfigTransfer
         // Finished horses are records in one local library. Do not share
         // either their snapshots or local keys through templates/overrides.
         foreach (var field in cleanBuild.Descendants().OfType<JProperty>()
-                     .Where(p => p.Name == "parent_selection").ToList())
+                     .Where(p => p.Name is "parent_selection" or "parent_rotation").ToList())
             field.Remove();
+
+        if (StrategyPackCatalog.IsSessionLaunch)
+        {
+            if (cleanBuild["recipe"]?["extra_options"] is JObject extra)
+                extra.Remove("uaf_strategy_id");
+            foreach (var policy in cleanBuild.Descendants().OfType<JProperty>()
+                         .Where(p => p.Name == "larc_policy")
+                         .Select(p => p.Value).OfType<JObject>())
+            {
+                if (policy["revision"]?.Type == JTokenType.String &&
+                    !string.Equals((string?)policy["revision"], StrategyPackCatalog.BaselineDefaultRevision, StringComparison.Ordinal))
+                    policy["revision"] = StrategyPackCatalog.BaselineDefaultRevision;
+            }
+        }
 
         if (cleanBuild["recipe"] is JObject recipe && recipe["ai_options"] is JObject aiOptions)
             StripSecretKeys(aiOptions);

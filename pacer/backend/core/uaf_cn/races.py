@@ -544,6 +544,8 @@ class Races(RaceControls):
             # A pending action or quota search still needs its own date.
             return False if st.get('pending') or search else None
         gap = fan_gap(p,from_warning=bool(search))
+        if gap is None and (search or {}).get('proactive') and (search or {}).get('gap'):
+            gap = int(search['gap'])
         placement = placement_gap(p) or (search or {}).get('placement')
         if placement and p.has('达成条件已达成|目标已达成|目标达成！',60,141,135,711):
             if search:
@@ -574,10 +576,12 @@ class Races(RaceControls):
             return bool(planned and _race_title(card['name']) == _race_title(planned['name_zh_cn'])
                         and card['surface'] == planned['surface_zh'] and card['meters'] == planned['distance_m'])
         def priority(card):
+            preferred = bool((search or {}).get('preferred_race')
+                             and _race_title(card['name']) == _race_title(search['preferred_race']))
             if placement:
-                return (bool(planned and planned['name_zh_cn']==card['name']),card['recommended'],
-                        card['grade'] == 'G3',card['grade'] == 'G2')
-            return (matches_plan(card),card['recommended'],card.get('reward') or 0)
+                return (bool(planned and planned['name_zh_cn']==card['name']) or preferred,
+                        card['recommended'], card['grade'] == 'G3', card['grade'] == 'G2')
+            return (matches_plan(card) or preferred, card['recommended'], card.get('reward') or 0)
         suitable = [card for card in candidates if card['suitable'] and (placement or card['reward']>=gap)]
         selected = max(suitable,key=priority) if suitable else None
         # A warning or manual list entry can bypass home()'s scheduled race.
@@ -600,6 +604,13 @@ class Races(RaceControls):
                 return True
             selected = search.get('covering') or search.get('recommended') or search.get('backup')
         if not selected:
+            if (search or {}).get('proactive'):
+                self.save(fan_search=None, quota_race_skipped_turn=turn)
+                back = p.point('^返回$', 1135, 1270, 20, 220)
+                if back:
+                    self.tap('quota-race-back', back, limit=2)
+                    self.log.wait(.45)
+                return True
             return False
         # Navigation and a race submission are separate. Only the normal
         # confirmation dialog may submit the choice and consume this turn.

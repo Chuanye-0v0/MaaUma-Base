@@ -276,6 +276,9 @@ def observe(raw, tokens, *, settlement=False):
     result = dict(page='unknown', actions={}, navigation_actions={}, rp=None, tokens=tokens, frame_sha256=hashlib.sha256(raw).hexdigest())
     image = decode_screenshot(raw)
     if image is None or image.shape[:2] != (1280, 720):
+        if image is not None:
+            result['reason'] = 'portrait_720_required'
+            result['resolution'] = f'{image.shape[1]}x{image.shape[0]}'
         return result
     good = [dict(t, text=t['text'].replace(' ', '')) for t in tokens if t['confidence'] >= 0.9]
 

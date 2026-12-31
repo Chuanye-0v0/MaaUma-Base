@@ -296,6 +296,11 @@ def build_safe_selection_diagnostics(
         out["expected_pt"] = expected_pt
     if observed_pt is not None:
         out["observed_pt"] = observed_pt
+    raw_detail = fd.get("error_detail") or fd.get("capture_error") or fd.get("detail")
+    if not raw_detail and isinstance(sr.get("stop_reason"), str) and ":" in sr["stop_reason"]:
+        raw_detail = sr["stop_reason"].split(":", 1)[1].strip()
+    if isinstance(raw_detail, str) and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,64}", raw_detail.strip()):
+        out["error_detail"] = raw_detail.strip()
     return out
 
 

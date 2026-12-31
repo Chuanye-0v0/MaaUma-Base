@@ -279,3 +279,40 @@ def test_picker_details_include_three_nodes_in_requested_order_without_changing_
         assert len(light) == 3
         assert all(f['kind'] != 'white' for f in light[0]['self']['factors'])
         assert path.read_bytes() == before
+
+
+def test_lightweight_picker_target_accepted_in_parent_selection():
+    plan = normalize_parent_selection({
+        'left': {
+            'source': 'own',
+            'score': 16645,
+            'preferred_slot_index': 3,
+            'capture_mode': 'picker_lightweight',
+        },
+        'right': {
+            'source': 'friend',
+            'score': 22804,
+            'preferred_slot_index': 1,
+            'capture_mode': 'picker_lightweight',
+            'owner_name': '雪',
+        },
+    })
+    assert plan == {
+        'left': {
+            'source': 'own',
+            'score': 16645,
+            'preferred_slot_index': 3,
+            'capture_mode': 'picker_lightweight',
+        },
+        'right': {
+            'source': 'friend',
+            'score': 22804,
+            'preferred_slot_index': 1,
+            'capture_mode': 'picker_lightweight',
+            'owner_name': '雪',
+        },
+    }
+    with pytest.raises(ValueError):
+        prepare_parent_target({'entry_id': 'mare_14'})
+    with pytest.raises(ValueError):
+        prepare_parent_target({'capture_mode': 'picker_lightweight', 'score': 0})

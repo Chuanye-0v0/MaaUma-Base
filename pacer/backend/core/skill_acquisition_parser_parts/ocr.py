@@ -242,13 +242,28 @@ def _prepare_text_variants(facade, crop: np.ndarray) -> list[tuple[str, np.ndarr
     return variants
 
 
+def _strip_evolution_badge_noise(facade, text: str) -> str:
+    cleaned = text
+    while cleaned:
+        updated = facade.re.sub(
+            r"^(?:达成)?进化条件|^可进化|^考试加成|(?:达成)?进化条件$|可进化$|考试加成$",
+            "",
+            cleaned,
+        )
+        if updated == cleaned:
+            break
+        cleaned = updated
+    return cleaned
+
+
 def _normalize_ocr_text(facade, text: str) -> str:
     compact = facade.re.sub(r"\s+", "", text).strip("|_-")
-    return facade.re.sub(
-        r"[\u3007\u25cb\u25ce，,。．.!！?？<>（）()]+$",
+    stripped = facade.re.sub(
+        r"[\u3007\u25cb\u25ce，,。．.!！?？:：;；<>（）()]+$",
         "",
         compact,
     )
+    return _strip_evolution_badge_noise(facade, stripped)
 
 
 def _read_name(
