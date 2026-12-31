@@ -343,6 +343,7 @@ def make_rotation_state(config: dict, now_ts: float | None = None) -> dict:
         'waiting_refresh_until': None,
         'waiting_refresh_game_day': None,
         'preferred_friend_index': preferred,
+        'last_verified_role': None,
         'notified_keys': [],
         'transitions': [],
     }
@@ -380,14 +381,18 @@ def resolve_next_run(
     if state.get('exhausted_game_day') and state['exhausted_game_day'] < today:
         state['exhausted_game_day'] = None
         state['last_observed_remaining'] = None
+        state['last_verified_role'] = None
         restored = True
     if state.get('waiting_refresh_game_day') and state['waiting_refresh_game_day'] < today:
         state['waiting_refresh_game_day'] = None
         state['waiting_refresh_until'] = None
+        state['last_verified_role'] = None
         restored = True
 
     mode = config['mode']
     if mode == 'own_only':
+        if state.get('active_role') != 'fallback':
+            state['last_verified_role'] = None
         state['active_role'] = 'fallback'
         return {
             'action': 'use_fallback',
@@ -397,6 +402,8 @@ def resolve_next_run(
             'notify': False,
         }
     if config.get('preferred_role') == 'fallback' and config.get('fallback'):
+        if state.get('active_role') != 'fallback':
+            state['last_verified_role'] = None
         state['active_role'] = 'fallback'
         return {
             'action': 'use_fallback',
@@ -420,6 +427,8 @@ def resolve_next_run(
         state['exhausted_game_day'] = today
         state['last_observed_remaining'] = 0
         if mode == 'borrow_then_own_resume':
+            if state.get('active_role') != 'fallback':
+                state['last_verified_role'] = None
             state['active_role'] = 'fallback'
             notify = _notify_once(state, f'{today}:exhausted_fallback')
             _record_transition(state, day=today, role='fallback', reason='exhausted_fallback')
@@ -504,6 +513,8 @@ def resolve_next_run(
     elif match_status == 'matched_same_slot' and type((friend_match or {}).get('index')) is int:
         state['preferred_friend_index'] = friend_match['index']
 
+    if state.get('active_role') != 'primary':
+        state['last_verified_role'] = None
     state['active_role'] = 'primary'
     reason = 'restored_after_refresh' if restored else (match_status or 'primary_borrow')
     if restored:

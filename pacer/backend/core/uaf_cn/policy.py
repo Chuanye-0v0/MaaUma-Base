@@ -176,7 +176,67 @@ def assemble_board(plan, state, hud, tabs, grid):
         board['tournament_color_wins'] = [5*len(wins)]*3
     if turn == final_ue.TURN and final_ue.choice(plan) != final_ue.OFF:
         board['last_bet_info'] = final_ue.prep(plan, state, None)
+    if plan.get('mode') == 'regular':
+        prof = plan.get('profile') or {}
+        if (prof.get('extra_races') is True
+                and (float(prof.get('pt_weight', 0.0) or 0.0) > 0.0 or prof.get('pt_target') is not None)):
+            offers = _pt_available_races(plan, state, turn, board)
+            board['pt_available_races'] = offers
+            board['days_since_extra'] = turn - int(state.get('last_pt_extra_race_turn', -10))
     return board
+
+
+def _pt_available_races(plan, state, turn, board):
+    """Filter today's eligible G1/G2/G3 races for optional N1 Pt extra-race quoting."""
+    from .plan import race_map
+    aptitude = plan.get('aptitude') or ()
+    surface_idx = {'turf': 0, 'dirt': 1}
+    dist_idx = {'sprint': 2, 'mile': 3, 'medium': 4, 'long': 5}
+    fixed = {int(d) for d in (state.get('uaf_fixed') if 'uaf_fixed' in state else (plan.get('goals') or ()))}
+    sched_src = state.get('uaf_schedule') if 'uaf_schedule' in state else (plan.get('schedule') or {})
+    scheduled = {int(k) for k in sched_src if type(k) is int or str(k).isdecimal()}
+    if turn in fixed or turn in scheduled:
+        return []
+    already_run = set(state.get('pt_races_run') or ())
+    raw_fans = board.get('fans')
+    if type(raw_fans) is int and raw_fans >= 0:
+        est_fans = raw_fans
+    else:
+        prior_races = sum(
+            1 for a in (state.get('actions') or ())
+            if isinstance(a, dict) and str(a.get('action') or '').startswith('race:')
+        )
+        est_fans = 700 if prior_races == 0 else (1000 + 3500 * prior_races)
+    offers = []
+    for rid, (day, row) in race_map().items():
+        if day != turn or rid in already_run:
+            continue
+        grade = row.get('grade')
+        if grade not in ('G1', 'G2', 'G3'):
+            continue
+        if isinstance(aptitude, (list, tuple)) and len(aptitude) >= 6:
+            si = surface_idx.get(row.get('surface'))
+            di = dist_idx.get(row.get('distance_category'))
+            if si is None or di is None:
+                continue
+            s_fit = str(aptitude[si]).upper()
+            d_fit = str(aptitude[di]).upper()
+            if s_fit not in ('S', 'A', 'B') or d_fit not in ('S', 'A', 'B'):
+                continue
+        else:
+            s_fit, d_fit = 'A', 'A'
+        fan_req = int(row.get('fan_requirement') or 0)
+        if fan_req > 0 and fan_req > est_fans:
+            continue
+        offers.append({
+            'id': rid,
+            'turn': turn,
+            'grade': grade,
+            'surface_fit': s_fit,
+            'distance_fit': d_fit,
+            'eligible': True,
+        })
+    return offers
 
 
 
@@ -253,6 +313,10 @@ class Policy:
                    uaf_wins=list(wins), free_left=sum(i not in goals for i in range(turn,78)),
                    races_left=0, mask=mask, actions=names, races=[], streak=board['race_streak'],
                    **{k:self.profile[k] for k in ('target','floor','weights')})
+        if not self.parent and self.strategy_id == 'uaf.n1l.reserve':
+            obs['pt_weight'] = float(self.profile.get('pt_weight', 0.0))
+            obs['pt_target'] = self.profile.get('pt_target')
+            obs['extra_races'] = bool(self.profile.get('extra_races', False))
         return obs
 
     @timed('strategy.uaf')
@@ -273,13 +337,25 @@ class Policy:
                     dict(kind='unknown', typ=None, at=None, bond=0, hint=False,
                          link=False, hint_bonus=[0]*6) for _ in range(6)
                 ])
-            scores=self.engine.decide(
-                scoring,
-                role='parent' if self.parent else 'ace',
-                risk_limit=self.max_risk,
-                variant=self.variant,
-                dynamic_risk=self.dynamic_risk,
-            )
+            if self.strategy_id == 'uaf.n1l.reserve':
+                scores=self.engine.decide(
+                    scoring,
+                    role='ace',
+                    risk_limit=self.max_risk,
+                    variant=self.variant,
+                    dynamic_risk=self.dynamic_risk,
+                    available_races=board.get('pt_available_races'),
+                    days_since_extra=board.get('days_since_extra'),
+                    allow_extra_races=bool(self.profile.get('extra_races', False)),
+                )
+            else:
+                scores=self.engine.decide(
+                    scoring,
+                    role='parent' if self.parent else 'ace',
+                    risk_limit=self.max_risk,
+                    variant=self.variant,
+                    dynamic_risk=self.dynamic_risk,
+                )
             if scores.get('variant')!=self.variant:
                 raise ValueError('UAF 本地策略变体不匹配')
             if self.local_version and (scores.get('version')!=self.local_version
@@ -333,6 +409,10 @@ class Policy:
                         support_types=[v['typ'] for v in obs['people']],
                         link_source='cardDB.charaId + scenario_link_chara_ids',
                         consults_before=obs['consults'],vital_before=obs['vital'],skill_pt_before=obs['skill_pt'])
+        if scores.get('pt_meta') is not None:
+            detail['pt_meta']=scores['pt_meta']
+        if scores.get('race') is not None:
+            detail['pt_race']=scores['race']
         detail.update(bet)
         return dict(**detail,turn=board['turn'],index=i,action=names[i],raw_index=original,raw_action=names[original],
                     strategy_id=self.strategy_id,variant=self.variant,applied_rule=self.rule,

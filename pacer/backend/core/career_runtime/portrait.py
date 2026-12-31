@@ -121,6 +121,10 @@ def _navigation_limit(career, message):
     return Hold(message)
 
 
+class _ReobserveTurn(Exception):
+    """Internal signal to re-read an unexpected forward turn once before realigning."""
+
+
 class PortraitCareer:
     """A controller owns one frozen run. Subclasses supply facts, not round numbers."""
     scenario: str
@@ -482,16 +486,19 @@ class PortraitCareer:
         return NEXT_HANDLER
 
     def _active_turn(self,p):
-        if race_home(p):
-            action=self.race_day(p)
-        elif self.home_visible(p):
-            if self.until_home:
-                self.log.shot(p.im,'home')
-                self.log.event('home',message='已到育成主页')
-                return None
-            action=self.home(p)
-        else:
-            return NEXT_HANDLER
+        try:
+            if race_home(p):
+                action=self.race_day(p)
+            elif self.home_visible(p):
+                if self.until_home:
+                    self.log.shot(p.im,'home')
+                    self.log.event('home',message='已到育成主页')
+                    return None
+                action=self.home(p)
+            else:
+                return NEXT_HANDLER
+        except _ReobserveTurn:
+            return self._wait('正在复核当前回合日期变化', 4, .4)
         return self._acted() if action else self._wait('上一手尚未确认，请核对本局日期',6,.35)
 
     def mark_action(self,turn,action,*,next_grid=None):
@@ -518,14 +525,32 @@ class PortraitCareer:
     def _settle_turn(self,turn):
         old=self.state['turn']
         if turn==old:
+            self._unplanned_turn_seen=None
             return
         pending=self.state.get('pending')
         if old==0 and not self.state.get('actions') and not pending and type(turn) is int and 0<=turn<78:
+            self._unplanned_turn_seen=None
             self.save(turn=turn)
             self.log.event('adopted-turn', turn=turn, message=f'已同步当前局内第 {turn+1} 回合')
             return
         if turn!=old+1 or not pending or pending['turn']!=old:
+            last_day=getattr(self,'final_turn',77)
+            if (type(turn) is int and old < turn <= last_day
+                    and not self.state.get('mid_pending')
+                    and not self.state.get('finishing')
+                    and not self.state.get('entry_pending')):
+                if getattr(self,'_unplanned_turn_seen',None) != turn:
+                    self._unplanned_turn_seen=turn
+                    raise _ReobserveTurn()
+                self._unplanned_turn_seen=None
+                from .takeover import align_resume_day
+                self._align_resume=True
+                align_resume_day(self, turn, last_day)
+                if self.state['turn']==turn:
+                    return
+            self._unplanned_turn_seen=None
             raise Hold(f'育成日期不连续，预期 {old}，读到 {turn}')
+        self._unplanned_turn_seen=None
         action = pending['action']
         next_state=dict(self.state,pending=None,pending_grid=None,outing_requested=None,race=None,last_action=action,
                         race_streak=self.state.get('race_streak',0)+1 if action.startswith('race:') else 0,

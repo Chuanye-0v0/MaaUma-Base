@@ -253,7 +253,111 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                     strategyNote.Text=(parent?"":"常规育成   ·   "+picked.Id+"   ·   ")+"保存后下次开局生效";
                     Emit();
                 };
-                Children.Add(SettingsCard(prefix+"GoalsCard",AttributeGoals(options,settings,kind,prefix,compactCards:true)));
+                var goalsBody=new StackPanel{Spacing=10,Children={AttributeGoals(options,settings,kind,prefix,compactCards:true)}};
+                if(!parent && kind=="career")
+                {
+                    var ptWeightVal=0.0;
+                    if(options["pt_weight"]?.Type is JTokenType.Float or JTokenType.Integer)
+                        ptWeightVal=Math.Clamp((double)options["pt_weight"]!,0.0,2.0);
+                    string PtTierLabel(double w)=>w switch{
+                        <=0.0=>"原版默认",
+                        <=0.6=>"轻度",
+                        <=1.2=>"标准推荐",
+                        <=1.7=>"强偏",
+                        _=>"极致",
+                    };
+                    var ptSlider=new Slider{
+                        Name=prefix+"UafPtWeight",
+                        Minimum=0.0,Maximum=2.0,TickFrequency=0.1,
+                        IsSnapToTickEnabled=true,
+                        Value=Math.Round(ptWeightVal,1),
+                        HorizontalAlignment=HorizontalAlignment.Stretch
+                    };
+                    var ptValueLabel=PacerPolishTheme.TextBlock($"{ptSlider.Value:0.0} · {PtTierLabel(ptSlider.Value)}",PacerPolishTheme.HintSize,PacerPolishTheme.Sub);
+                    ptValueLabel.Name=prefix+"UafPtWeightLabel";
+                    ptValueLabel.VerticalAlignment=VerticalAlignment.Center;
+                    ptSlider.PropertyChanged+=(_,change)=>{
+                        if(change.Property!=Avalonia.Controls.Primitives.RangeBase.ValueProperty)return;
+                        var v=Math.Round(Math.Clamp(ptSlider.Value,0.0,2.0),1);
+                        ptValueLabel.Text=$"{v:0.0} · {PtTierLabel(v)}";
+                        if(v<=0.0)options.Remove("pt_weight");
+                        else options["pt_weight"]=v;
+                        Emit();
+                    };
+                    var ptHeader=new Grid{ColumnDefinitions=new("Auto,*"),ColumnSpacing=10};
+                    ptHeader.Children.Add(new TextBlock{Text="Pt 优先度",FontSize=13,FontWeight=FontWeight.SemiBold,VerticalAlignment=VerticalAlignment.Center});
+                    Grid.SetColumn(ptValueLabel,1);ptHeader.Children.Add(ptValueLabel);
+
+                    var ptTargetBox=new TextBox{
+                        Name=prefix+"UafPtTarget",
+                        Watermark="留空按优先度，填如 3650/3800 达标后自动收手",
+                        Text=options["pt_target"]?.Type==JTokenType.Integer && (int)options["pt_target"]!>=1000 ? ((int)options["pt_target"]!).ToString() : "",
+                        Height=34,MinHeight=0,
+                        HorizontalAlignment=HorizontalAlignment.Stretch,
+                        VerticalContentAlignment=VerticalAlignment.Center
+                    };
+                    var ptTargetErr=Note("");
+                    ptTargetErr.IsVisible=false;
+                    PacerPolishTheme.Bind(ptTargetErr,TextBlock.ForegroundProperty,PacerPolishTheme.Bad);
+                    ptTargetBox.PropertyChanged+=(_,change)=>{
+                        if(change.Property!=TextBox.TextProperty)return;
+                        var raw=(ptTargetBox.Text??"").Trim();
+                        if(raw.Length==0||raw=="0")
+                        {
+                            ptTargetErr.IsVisible=false;
+                            ptTargetBox.ClearValue(Border.BorderBrushProperty);
+                            options.Remove("pt_target");
+                            Emit();
+                            return;
+                        }
+                        if(int.TryParse(raw,out var t)&&t>=1000&&t<=6000)
+                        {
+                            ptTargetErr.IsVisible=false;
+                            ptTargetBox.ClearValue(Border.BorderBrushProperty);
+                            options["pt_target"]=t;
+                            Emit();
+                        }
+                        else
+                        {
+                            ptTargetErr.Text="目标 Pt 请留空，或填写 1000—6000 的整数。";
+                            ptTargetErr.IsVisible=true;
+                            ptTargetBox.BorderBrush=Brushes.IndianRed;
+                        }
+                    };
+                    var ptTargetRow=new Grid{ColumnDefinitions=new("Auto,*"),ColumnSpacing=10};
+                    ptTargetRow.Children.Add(new TextBlock{Text="目标 Pt",FontSize=13,FontWeight=FontWeight.SemiBold,VerticalAlignment=VerticalAlignment.Center});
+                    Grid.SetColumn(ptTargetBox,1);ptTargetRow.Children.Add(ptTargetBox);
+
+                    var extraRaceBox=new CheckBox{
+                        Name=prefix+"UafExtraRaces",
+                        Content="烂回合自主加赛刷 Pt",
+                        IsChecked=options["extra_races"]?.Type==JTokenType.Boolean && (bool)options["extra_races"]!
+                    };
+                    extraRaceBox.IsCheckedChanged+=(_,_)=>{
+                        if(extraRaceBox.IsChecked==true)options["extra_races"]=true;
+                        else options.Remove("extra_races");
+                        Emit();
+                    };
+                    var ptSection=new Border{
+                        Name=prefix+"UafPtLayerSection",
+                        BorderThickness=new Thickness(0,1,0,0),
+                        Padding=new Thickness(0,10,0,0),
+                        Child=new StackPanel{
+                            Spacing=6,
+                            Children={
+                                ptHeader,
+                                ptSlider,
+                                ptTargetRow,
+                                ptTargetErr,
+                                extraRaceBox,
+                                Note("无彩圈烂回合补跑 G1/G2/G3，短英可拉 1.5~2.0，中长距建议 1.0 或设目标 Pt")
+                            }
+                        }
+                    };
+                    PacerPolishTheme.Bind(ptSection,Border.BorderBrushProperty,PacerPolishTheme.Line);
+                    goalsBody.Children.Add(ptSection);
+                }
+                Children.Add(SettingsCard(prefix+"GoalsCard",goalsBody));
                 Children.Add(SettingsCard(prefix+"TargetCourseCard",TargetCourse(options,prefix)));
                 Children.Add(SettingsCard(prefix+"StrategyCard",new StackPanel{Spacing=8,Children={
                     Heading("基础策略"),

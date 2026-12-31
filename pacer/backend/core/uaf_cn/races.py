@@ -551,9 +551,11 @@ class Races(RaceControls):
             if search:
                 self.save(fan_search=None)
             return None
-        if not (gap or placement) or turn is None:
+        pt_extra = bool((search or {}).get('pt_extra'))
+        if not (gap or placement or pt_extra) or turn is None:
             return None
-        placement = placement_requirement_for_turn(self.plan, turn, placement)
+        if not pt_extra:
+            placement = placement_requirement_for_turn(self.plan, turn, placement)
         existing = st.get('race') or {}
         if existing and not search and (existing.get('turn')==turn or not st.get('pending')):
             return None  # User-planned and already selected races own their menus.
@@ -564,11 +566,11 @@ class Races(RaceControls):
         self.advance(turn)
         if self.state.get('pending') or self.state.get('race'):
             return None
-        if placement and (search or {}).get('placement') != placement:
+        if not pt_extra and placement and (search or {}).get('placement') != placement:
             search = dict(placement=placement)
         search = dict(search or {},turn=turn)
-        rows = list(fan_candidates(p, placement=bool(placement)))
-        candidates = [c for c in rows if _match_placement_grade(c,turn,placement)] if placement else rows
+        rows = list(fan_candidates(p, placement=bool(placement or pt_extra)))
+        candidates = [c for c in rows if _match_placement_grade(c,turn,placement)] if (placement and not pt_extra) else rows
         if not rows and not (search.get('covering') or search.get('recommended') or search.get('backup')):
             return False
         planned = self._scheduled_race_row()
@@ -582,18 +584,24 @@ class Races(RaceControls):
                 return (bool(planned and planned['name_zh_cn']==card['name']) or preferred,
                         card['recommended'], card['grade'] == 'G3', card['grade'] == 'G2')
             return (matches_plan(card) or preferred, card['recommended'], card.get('reward') or 0)
-        suitable = [card for card in candidates if card['suitable'] and (placement or card['reward']>=gap)]
-        selected = max(suitable,key=priority) if suitable else None
+        if pt_extra:
+            pref_title = _race_title(search.get('preferred_race') or '')
+            suitable = [card for card in candidates if card['suitable'] and _race_title(card['name']) == pref_title]
+            selected = suitable[0] if suitable else None
+        else:
+            suitable = [card for card in candidates if card['suitable'] and (placement or card['reward']>=gap)]
+            selected = max(suitable,key=priority) if suitable else None
         # A warning or manual list entry can bypass home()'s scheduled race.
         # Keep the original covering choice while looking for it on later pages.
-        if not selected or (not placement and planned and not any(map(matches_plan,candidates))):
-            if selected:
-                search.setdefault('covering',selected)
-            for card in candidates:
-                if card['recommended']:
-                    search['recommended']=card
-                if not placement and card['suitable'] and card['reward']>search.get('backup',{}).get('reward',0):
-                    search['backup']=card
+        if not selected or (not pt_extra and not placement and planned and not any(map(matches_plan,candidates))):
+            if not pt_extra:
+                if selected:
+                    search.setdefault('covering',selected)
+                for card in candidates:
+                    if card['recommended']:
+                        search['recommended']=card
+                    if not placement and card['suitable'] and card['reward']>search.get('backup',{}).get('reward',0):
+                        search['backup']=card
             page_key = [c['name'] for c in rows]
             if (rows and fan_scroll_available(p) and search.get('scrolls',0)<8
                     and page_key!=search.get('last_page')):
@@ -602,8 +610,16 @@ class Races(RaceControls):
                 self.tap('scan-fan-races',(415,943,415,755,400),limit=8)
                 self.log.wait(.45)
                 return True
-            selected = search.get('covering') or search.get('recommended') or search.get('backup')
+            if not pt_extra:
+                selected = search.get('covering') or search.get('recommended') or search.get('backup')
         if not selected:
+            if pt_extra:
+                self.save(fan_search=None, pt_race_skipped_turn=turn)
+                back = p.point('^返回$', 1135, 1270, 20, 220)
+                if back:
+                    self.tap('quota-race-back', back, limit=2)
+                    self.log.wait(.45)
+                return True
             if (search or {}).get('proactive'):
                 self.save(fan_search=None, quota_race_skipped_turn=turn)
                 back = p.point('^返回$', 1135, 1270, 20, 220)
@@ -621,15 +637,21 @@ class Races(RaceControls):
                    next((c for c in candidates if c['name']==name),None))
         race=dict(name=name,turn=turn,phase='menu',goal=False,fan_card=selected,
                   scroll=0 if visible else 6)
-        self.save(race=race,fan_search=None,fan_check_after=None if placement else turn)
-        if placement:
-            self.log.event('placement-race',turn=turn,name=name,**placement,
-                           message=f"按目标战绩补赛，选择{selected['grade']} {name}，赛后按游戏实际进度继续")
+        if pt_extra:
+            race.update(pt_extra=True, pt_race_id=search.get('race_id'))
+            self.save(race=race,fan_search=None)
+            self.log.event('pt-extra-race-selected',turn=turn,name=name,race_id=search.get('race_id'),
+                           message=f"Pt 优先加赛，选择 {selected.get('grade','')} {name}")
         else:
-            covered=selected['suitable'] and selected['reward']>=gap
-            why='单场可补足且适性合适' if covered else '游戏推荐' if selected['recommended'] else '适性合适'
-            self.log.event('fan-race',turn=turn,gap=gap,reward=selected['reward'],name=name,
-                           message=f"粉丝还差 {gap} 人，选择{name}（{why}，标示 +{selected['reward']} 人）")
+            self.save(race=race,fan_search=None,fan_check_after=None if placement else turn)
+            if placement:
+                self.log.event('placement-race',turn=turn,name=name,**placement,
+                               message=f"按目标战绩补赛，选择{selected['grade']} {name}，赛后按游戏实际进度继续")
+            else:
+                covered=selected['suitable'] and selected['reward']>=gap
+                why='单场可补足且适性合适' if covered else '游戏推荐' if selected['recommended'] else '适性合适'
+                self.log.event('fan-race',turn=turn,gap=gap,reward=selected['reward'],name=name,
+                               message=f"粉丝还差 {gap} 人，选择{name}（{why}，标示 +{selected['reward']} 人）")
         if visible and not self.selected_race_visible(p,name):
             self.tap('select-planned',(144,visible['y']),limit=3)
             self.log.wait(.38)

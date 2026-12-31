@@ -80,7 +80,7 @@ def align_resume_day(runner, day, last_day):
         return
     runner._align_resume=False
     previous=st.get('pending')
-    if (day==st['turn'] or (day==st['turn']+1 and previous)
+    if (day==st['turn'] or (day==st['turn']+1 and isinstance(previous, dict) and previous.get('turn')==st['turn'])
             or st.get('mid_pending') or st.get('finishing') or st.get('entry_pending')):
         return
     interval=dict(from_turn=st['turn'],to_turn=day,previous_pending=previous)

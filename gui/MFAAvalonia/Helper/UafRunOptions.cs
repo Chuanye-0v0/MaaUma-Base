@@ -420,6 +420,23 @@ internal sealed class UafRunOptions
             request["owned_ids"]=new JArray(ordered.Select(c=>Number(c,"card_id")));
         }
         request["target"]=new JArray(TargetValues(config,parent));
+        if(!parent)
+        {
+            if(config["pt_weight"]?.Type is JTokenType.Float or JTokenType.Integer)
+            {
+                var ptW=(double)config["pt_weight"]!;
+                if(!double.IsNaN(ptW) && !double.IsInfinity(ptW) && ptW>0.0 && ptW<=2.0)
+                    request["pt_weight"]=Math.Round(ptW,4);
+            }
+            if(config["pt_target"]?.Type==JTokenType.Integer)
+            {
+                var ptT=(int)config["pt_target"]!;
+                if(ptT>=1000 && ptT<=6000)
+                    request["pt_target"]=ptT;
+            }
+            if(config["extra_races"]?.Type==JTokenType.Boolean && (bool)config["extra_races"]!)
+                request["extra_races"]=true;
+        }
         CareerRunSettings.Apply(config,request,careers);
         return request;
     }

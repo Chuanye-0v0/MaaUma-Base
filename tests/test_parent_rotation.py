@@ -1440,3 +1440,62 @@ def test_finish_propagates_round_rotation_state_to_series(tmp_path):
     assert series.parent_rotation['preferred_friend_index'] == 4
     assert '2026-12-31:exhausted_fallback' in series.parent_rotation['notified_keys']
     assert len(series.parent_rotation['transitions']) == 1
+
+
+def test_parent_reuse_fast_path_and_support_filter_cache_persistence(tmp_path):
+    from core.uaf_cn.opening import parent_rotation_opening_decision
+
+    cfg = _rotation_cfg(mode='borrow_then_own_resume')
+    plan = {'name': '特别周', 'parent_rotation': cfg}
+    summary = SimpleNamespace(
+        text='选择继承优俊少女 更改 更改 因子一览',
+        labels=[('更改', 180, 890), ('更改', 540, 890)],
+        has=lambda pat, *args, **kwargs: pat in ('选择继承优俊少女|契合度', '因子一览'),
+    )
+
+    # Verified primary role with remaining > 1 -> fast-path continue without re-opening Slot 2
+    st_fast = {'parent_rotation_state': {'active_role': 'primary', 'last_verified_role': 'primary', 'last_observed_remaining': 5}}
+    dec_fast = parent_rotation_opening_decision(summary, plan, st_fast, now_ts=_ts(2026, 12, 31, 12, 0))
+    assert dec_fast['action'] == 'continue' and dec_fast['reason'] == 'verified_role_reused_keep'
+
+    # Remaining == 1 -> do NOT fast-path, verify Slot 2
+    st_last = {'parent_rotation_state': {'active_role': 'primary', 'last_verified_role': 'primary', 'last_observed_remaining': 1}}
+    dec_last = parent_rotation_opening_decision(summary, plan, st_last, now_ts=_ts(2026, 12, 31, 12, 0))
+    assert dec_last['action'] == 'needs_verify_current'
+
+    # Role switched -> do NOT fast-path
+    st_switch = {'parent_rotation_state': {'active_role': 'fallback', 'last_verified_role': 'primary', 'last_observed_remaining': 5}}
+    dec_switch = parent_rotation_opening_decision(summary, plan, st_switch, now_ts=_ts(2026, 12, 31, 12, 0))
+    assert dec_switch['action'] == 'needs_verify_current'
+
+    # Verified fallback role reuses directly even when remaining is 0
+    st_fb = {'parent_rotation_state': {'active_role': 'fallback', 'last_verified_role': 'fallback', 'last_observed_remaining': 0}}
+    dec_fb = parent_rotation_opening_decision(summary, plan, st_fb, now_ts=_ts(2026, 12, 31, 22, 0))
+    assert dec_fb['action'] == 'continue' and dec_fb['reason'] == 'verified_role_reused_keep'
+
+    # PortraitSeries persists verified support_filter_cache and last_verified_role
+    series_plan = dict(schema='maauma.uaf.plan.v1', career_batch={'max_careers': 2}, parent_rotation=cfg)
+    log = _MemLog(tmp_path / 'reuse_batch')
+
+    def _play(root, _plan, _fresh, n):
+        rot_st = make_rotation_state(cfg, now_ts=_ts(2026, 12, 31, 12, 0))
+        rot_st['last_verified_role'] = 'primary'
+        st = dict(
+            done=True, final_page='home', endpoint='emu-1',
+            owner_plan_key=series.key, key=f'k-{n}',
+            parent_rotation_state=rot_st,
+            support_filter_cache={'verified': True, 'signature': '{"borrow_card_id":30188}'},
+        )
+        (root / 'state.json').write_text(json.dumps(st), encoding='utf-8')
+        return st
+
+    series = PortraitSeries(log, 'emu-1', series_plan, _play, resume=False)
+    rep1, code1 = series.run(series._folder(1))
+    assert code1 == 0
+    series.finish(rep1)
+    assert series.parent_rotation['last_verified_role'] == 'primary'
+    assert series.support_filter_cache == {'verified': True, 'signature': '{"borrow_card_id":30188}'}
+
+    reloaded = PortraitSeries(log, 'emu-1', series_plan, _play, resume=True)
+    assert reloaded.support_filter_cache == {'verified': True, 'signature': '{"borrow_card_id":30188}'}
+    assert reloaded.parent_rotation['last_verified_role'] == 'primary'

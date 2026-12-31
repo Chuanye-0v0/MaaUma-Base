@@ -313,7 +313,10 @@ class RaceControls:
         if p.has('^排名表$|^排名一览$') and p.has('粉丝数|前往演出|获得道具'):
             if p.has('重赛|再战|闹钟|重新挑战'):
                 raise Hold('重赛需单独确认')
-            next_x=360 if p.has('URA总决赛',400,610) and not p.has('前往演出') else 515
+            if not p.has('前往演出'):
+                next_x = 360 if vivid(p.im, (360-89, 1198, 360+87, 1240), 28, 83) > .35 else 515
+            else:
+                next_x = 515
             if (p.has('前往演出|获得道具|粉丝数') and not p.has('取消|确认重来')
                     and vivid(p.im,(next_x-89,1198,next_x+87,1240),28,83)>.35):
                 if r is not None:

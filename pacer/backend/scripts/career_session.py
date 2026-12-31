@@ -265,6 +265,18 @@ def main(argv=None):
             with profile(log,resume=not fresh) as timing:
                 log.check()
                 runner=scenario.build(frozen,log,device,fresh=fresh)
+                filter_cache_file=root.parent/f'.support-filter-cache-{port}.json'
+                if fresh and not runner.state.get('support_filter_cache'):
+                    seed_cache=owner.support_filter_cache
+                    if not (isinstance(seed_cache,dict) and seed_cache.get('verified') is True) and filter_cache_file.is_file():
+                        try:
+                            loaded_cache=json.loads(filter_cache_file.read_bytes())
+                            if isinstance(loaded_cache,dict) and loaded_cache.get('verified') is True:
+                                seed_cache=loaded_cache
+                        except Exception:
+                            seed_cache=None
+                    if isinstance(seed_cache,dict) and seed_cache.get('verified') is True:
+                        runner.save(support_filter_cache=deepcopy(seed_cache))
                 if (owner.parent_rotation is not None and not runner.state.get('entered')
                         and not runner.state.get('entry_pending')):
                     owner.resolve_parent_rotation()
@@ -282,6 +294,14 @@ def main(argv=None):
                 device.ensure_connected()
                 _verify_next_round_home(runner,index)
                 runner.run(allow_start=True)
+                sfc=runner.state.get('support_filter_cache')
+                if isinstance(sfc,dict) and sfc.get('verified') is True:
+                    owner.support_filter_cache=deepcopy(sfc)
+                    try:
+                        from core.career_runtime.device import atomic_write,dumps
+                        atomic_write(filter_cache_file,dumps(sfc).encode('utf-8'))
+                    except Exception:
+                        pass
                 return runner.state
         with device.owner(),hold(root.parent,args.serial,'pacer'):
             # Retire previous runs only once the new plan and series exist,

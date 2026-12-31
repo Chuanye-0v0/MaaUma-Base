@@ -149,7 +149,31 @@ def profile_for(mode,request):
             if type(w) not in (int,float) or not math.isfinite(float(w)) or not 0.0<float(w)<=20.0:
                 raise Hold('五维权重应为正数')
             weights.append(float(w))
-    return dict(target=target,floor=floor,weights=weights)
+    result=dict(target=target,floor=floor,weights=weights)
+    if mode=='regular':
+        raw_pt_w=request.get('pt_weight')
+        if raw_pt_w is None:
+            pt_weight=0.0
+        else:
+            if type(raw_pt_w) is bool or type(raw_pt_w) not in (int,float) or not math.isfinite(float(raw_pt_w)) or not 0.0<=float(raw_pt_w)<=2.0:
+                raise Hold('Pt 优先度须在 0.0 到 2.0 之间')
+            pt_weight=round(float(raw_pt_w),4)
+        raw_pt_t=request.get('pt_target')
+        if raw_pt_t in (None,'',0):
+            pt_target=None
+        else:
+            if type(raw_pt_t) is bool or type(raw_pt_t) is not int or not 1000<=raw_pt_t<=6000:
+                raise Hold('目标 Pt 须为 1000 到 6000 的整数')
+            pt_target=raw_pt_t
+        raw_extra=request.get('extra_races')
+        if raw_extra is None:
+            extra_races=False
+        else:
+            if type(raw_extra) is not bool:
+                raise Hold('烂回合自主加赛刷 Pt 开关无效')
+            extra_races=raw_extra
+        result.update(pt_weight=pt_weight,pt_target=pt_target,extra_races=extra_races)
+    return result
 
 
 def outfit_evolution(policy, card_id):

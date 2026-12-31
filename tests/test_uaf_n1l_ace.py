@@ -12,8 +12,8 @@ from _backend_isolation import backend_imports
 
 PACER = Path(__file__).resolve().parents[1] / 'pacer/backend'
 ID = 'uaf.n1l.reserve'
-VERSION = 'UAF-N1-Lite-Ace-20261229'
-TREE = '83c0268d237229ca9fc960e9c683844813cc7559c0e770dea8d354c217820db7'
+VERSION = 'UAF-N1-Lite-Ace-Pt-20261231-r2'
+TREE = '4b0a32e2a6eef3673be41b44e1259b07f519ec4cf50b12d6797f3d73435e11bf'
 
 
 @pytest.fixture(scope='module')

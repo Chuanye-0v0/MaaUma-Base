@@ -428,7 +428,7 @@ def _new_year_choice(known, title, opts, hp, cap, cost=0):
 
 
 def rank_effect(text, mood, hp, weights, cap=100, conserve=True, *, turn=None, race_turns=(), distance_type='any',
-                hint_weights=None):
+                hint_weights=None, pt_weight=0.0):
     """Score local effect descriptions and visible OCR with the same weights."""
     if _UNLOCK_OUTING.search(text):
         return 500.
@@ -438,13 +438,14 @@ def rank_effect(text, mood, hp, weights, cap=100, conserve=True, *, turn=None, r
     outcomes = [v.strip() for v in re.split(r'分[歧岐支]\s*[1-9]',text) if v.strip()]
     if len(outcomes)>1:
         values=[rank_effect(v,mood,hp,weights,eff_cap,conserve,turn=turn,race_turns=race_turns,
-                            distance_type=distance_type,hint_weights=hint_weights) for v in outcomes]
+                            distance_type=distance_type,hint_weights=hint_weights,pt_weight=pt_weight) for v in outcomes]
         return round(.5*min(values)+.5*sum(values)/len(values),2)
     total=0.
     coeff = dict(zip(('速度','耐力','力量','毅力','智力'), weights))
+    pt_scale = 1.0 + 0.45 * min(max(float(pt_weight or 0.0), 0.0), 2.0)
     coeff.update({'体力':_energy_coeff(hp, eff_cap, conserve, turn=turn, race_turns=race_turns),
                   '体力最大值':2., '干劲':22. if mood<5 else 0.,
-                  '友情槽':_bond_coeff(turn), '技能点数':.54, '启发等级':4.5})
+                  '友情槽':_bond_coeff(turn), '技能点数':.54*pt_scale, '启发等级':4.5})
     for word,sign,value in re.findall(r'(体力最大值|体力|速度|耐力|力量|毅力|智力|技能点数|干劲|友情槽|启发等级)([+\-])(\d{1,3})',text):
         number = min(int(value),100)
         if word=='体力' and sign=='+':
@@ -476,9 +477,10 @@ def rank_effect(text, mood, hp, weights, cap=100, conserve=True, *, turn=None, r
 
 
 def select_effects(opts, mood, hp, weights, cap=100, conserve=True, *, turn=None, race_turns=(), bonuses=None,
-                   distance_type='any', advice=None, observed_hp=None):
+                   distance_type='any', advice=None, observed_hp=None, pt_weight=0.0):
     scores=[rank_effect(t,mood,hp,weights,cap,conserve,turn=turn,race_turns=race_turns,distance_type=distance_type,
-                        hint_weights=iter(advice['rows'][i]['weights']) if advice else None) for i,t in enumerate(opts)]
+                        hint_weights=iter(advice['rows'][i]['weights']) if advice else None,
+                        pt_weight=pt_weight) for i,t in enumerate(opts)]
     if bonuses and len(bonuses)==len(scores):
         scores=[round(s+b,2) for s,b in zip(scores,bonuses)]
     allowed=list(range(len(scores)))
@@ -867,7 +869,8 @@ class Events:
                                           self.plan.get('conserve_energy',True),
                                           turn=self.state.get('turn'),race_turns=race_turns,
                                           bonuses=bonuses,distance_type=distance_type,
-                                          advice=advice,observed_hp=hp if cap else None)
+                                          advice=advice,observed_hp=hp if cap else None,
+                                          pt_weight=float((self.plan.get('profile') or {}).get('pt_weight',0.0)) if self.plan.get('mode')=='regular' else 0.0)
                 source=resolved_source or '游戏内选项效果'
                 if advice:
                     source+=' · '+choice_reason(advice,idx)

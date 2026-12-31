@@ -326,12 +326,16 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                                       parent_list_scrolls=0,
                                       parent_list_last_sig=None)
                         else:
+                            rot_cfg = self.plan.get('parent_rotation') or {}
+                            rot_st = dict(self.state.get('parent_rotation_state') or {})
+                            rot_st['last_verified_role'] = ('fallback' if (rot_cfg.get('mode') == 'own_only' or rot_st.get('active_role') == 'fallback') else 'primary')
                             self.save(parent_picking_slot=None,
                                       parent_fallback_card_tapped=False,
                                       parent_borrow_card_tapped=False,
                                       parent_borrow_tried_points=[],
                                       parent_list_scrolls=0,
                                       parent_list_last_sig=None,
+                                      parent_rotation_state=rot_st,
                                       parent_rotation_match='matched')
                         self.tap('parent-confirm-card', obs['point'], limit=2)
                         self.log.wait(0.55)
@@ -355,7 +359,11 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                             rotation_state=self.state.get('parent_rotation_state'),
                         )
                     if obs['action'] == 'candidate_matched':
+                        rot_cfg = self.plan.get('parent_rotation') or {}
+                        rot_st = dict(self.state.get('parent_rotation_state') or {})
+                        rot_st['last_verified_role'] = ('fallback' if (rot_cfg.get('mode') == 'own_only' or rot_st.get('active_role') == 'fallback') else 'primary')
                         self.save(parent_rotation_match='matched',
+                                  parent_rotation_state=rot_st,
                                   matched_borrow_index=obs.get('index'),
                                   parent_borrow_outcome=dict(used_borrow=True,
                                                              observed_remaining_before=obs.get('remaining')))
@@ -483,6 +491,14 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         if (prior.get('check_maiden') and prior.get('phase') == 'ranked'
                 and prior.get('turn') == observed_turn - 1):
             state['maiden_check_turn'] = observed_turn
+        if (prior.get('pt_extra') and prior.get('turn') == observed_turn - 1):
+            state['last_pt_extra_race_turn'] = prior['turn']
+            rid = prior.get('pt_race_id')
+            if rid:
+                ran = list(state.get('pt_races_run') or [])
+                if rid not in ran:
+                    ran.append(rid)
+                state['pt_races_run'] = ran
         if action['action']=='ryoka_outing':
             state.pop('outing_confirmed_turn',None)
             nxt=state.pop('outing_next')
@@ -710,10 +726,11 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         elif self.state.get('bad_skin'):
             self.save(bad_skin=False)
         entry,current=self.observe(hud)
+        meet_rescue = _needs_last_day_meet_rescue(route, self.state, turn, hud)
         from .quota_race import evaluate_proactive_quota_race
         qdec = evaluate_proactive_quota_race(
             p, self.plan, self.state, hud, entry,
-            last_day_meet_rescue=_needs_last_day_meet_rescue(route, self.state, turn, hud),
+            last_day_meet_rescue=meet_rescue,
         )
         if qdec and qdec.get('run'):
             q = qdec['quota']
@@ -746,6 +763,39 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 return True
             self.save(quota_race_skipped_turn=turn)
             return True
+        pt_quote = ((entry.get('decision') or {}).get('scores') or {}).get('race')
+        if (isinstance(pt_quote, dict) and pt_quote.get('id')
+                and not meet_rescue and self.state.get('pt_race_skipped_turn') != turn):
+            from .plan import race_map
+            row = race_map().get(pt_quote['id'])
+            if row:
+                rname = row[1]['name_zh_cn']
+                self.log.event(
+                    'pt-extra-race', turn=turn, race_id=pt_quote['id'], grade=pt_quote.get('grade'),
+                    race=rname, expected_cash=pt_quote.get('expected_cash'), edge=pt_quote.get('edge'),
+                    message=f"第 {turn+1} 回合 · Pt 优先加赛 · {pt_quote.get('grade','')} {rname}（预期收益 {pt_quote.get('expected_cash')}，优势 {pt_quote.get('edge')}）",
+                )
+                self.tap('leave-train', (83, 1230))
+                home_p = self.page(.49)
+                for retry in range(8):
+                    if home_p.has('使用道具|购买|支付|训练值不足'):
+                        raise Hold('切回育成主页时出现消费弹窗，未重复操作')
+                    if visible_uaf_home(home_p):
+                        break
+                    if retry == 7:
+                        self.save(pt_race_skipped_turn=turn)
+                        return True
+                    home_p = self.page(.32)
+                if pos := home_p.point('^(赛事|比赛|出赛)$', 1010, 1203, 356, 710):
+                    self.save(fan_search=dict(
+                        turn=turn, proactive=True, pt_extra=True,
+                        preferred_race=rname, race_id=pt_quote['id'],
+                    ))
+                    self.tap('fan-race-menu', pos, limit=3)
+                    self.log.wait(.55)
+                    return True
+                self.save(pt_race_skipped_turn=turn)
+                return True
         self.execute_choice(entry,current)
         return True
 

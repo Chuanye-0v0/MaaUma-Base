@@ -98,6 +98,7 @@ class PortraitSeries:
         self.key=plan_key(plan,serial)
         self.limit=normalize(plan.get('career_batch'))['max_careers']
         self.parent_rotation=None
+        self.support_filter_cache=None
         rotation_cfg=self.plan.get('parent_rotation')
         exists=(self.root/'series.json').exists()
         if not resume:
@@ -118,6 +119,8 @@ class PortraitSeries:
             if rotation_cfg:
                 from core.auto_trainer.parent_rotation import make_rotation_state
                 self.parent_rotation=state.get('parent_rotation') or make_rotation_state(rotation_cfg)
+            if isinstance(state.get('support_filter_cache'),dict) and state['support_filter_cache'].get('verified') is True:
+                self.support_filter_cache=deepcopy(state['support_filter_cache'])
             self._verify()
         elif self.limit==1 and (self.root/'state.json').exists():
             # Old single-career snapshots remain single. Never recompile from the new UI.
@@ -167,6 +170,8 @@ class PortraitSeries:
                      plan_key=self.key,career_batch=self.batch)
         if self.parent_rotation is not None:
             payload['parent_rotation']=self.parent_rotation
+        if isinstance(self.support_filter_cache,dict) and self.support_filter_cache.get('verified') is True:
+            payload['support_filter_cache']=self.support_filter_cache
         self.log.save('series.json',payload)
 
     def resolve_parent_rotation(self,now_ts=None,*,observed_remaining=None,friend_match=None):
@@ -355,6 +360,17 @@ class PortraitSeries:
         previous=self.batch['completed']
         completed_once(self.batch,report)
         self._stop_after_current()
+        if self.batch['completed']!=previous:
+            root=self._folder(self.batch['completed'])
+            state_path=root/'state.json'
+            if state_path.is_file():
+                try:
+                    st=json.loads(state_path.read_bytes())
+                except Exception:
+                    st={}
+                sfc=st.get('support_filter_cache')
+                if isinstance(sfc,dict) and sfc.get('verified') is True:
+                    self.support_filter_cache=deepcopy(sfc)
         if self.batch['completed']!=previous and self.plan.get('parent_rotation'):
             root=self._folder(self.batch['completed'])
             state_path=root/'state.json'
@@ -368,7 +384,7 @@ class PortraitSeries:
                     if self.parent_rotation is None:
                         self.parent_rotation=deepcopy(rot_st)
                     else:
-                        for key in ('exhausted_game_day','active_role','last_observed_remaining','preferred_friend_index'):
+                        for key in ('exhausted_game_day','active_role','last_observed_remaining','preferred_friend_index','last_verified_role'):
                             if key in rot_st and rot_st.get(key) is not None:
                                 self.parent_rotation[key]=deepcopy(rot_st[key])
                         if isinstance(rot_st.get('notified_keys'),list):

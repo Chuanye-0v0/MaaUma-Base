@@ -665,3 +665,57 @@ def test_return_window_cli_keeps_round_without_failure_report(app,session,monkey
     last=json.loads((session.root/'trace.jsonl').read_text(encoding='utf8').splitlines()[-1])
     assert last['kind']=='waiting-home' and '继续本轮' in last['message'] and 'frame' not in last
     app.notifications.send_event.assert_not_called()
+
+
+def test_mid_run_manual_turn_advance_requires_two_consecutive_frames(app):
+    from core.career_runtime.portrait import _ReobserveTurn
+    runner = _settlement_runner(app)
+    runner.state.update(
+        turn=14, pending=None, actions=[{'turn': 13, 'action': 'rest'}],
+        tracked_grid=[[5] * 5] * 3, bonds={'30161': 80},
+        mid_pending=False, finishing=False, entry_pending=False,
+    )
+    saved_updates = []
+    runner.save = lambda **kw: (runner.state.update(kw), saved_updates.append(kw))
+    runner.log = Mock()
+
+    # 1. Single-frame forward OCR glitch: raises _ReobserveTurn and does NOT realign
+    with pytest.raises(_ReobserveTurn):
+        runner._settle_turn(16)
+    assert runner.state['turn'] == 14
+    assert runner.state['tracked_grid'] == [[5] * 5] * 3
+
+    # Returns to old turn on next frame -> clears seen marker
+    runner._settle_turn(14)
+    assert runner._unplanned_turn_seen is None
+
+    # 2. Two consecutive frames showing turn=16 -> realigns cleanly & clears caches
+    with pytest.raises(_ReobserveTurn):
+        runner._settle_turn(16)
+    runner._settle_turn(16)
+    assert runner.state['turn'] == 16
+    assert runner.state['tracked_grid'] is None
+    assert runner.state['bonds'] == {}
+    assert runner.state['manual_intervals'][-1]['from_turn'] == 14
+    assert runner.state['manual_intervals'][-1]['to_turn'] == 16
+
+    # 3. Backward turn still raises Hold immediately
+    with pytest.raises(app.screen.Hold, match='育成日期不连续'):
+        runner._settle_turn(12)
+
+
+def test_centered_race_result_next_button_without_concert(app):
+    runner = _settlement_runner(app)
+    runner.state.update(race={'turn': 30, 'phase': 'result'}, pending=None)
+    im = np.full((1280, 720, 3), 245, dtype=np.uint8)
+    # Bright green centered '下一页' button at x=360, y=1215
+    im[1198:1240, 271:447] = (50, 210, 80)
+    page = app.screen.Page(im, {'tokens': [
+        token('排名表', 60),
+        token('粉丝数', 400),
+        token('下一页', 1215),
+    ]})
+    tapped = []
+    runner._advance_display = lambda name, pt: tapped.append((name, pt))
+    assert runner.race_screen(page) is True
+    assert tapped == [('result-next', (360, 1215))]

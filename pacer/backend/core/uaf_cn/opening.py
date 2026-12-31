@@ -623,9 +623,20 @@ def parent_rotation_opening_decision(p, plan, state, *, now_ts=None):
         return dict(action='pause', reason='parent_spend_prompt_unverified',
                     message='亲代页出现未授权的购买或支付提示，已停止操作。', remaining=remaining, changed=changed)
     match_status = verify_current_parent_match(plan, state)
-    if changed == 2 and match_status == 'matched' and not p.has('请选择', 690, 855):
-        return dict(action='continue', point=(360, 1080), reason='already_matched_keep',
-                    remaining=remaining, changed=changed)
+    want_fallback = (cfg.get('mode') == 'own_only' or rot_state.get('active_role') == 'fallback')
+    desired_role = 'fallback' if want_fallback else 'primary'
+    if (changed == 2 and not p.has('请选择', 690, 855)
+            and not p.has('已移除无法选择的继承优俊少女')):
+        if match_status == 'matched':
+            return dict(action='continue', point=(360, 1080), reason='already_matched_keep',
+                        remaining=remaining, changed=changed)
+        if (match_status != 'mismatch'
+                and rot_state.get('last_verified_role') == desired_role
+                and (want_fallback
+                     or (rot_state.get('last_observed_remaining') is not None
+                         and rot_state['last_observed_remaining'] > 1))):
+            return dict(action='continue', point=(360, 1080), reason='verified_role_reused_keep',
+                        remaining=remaining, changed=changed)
     labels = getattr(p, 'labels', ()) or ()
     left_filled = any(s == '更改' and x < 360 and 860 < y < 922 for s, x, y in labels)
     left_empty = any('请选择' in s and x < 360 and 690 <= y <= 855 for s, x, y in labels)
