@@ -557,7 +557,8 @@ def apply_startup_preference(api,prepared,output,context,*,required,extra_owned=
         options={**(options or {}), "spend_fraction":0}
     profile,diagnostic=policy.startup_preference(inventory,catalog,required=required,
         race_profile=context["race_profile"],extra_owned=merged_extra_owned,unknown_owned=unknown,native_known=native_known,
-        options=options,allowlist=allowlist,mode=mode,shared_avoid=context.get("shared_mid_avoid"))
+        options=options,allowlist=allowlist,mode=mode,shared_avoid=context.get("shared_mid_avoid"),
+        trigger_plan=context.get("mid_trigger_plan"))
     output.mkdir(parents=True,exist_ok=False)
     (output/'capture_manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
     profile_path=output/"startup_preference.json";profile_path.write_text(json.dumps(profile,ensure_ascii=False,indent=2),encoding="utf-8")

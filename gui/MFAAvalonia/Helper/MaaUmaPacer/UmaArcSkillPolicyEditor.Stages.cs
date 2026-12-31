@@ -118,8 +118,8 @@ public sealed partial class UmaArcSkillPolicyEditor
             return;
         }
         var through=(int)terminalList.Selected["through"]!;
-        var fill=terminalSpendDown.IsChecked==true?"补学已开启":"补学已关闭";
-        terminalImportHint.Text=$"已导入，学到第 {through} 档 · {fill}。请保存当前方案。";
+        var fill=terminalSpendDown.IsChecked==true?"补学已开启":"补学已关闭（仅买截止档内）";
+        terminalImportHint.Text=$"已导入并选用 · 默认截止第 {through} 档 · {fill}。请点底部「保存」后对新开局生效。";
     }
     private readonly WrapPanel seniorBudget = new();
     private readonly TextBlock classicNote = Note("");

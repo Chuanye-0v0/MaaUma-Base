@@ -37,9 +37,13 @@ public sealed partial class MidSkillLearningEditor
         if(incomplete>0)return $"已添加 {dates.Count} 行 · 还有 {incomplete} 行待选日期，保存前请补全或删除。";
         if(HasDuplicateDates())return "日期重复，请为每个日期保留一项学习计划。";
         bool legacyActive=interval.IsChecked==true || beforeRace.IsChecked==true;
-        if(dates.Count==0 && !legacyActive)return "未添加日期，跳过中途购买。";
+        bool fullOn=fullDiscountEnabled.IsChecked==true;
+        bool uniqueOn=supportUniqueEnabled.IsChecked==true;
+        if(dates.Count==0 && !legacyActive && !fullOn && !uniqueOn)return "未添加日期，跳过中途购买。";
         var labels=new List<string>();
         if(dates.Count>0)labels.Add($"{dates.Count} 个日期");
+        if(fullOn)labels.Add($"满折即学 ≥{fullDiscountMin.Value:0.##}%");
+        if(uniqueOn)labels.Add("支援卡固有优先");
         int usable=dates.Count(d=>d.Selector.SelectedId!=null
             ? SharedSkillUse.Skills(d.Selector.Selected).Any()
             : shared.SelectedId!=null ? SharedSkillUse.Skills(shared.Selected).Any() : skills.Count>0);
@@ -74,6 +78,70 @@ public sealed partial class MidSkillLearningEditor
         raceList.Refreshed+=RefreshLegacyLabel;
         raceList.Changed+=snapshot=>{WriteSelection(raceData,snapshot);RefreshLegacyLabel();Notify();};
         return legacyRow;
+    }
+
+    private Control EventTriggersSection()
+    {
+        var fdFields=new WrapPanel { Children={Field("最低折扣（%）",fullDiscountMin), Field("目标清单（可选）",fullDiscountList)} };
+        fullDiscountBody.Children.Add(fdFields);
+        fullDiscountBody.Children.Add(Note("单独选的满折目标（可选）"));
+        fullDiscountBody.Children.Add(fullDiscountTargets);
+        fullDiscountBody.Children.Add(Note("按实际提升级数计算。例如 Lv.2 一次升 3 级就可触发核对。以技能页显示的折扣为准，未读到折扣时不按满折购买。"));
+        var fdBox=new Border {
+            CornerRadius=new CornerRadius(9), Padding=new Thickness(12,10), BorderThickness=new Thickness(1),
+            Child=new StackPanel { Spacing=6, Children={fullDiscountEnabled, fullDiscountBody} }
+        };
+        PacerPolishTheme.Bind(fdBox,Border.BorderBrushProperty,PacerPolishTheme.Line);
+
+        var suFields=new WrapPanel { Children={Field("最低折扣（%）",supportUniqueMinDiscount), Field("候选清单（可选）",supportUniqueList)} };
+        supportUniqueBody.Children.Add(suFields);
+        supportUniqueBody.Children.Add(Note("按真实编成与本地卡号匹配：30134 智高峰（速度×5）、30154 速善信（回复×3）。仅在清单、折扣与预算内补缺口，达标即停。"));
+        var suBox=new Border {
+            CornerRadius=new CornerRadius(9), Padding=new Thickness(12,10), BorderThickness=new Thickness(1),
+            Child=new StackPanel { Spacing=6, Children={supportUniqueEnabled, supportUniqueBody} }
+        };
+        PacerPolishTheme.Bind(suBox,Border.BorderBrushProperty,PacerPolishTheme.Line);
+
+        var box=new StackPanel { Spacing=8, Children={fdBox, suBox} };
+        var exp=new Expander { Name="MidSkillEventTriggers", Content=box };
+        PacerPolishTheme.StyleContentExpander(exp,"按条件触发（可选，默认关闭）");
+        return exp;
+    }
+
+    private void LoadEventTriggers(JObject? options)
+    {
+        var fd=options?["full_discount_trigger"] as JObject;
+        fullDiscountEnabled.IsChecked=(bool?)fd?["enabled"]==true;
+        fullDiscountMin.Value=(decimal?)fd?["min_discount"]??40;
+        fullDiscountSelection=fd?["skill_list"] is JObject fdList?(JObject)fdList.DeepClone():null;
+        fullDiscountList.Load(fullDiscountSelection);
+        fullDiscountTargets.SetValues(fd?["target_skills"]);
+
+        var su=options?["support_unique_trigger"] as JObject;
+        supportUniqueEnabled.IsChecked=(bool?)su?["enabled"]==true;
+        supportUniqueMinDiscount.Value=(decimal?)su?["min_discount"]??(decimal?)options?["min_discount"]??10;
+        supportUniqueSelection=su?["skill_list"] is JObject suList?(JObject)suList.DeepClone():null;
+        supportUniqueList.Load(supportUniqueSelection);
+    }
+
+    private void WriteEventTriggers(JObject result)
+    {
+        if(fullDiscountEnabled.IsChecked==true)
+        {
+            var fd=new JObject { ["enabled"]=true, ["min_discount"]=fullDiscountMin.Value??40 };
+            if(fullDiscountSelection!=null)fd["skill_list"]=fullDiscountSelection.DeepClone();
+            if(fullDiscountTargets.Values.Count>0)fd["target_skills"]=fullDiscountTargets.Values.DeepClone();
+            result["full_discount_trigger"]=fd;
+        }
+        else result.Remove("full_discount_trigger");
+
+        if(supportUniqueEnabled.IsChecked==true)
+        {
+            var su=new JObject { ["enabled"]=true, ["min_discount"]=supportUniqueMinDiscount.Value??discount.Value??10 };
+            if(supportUniqueSelection!=null)su["skill_list"]=supportUniqueSelection.DeepClone();
+            result["support_unique_trigger"]=su;
+        }
+        else result.Remove("support_unique_trigger");
     }
 
     private Control DefaultListRow()
@@ -306,5 +374,6 @@ public sealed partial class MidSkillLearningEditor
             item["enabled"]=legacyRace && beforeRace.IsChecked==true;
             result["before_race"]=item;
         }
+        WriteEventTriggers(result);
     }
 }

@@ -436,6 +436,8 @@ def select_and_open_purchase_confirmation(*, device: Any, inventory_path: str | 
     ledger_paths = adapter.selection_ledger_paths
     receipt_path = adapter._ledger_recorder.receipt_path
     extra_error = {'error_type': execution.error_type, 'error_detail': execution.error_detail} if execution.error_type is not None else {}
+    if getattr(execution, 'failure_diagnostics', None) is not None:
+        extra_error['failure_diagnostics'] = dict(execution.failure_diagnostics)
     return _write_result(output_dir, {**_result(execution.stop_reason, mode=mode, execute=execute, inventory_sha256=inventory['packet_sha256'], plan_sha256=plan['plan_sha256']), 'confirmation_opened': execution.confirmation_opened, 'device_action_count': execution.tap_count + execution.swipe_count, 'tap_count': execution.tap_count, 'swipe_count': execution.swipe_count, **extra_error, 'selection_ledger_path': None if ledger_paths is None else ledger_paths['ledger_path'], 'selection_ledger_state_path': None if ledger_paths is None else ledger_paths['state_path'], 'selection_ledger_frame_path': None if ledger_paths is None else ledger_paths['frame_path'], 'pre_tap_receipts_path': str(receipt_path) if receipt_path.is_file() else None})
 
 def _read_json_mapping(path: str | Path, label: str) -> tuple[dict[str, Any] | None, str | None]:

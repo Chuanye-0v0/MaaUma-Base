@@ -37,6 +37,14 @@ def readonly_prepare_failure_state(worker_path, *, run_root, endpoint, turn_id):
             or data.get('ok') is not False or data.get('stage')!='learning_pending'
             or any((output/'transaction'/name).exists() for name in ('selection','confirmation','return'))):return None
     prepare=output/'transaction/prepare/skill_prepare.report.json'
+    # Re-planning uses the same scan. Treat either pass as evidence of input
+    # if its result isn't explicitly read-only, including on pre-0.8.46 runs.
+    preference=output/'transaction/race_preference/skill_prepare.report.json'
+    if preference.is_file():
+        revised=json.loads(preference.read_text(encoding='utf-8'))
+        if (revised.get('purchase_executed') is not False or revised.get('tap_count')!=0
+                or any(data.get(key) for key in ('selected_skills','selected_action_ids',
+                    'selection_result','child_plan_path','return_proof_path'))):return None
     if learning:
         if (learning.get('reason')!='skill_prepare_not_ready'
                 or learning.get('child_plan_path') is not None
@@ -187,6 +195,19 @@ def _learn_race_skills(api, device, output, context, preference, initial_points,
             _safe_return_after_unconfirmed_selection(device, report_sink, expected_endpoint)
         raise ValueError("race_skill_prepare_failed:" + str(prepared.get("reason")))
     prepared = api.apply_race_preference(api, prepared, output / "race_preference", context, preference)
+    # A ready initial inventory does not imply a ready preference plan. A
+    # blocked publish has diagnostics but no inventory/plan paths. Never buy
+    # from the unfiltered first pass or repeat the same expensive scan here.
+    if not isinstance(prepared, dict):
+        raise ValueError("race_skill_preference_failed:missing_report")
+    if (prepared.get("status") != "ready" or not prepared.get("inventory_path")
+            or not prepared.get("batch_plan_path")):
+        if isinstance(report_sink, dict):
+            report_sink["prepare_result"] = prepared
+            if prepared.get("purchase_executed") is False and prepared.get("tap_count") == 0:
+                report_sink.update(purchase_executed=False, confirmation_opened=False)
+        reason = prepared.get("reason") if prepared.get("status") != "ready" else "missing_plan_paths"
+        raise ValueError("race_skill_preference_failed:" + str(reason or "not_ready"))
     inventory = json.loads(Path(prepared["inventory_path"]).read_text(encoding="utf-8"))
     plan = json.loads(Path(prepared["batch_plan_path"]).read_text(encoding="utf-8"))
     valid, reason = api.validate(plan, inventory)
@@ -747,6 +768,10 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
             device, api, expected_endpoint=endpoint, prior_identity=prior_identity,
         )
         report.update(before=before, finish_identity=identity)
+        if readonly_saved is not None and (
+                before["current_skill_points"] != readonly_saved["before"]["current_skill_points"]
+                or (readonly_saved.get("finish_identity") and identity != readonly_saved["finish_identity"])):
+            raise ValueError("readonly_prepare_terminal_changed")
         if expected_unspent_points is not None and (
                 type(expected_unspent_points) is not int or expected_unspent_points<=0
                 or before.get("current_skill_points")!=expected_unspent_points

@@ -50,13 +50,17 @@ def freeze_terminal_stage(root, *, scenario, endpoint, turn, skill_list, target=
 
 
 def run_listed_terminal(root, *, scenario, endpoint, turn, skill_list, adb_path, target=None, rules=None,
-                        observed_identity=None, on_batch=None, retry_unconfirmed=False, spend_down=False):
+                        observed_identity=None, on_batch=None, retry_unconfirmed=False, spend_down=False,
+                        resume_from_skills=False):
     """Use the same D1 scan, planner, purchase checks and receipts as ordinary Pacer.
 
-    The caller owns the controller lock and must already be on the terminal HUD.
+    The caller owns the controller lock. Only a verified pending scan may
+    resume from the skills page instead of the terminal HUD.
     This function never chooses an evolution branch, spends TP or ends a career.
     """
     root = Path(root).resolve()
+    if resume_from_skills and not (root / "goal.json").is_file():
+        return {"stop_reason": "terminal_skill_readonly_resume_unverified"}, 2
     freeze_terminal_stage(root, scenario=scenario, endpoint=endpoint, turn=turn,
                           skill_list=skill_list, target=target, rules=rules, spend_down=spend_down)
     backend = Path(__file__).resolve().parents[1]
@@ -65,6 +69,7 @@ def run_listed_terminal(root, *, scenario, endpoint, turn, skill_list, adb_path,
                                external_skill_db_path=backend/"data/skill_database.json",
                                adb_port=int(endpoint.rsplit(":",1)[1]), adb_path=adb_path,
                                scenario=scenario, observed_identity=observed_identity, on_batch=on_batch,
+                               resume_from_skills=resume_from_skills,
                                retry_unconfirmed=retry_unconfirmed)
 
 
@@ -155,6 +160,145 @@ def _selection_retry_exclusions(report: dict[str, Any]) -> list[str]:
     ))
 
 
+_SAFE_SELECTION_CODES = frozenset({
+    "current_skill_points_drift",
+    "fresh_page_capture_failed",
+    "frame_sha_replayed",
+    "frame_sha_invalid",
+    "fresh_page_required",
+    "planned_row_identity_mismatch",
+    "planned_row_price_mismatch",
+    "planned_row_discount_mismatch",
+    "planned_row_not_selectable",
+    "selected_group_economics_mismatch",
+    "selected_row_state_mismatch",
+    "skill_page_mismatch",
+    "page_swipe_failed",
+    "planned_plus_tap_failed",
+    "top_page_unverified",
+    "bottom_page_unverified",
+    "batch_plan_empty",
+    "unknown",
+})
+_SAFE_SELECTION_STAGES = frozenset({
+    "capture",
+    "page_base_check",
+    "pre_tap_row_check",
+    "post_tap_verify",
+    "post_tap_capture",
+    "selection_unverified",
+    "page_verified",
+    "unknown",
+})
+
+
+def _safe_skill_label(raw: Any) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    name = raw.strip()
+    if name.startswith("cn-db:"):
+        return None
+    if name.startswith("cn:"):
+        name = name[3:]
+    if any(ch in name for ch in ("\r", "\n", "\t", "/", "\\", ":")):
+        return None
+    name = name.strip()
+    if not name or len(name) > 40 or re.search(r"[0-9]{5,}|127\.0\.0\.1", name):
+        return None
+    return name
+
+
+def _pt_unchanged_safe(worker: dict[str, Any]) -> bool:
+    """True only when returned cleanly with no confirmation, no purchase, and equal before/after Pt."""
+    before_pt = (worker.get("before") or {}).get("current_skill_points")
+    after_pt = worker.get("after_return_points")
+    return (
+        worker.get("returned_after_unconfirmed_selection") is True
+        and worker.get("confirmation_opened") is False
+        and worker.get("purchase_executed") is False
+        and type(before_pt) is int
+        and type(after_pt) is int
+        and before_pt >= 0
+        and before_pt == after_pt
+    )
+
+
+def _checkpoint_single_pending(worker_path: Path, worker: dict[str, Any] | None = None) -> tuple[str | None, str | None]:
+    """Read only the active selection checkpoint (never stale selection/ after fallback)."""
+    try:
+        fallback = worker.get("selection_fallback_mode") if isinstance(worker, dict) else None
+        subdir = {
+            "forward_scroll": "selection_forward",
+            "cart_reset_forward_scroll": "selection_forward_after_reset_run",
+            "cart_reset_subset_forward": "selection_subset",
+        }.get(fallback, "selection")
+        if fallback is not None and fallback not in {
+            "forward_scroll", "cart_reset_forward_scroll", "cart_reset_subset_forward"
+        }:
+            return None, None
+        cp_path = worker_path.parent / "transaction" / subdir / "selection_checkpoint.json"
+        if not cp_path.is_file() or cp_path.resolve() != cp_path:
+            return None, None
+        cp = json.loads(cp_path.read_bytes())
+        if not isinstance(cp, dict):
+            return None, None
+        status = cp.get("status") if isinstance(cp.get("status"), str) else None
+        pending = cp.get("pending_group_ids")
+        if status == "selection_unverified" and isinstance(pending, list) and len(pending) == 1 and isinstance(pending[0], str):
+            return status, pending[0]
+        return status, None
+    except (OSError, ValueError, TypeError):
+        return None, None
+
+
+def build_safe_selection_diagnostics(
+    report: dict[str, Any],
+    worker: dict[str, Any],
+    worker_path: Path,
+    *,
+    excluded_skill_ids: list[str],
+) -> dict[str, Any]:
+    """Whitelist-only diagnostic summary for sanitized stop reports (no paths/exceptions/IDs)."""
+    sr = worker.get("selection_result") if isinstance(worker.get("selection_result"), dict) else {}
+    raw_code = str(sr.get("stop_reason") or "").split(":", 1)[0].strip()
+    if raw_code not in _SAFE_SELECTION_CODES:
+        m = re.search(r"race_skill_confirmation_not_opened:([a-z_]+)", str(worker.get("reason") or ""))
+        cand = m.group(1) if m else "unknown"
+        raw_code = cand if cand in _SAFE_SELECTION_CODES else "unknown"
+    cp_status, cp_pending = _checkpoint_single_pending(worker_path, worker)
+    fd = sr.get("failure_diagnostics") if isinstance(sr.get("failure_diagnostics"), dict) else {}
+    raw_stage = fd.get("stage") or cp_status or ("capture" if raw_code == "fresh_page_capture_failed" else "unknown")
+    stage = raw_stage if raw_stage in _SAFE_SELECTION_STAGES else "unknown"
+    batch_name = worker_path.parent.name if re.fullmatch(r"batch_\d{3,4}", worker_path.parent.name) else None
+    raw_skill = cp_pending
+    if not raw_skill:
+        mm = re.search(r"(?:planned_row_identity_mismatch|planned_row_price_mismatch|planned_row_discount_mismatch|planned_row_not_selectable|selected_row_state_mismatch|planned_plus_tap_failed):([^\s]+)",
+                       f"{worker.get('reason', '')} {sr.get('stop_reason', '')}")
+        if mm:
+            raw_skill = mm.group(1)
+    expected_pt = fd.get("expected_pt") if type(fd.get("expected_pt")) is int and 0 <= fd["expected_pt"] <= 999999 else None
+    observed_pt = fd.get("observed_pt") if type(fd.get("observed_pt")) is int and 0 <= fd["observed_pt"] <= 999999 else None
+    retries = report.get("selection_retry_batches") or []
+    undo_status = "undone_pt_unchanged" if _pt_unchanged_safe(worker) else "unverified"
+    out: dict[str, Any] = {
+        "code": raw_code,
+        "stage": stage,
+        "retry_count": len(retries) if isinstance(retries, list) else 0,
+        "undo_status": undo_status,
+        "excluded_count": len(excluded_skill_ids),
+    }
+    if batch_name:
+        out["batch"] = batch_name
+    label = _safe_skill_label(raw_skill)
+    if label:
+        out["skill_name"] = label
+    if expected_pt is not None:
+        out["expected_pt"] = expected_pt
+    if observed_pt is not None:
+        out["observed_pt"] = observed_pt
+    return out
+
+
 def _finish_degraded_terminal_skills(
     report: dict[str, Any],
     destination: Path,
@@ -187,6 +331,9 @@ def _finish_degraded_terminal_skills(
     if report.get("scenario") == "uaf":
         report["unconfirmed_retry_available"] = _cleared_cart_points(
             report, destination, root, state, report["finish_identity"]) is not None
+    report["selection_diagnostics"] = build_safe_selection_diagnostics(
+        report, worker, worker_path, excluded_skill_ids=excluded_skill_ids,
+    )
     _atomic_write_json(destination, report)
     if type(degraded_pts) is int:
         report["skill_pt_ledger"] = summarize_run_skill_pt(root, current_pt=degraded_pts)
@@ -238,7 +385,8 @@ def _terminal_confirmation_open(root, batch, turn_id, endpoint):
 
 def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path, adb_port,
                         adb_path=None, scenario, process_runner=None, resolve_runtime=None,
-                        ocr_environment=None, observed_identity=None, on_batch=None, retry_unconfirmed=False):
+                        ocr_environment=None, observed_identity=None, on_batch=None, retry_unconfirmed=False,
+                        resume_from_skills=False):
     """Own the complete skill session, leaving career settlement to the caller.
 
     Both callers provide an immutable goal snapshot and real endpoint/turn in
@@ -270,6 +418,8 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
             raise ValueError("terminal_skill_scenario_mismatch")
         report["turn_index"] = progress["next_turn"]
         state_path = root / "session" / ("larc_terminal_skills.json" if scenario=="larc" else "terminal_skills.json")
+        if resume_from_skills and not state_path.is_file():
+            raise ValueError("terminal_skill_readonly_resume_unverified")
         if state_path.exists():
             state = json.loads(state_path.read_text(encoding="utf-8"))
             if (state.get("run_session_id") != root.name or state.get("device") != report["device"]
@@ -307,6 +457,15 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
             if not original.is_relative_to(root):
                 raise ValueError("terminal_skill_report_outside_run")
             saved = json.loads(original.read_text(encoding="utf-8"))
+            if resume_from_skills:
+                if (state.get("status") != "pending" or readonly_recovery is None or identity_retry
+                        or readonly_recovery.name != "worker_report.json"
+                        or saved.get("ready_to_finish") is not False
+                        or saved.get("batches", [])[-1:] != [str(readonly_recovery)]
+                        or original.parent != readonly_recovery.parent.parent
+                        or saved.get("remaining_skill_points", candidate["before"]["current_skill_points"])
+                            != candidate["before"]["current_skill_points"]):
+                    raise ValueError("terminal_skill_readonly_resume_unverified")
             if ((pending_return is None and readonly_recovery is None and saved.get("ready_to_finish") is not True)
                     or saved.get("scenario", "larc") != scenario or saved.get("run_session_id") != root.name
                     or saved.get("device") != report["device"] or saved.get("turn_index") != report["turn_index"]):
@@ -496,7 +655,8 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                         # A missed live row does not mean the skill is absent.
                         # The worker has returned with no purchase confirmed;
                         # first allow one fresh inventory/plan using ADB. Only
-                        # a repeat miss for the same identity may exclude it.
+                        # a repeat identity mismatch may exclude it; never
+                        # exclude a target solely due to current_skill_points_drift.
                         repeated_mismatch = mismatched_id is not None and any(
                             isinstance(entry, dict) and (
                                 entry.get("mismatched_skill_id") == mismatched_id

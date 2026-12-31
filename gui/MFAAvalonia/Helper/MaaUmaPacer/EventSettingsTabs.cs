@@ -80,10 +80,10 @@ public sealed class EventSettingsTabs : UserControl
     public void ShowEvents()=>Show(events,Uaf?"UAF 优先使用手动指定选项。未指定时参考体力和技能提示偏好，购技清单不受影响。":"手动指定的事件优先。技能提示仅影响事件取舍，不会购买技能。");
     public void ShowMidSkills()
     {
-        if(skills!=null)Show(skills,"按日期设置学技时机与终局收尾方式，未选清单或空清单均跳过购买。");
+        if(skills!=null)Show(skills,"终局按清单学习时，空清单会跳过购买。种马方案还可在这里设置因子重抽。");
     }
     public void ShowRaces()
     {
-        if(races!=null)Show(races,Uaf?"加赛保存到当前 UAF 方案。角色目标赛优先，开局前可再调整本局。":"赛程与跑法按当前方案保存，切换基础策略不会改动赛程。");
+        if(races!=null)Show(races,Uaf?"赛程、跑法和重赛闹钟保存到当前 UAF 方案。角色目标赛优先。":"赛程、跑法和重赛闹钟按当前方案保存，切换基础策略不会改动赛程。");
     }
 }

@@ -29,6 +29,18 @@ public sealed partial class MidSkillLearningEditor : StackPanel
     private readonly Expander manual = new() {Name="MidLegacyManual", IsVisible=false};
     private readonly SharedSkillSelector shared = new("mid", "未选命名清单")
         { IsVisible=false, Compact=true, ShowManage=false };
+    private readonly CheckBox fullDiscountEnabled = new() { Name="MidSkillFullDiscountEnabled", Content="满折即学（按需检查）" };
+    private readonly NumericUpDown fullDiscountMin = Number("MidSkillFullDiscountMin", 40, 0, 100);
+    private readonly SharedSkillSelector fullDiscountList = new("midFullDiscount", "沿用默认清单")
+        { Compact=true, ShowManage=false, ShortSummary=true };
+    private readonly EventSkillPicker fullDiscountTargets;
+    private readonly StackPanel fullDiscountBody = new() { Spacing=6, IsVisible=false };
+    private readonly CheckBox supportUniqueEnabled = new() { Name="MidSkillSupportUniqueEnabled", Content="支援卡固有优先（智高峰 30134 / 速善信 30154）" };
+    private readonly NumericUpDown supportUniqueMinDiscount = Number("MidSkillSupportUniqueMinDiscount", 10, 0, 100);
+    private readonly SharedSkillSelector supportUniqueList = new("midSupportUnique", "沿用默认清单")
+        { Compact=true, ShowManage=false, ShortSummary=true };
+    private readonly StackPanel supportUniqueBody = new() { Spacing=6, IsVisible=false };
+    private JObject? fullDiscountSelection, supportUniqueSelection;
     private readonly StackPanel dateRows = new() { Name="MidSkillDateRows", Spacing=6 };
     private readonly List<DateRow> dates = new();
     private readonly TextBlock status = Note("");
@@ -51,7 +63,7 @@ public sealed partial class MidSkillLearningEditor : StackPanel
             ? new ToggleSwitch { Name="MidSkillEnabled", OnContent="", OffContent="", VerticalAlignment=VerticalAlignment.Center }
             : new CheckBox { Name="MidSkillEnabled", VerticalAlignment=VerticalAlignment.Center };
         if(!inlineTimingMode) Children.Add(scope);
-        var title=PacerPolishTheme.TextBlock("中途学技 · 指定日期");
+        var title=PacerPolishTheme.TextBlock("中途学技 · 指定日期或按条件触发");
         title.FontWeight=FontWeight.SemiBold;
         inlineSubtitle.Name="MidSkillsSummaryHeader";
         var heading=new Grid { Name="MidSkillToggleRow", ColumnDefinitions=new("*,Auto"), ColumnSpacing=12 };
@@ -63,8 +75,10 @@ public sealed partial class MidSkillLearningEditor : StackPanel
         Children.Add(plans);
 
         skills=new EventSkillPicker("MidSkillAllowlist",catalog);
+        fullDiscountTargets=new EventSkillPicker("MidSkillFullDiscountTargets",catalog);
         plans.Children.Add(LegacyTriggers());
         plans.Children.Add(DefaultListRow());
+        plans.Children.Add(EventTriggersSection());
         var limits=new WrapPanel();
         limits.Children.Add(Field("最低折扣（%）",discount));
         limits.Children.Add(Field("最多学几个",maxSkills));
@@ -104,6 +118,13 @@ public sealed partial class MidSkillLearningEditor : StackPanel
                 Notify();
             };
         skills.Changed+=Notify;
+        fullDiscountTargets.Changed+=Notify;
+        fullDiscountEnabled.IsCheckedChanged+=(_,_)=>Notify();
+        supportUniqueEnabled.IsCheckedChanged+=(_,_)=>Notify();
+        fullDiscountMin.ValueChanged+=(_,_)=>Notify();
+        supportUniqueMinDiscount.ValueChanged+=(_,_)=>Notify();
+        fullDiscountList.Changed+=value=>{fullDiscountSelection=value==null?null:(JObject)value.DeepClone();Notify();};
+        supportUniqueList.Changed+=value=>{supportUniqueSelection=value==null?null:(JObject)value.DeepClone();Notify();};
         save.Click+=async(_,_)=>{
             if(SaveRequested==null)return;
             save.IsEnabled=false;
@@ -124,6 +145,8 @@ public sealed partial class MidSkillLearningEditor : StackPanel
     private void RefreshUiState()
     {
         plans.IsVisible=enabled.IsChecked==true;
+        fullDiscountBody.IsVisible=fullDiscountEnabled.IsChecked==true;
+        supportUniqueBody.IsVisible=supportUniqueEnabled.IsChecked==true;
         defaultRow.IsVisible=sharedBound && (shared.SelectedId!=null || legacyInterval || legacyRace || haveLegacyManual);
         manual.IsVisible=haveLegacyManual && shared.SelectedId==null;
         legacyRow.IsVisible=legacyInterval||legacyRace;
@@ -176,6 +199,7 @@ public sealed partial class MidSkillLearningEditor : StackPanel
             spend.Value=(decimal?)options?["spend_percent"]??60;
             shared.Load(settings[SharedSkillUse.Field]?["mid"] as JObject);
             LoadLegacySchedules(options);
+            LoadEventTriggers(options);
             dates.Clear();
             dateRows.Children.Clear();
             // Existing dates and old periodic plans used the executor's full batch limit.

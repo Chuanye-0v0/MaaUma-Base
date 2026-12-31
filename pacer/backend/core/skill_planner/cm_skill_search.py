@@ -95,7 +95,7 @@ def _prune_core_frontier(states):
 
 
 def _prune_spenddown_frontier(states):
-    """At equal cost and must_bits, a strictly smaller count with >= utility dominates."""
+    """At equal cost and must_bits, keep utility ties for the final ID tie-break."""
     grouped = defaultdict(list)
     for (cost, count), state in states.items():
         grouped[(cost, state.must_bits)].append((count, state))
@@ -129,23 +129,64 @@ def search_cm_options(options, candidates, context, profile, must_targets, limit
     spenddown = profile.filler_policy == "spend_all_safe" and (
         bool(initial_selected) or any(not is_cm_core_candidate(candidates[option.root_id]) for option in options))
     must_bits = {sid: 1 << index for index, sid in enumerate(reversed(must_targets))}
-    initial = _Choice(initial_selected, initial_spent,
-                      sum(must_bits.get(sid, 0) for sid in initial_selected),
-                      sum(candidates[sid].utility for sid in sorted(initial_selected)))
-    states = {(initial_spent, len(initial_selected)): initial}
-    explored = 1
+    fam_choices = []
     for seed, family in _families(options, candidates, initial_selected):
         choices = _family_choices(seed, family, candidates, must_bits,
                                   cost_cap - initial_spent, batch_cap - len(initial_selected),
                                   context.policy.allow_gold_without_lower)
         if len(choices) == 1 and not choices[0].ids:
             continue
+        fam_choices.append(choices)
+    if not fam_choices:
+        return initial_selected, 1, False
+    # Exact deterministic family order: must-bearing families first, then descending max cost.
+    fam_choices.sort(key=lambda ch: (
+        0 if any(c.must_bits for c in ch) else 1,
+        -max(c.cost for c in ch),
+        -len(ch),
+        tuple(sorted(ch[-1].ids)) if ch else (),
+    ))
+    n_fams = len(fam_choices)
+    suf_max_items = [0] * (n_fams + 1)
+    suf_single_item = [True] * (n_fams + 1)
+    suf_must = [0] * (n_fams + 1)
+    suf_min_costs = [[] for _ in range(n_fams + 1)]
+    suf_max_costs = [[] for _ in range(n_fams + 1)]
+    for i in range(n_fams - 1, -1, -1):
+        ch = fam_choices[i]
+        max_len = max(len(c.ids) for c in ch)
+        suf_max_items[i] = suf_max_items[i + 1] + max_len
+        suf_single_item[i] = suf_single_item[i + 1] and (max_len <= 1)
+        suf_must[i] = suf_must[i + 1] | max(c.must_bits for c in ch)
+        non_empty = [c.cost for c in ch if c.ids]
+        if non_empty:
+            suf_min_costs[i] = sorted([*suf_min_costs[i + 1], min(non_empty)])
+        suf_max_costs[i] = sorted([*suf_max_costs[i + 1], max(c.cost for c in ch)], reverse=True)
+
+    def _count_key(cost, actual_count, step):
+        rem_slots = batch_cap - actual_count
+        if rem_slots >= suf_max_items[step]:
+            return -1
+        if suf_single_item[step] and sum(suf_min_costs[step][:rem_slots + 1]) > (cost_cap - cost):
+            return -1
+        return actual_count
+
+    initial = _Choice(initial_selected, initial_spent,
+                      sum(must_bits.get(sid, 0) for sid in initial_selected),
+                      sum(candidates[sid].utility for sid in sorted(initial_selected)))
+    states = {(initial_spent, _count_key(initial_spent, len(initial_selected), 0)): initial}
+    explored = 1
+    for i, choices in enumerate(fam_choices):
         following = {}
-        for (cost, count), previous in states.items():
+        next_step = i + 1
+        for (cost, _count_bucket), previous in states.items():
+            actual_count = len(previous.ids)
             for option in choices:
-                key = cost + option.cost, count + len(option.ids)
-                if key[0] > cost_cap or key[1] > batch_cap:
+                new_cost = cost + option.cost
+                new_count = actual_count + len(option.ids)
+                if new_cost > cost_cap or new_count > batch_cap:
                     continue
+                key = (new_cost, _count_key(new_cost, new_count, next_step))
                 score = previous.must_bits | option.must_bits, previous.utility + option.utility
                 incumbent = following.get(key)
                 if incumbent is not None and score < (incumbent.must_bits, incumbent.utility):
@@ -153,10 +194,24 @@ def search_cm_options(options, candidates, context, profile, must_targets, limit
                 merged = previous.ids | option.ids
                 if (incumbent is None or score > (incumbent.must_bits, incumbent.utility)
                         or tuple(sorted(merged)) > tuple(sorted(incumbent.ids))):
-                    following[key] = _Choice(merged, key[0], *score)
+                    following[key] = _Choice(merged, new_cost, *score)
         # Core values protect the race build. The filler pass keeps these
         # locked and searches for the largest affordable spend on other skills.
         states = _prune_spenddown_frontier(following) if spenddown else _prune_core_frontier(following)
+        # Exact suffix cost-floor pruning once no remaining family carries must_bits.
+        if spenddown and suf_must[next_step] == 0 and states:
+            max_must = max(st.must_bits for st in states.values())
+            best_cost = max(st.cost for st in states.values() if st.must_bits == max_must)
+            rem_hi = suf_max_costs[next_step]
+            pruned = {}
+            for key, st in states.items():
+                if st.must_bits < max_must:
+                    continue
+                rem_slots = batch_cap - len(st.ids)
+                if st.cost + sum(rem_hi[:rem_slots]) < best_cost:
+                    continue
+                pruned[key] = st
+            states = pruned
         explored += len(states)
         if explored > max_states:
             return initial_selected, max_states, True

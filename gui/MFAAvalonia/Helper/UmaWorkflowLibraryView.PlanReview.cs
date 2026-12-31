@@ -85,20 +85,20 @@ public sealed partial class UmaWorkflowLibraryView
         if(modeId==ParentPlan){
             var plan=FactorPlanPicker.EffectiveCareerPlan(career);
             var label=plan.Obj("factor_profile").Str("name")??"保留初次";
-            items.Add(new("因子方案",label,2));
-            cost.Add(new("因子重抽",RerollSummary(career),2));
+            items.Add(new("因子方案",label,4));
+            cost.Add(new("因子重抽",RerollSummary(career),4));
         }
         if(IsUaf){
             cost.Insert(0,new("开局 TP","每局最多 30",2));
             cost.Insert(1,new("整轮补给",CareerRunSettings.RefillSummary(career),2));
-            cost.Insert(2,new("重赛闹钟",CareerRunSettings.ClockSummary(career),2));
+            cost.Insert(2,new("重赛闹钟",CareerRunSettings.ClockSummary(career),5));
             return new(title,name,detail,$"UAF · 连续 {CareerCount(doc)} 局 · "+(modeId==ParentPlan?RerollSummary(career):"保留初次因子"),
                 dirty,items.ToArray(),cost.ToArray());
         }
         var retry=opt.Obj("race_retry");
         var clock=retry==null?(!cut?"沿用原设置 · 已开":setup.Bool("debut_clock_retry")==true?"出道重赛":"关闭"):
             CareerRunSettings.ClockSummary(opt);
-        cost.Add(new("重赛闹钟",clock,2));
+        cost.Add(new("重赛闹钟",clock,cut?2:5));
         return new(title,name,detail,string.Join("　",cost.Select(c=>c.Title+" "+c.Value)),dirty||MissingStrategy!=null,items.ToArray(),cost.ToArray());
     }
 

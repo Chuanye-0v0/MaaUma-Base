@@ -7,7 +7,8 @@ import json
 
 from core.auto_trainer.larc_support_skill_startup import (
     available_mid_pt, execution_options, startup_target, due_reasons)
-from core.auto_trainer.skill_schedule import date_key, for_node, date_skill_owner
+from core.auto_trainer.mid_skill_triggers import evaluate_event_triggers, merge_skill_page_observations
+from core.auto_trainer.skill_schedule import date_key, for_node, date_skill_owner, has_event_triggers
 from core.shared_skill_list import selected_skills
 from .screen import Hold
 
@@ -31,34 +32,68 @@ class Timing:
     min_pt: int=0
 
 
-def planned_visit(plan,date,turn,points,ledger,*,run_id,race_day):
+def planned_visit(plan,date,turn,points,ledger,*,run_id,race_day,hint_tracker=None,deck_profile=None,catalog=None):
     settings=plan.get('mid_skill_learning') or {}
-    if not settings.get('enabled') or date_skill_owner(settings,date,{})!='scheduled_date':
+    if not settings.get('enabled'):
+        return None
+    owner=date_skill_owner(settings,date,{})
+    event_on=has_event_triggers(settings)
+    if owner!='scheduled_date' and not event_on:
+        return None
+    if owner=='manual_handoff':
         return None
     common=plan.get('mid_list')
     allow=selected_skills(common)['skill_ids'] if common else plan.get('early_skill_allowlist') or []
-    timing=for_node(Timing(settings,allow,{'shared_skill_lists':{'mid':common}}),date)
-    target=startup_target(None,run_id,timing)
-    if not target.get('enabled'):
-        return None
-    chosen=timing.arc_policy['shared_skill_lists'].get('mid')
-    if chosen:
-        scope=selected_skills(chosen)
-        if not set(scope['skill_ids']).difference(scope['avoid']):
-            return None
-    # Race-day Pt is verified on the fresh skill page, never inferred from the previous turn.
-    reasons=due_reasons(ledger,target,run_id=run_id,turn=turn,points=points,
-                        timing=timing,period=date,race_day=race_day or points is None)
+    avoid=selected_skills(common)['avoid'] if common else []
+    scheduled_active=(owner=='scheduled_date')
+    timing=for_node(Timing(settings,allow,{'shared_skill_lists':{'mid':common}}),date) if scheduled_active else Timing(settings,allow,{'shared_skill_lists':{'mid':common}})
+    chosen=timing.arc_policy['shared_skill_lists'].get('mid') if scheduled_active else common
+    scheduled_reasons=[]
+    if scheduled_active:
+        target=startup_target(None,run_id,timing)
+        if target.get('enabled'):
+            scope=selected_skills(chosen) if chosen else {'skill_ids':allow,'avoid':avoid}
+            if set(scope['skill_ids']).difference(scope['avoid']):
+                scheduled_reasons=due_reasons(ledger,target,run_id=run_id,turn=turn,points=points,
+                                              timing=timing,period=date,race_day=race_day or points is None,
+                                              hint_tracker=hint_tracker,deck_profile=deck_profile,catalog=catalog,
+                                              default_allowlist=allow,default_avoid=avoid)
+    ev_reasons=[];trigger_plan=None
+    if event_on:
+        ev_reasons,trigger_plan=evaluate_event_triggers(
+            settings,ledger,turn=turn,points=points,hint_tracker=hint_tracker,
+            deck_profile=deck_profile,catalog=catalog,default_allowlist=allow,default_avoid=avoid,
+            race_day=race_day or points is None,scheduled_firing=bool(scheduled_reasons))
+    reasons=list(dict.fromkeys([*scheduled_reasons,*ev_reasons]))
     if not reasons:
         return None
+    if isinstance(trigger_plan,dict) and any(r.startswith('date:') or r.startswith('race:') or r=='interval' for r in scheduled_reasons):
+        trigger_plan['include_scheduled']=True
+    target=startup_target(None,run_id,timing)
+    if not target.get('enabled'):
+        merged_allow=[]
+        if isinstance(trigger_plan,dict):
+            for key in ('support_unique','full_discount'):
+                sub=trigger_plan.get(key)
+                if isinstance(sub,dict):
+                    merged_allow.extend(sub.get('allowlist') or ())
+        if not merged_allow:
+            return None
+        merged_allow=list(dict.fromkeys(merged_allow))
+        target={'enabled':True,'required':len(merged_allow),'mode':'allowlist_v1','basis':'event_trigger'}
+        timing=Timing(settings,merged_allow,{'shared_skill_lists':{'mid':None}})
+        chosen=None
     options=execution_options(timing,period=date)
     if not options['max_skills'] or not options['max_cost'] or not options['spend_fraction']:
         return None
     if type(points)is int and available_mid_pt(points,options)<=0:
         return None
-    return dict(run_session_id=run_id,options=options,early_skill_allowlist=timing.early_skill_allowlist,
-                target=target,shared_mid_list=chosen,race_day=race_day,trigger_reasons=reasons,
-                last_checked_turn=turn,owned_skill_ids=ledger.get('owned_skill_ids',[]))
+    out=dict(run_session_id=run_id,options=options,early_skill_allowlist=timing.early_skill_allowlist,
+             target=target,shared_mid_list=chosen,race_day=race_day,trigger_reasons=reasons,
+             last_checked_turn=turn,owned_skill_ids=ledger.get('owned_skill_ids',[]))
+    if trigger_plan is not None:
+        out['trigger_plan']=trigger_plan
+    return out
 
 
 def launch(runner,folder,visit):
@@ -102,10 +137,29 @@ def verify_report(visit,result,folder,endpoint):
     return remaining,selected
 
 
-def visit(runner,page,date,points,*,race_day):
+def _load_planner_catalog(runner):
+    try:
+        catalog_dir,_=skill_inputs(runner)
+        path=catalog_dir/'cn_skill_planner_catalog.json'
+        if path.is_file():
+            return json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError,ValueError,TypeError):
+        return None
+    return None
+
+
+def visit(runner,page,date,points,*,race_day,facts=None):
     turn=runner.state['turn']
     saved=runner.state.get('mid_ledger') or {}
-    job=planned_visit(runner.plan,date,turn,points,saved,run_id=runner.log.root.name,race_day=race_day)
+    settings=runner.plan.get('mid_skill_learning') or {}
+    event_on=has_event_triggers(settings)
+    hint_tracker=(facts or {}).get('hint_tracker') if event_on else None
+    if event_on and hint_tracker is None:
+        hint_tracker=runner.state.get('hint_tracker')
+    deck_profile=((facts or {}).get('locked_deck') or runner.state.get('locked_deck')) if event_on else None
+    catalog=_load_planner_catalog(runner) if event_on else None
+    job=planned_visit(runner.plan,date,turn,points,saved,run_id=runner.log.root.name,race_day=race_day,
+                      hint_tracker=hint_tracker,deck_profile=deck_profile,catalog=catalog)
     if not job:
         return False
     folder=runner.log.root/'m'/f't{turn:02d}'
@@ -117,7 +171,8 @@ def visit(runner,page,date,points,*,race_day):
     record=dict(turn=turn,date=date,race_day=race_day,ledger=job,phase='opening',key=runner.state['key'])
     runner.save(mid_pending=record)
     runner.tap('mid-skill-open',point,limit=1)
-    runner.log.event('mid-open',turn=turn,message=f"指定日期学技 · {date_key(date)} · 最多 {job['options']['max_skills']} 个")
+    tags='+'.join(r.split(':')[0] for r in job.get('trigger_reasons',[])) or 'date'
+    runner.log.event('mid-open',turn=turn,message=f"中途学技（{tags}）· {date_key(date)} · 最多 {job['options']['max_skills']} 个")
     runner.log.wait(.45)
     return True
 
@@ -170,8 +225,14 @@ def resume(runner,page,*,worker=launch):
             runner.save(mid_pending=dict(record,phase='manual'))
             raise
         ids=[x['skill_id'] for x in result.get('selected_skills',[]) if x.get('skill_id')]
+        startup_diag=result.get('startup') if isinstance(result.get('startup'),dict) else {}
         record=dict(record,phase='return' if result.get('returned') else 'back',
-                    remaining=remaining,selected=len(selected),learned=ids)
+                    remaining=remaining,selected=len(selected),learned=ids,
+                    observed_candidates=startup_diag.get('observed_candidates'),
+                    held_by_category=startup_diag.get('held_by_category'),
+                    hint_revision=startup_diag.get('hint_revision'),
+                    observed_hint_snapshot=startup_diag.get('observed_hint_snapshot'),
+                    native_observation_covered=(startup_diag.get('held') or {}).get('native_observation_covered'))
         runner.save(mid_pending=record)
         runner.log.wait(.25)
         return True
@@ -195,9 +256,24 @@ def resume(runner,page,*,worker=launch):
         runner.log.event('mid-balance-ocr',turn=turn,observed=balance,confirmed=record['remaining'],
                          message='主页技能点未读清或与购买回执不同，按回执继续')
     prior=runner.state.get('mid_ledger') or {}
+    checked_dates=list(prior.get('checked_dates',[]))
+    if any(r.startswith('date:') for r in (record.get('ledger') or {}).get('trigger_reasons',[])):
+        dk=date_key(record['date'])
+        if dk not in checked_dates:
+            checked_dates.append(dk)
     ledger=dict(run_session_id=root.name,last_checked_turn=turn,
-                checked_dates=[*prior.get('checked_dates',[]),date_key(record['date'])],
-                owned_skill_ids=sorted(set(prior.get('owned_skill_ids',[])+record['learned'])))
+                checked_dates=checked_dates,
+                owned_skill_ids=sorted(set(prior.get('owned_skill_ids',[])+record['learned'])),
+                native_observation_covered=bool(prior.get('native_observation_covered') or record.get('native_observation_covered')))
+    ledger=merge_skill_page_observations(
+        {**prior,**ledger},
+        record.get('observed_candidates'),
+        revision=record.get('hint_revision'),
+        turn=turn,
+        held_by_category=record.get('held_by_category'),
+    )
+    if isinstance(record.get('observed_hint_snapshot'),dict):
+        ledger['hint_baseline_increments']=dict(record['observed_hint_snapshot'])
     runner.save(mid_pending=None,mid_ledger=ledger)
     runner.log.event('mid-done',turn=turn,message=f"中途学习 {record['selected']} 项 · 剩余 {record['remaining']} Pt，继续本回合")
     return True

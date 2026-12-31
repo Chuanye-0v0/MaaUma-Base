@@ -68,4 +68,4 @@ def visit_turn(runner, page, turn, facts, *, race_day=False):
     runner.log.check()
     if monitor(runner,page,date,facts,race_day=race_day):
         return True
-    return visit(runner,page,date,facts.get('skill_pt'),race_day=race_day)
+    return visit(runner,page,date,facts.get('skill_pt'),race_day=race_day,facts=facts)

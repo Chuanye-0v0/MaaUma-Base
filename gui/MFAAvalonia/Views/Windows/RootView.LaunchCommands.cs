@@ -1,9 +1,11 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.VisualTree;
 using MFAAvalonia.Extensions.MaaFW;
 using MFAAvalonia.Helper;
 using MFAAvalonia.ViewModels.Pages;
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -15,6 +17,8 @@ public partial class RootView
 
     private void HandleForwardedLaunchCommand(AppRuntime.LaunchCommand command)
     {
+        var shell = this.GetVisualDescendants().OfType<Mobile.RootViewContent>().FirstOrDefault();
+        if (command.AutoStart) shell?.YieldToAutomaticStart();
         var wasActive = IsActive && IsVisible && WindowState != WindowState.Minimized;
 
         if (WindowState == WindowState.Minimized)
@@ -35,7 +39,10 @@ public partial class RootView
         }
 
         if (string.IsNullOrWhiteSpace(command.InstanceSelector) && !command.AutoStart)
+        {
+            shell?.OnManualOpen();
             return;
+        }
 
         var manager = MaaProcessorManager.Instance;
         var targetId = string.IsNullOrWhiteSpace(command.InstanceSelector)
@@ -52,7 +59,11 @@ public partial class RootView
         Instances.InstanceTabBarViewModel.ReloadTabs();
         Instances.InstanceTabBarViewModel.SwitchToInstanceById(targetId);
 
-        if (!command.AutoStart) return;
+        if (!command.AutoStart)
+        {
+            shell?.OnManualOpen();
+            return;
+        }
 
         var viewModel = manager.GetViewModel(targetId);
         if (viewModel != null)

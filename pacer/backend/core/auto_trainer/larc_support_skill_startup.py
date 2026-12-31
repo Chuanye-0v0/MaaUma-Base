@@ -14,8 +14,23 @@ GENERAL_MODE="allowlist_v1"
 GENERAL_BATCH_LIMIT=48
 # Do not rewrite old saved plans to include these optional fields.
 MID_LIMITS={"max_skills":GENERAL_BATCH_LIMIT, "reserve_pt":0}
+_OPTIONAL_TRIGGER_KEYS=("full_discount_trigger","support_unique_trigger")
 MID_DEFAULTS={"mode":LEGACY_MODE,"enabled":False,"interval_enabled":False,"interval_turns":6,
     "dates":[],"min_discount":10.,"max_cost":180,"spend_percent":60.}
+
+
+def _triggers_module():
+    import importlib.util
+    from pathlib import Path
+    try:
+        from core.auto_trainer import mid_skill_triggers
+        return mid_skill_triggers
+    except ImportError:
+        path=Path(__file__).with_name("mid_skill_triggers.py")
+        spec=importlib.util.spec_from_file_location("_mid_skill_triggers",path)
+        mod=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
 
 
 def validate_mid_limits(value):
@@ -34,7 +49,7 @@ def normalize_mid_skill_learning(value=None, *, legacy_enabled=False):
         result["enabled"]=legacy_enabled is True
         result["interval_enabled"]=result["enabled"]
         return result
-    if not isinstance(value,dict) or set(value)-set(result)-{"before_race"}-MID_LIMITS.keys():
+    if not isinstance(value,dict) or set(value)-set(result)-{"before_race",*_OPTIONAL_TRIGGER_KEYS}-MID_LIMITS.keys():
         raise ValueError("mid_skill_learning_options_invalid")
     validate_mid_limits(value)
     result.update(deepcopy(value))
@@ -54,6 +69,21 @@ def normalize_mid_skill_learning(value=None, *, legacy_enabled=False):
         number=result[key]
         if type(number) not in {int,float} or not math.isfinite(number) or not 0<=number<=100:
             raise ValueError("mid_skill_learning_percent_invalid:"+key)
+    triggers=None
+    if "full_discount_trigger" in value:
+        triggers=_triggers_module()
+        norm_fd=triggers.normalize_full_discount_trigger(value.get("full_discount_trigger"))
+        if norm_fd is None:
+            result.pop("full_discount_trigger",None)
+        else:
+            result["full_discount_trigger"]=norm_fd
+    if "support_unique_trigger" in value:
+        triggers=triggers or _triggers_module()
+        norm_su=triggers.normalize_support_unique_trigger(value.get("support_unique_trigger"))
+        if norm_su is None:
+            result.pop("support_unique_trigger",None)
+        else:
+            result["support_unique_trigger"]=norm_su
     from core.auto_trainer.skill_schedule import normalize_nodes
     return normalize_nodes(result)
 
@@ -360,7 +390,7 @@ def available_mid_pt(points, settings):
     return max(0, min(int(points * fraction), points - settings["reserve_pt"]))
 
 
-def startup_preference(inventory,catalog,*,required,race_profile=None,extra_owned=(),unknown_owned=0,native_known=False,options=None,allowlist=None,mode=LEGACY_MODE,shared_avoid=None):
+def startup_preference(inventory,catalog,*,required,race_profile=None,extra_owned=(),unknown_owned=0,native_known=False,options=None,allowlist=None,mode=LEGACY_MODE,shared_avoid=None,trigger_plan=None):
     general=mode==GENERAL_MODE
     settings=startup_options(options or {});rows=catalog_rows(catalog)
     allowed,allowlist_status=resolve_allowlist(allowlist,catalog)
@@ -380,43 +410,175 @@ def startup_preference(inventory,catalog,*,required,race_profile=None,extra_owne
     points=points if type(points) is int and points>=0 else 0
     budget=available_mid_pt(points, settings)
     count_limit=min(settings["max_skills"],GENERAL_BATCH_LIMIT if general else 5)
-    eligible=[]
-    for item in inventory.get("candidates",[]):
-        sid=item.get("skill_id");row=rows.get(sid,{})
-        if sid not in allowed or not pt_learnable(row) or sid in owned or (not general and speed_effect(row) is not True) or row.get("requires_manual_verification") is True:continue
-        if not general and relations(row)&set(held["confirmed_skill_ids"]):continue # replacing a speed lower gives no extra count
-        if set(row.get("relations",{}).get("upper",[]))&owned:continue
-        if set(row.get("relations",{}).get("exclusive",[]))&owned:continue
-        cost=item.get("display_cost");discount=item.get("observed_discount_percent")
-        flags=item.get("risk_flags",[])
-        if type(cost) is not int or cost<=0 or cost>settings["max_cost"] or item.get("cost_basis")!="observed_final" or item.get("recognition_confidence",0)<.8 or any(str(f).startswith("negative_") for f in flags):continue
-        if general:
-            # A displayed price alone does not establish a discount, especially
-            # for upgrades with prerequisites. Only a zero threshold waives it.
-            if discount is None and settings["min_discount"] == 0:
-                discount = 0
-            if type(discount) not in {int,float} or not 0 <= discount <= 100:
-                continue
-        elif type(discount) not in {int,float}:
-            base=row.get("base_cost")
-            discount=max(0.,100*(1-cost/base)) if type(base) in {int,float} and base>0 and not relations(row) else None
-        if discount is None or not math.isfinite(discount) or (discount<0 if general else discount<=0) or discount<settings["min_discount"]:continue
-        eligible.append({"skill_id":sid,"cost":cost,"discount":discount,"row":row})
-    if shared_avoid is not None:
-        position = {}
-        for entry in allowlist_status:
-            if entry.get("skill_id") in allowed:
-                position.setdefault(entry["skill_id"], len(position))
-        eligible.sort(key=lambda r: position[r["skill_id"]])
+    selected=[];covered=set();spent=0;eligible=[]
+    extra_diag={}
+    if isinstance(trigger_plan, dict):
+        triggers=_triggers_module()
+        obs_candidates={}
+        for item in inventory.get("candidates",[]):
+            sid=item.get("skill_id")
+            if not sid:continue
+            row=rows.get(sid,{})
+            cost=item.get("display_cost")
+            disc=item.get("observed_discount_percent")
+            if item.get("cost_basis")=="observed_final" and item.get("recognition_confidence",0)>=.8:
+                obs_candidates[sid]={
+                    "display_cost":cost if type(cost) is int else None,
+                    "observed_discount_percent":float(disc) if type(disc) in {int,float} else None,
+                    "name_zh_cn":row.get("name_zh_cn",""),
+                }
+        held_speed=triggers.held_category_skills(owned,catalog,"speed",unknown_owned=unknown_owned,native_known=native_known)
+        held_rec=triggers.held_category_skills(owned,catalog,"recovery",unknown_owned=unknown_owned,native_known=native_known)
+        held_by_cat={"speed":held_speed,"recovery":held_rec}
+        extra_diag={
+            "observed_candidates":obs_candidates,
+            "held_by_category":held_by_cat,
+            "hint_revision":trigger_plan.get("hint_revision"),
+            "observed_hint_snapshot":deepcopy(trigger_plan.get("observed_hint_snapshot") or {}),
+        }
+        def _safe_candidate(item, sid, allowed_set, banned_pending, min_disc, max_cost):
+            row=rows.get(sid,{})
+            if sid not in allowed_set or sid in owned or not pt_learnable(row) or row.get("requires_manual_verification") is True:
+                return None
+            if relations(row)&banned_pending:
+                return None
+            if set(row.get("relations",{}).get("upper",[]))&owned:
+                return None
+            if set(row.get("relations",{}).get("exclusive",[]))&owned:
+                return None
+            cost=item.get("display_cost");disc=item.get("observed_discount_percent")
+            flags=item.get("risk_flags",[])
+            if type(cost) is not int or cost<=0 or cost>max_cost or item.get("cost_basis")!="observed_final" or item.get("recognition_confidence",0)<.8 or any(str(f).startswith("negative_") for f in flags):
+                return None
+            if type(disc) not in {int,float} or not math.isfinite(disc) or not 0<=disc<=100 or disc<min_disc:
+                return None
+            return {"skill_id":sid,"cost":cost,"discount":float(disc),"row":row}
+        def _pick(cand, limit_count, limit_budget):
+            nonlocal spent
+            if len(selected)>=limit_count:return False
+            sid=cand["skill_id"]
+            if sid in selected or sid in covered or relations(cand["row"])&set(selected):return False
+            if spent+cand["cost"]>limit_budget:return False
+            selected.append(sid);spent+=cand["cost"]
+            covered.update(relations(cand["row"]))
+            covered.update(cand["row"].get("relations",{}).get("exclusive",[]))
+            return True
+        # 1) Support unique priority (30134 speedx5 / 30154 recoveryx3)
+        su_cfg=trigger_plan.get("support_unique")
+        if isinstance(su_cfg,dict) and su_cfg.get("enabled") is True:
+            su_allow,_=resolve_allowlist(su_cfg.get("allowlist"),catalog)
+            su_ban,_=resolve_allowlist(su_cfg.get("avoid"),catalog)
+            su_pending_ban=su_ban-owned
+            su_allow-=su_ban
+            su_min_disc=float(su_cfg.get("min_discount",settings["min_discount"]))
+            su_max_cost=min(settings["max_cost"],int(su_cfg.get("max_cost",settings["max_cost"])))
+            su_count_cap=min(count_limit,int(su_cfg.get("max_skills",count_limit)))
+            su_budget=min(budget,available_mid_pt(points,{"spend_fraction":su_cfg.get("spend_fraction",settings["spend_fraction"]),"reserve_pt":int(su_cfg.get("reserve_pt",settings["reserve_pt"]))}))
+            su_picks=[]
+            for rule in su_cfg.get("rules",[]):
+                cat=rule.get("category")
+                req=int(rule.get("required",0))
+                if cat not in held_by_cat or req<=0:continue
+                cat_held=held_by_cat[cat]
+                deficit=max(0,req-max(cat_held["confirmed_count"],cat_held["possible_count"]))
+                if cat_held["confirmed_count"]>=req or deficit==0:continue
+                cat_cands=[]
+                for item in inventory.get("candidates",[]):
+                    sid=item.get("skill_id")
+                    c=_safe_candidate(item,sid,su_allow,su_pending_ban,su_min_disc,su_max_cost)
+                    if c is None:continue
+                    if triggers.skill_matches_category(c["row"],cat) is not True:continue
+                    if relations(c["row"])&set(cat_held["confirmed_skill_ids"]):continue
+                    cat_cands.append(c)
+                cat_cands.sort(key=lambda r:(-r["discount"],r["cost"],r["skill_id"]))
+                got=0
+                for c in cat_cands:
+                    if got>=deficit:break
+                    if _pick(c,su_count_cap,su_budget):
+                        got+=1;su_picks.append(c["skill_id"])
+            extra_diag["support_unique_selected"]=su_picks
+        # 2) Full-discount trigger (strictly requires verified discount >= min_discount)
+        fd_cfg=trigger_plan.get("full_discount")
+        if isinstance(fd_cfg,dict) and fd_cfg.get("enabled") is True:
+            fd_allow,_=resolve_allowlist(fd_cfg.get("allowlist"),catalog)
+            fd_ban,_=resolve_allowlist(fd_cfg.get("avoid"),catalog)
+            fd_pending_ban=fd_ban-owned
+            fd_allow-=fd_ban
+            fd_min_disc=float(fd_cfg.get("min_discount",40))
+            fd_max_cost=min(settings["max_cost"],int(fd_cfg.get("max_cost",settings["max_cost"])))
+            fd_count_cap=min(count_limit,int(fd_cfg.get("max_skills",count_limit)))
+            fd_budget=min(budget,available_mid_pt(points,{"spend_fraction":fd_cfg.get("spend_fraction",settings["spend_fraction"]),"reserve_pt":int(fd_cfg.get("reserve_pt",settings["reserve_pt"]))}))
+            fd_cands=[]
+            for item in inventory.get("candidates",[]):
+                sid=item.get("skill_id")
+                c=_safe_candidate(item,sid,fd_allow,fd_pending_ban,fd_min_disc,fd_max_cost)
+                if c is not None:
+                    fd_cands.append(c)
+            fd_cands.sort(key=lambda r:(-r["discount"],r["cost"],r["skill_id"]))
+            fd_picks=[]
+            for c in fd_cands:
+                if _pick(c,fd_count_cap,fd_budget):
+                    fd_picks.append(c["skill_id"])
+            extra_diag["full_discount_selected"]=fd_picks
+        # 3) Scheduled regular allowlist (only when a dated/interval trigger also fired)
+        if trigger_plan.get("include_scheduled"):
+            for item in inventory.get("candidates",[]):
+                sid=item.get("skill_id");row=rows.get(sid,{})
+                if sid not in allowed or not pt_learnable(row) or sid in owned or (not general and speed_effect(row) is not True) or row.get("requires_manual_verification") is True:continue
+                if not general and relations(row)&set(held["confirmed_skill_ids"]):continue
+                if set(row.get("relations",{}).get("upper",[]))&owned:continue
+                if set(row.get("relations",{}).get("exclusive",[]))&owned:continue
+                cost=item.get("display_cost");discount=item.get("observed_discount_percent")
+                flags=item.get("risk_flags",[])
+                if type(cost) is not int or cost<=0 or cost>settings["max_cost"] or item.get("cost_basis")!="observed_final" or item.get("recognition_confidence",0)<.8 or any(str(f).startswith("negative_") for f in flags):continue
+                if general and discount is None and settings["min_discount"]==0:discount=0
+                if type(discount) not in {int,float} or not math.isfinite(discount) or (discount<0 if general else discount<=0) or discount<settings["min_discount"]:continue
+                eligible.append({"skill_id":sid,"cost":cost,"discount":discount,"row":row})
+            if shared_avoid is not None:
+                position={};
+                for entry in allowlist_status:
+                    if entry.get("skill_id") in allowed:position.setdefault(entry["skill_id"],len(position))
+                eligible.sort(key=lambda r:position[r["skill_id"]])
+            else:
+                eligible.sort(key=lambda r:(r["cost"],-r["discount"],r["skill_id"]))
+            for c in eligible:
+                _pick(c,count_limit,budget)
     else:
-        eligible.sort(key=lambda r:(r["cost"],-r["discount"],r["skill_id"]))
-    selected=[];covered=set();spent=0
-    for item in eligible:
-        if len(selected)>=min(count_limit,missing):break
-        if item["skill_id"] in selected or item["skill_id"] in covered or relations(item["row"])&set(selected):continue
-        if spent+item["cost"]>budget:continue
-        selected.append(item["skill_id"]);spent+=item["cost"]
-        covered.update(relations(item["row"]));covered.update(item["row"].get("relations",{}).get("exclusive",[]))
+        for item in inventory.get("candidates",[]):
+            sid=item.get("skill_id");row=rows.get(sid,{})
+            if sid not in allowed or not pt_learnable(row) or sid in owned or (not general and speed_effect(row) is not True) or row.get("requires_manual_verification") is True:continue
+            if not general and relations(row)&set(held["confirmed_skill_ids"]):continue # replacing a speed lower gives no extra count
+            if set(row.get("relations",{}).get("upper",[]))&owned:continue
+            if set(row.get("relations",{}).get("exclusive",[]))&owned:continue
+            cost=item.get("display_cost");discount=item.get("observed_discount_percent")
+            flags=item.get("risk_flags",[])
+            if type(cost) is not int or cost<=0 or cost>settings["max_cost"] or item.get("cost_basis")!="observed_final" or item.get("recognition_confidence",0)<.8 or any(str(f).startswith("negative_") for f in flags):continue
+            if general:
+                # A displayed price alone does not establish a discount, especially
+                # for upgrades with prerequisites. Only a zero threshold waives it.
+                if discount is None and settings["min_discount"] == 0:
+                    discount = 0
+                if type(discount) not in {int,float} or not 0 <= discount <= 100:
+                    continue
+            elif type(discount) not in {int,float}:
+                base=row.get("base_cost")
+                discount=max(0.,100*(1-cost/base)) if type(base) in {int,float} and base>0 and not relations(row) else None
+            if discount is None or not math.isfinite(discount) or (discount<0 if general else discount<=0) or discount<settings["min_discount"]:continue
+            eligible.append({"skill_id":sid,"cost":cost,"discount":discount,"row":row})
+        if shared_avoid is not None:
+            position = {}
+            for entry in allowlist_status:
+                if entry.get("skill_id") in allowed:
+                    position.setdefault(entry["skill_id"], len(position))
+            eligible.sort(key=lambda r: position[r["skill_id"]])
+        else:
+            eligible.sort(key=lambda r:(r["cost"],-r["discount"],r["skill_id"]))
+        for item in eligible:
+            if len(selected)>=min(count_limit,missing):break
+            if item["skill_id"] in selected or item["skill_id"] in covered or relations(item["row"])&set(selected):continue
+            if spent+item["cost"]>budget:continue
+            selected.append(item["skill_id"]);spent+=item["cost"]
+            covered.update(relations(item["row"]));covered.update(item["row"].get("relations",{}).get("exclusive",[]))
     rules=[]
     for item in inventory.get("candidates",[]):
         sid=item.get("skill_id")
@@ -428,10 +590,12 @@ def startup_preference(inventory,catalog,*,required,race_profile=None,extra_owne
         "spending_budget":spent,"spend_limit_pt":budget,"options":settings,"allowlist_resolution":allowlist_status,
         "authorized_skill_ids":sorted(allowed),"mode":mode,
         "deferred_by_batch_limit":max(0,len(eligible)-len(selected)) if general and len(selected)>=count_limit else 0,
-        "status":"partial_or_no_candidate" if general else "confirmed_complete" if held["confirmed_count"]>=required else "uncertain_owned" if not missing else "partial_or_no_candidate"}
+        "status":"partial_or_no_candidate" if general else "confirmed_complete" if held["confirmed_count"]>=required else "uncertain_owned" if not missing else "partial_or_no_candidate",
+        **extra_diag}
 
 def due_reasons(ledger,target,*,run_id,turn,points,timing,information_revision=None,period=None,
-                race_id=None,race_day=False):
+                race_id=None,race_day=False,hint_tracker=None,deck_profile=None,catalog=None,
+                default_allowlist=(),default_avoid=()):
     if not target.get("enabled"):return []
     if (type(points) is not int and not race_day) or (type(points) is int and points<timing.min_pt):return []
     if ledger.get("run_session_id") not in {None,run_id}:return []
@@ -441,8 +605,16 @@ def due_reasons(ledger,target,*,run_id,turn,points,timing,information_revision=N
     configured=getattr(timing,"mid_skill_learning",None)
     if configured is not None:
         settings=normalize_mid_skill_learning(configured)
-        from core.auto_trainer.skill_schedule import trigger_reasons
-        return trigger_reasons(settings,ledger,turn,period,race_id=race_id,race_day=race_day)
+        from core.auto_trainer.skill_schedule import has_event_triggers, trigger_reasons
+        scheduled=trigger_reasons(settings,ledger,turn,period,race_id=race_id,race_day=race_day)
+        if has_event_triggers(settings):
+            ev_reasons,_=_triggers_module().evaluate_event_triggers(
+                settings,ledger,turn=turn,points=points,hint_tracker=hint_tracker,
+                deck_profile=deck_profile,catalog=catalog,
+                default_allowlist=default_allowlist or getattr(timing,"early_skill_allowlist",()),
+                default_avoid=default_avoid,race_day=race_day,scheduled_firing=bool(scheduled))
+            return list(dict.fromkeys([*scheduled,*ev_reasons]))
+        return scheduled
     if race_day:return []
     settings=startup_options(getattr(timing,"early_options",{}))
     if ledger.get("safe_remaining")==0 and ledger.get("completed") is not True:

@@ -284,6 +284,12 @@ class PortraitCareer:
         self.log.event('run', message=self.run_label())
         for warning in getattr(self,'plan',{}).get('event_choice_warnings',()):
             self.log.event('event-preference-warning', message=warning)
+        notice = getattr(self,'plan',{}).get('skill_learning_notice')
+        if isinstance(notice, dict) and notice.get('message'):
+            self.log.event('skill-learning-notice',
+                           reason=notice.get('reason', 'skill_list_empty'),
+                           detail=notice.get('detail', ''),
+                           message=notice['message'])
         self.idle=0
         self._transition_budget=None
         self.allow_start=allow_start

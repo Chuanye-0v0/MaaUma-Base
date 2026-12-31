@@ -373,7 +373,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                         : kind == "cut"
                             ? "当前模式「刷切 · 出切停机保留」：按下方刷切条件与预算重开；确认出切后直接停机并保留该局。"
                             : "当前模式「自动育成」：接管已有凯旋门育成或按当前培养方案开新局并养完（支持多节点胡度/条件监控，未达标仅暂停保留）。";
-            var modeGuide=Note("设置本模式的育成次数、重赛与人工停点。");
+            var modeGuide=Note("设置本模式的育成次数、续养条件与人工停点。");
             modeGuide.Name=prefix+"ModeGuideBanner";
             if(Uaf)modeGuide.Text="优先使用现有 TP 和自有种马。未确认结算或触发暂停时不会继续开局。";
             ToolTip.SetTip(modeGuide,Uaf?"补体按本轮预算执行。重赛按本局的闹钟设置执行。":modeGuideText+"\n恢复官方策略不会改动连开局数、停点计划与预算设置。");
@@ -386,8 +386,6 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                 cycleStack.Children.Add(extraCycleControl);
             }
             if(Uaf&&kind=="career")cycleStack.Children.Add(TpRefillControls(options,prefix));
-            if(kind=="career" && (string?)document["purpose_id"]=="parent_career")
-                cycleStack.Children.Add(ParentFactorSettings(options,prefix));
             if(node["ss_sieve"] is JObject cycleSieve)cycleStack.Children.Add(SsSieve(cycleSieve,policy,prefix));
             if(node["ace_cycle"] is JObject cycleAce)cycleStack.Children.Add(AceCycle(cycleAce,policy,prefix));
             if(kind=="cut") {
@@ -424,7 +422,9 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                 cycleStack.Children.Add(ManualHandoff(careerOpts,prefix));
             }
             else cycleStack.Children.Add(CommonGroup(prefix+"ManualHandoff","人工交接",()=>"出切即停机保留",Note("此模式为刷切保留（出切即停机），无需设置后期人工交接。")));
-            cycleStack.Children.Add(RaceRetry(options,settings,kind,prefix));
+            // Cut-only plans have no race tab. In two-step plans this is the
+            // screening step's budget, separate from the career calendar.
+            if(kind=="cut")cycleStack.Children.Add(RaceRetry(options,settings,kind,prefix));
             if(Uaf && kind=="career")
             {
                 var restart=new CheckBox {

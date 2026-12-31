@@ -5,7 +5,11 @@ from ..career_runtime.choices import tutorial_navigation, skip_button_state
 from ..career_runtime.presentation import training_visible
 from ..career_runtime.races import race_home
 from .device import Hold, vivid
-from .opening import auto_plan_dismiss_action, bright_green, final_trainee_matches, normal_tab_action, setup_action, ready_to_spend
+from .opening import (
+    auto_plan_dismiss_action, borrow_list_visible, bright_green, evaluate_borrow_list_frame,
+    final_trainee_matches, inheritance_summary_visible, normal_tab_action,
+    parent_rotation_opening_decision, ready_to_spend, setup_action,
+)
 from .policy import Policy, pending_conversion, ryoka_available
 from .presets import ExistingDeck, deck_page
 from .vision import Vision, clinic_point, in_summer_camp
@@ -264,6 +268,49 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 self.tap('setup-' + pre[0], pre[1], limit=3)
                 self.log.wait(0.55)
                 return True
+            if self.plan.get('parent_rotation') and borrow_list_visible(p):
+                obs = evaluate_borrow_list_frame(p, self.plan, self.state)
+                if obs:
+                    self.save(parent_rotation_state=self.state.get('parent_rotation_state'))
+                    if obs['action'] == 'wait':
+                        return self._wait(obs.get('message') or '借用列表加载中，暂不切换方案', 12, 0.5)
+                    if obs['action'] == 'use_fallback':
+                        self.save(active_parent_selection=obs['selection'],
+                                  parent_rotation_match=None)
+                        self.log.event('parent-rotation', reason=obs['reason'],
+                                       message=obs.get('message') or '已切换到双自出备用方案。')
+                        return True
+                    if obs['action'] == 'candidate_matched':
+                        self.save(parent_rotation_match='matched',
+                                  matched_borrow_index=obs.get('index'),
+                                  parent_borrow_outcome=dict(used_borrow=True,
+                                                             observed_remaining_before=obs.get('remaining')))
+                        self.log.event('parent-rotation', reason=obs['reason'],
+                                       message=obs.get('message') or '已在借用列表核对到目标好友种马。')
+                        raise Hold('已在借用列表核对到目标好友种马，但当前尚无已实测的列表点击坐标，请手动点选后继续。')
+                    raise Hold(obs.get('message') or '已识别借用列表，待核对目标候选。')
+            if self.plan.get('parent_rotation') and inheritance_summary_visible(p):
+                rot = parent_rotation_opening_decision(p, self.plan, self.state)
+                if rot:
+                    if rot['action'] == 'continue':
+                        rot_state = self.state.get('parent_rotation_state') or {}
+                        used_borrow = (rot_state.get('active_role') != 'fallback'
+                                       and not self.state.get('active_parent_selection'))
+                        self.save(parent_borrow_outcome=dict(
+                            used_borrow=used_borrow,
+                            observed_remaining_after=rot.get('remaining'),
+                        ))
+                        self.tap('parents', rot['point'], limit=2)
+                        self.log.wait(0.55)
+                        return True
+                    if rot['action'] == 'use_fallback':
+                        self.save(active_parent_selection=rot['selection'],
+                                  parent_rotation_state=self.state.get('parent_rotation_state'),
+                                  parent_rotation_match=None)
+                        self.log.event('parent-rotation', reason=rot['reason'],
+                                       message=rot.get('message') or '已切换到双自出备用方案。')
+                        return True
+                    raise Hold(rot.get('message') or '请核对亲代轮换设置后继续。')
         if not self.state.get('entry_pending') and p.has('最终确认', 0, 114):
             if self.state.get('verified_variant') != self.plan['uma_id'] and final_trainee_matches(p, self.plan):
                 self.save(verified_variant=self.plan['uma_id'])
@@ -325,6 +372,20 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             state['bad_skin']=False
 
     def story(self,p):
+        text = getattr(p, 'text', '') or ''
+        cur_tracker = self.state.get('hint_tracker')
+        if ('启发等级提升了' in text) or (isinstance(cur_tracker, dict) and cur_tracker.get('active_popup_id')):
+            from ..auto_trainer.mid_skill_triggers import observe_hint_frame
+            from ..auto_trainer.skill_schedule import has_event_triggers
+            if has_event_triggers(self.plan.get('mid_skill_learning')):
+                tracker, added, changed = observe_hint_frame(
+                    cur_tracker,
+                    run_id=self.log.root.name,
+                    turn=self.state.get('turn'),
+                    text=text,
+                )
+                if added or changed:
+                    self.save(hint_tracker=tracker)
         if self.movie_skip(p):
             return True
         if p.has('^帮助$',1130,1276,476) and (pos:=p.point('^关闭$',1110,1260,180,480)):

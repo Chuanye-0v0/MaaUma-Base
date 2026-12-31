@@ -230,6 +230,7 @@ def compile_request(request,reference=REFERENCE):
     if finish not in ('skip','manual','list'):
         raise Hold('请选择育成结束时的处理方式')
     learn=None
+    local={}
     chase=request.get('uaf_parent_ue_finish',False)
     if type(chase) is not bool:
         raise Hold('种马终局冲 UE 开关无效')
@@ -242,8 +243,19 @@ def compile_request(request,reference=REFERENCE):
         if not isinstance(src,dict):
             raise Hold('请先选择终局技能清单')
         learn=normalize_skill_list(src)
-        if not any(s not in learn.get('avoid',[]) for r in learn['tiers'][:learn['through']] for s in r['skills']):
-            raise Hold('所选档位没有可买技能，请更换清单或选择仅收尾')
+        active_skills=[s for r in learn['tiers'][:learn['through']] for s in r['skills']]
+        if not any(s not in learn.get('avoid',[]) for s in active_skills):
+            detail='all_avoided' if active_skills else 'cutoff_empty'
+            label='当前截止档位下候选技能已全部禁买' if active_skills else '当前截止档位下没有可买技能'
+            # Non-blocking downgrade to skip: never purchase outside the list or halt on a valid empty cutoff.
+            finish='skip'
+            use_chase=False
+            learn=None
+            local['skill_learning_notice']=dict(
+                reason='skill_list_empty',
+                detail=detail,
+                message=f'{label}，本次将仅收尾不购技。',
+            )
     support=number(request.get('support_deck',0),0,10,'卡组编号')
     borrowed=number(request.get('borrow_card_id',0),0,99999,'好友支援卡')
     owned=request.get('owned_ids') or []
@@ -274,7 +286,6 @@ def compile_request(request,reference=REFERENCE):
     from ..career_runtime.services import freeze_services
     from ..career_runtime.tp import freeze
     budget=freeze(request.get("tp_refill"))
-    local={}
     if 'uaf_parent_last_bet' in request:
         from . import final_ue
         mode_bet = request[final_ue.KEY]
@@ -286,7 +297,8 @@ def compile_request(request,reference=REFERENCE):
         if type(request.get('dynamic_risk',True)) is not bool:
             raise Hold('动态风险开关无效')
         local.update(strategy_version=strategy['version'],dynamic_risk=request.get('dynamic_risk',True))
-    default_risk = 28 if local or strategy['name'] in ('R3', 'R3-Local') or mode=='regular' else 9
+    has_strategy_meta = ('strategy_version' in local) or ('uaf_parent_last_bet' in local)
+    default_risk = 28 if has_strategy_meta or strategy['name'] in ('R3', 'R3-Local') or mode=='regular' else 9
     if type(request.get('uaf_restart_on_stall', False)) is not bool:
         raise Hold('画面卡死重启开关无效')
     if request.get('uaf_restart_on_stall'):
@@ -311,6 +323,14 @@ def compile_request(request,reference=REFERENCE):
     hints=_event_skill_preferences(request,learn)
     if hints:
         local['event_skill_preferences']=hints
+    if 'parent_rotation' in request:
+        from ..auto_trainer.parent_rotation import normalize_parent_rotation
+        try:
+            rotation=normalize_parent_rotation(request.get('parent_rotation'))
+        except ValueError as exc:
+            raise Hold(str(exc)) from exc
+        if rotation is not None:
+            local['parent_rotation']=rotation
     return dict(**freeze_services(request),**local,schema='maauma.uaf.plan.v1',uma_id=int(cid),name=row['name'],outfit=row['outfit'],mode=mode,
                 strategy=strategy['name'],strategy_id=strategy['id'],variant=strategy['variant'],
                 profile=profile_for(mode,request),

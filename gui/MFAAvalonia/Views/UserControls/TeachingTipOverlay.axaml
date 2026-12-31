@@ -6,7 +6,11 @@
              x:Class="MFAAvalonia.Views.UserControls.TeachingTipOverlay"
              IsVisible="False" IsHitTestVisible="True">
 
-    <Grid x:Name="OverlayRoot">
+    <UserControl.Resources>
+        <!-- Keep the tutorial readable before the selected theme has finished loading. -->
+        <SolidColorBrush x:Key="TourBlue" Color="#1F52C7" />
+    </UserControl.Resources>
+    <Grid x:Name="OverlayRoot" Background="Transparent" KeyboardNavigation.TabNavigation="Cycle">
         <!-- Single dark overlay with cutout clip -->
         <Border x:Name="OverlayMask"
                 Background="#60000000"
@@ -14,14 +18,15 @@
                 HorizontalAlignment="Stretch"
                 VerticalAlignment="Stretch" />
 
-        <!-- Canvas for positioned elements (arrow + tip), no background so clicks pass through empty areas -->
+        <!-- The transparent grid blocks input even inside the highlighted cutout. -->
         <Canvas x:Name="OverlayCanvas"
                 Width="{Binding #OverlayRoot.Bounds.Width}"
                 Height="{Binding #OverlayRoot.Bounds.Height}">
 
             <!-- Teaching tip popup -->
             <Border x:Name="TipBorder"
-                    Background="{DynamicResource SukiPrimaryColor}"
+                    Background="{StaticResource TourBlue}"
+                    BoxShadow="0 5 18 0 #33081534"
                     CornerRadius="10"
                     Padding="20,16"
                     MaxWidth="360"
@@ -48,15 +53,16 @@
                                Foreground="White"
                                FontSize="16"
                                FontWeight="Bold"
+                               TextWrapping="Wrap"
                                Margin="0,0,24,6" />
 
                     <TextBlock x:Name="TipDescription"
                                Grid.Row="1"
-                               Foreground="#E0E0E0"
-                               FontSize="13"
+                               Foreground="White"
+                               FontSize="14"
                                TextWrapping="Wrap"
-                               Margin="0,0,0,14"
-                               LineHeight="20" />
+                               Margin="0,2,0,14"
+                               LineHeight="22" />
 
                     <StackPanel Grid.Row="2"
                                 Orientation="Horizontal"
@@ -74,7 +80,7 @@
                                 IsVisible="False" />
                         <Button x:Name="NextButton"
                                 Background="White"
-                                Foreground="{DynamicResource SukiPrimaryColor}"
+                                Foreground="{StaticResource TourBlue}"
                                 BorderThickness="0"
                                 CornerRadius="4"
                                 Padding="14,6"
@@ -87,7 +93,7 @@
 
             <!-- Arrow polygon (after TipBorder for higher z-order) -->
             <Polygon x:Name="TipArrow"
-                     Fill="{DynamicResource SukiPrimaryColor}"
+                     Fill="{StaticResource TourBlue}"
                      IsVisible="False" />
         </Canvas>
     </Grid>

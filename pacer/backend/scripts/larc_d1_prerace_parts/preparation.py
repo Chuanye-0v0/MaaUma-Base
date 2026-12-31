@@ -116,6 +116,17 @@ def prepare_context(batch):
                 batch.startup_allowlist = scope["skill_ids"]
                 batch.startup_mode = "allowlist_v1"
                 batch.context["shared_mid_avoid"] = scope["avoid"]
+            if isinstance(ownership.get("trigger_plan"), dict):
+                batch.context["mid_trigger_plan"] = ownership["trigger_plan"]
+                if not batch.startup_allowlist:
+                    merged_allow = []
+                    for key in ("support_unique", "full_discount"):
+                        sub = ownership["trigger_plan"].get(key)
+                        if isinstance(sub, dict):
+                            merged_allow.extend(sub.get("allowlist") or ())
+                    if merged_allow:
+                        batch.startup_allowlist = list(dict.fromkeys(merged_allow))
+                        batch.startup_mode = "allowlist_v1"
     if purpose=="support_startup":
         if not isinstance(batch.startup_allowlist,list) or any(not isinstance(v,str) or not v.strip() for v in batch.startup_allowlist):
             raise ValueError("startup_allowlist_invalid")

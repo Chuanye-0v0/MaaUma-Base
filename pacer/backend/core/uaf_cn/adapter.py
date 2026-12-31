@@ -21,12 +21,15 @@ def preflight(plan):
     if plan.get('owned_ids'):
         _owned(plan)
     identity = dict(strategy_version=policy.local_version) if policy.local_version else {}
-    return dict(**identity,character=plan['name'],strategy=policy.version,strategy_id=policy.strategy_id,
-                variant=policy.variant,fixed=plan['goals'],schedule=plan['schedule'],
-                careers=normalize(plan.get('career_batch'))['max_careers'],
-                mid_dates=len((plan.get('mid_skill_learning') or {}).get('dates',[])),
-                monitor=bool((plan.get('continuation') or {}).get('enabled')),
-                factor=bool(plan.get('factor_plan')))
+    summary = dict(**identity,character=plan['name'],strategy=policy.version,strategy_id=policy.strategy_id,
+                   variant=policy.variant,fixed=plan['goals'],schedule=plan['schedule'],
+                   careers=normalize(plan.get('career_batch'))['max_careers'],
+                   mid_dates=len((plan.get('mid_skill_learning') or {}).get('dates',[])),
+                   monitor=bool((plan.get('continuation') or {}).get('enabled')),
+                   factor=bool(plan.get('factor_plan')))
+    if plan.get('skill_learning_notice'):
+        summary['skill_learning_notice'] = plan['skill_learning_notice']
+    return summary
 
 
 def build(plan,log,device,*,fresh):

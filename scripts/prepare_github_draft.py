@@ -123,6 +123,18 @@ def sync_public_catalogs(root: Path, release: dict) -> dict:
     return {'changed': bool(changed), 'files': changed, 'tag': tag}
 
 
+_UPDATE_GUIDE = (
+    '**已安装 0.8 系列？优先在客户端更新。** 打开「系统设置 → 更新与反馈」，点击「检查并准备更新」。'
+    '默认优先下载增量补丁，没有匹配的补丁时自动下载完整包。任务结束后点击「安装并重开」。'
+)
+
+
+def _windows_downloads(urls: dict[str, str]) -> str:
+    return (
+        f"[Windows x64 完整包（GitHub）]({urls['github']}) · [SHA-256 校验]({urls['checksums']})"
+    )
+
+
 def sync_readme(root: Path, release: dict) -> dict:
     """Only advertise a published stable release with both download sources ready."""
     tag = release['tag_name']
@@ -155,8 +167,12 @@ def sync_readme(root: Path, release: dict) -> dict:
     if _domestic_size(urls['domestic']) != assets[name]['size']:
         raise ValueError('domestic_package_size_mismatch')
     links = (
-        f"**社区版 {tag}**　[GitHub 完整包]({urls['github']}) · [国内备用完整包]({urls['domestic']})"
-        f" · [更新说明]({urls['notes']}) · [SHA-256 校验]({urls['checksums']})"
+        f"**社区版 {tag}** · [更新说明]({urls['notes']})\n\n"
+        f"{_UPDATE_GUIDE}\n\n"
+        f"**首次安装或手动迁移**　{_windows_downloads(urls)}\n\n"
+        "<details>\n<summary>GitHub 完整包下载失败？展开备用下载</summary>\n\n"
+        f"可改用[国内备用完整包]({urls['domestic']})。两个下载地址提供同一份文件。\n\n"
+        "</details>"
     )
     start, end = matches[0].span(1)
     changed = text[start:end] != links
@@ -170,15 +186,14 @@ def _render_release_notes(version: str, tag: str, base_file: str, notes: list[st
     bullets = '\n'.join('- ' + n for n in notes)
     return (
         f'# MaaUma {tag}\n\n'
-        f"[Windows x64 完整包]({urls['github']})"
-        f" · [国内完整包]({urls['domestic']})"
-        f" · [SHA-256 校验]({urls['checksums']})\n\n"
-        f'## 更新与反馈\n\n'
+        f'{_UPDATE_GUIDE}\n\n'
+        '## 本次更新\n\n'
         f'{bullets}\n\n'
-        '镜像首次同步需要一些时间。CDK 可留空，MaaUma 免费使用。'
-        '已经在使用 0.8 系列的用户，可在「系统设置 → 更新与反馈」检查更新，停止任务后安装重开。\n\n'
-        '首次使用请选择 Windows x64 完整包，解压到新目录后双击「打开MaaUma.cmd」。'
-        '增量附件由更新器选择和校验，请勿手动解压覆盖安装目录。\n\n'
+        '## 首次安装或手动迁移\n\n'
+        f'{_windows_downloads(urls)}\n\n'
+        '将完整包解压到新目录，双击「打开MaaUma.cmd」。请勿手动解压增量补丁覆盖安装目录。\n\n'
+        f"如果 GitHub 完整包下载失败，可改用[国内备用完整包]({urls['domestic']})。\n\n"
+        'MaaUma 免费使用，CDK 可留空。镜像首次同步需要一些时间。\n\n'
         f'[已有 Mirror酱 CDK? 前往 Mirror酱 高速下载]({MIRRORCHYAN_URL})\n'
     )
 

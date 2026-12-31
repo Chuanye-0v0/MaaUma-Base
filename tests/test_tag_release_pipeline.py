@@ -205,6 +205,16 @@ class TagReleasePipelineTests(unittest.TestCase):
             self.assertTrue(sums_lines[0].endswith(full_zip.name))
             self.assertTrue(sums_lines[1].endswith(src_zip.name))
             release_md = (stage_dir / 'RELEASE.md').read_text(encoding='utf-8')
+            urls = pgd._download_urls('0.8.16', full_zip.name)
+            self.assertLess(release_md.index('检查并准备更新'), release_md.index('增量补丁'))
+            self.assertLess(release_md.index('安装并重开'), release_md.index(urls['github']))
+            self.assertLess(release_md.index(urls['github']), release_md.index(urls['domestic']))
+            self.assertIn('GitHub 完整包下载失败', release_md)
+            self.assertEqual(release_md.count(urls['domestic']), 1)
+            self.assertIn(urls['checksums'], release_md)
+            # Both the catalog and the publisher read every "- " line as a change.
+            self.assertEqual([s[2:] for s in release_md.splitlines() if s.startswith('- ')],
+                             json.loads(notes_file.read_text(encoding='utf-8'))['notes'])
             self.assertIn('https://mirrorchyan.com/zh/projects?rid=MaaUma-Base', release_md)
             self.assertIn('已有 Mirror酱 CDK? 前往 Mirror酱 高速下载', release_md)
 
@@ -245,8 +255,15 @@ class TagReleasePipelineTests(unittest.TestCase):
             updated = path.read_text(encoding='utf-8')
             self.assertTrue(updated.endswith('History v0.8.9\n'))
             self.assertIn('**社区版 v0.8.10**', updated)
-            for url in pgd._download_urls('0.8.10', name).values():
-                self.assertIn(url, updated)
+            urls = pgd._download_urls('0.8.10', name)
+            for url in urls.values():
+                self.assertEqual(updated.count(url), 1)
+            visible, fallback = updated.split('<details>')
+            self.assertLess(visible.index('检查并准备更新'), visible.index(urls['github']))
+            self.assertIn('增量补丁', visible)
+            self.assertIn('安装并重开', visible)
+            self.assertNotIn(urls['domestic'], visible)
+            self.assertIn(urls['domestic'], fallback.split('</details>')[0])
             self.assertFalse(pgd.sync_readme(root, release)['changed'])
             self.assertEqual(pgd.sync_readme(root, dict(release, tag_name='v0.8.9'))['reason'], 'older_version')
             for broken in (updated + updated, '# Missing'):

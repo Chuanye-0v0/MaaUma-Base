@@ -203,6 +203,7 @@ public sealed partial class UmaPacerView : UserControl
     private bool applying;
     private string? runRoot;
     private static readonly HashSet<string> Active = new() { "starting", "running", "pause_requested", "paused", "resume_requested", "stop_requested", "unresponsive" };
+    internal bool IsRunActive => submitting || Active.Contains(snapshot?.Obj("control").Str("state") ?? "idle");
     private static readonly Dictionary<string, string> States = new() {
         ["idle"]="待开始", ["starting"]="正在启动", ["running"]="运行中", ["pause_requested"]="正在暂停",
         ["paused"]="已暂停", ["resume_requested"]="正在继续", ["stop_requested"]="正在停止", ["stopped"]="已停止", ["unresponsive"]="任务无响应"

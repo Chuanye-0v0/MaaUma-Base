@@ -579,6 +579,26 @@ def prepare_uaf_failure(root,value):
     elif info.get('stage'):
         details.append('失败阶段：'+info['stage'])
     details.append('停止原因：'+_uaf_reason(reason))
+    sdiag = info.get('selection_diag')
+    if isinstance(sdiag, dict):
+        from desktop.stop_evidence import _clean_selection_diag
+        clean = _clean_selection_diag(sdiag) or {}
+        parts = []
+        for label, key in (('失败码', 'code'), ('阶段', 'stage'), ('批次', 'batch'),
+                           ('目标技能', 'skill_name'), ('撤销状态', 'undo_status')):
+            val = clean.get(key)
+            if isinstance(val, str) and val:
+                parts.append(f'{label}={val}')
+        if type(clean.get('expected_pt')) is int:
+            parts.append(f"预期Pt={clean['expected_pt']}")
+        if type(clean.get('observed_pt')) is int:
+            parts.append(f"实读Pt={clean['observed_pt']}")
+        if type(clean.get('retry_count')) is int:
+            parts.append(f"已重试={clean['retry_count']}")
+        if type(clean.get('excluded_count')) is int and clean['excluded_count'] > 0:
+            parts.append(f"已排除={clean['excluded_count']}")
+        if parts:
+            details.append('学技诊断：' + ' · '.join(parts))
     version=value.get('app_version')
     if not isinstance(version,str) or not re.fullmatch(r'v?\d{1,4}(?:\.\d{1,5}){1,3}',version):
         version='unknown'

@@ -24,6 +24,7 @@ internal sealed partial class PacerCenterLayout : Grid
     private UmaWorkflowLibraryView? polishLibrary;
     private SharedSkillLibraryView? skillLibrary;
     private Action<string?>? showLibrary;
+    internal Action<string> ShowTourSection { get; }
     internal void OpenSkillLibrary(string? id)=>showLibrary?.Invoke(id);
     private sealed class CloseGuard { public readonly List<PacerCenterLayout> Layouts=new(); public bool Confirming; }
     private static readonly ConditionalWeakTable<Window,CloseGuard> closeGuards=new();
@@ -460,6 +461,8 @@ internal sealed partial class PacerCenterLayout : Grid
                 openStrategy: () => { Navigation.SelectedItem = strategyItem; selectStrategyTab(0); Select(); },
                 openPlanning: () => MaaUmaSettingsNavigation.OpenParentWorkspace(this),
                 openConnection: OpenConnection,
+                openTour: () => this.GetVisualAncestors().OfType<MFAAvalonia.Views.Mobile.RootViewContent>()
+                    .FirstOrDefault()?.TryStartTutorial(),
                 openSkillSetup: () => {
                     OpenConfig(ConfigPage.Skills);
                     Dispatcher.UIThread.Post(() => {
@@ -509,6 +512,19 @@ internal sealed partial class PacerCenterLayout : Grid
             Navigation.SelectedItem=libraryItem;
             Select();
             if(!string.IsNullOrEmpty(id))skillLibrary?.SelectList(id);
+        };
+        // Navigate directly. Do not simulate clicks on launch, import, or save controls.
+        ShowTourSection = section =>
+        {
+            if (Enum.TryParse<ConfigPage>(section, out var page)) { OpenConfig(page); return; }
+            Navigation.SelectedItem = section switch
+            {
+                "Library" => libraryItem,
+                "Review" => reviewItem,
+                "Tools" => strategyItem,
+                _ => overviewItem
+            };
+            Select();
         };
         runtime.WorkflowConfigurationRequested += () => OpenConfig(ConfigPage.Deck);
         runtime.ConfigStrategyRequested += () => OpenConfig(ConfigPage.Strategy);

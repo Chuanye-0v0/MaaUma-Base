@@ -87,9 +87,8 @@ internal sealed partial class PacerCenterLayout
             void OnScenarioChanged()
             {
                 var uaf=libView.IsUaf; uafRun.IsVisible=uaf;pages.Uaf=uaf;
-                var parent=libView.SelectedModeId=="parent_career";
                 var cut=libView.SelectedModeId=="cut_preserve";
-                labels[(int)ConfigPage.Cycle].Text=parent?"育成条件与因子":"育成条件";
+                labels[(int)ConfigPage.Cycle].Text="育成条件";
                 labels[(int)ConfigPage.Skills].Text=cut?"中途学技":"学技与收尾";
                 buttons[(int)ConfigPage.Races].IsVisible=!cut&&pages.HasRaces;
                 copy.IsEnabled=libView.CanCopyPlan;
@@ -101,7 +100,6 @@ internal sealed partial class PacerCenterLayout
                 var hint=hub.GetLogicalDescendants().OfType<TextBlock>().FirstOrDefault(t=>t.Name=="PacerScenarioHint");
                 if(hint!=null)hint.Text=uaf?"UAF · 启动前核对局数和消耗":"新一轮使用保存的方案";
                 labels[(int)ConfigPage.Strategy].Text="目标与策略";
-                labels[(int)ConfigPage.Races].Text=uaf?"赛程安排":"赛程与跑法";
                 buttons[(int)ConfigPage.Strategy].IsVisible=true;
                 buttons[(int)ConfigPage.Cycle].IsVisible=true;
                 buttons[(int)ConfigPage.Events].IsVisible=true;

@@ -445,9 +445,21 @@ def _evolution_target(action, observed):
     return (observed['endpoint'], action, modal, tuple(point))
 
 
+def _norm_modal_text(value):
+    return re.sub(r'[\s，。,.!！?？:：;；·、]+', '', str(value or ''))
+
+
 def _same_evolution_target(target, other):
-    return bool(target and other and target[:3] == other[:3]
-                and all(abs(a-b) <= 5 for a,b in zip(target[3], other[3])))
+    if not (target and other and target[:2] == other[:2]):
+        return False
+    if not all(abs(a-b) <= 5 for a,b in zip(target[3], other[3])):
+        return False
+    m1, m2 = target[2] or {}, other[2] or {}
+    if _norm_modal_text(m1.get('title')) != _norm_modal_text(m2.get('title')):
+        return False
+    if _norm_modal_text(m1.get('body')) != _norm_modal_text(m2.get('body')):
+        return False
+    return (m1.get('pair') == m2.get('pair') and m1.get('empty') == m2.get('empty'))
 
 
 def _settle_evolution(device, stop, report, action, before, receipt, pair, retries):
@@ -497,7 +509,11 @@ def _settle_evolution(device, stop, report, action, before, receipt, pair, retri
         pass  # New, independently verified confirmation of the original selected skill.
     elif (action == 'confirm_skill_evolution_selection'
           and original['title'] in ('觉醒技能进化选择', '技能进化选择')
-          and current['title'] == '剧本技能进化选择'):
+          and current['title'] in ('剧本技能进化选择', '技能进化确认', '剧本技能进化确认')):
+        pass
+    elif (action == 'confirm_skill_evolution_selection'
+          and original['title'] == '剧本技能进化选择'
+          and current['title'] in ('技能进化确认', '剧本技能进化确认')):
         pass
     else:
         raise RuntimeError('evolution_confirmation_target_changed')
@@ -1045,14 +1061,28 @@ class HarvestRunner:
         if learn_skills and not formation_only and self.resume_finish_result is None:
             from core.shared_skill_list import resolve_skill_list
             selected = (context.get('harvest_preset') or {}).get('skill_list')
-            if not resolve_skill_list(selected)['skill_ids']:
+            resolved = resolve_skill_list(selected) if isinstance(selected, dict) else {'skill_ids': []}
+            if not resolved['skill_ids']:
+                if not isinstance(selected, dict) or not selected:
+                    empty_detail, empty_label = 'missing', '未配置技能清单'
+                else:
+                    through = selected.get('through')
+                    tiers = selected.get('tiers') if isinstance(selected.get('tiers'), list) else []
+                    active_tiers = tiers[:through] if type(through) is int and through > 0 else tiers
+                    active_skills = [s for t in active_tiers if isinstance(t, dict) for s in (t.get('skills') or [])]
+                    if not active_skills:
+                        empty_detail, empty_label = 'cutoff_empty', '当前截止档位下无候选技能'
+                    else:
+                        empty_detail, empty_label = 'all_avoided', '候选技能已全部列入禁买'
                 # Resume compares the user's original switch. The skip/finish
                 # receipts below need the effective switch to remain false.
                 context['harvest_learn_skills_requested'] = True
                 learn_skills = False
                 context['harvest_learn_skills'] = False
                 report['skill_learning_skipped_reason'] = 'skill_list_empty'
-                self.emit(dict(type='progress', phase='skills', message='收菜学技清单为空或仅含禁买项，跳过购买。'))
+                report['skill_learning_skipped_detail'] = empty_detail
+                self.emit(dict(type='progress', phase='skills',
+                               message=f'收菜学技：{empty_label}，本次将仅收尾不购技。'))
         from core.harvest_factors import FACTOR_ACTIONS, record_factor_receipt
         from core.harvest_presets import effective_rerolls
         # A roll can repeat the same choice button on every comparison.
@@ -1219,6 +1249,52 @@ class HarvestRunner:
                                 'reason':'harvest_empty_home_verified','skip_reason':'maintenance_expired_save_cleared',
                                 'maintenance_cleared':True,'team_update_skipped':True}
                     reason = 'formation_home_verified' if formation_only else 'harvest_and_formation_home_verified' if update_team else 'harvest_home_verified'
+                    if not formation_only and (context.get('harvest_learn_skills_requested') or context.get('harvest_learn_skills')):
+                        batches = [b for b in (report.get('skill_batches') or []) if isinstance(b, dict)]
+                        last_res = report.get('skill_result') if isinstance(report.get('skill_result'), dict) else {}
+                        skip_reason = report.get('skill_learning_skipped_reason')
+                        skip_detail = report.get('skill_learning_skipped_detail')
+                        # Read verified receipts from skill_batches / skill_result; never fabricate 0.
+                        purchased = None
+                        if skip_reason:
+                            purchased = 0
+                        elif batches:
+                            total = 0
+                            verified_any = False
+                            for b in batches:
+                                if b.get('ok') is not True:
+                                    continue
+                                for key in ('purchased_skill_ids', 'selected_skill_ids'):
+                                    if isinstance(b.get(key), list):
+                                        total += len(b[key])
+                                        verified_any = True
+                                        break
+                                else:
+                                    if type(b.get('purchased_count')) is int:
+                                        total += b['purchased_count']
+                                        verified_any = True
+                            if verified_any:
+                                purchased = total
+                        elif last_res.get('reason') == 'no_harvest_eligible_skills_return_required':
+                            purchased = 0
+                        rem_pt = None
+                        for src in reversed(batches + ([last_res] if last_res else [])):
+                            val = src.get('remaining_skill_points')
+                            if type(val) is int:
+                                rem_pt = val
+                                break
+                        if rem_pt is None and type(verified.get('current_skill_points')) is int:
+                            rem_pt = verified['current_skill_points']
+                        pt_text = f'剩余 Pt {rem_pt}' if type(rem_pt) is int else '剩余 Pt 未读取'
+                        detail = dict(requested=True, skipped_reason=skip_reason, skipped_detail=skip_detail,
+                                      purchased_count=purchased, remaining_pt=rem_pt)
+                        report['skill_learning_summary'] = detail
+                        if skip_reason:
+                            self.emit(dict(type='progress', phase='skills',
+                                           message=f'收菜学技摘要：购入 0 项（原因：{skip_detail or skip_reason} · {pt_text}）。'))
+                        elif purchased == 0:
+                            self.emit(dict(type='progress', phase='skills',
+                                           message=f'收菜学技摘要：终局购入 0 项（{pt_text}）。'))
                     if report.get('missed_skill_phase') is True:
                         return {**report, 'ok': False, 'pending': False, 'game_task_complete': False, 'settlement_verified': True, 'requirement_state': 'settled_unmet', 'reason': 'harvest_settled_requirements_unmet', 'last_observation': verified, 'team_score': context.get('formation_saved_score'), 'team_update_skipped': not update_team}
                     return {**report, 'ok': True, 'pending': False, 'reason': reason, 'last_observation': verified, 'team_score': context.get('formation_saved_score'), 'team_update_skipped': not update_team}

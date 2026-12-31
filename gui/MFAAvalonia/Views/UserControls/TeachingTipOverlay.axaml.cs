@@ -3,8 +3,6 @@ using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
 using Avalonia.Media;
 using Avalonia.Threading;
-using MFAAvalonia.Configuration;
-using MFAAvalonia.Extensions;
 using MFAAvalonia.Helper;
 using System;
 using System.Collections.Generic;
@@ -26,8 +24,12 @@ public partial class TeachingTipOverlay : UserControl
     private Polygon? _arrow;
     private Grid? _overlayRoot;
     private DispatcherTimer? _trackingTimer;
-    private Rect _lastTargetBounds;
-    private Size _lastTipSize;
+    private Rect? _lastTargetBounds;
+    private Size _lastOverlaySize;
+    private Control? _target;
+    private bool _required;
+    private Action? _completed;
+    private Func<bool>? _shouldYield;
 
     /// <summary>
     /// Indicates whether a tutorial is currently running.
@@ -38,11 +40,6 @@ public partial class TeachingTipOverlay : UserControl
     public TeachingTipOverlay()
     {
         InitializeComponent();
-    }
-
-    protected override void OnLoaded(Avalonia.Interactivity.RoutedEventArgs e)
-    {
-        base.OnLoaded(e);
         _overlayRoot = this.FindControl<Grid>("OverlayRoot");
         _overlayCanvas = this.FindControl<Canvas>("OverlayCanvas");
         _overlayMask = this.FindControl<Border>("OverlayMask");
@@ -54,30 +51,30 @@ public partial class TeachingTipOverlay : UserControl
         _closeButton = this.FindControl<Button>("CloseButton");
         _arrow = this.FindControl<Polygon>("TipArrow");
 
-        if (_prevButton != null) _prevButton.Click += (_, _) => GoToPreviousStep();
-        if (_nextButton != null) _nextButton.Click += (_, _) => GoToNextStep();
-        if (_closeButton != null) _closeButton.Click += (_, _) => CloseTutorial();
+        if (_prevButton != null) _prevButton.Click += (_, _) => Move(-1);
+        if (_nextButton != null) _nextButton.Click += (_, _) => Move(1);
+        if (_closeButton != null) _closeButton.Click += (_, _) => { if (!_required) AbortTutorial(); };
     }
 
     protected override void OnUnloaded(Avalonia.Interactivity.RoutedEventArgs e)
     {
+        AbortTutorial();
         base.OnUnloaded(e);
-        StopTracking();
     }
 
-    public void StartTutorial(List<TutorialStep> steps)
+    public void StartTutorial(List<TutorialStep> steps, bool required = false,
+        Action? completed = null, Func<bool>? shouldYield = null)
     {
-        if (steps == null || steps.Count == 0) return;
-        if (IsRunning) return; // Prevent re-triggering while active
+        if (steps.Count == 0 || IsRunning || shouldYield?.Invoke() == true) return;
         _steps = steps;
-        _currentStep = 0;
-        IsRunning = true;
-        IsVisible = true;
-        Dispatcher.UIThread.Post(() =>
-        {
-            ShowCurrentStep();
-            StartTracking();
-        }, DispatcherPriority.Loaded);
+        _required = required;
+        _completed = completed;
+        _shouldYield = shouldYield;
+        _currentStep = -1;
+        if (_closeButton != null) _closeButton.IsVisible = !required;
+        IsRunning = IsVisible = true;
+        StartTracking();
+        Move(1);
     }
 
     private void StartTracking()
@@ -100,41 +97,9 @@ public partial class TeachingTipOverlay : UserControl
     }
     private void OnTrackingTick(object? sender, EventArgs e)
     {
-        if (!IsVisible || _steps == null || _currentStep < 0 || _currentStep >= _steps.Count)
-            return;
-
-        var step = _steps[_currentStep];
-        var target = step.FindTarget?.Invoke();
-        if (target == null || _overlayRoot == null || _tipBorder == null) return;
-
-        try
-        {
-            var tb = GetTargetBoundsInOverlay(target);
-            if (tb == null) return;
-
-            var inflated = tb.Value.Inflate(step.CutoutPadding);
-
-            // Check if tip size changed (content may have been laid out since last tick)
-            _tipBorder.InvalidateMeasure();
-            _tipBorder.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            var currentTipSize = _tipBorder.DesiredSize;
-            bool tipSizeChanged = Math.Abs(currentTipSize.Width - _lastTipSize.Width) > 1 || Math.Abs(currentTipSize.Height - _lastTipSize.Height) > 1;
-
-            bool targetMoved = Math.Abs(inflated.X - _lastTargetBounds.X) > 1
-                || Math.Abs(inflated.Y - _lastTargetBounds.Y) > 1
-                || Math.Abs(inflated.Width - _lastTargetBounds.Width) > 1
-                || Math.Abs(inflated.Height - _lastTargetBounds.Height) > 1;
-
-            if (!targetMoved && !tipSizeChanged)
-                return;
-
-            PositionTipAtTarget(step);
-        }
-        catch
-        {
-            // Ignore tracking errors
-        }
-
+        if (!IsRunning || _steps == null) return;
+        if (_shouldYield?.Invoke() == true) { AbortTutorial(); return; }
+        PositionTipAtTarget(_steps[_currentStep]);
     }
 
     private void ShowCurrentStep()
@@ -144,91 +109,66 @@ public partial class TeachingTipOverlay : UserControl
         var step = _steps[_currentStep];
 
         if (_titleBlock != null)
-            _titleBlock.Text = step.TitleKey.ToLocalization();
+            _titleBlock.Text = $"{_currentStep + 1} / {_steps.Count}   {step.Title}";
         if (_descBlock != null)
-            _descBlock.Text = step.DescriptionKey.ToLocalization();
+            _descBlock.Text = step.Description;
 
         if (_prevButton != null)
         {
             _prevButton.IsVisible = _currentStep > 0;
-            _prevButton.Content = LangKeys.TutorialPrevious.ToLocalization();
+            _prevButton.Content = "上一步";
         }
 
         if (_nextButton != null)
         {
             bool isLast = _currentStep == _steps.Count - 1;
-            _nextButton.Content = isLast
-                ? LangKeys.TutorialFinish.ToLocalization()
-                : LangKeys.TutorialNext.ToLocalization();
+            _nextButton.Content = isLast ? "完成" : "下一步";
         }
 
-        // Reset last tip size so tracking timer will re-position after layout settles
-        _lastTipSize = default;
-
-        // Defer positioning to after layout pass so tip has correct DesiredSize
-        Dispatcher.UIThread.Post(() => PositionTipAtTarget(step), DispatcherPriority.Render);
-    }
-
-    /// <summary>
-    /// Transforms target control bounds into overlay-local coordinates using TopLevel as intermediate.
-    /// </summary>
-    private Rect? GetTargetBoundsInOverlay(Control target)
-    {
-        if (_overlayRoot == null)
-            return null;
-
-        if (target.Bounds.Width < 0.5 || target.Bounds.Height < 0.5)
-            return null;
-
-        var topLevel = TopLevel.GetTopLevel(this);
-        if (topLevel == null) return null;
-
-        var targetToWindow = target.TransformToVisual((Visual)topLevel);
-        if (targetToWindow == null) return null;
-
-        var overlayToWindow = _overlayRoot.TransformToVisual((Visual)topLevel);
-        if (overlayToWindow == null) return null;
-
-        var targetBounds = new Rect(0, 0, target.Bounds.Width, target.Bounds.Height);
-        var tbInWindow = targetBounds.TransformToAABB(targetToWindow.Value);
-
-        var overlayOrigin = new Point(0, 0).Transform(overlayToWindow.Value);
-
-        return new Rect(
-            tbInWindow.X - overlayOrigin.X,
-            tbInWindow.Y - overlayOrigin.Y,
-            tbInWindow.Width,
-            tbInWindow.Height);
+        _target = null;
+        _lastOverlaySize = default;
+        _nextButton?.Focus();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (IsRunning && _steps?[_currentStep] == step) PositionTipAtTarget(step);
+        }, DispatcherPriority.Loaded);
     }
 
     private void PositionTipAtTarget(TutorialStep step)
     {
-        var target = step.FindTarget?.Invoke();
-        if (target == null || _tipBorder == null || _overlayRoot == null || _arrow == null || _overlayMask == null)
-            return;
-
+        if (_tipBorder == null || _overlayRoot == null || _arrow == null || _overlayMask == null) return;
+        var size = _overlayRoot.Bounds.Size;
+        if (size.Width < 1 || size.Height < 1) return;
+        var maskW = size.Width;
+        var maskH = size.Height;
         try
         {
-            var tb = GetTargetBoundsInOverlay(target);
-            if (tb == null) return;
+            // A page may be lazy, hidden for this mode, or replaced while switching tabs.
+            if (_target == null || !_target.IsEffectivelyVisible || TopLevel.GetTopLevel(_target) == null)
+            {
+                _target = step.FindTarget?.Invoke();
+                _target?.BringIntoView();
+            }
 
-            var cutout = tb.Value.Inflate(step.CutoutPadding);
-
-            var maskW = _overlayRoot.Bounds.Width;
-            var maskH = _overlayRoot.Bounds.Height;
-
-            if (maskW < 1 || maskH < 1) return;
-
-            _lastTargetBounds = cutout;
-
-            UpdateOverlayClip(cutout, maskW, maskH);
-
-            _tipBorder.InvalidateMeasure();
+            var targetBounds = _target?.TransformToVisual(_overlayRoot) is { } transform
+                ? new Rect(_target.Bounds.Size).TransformToAABB(transform).Inflate(step.CutoutPadding)
+                    .Intersect(new Rect(size))
+                : (Rect?)null;
+            if (_lastTargetBounds == targetBounds && size == _lastOverlaySize) return;
+            _lastTargetBounds = targetBounds;
+            _lastOverlaySize = size;
+            _tipBorder.MaxWidth = Math.Max(_tipBorder.MinWidth, Math.Min(360, maskW - 16));
             _tipBorder.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             var tipSize = _tipBorder.DesiredSize;
-            if (tipSize.Width < 10) tipSize = new Size(320, 150);
-            _lastTipSize = tipSize;
-
+            if (targetBounds is not { Width: > 1, Height: > 1 } cutout)
+            {
+                _overlayMask.Clip = null;
+                _arrow.IsVisible = false;
+                Canvas.SetLeft(_tipBorder, Math.Max(0, (maskW - tipSize.Width) / 2));
+                Canvas.SetTop(_tipBorder, Math.Max(0, (maskH - tipSize.Height) / 2));
+                return;
+            }
+            UpdateOverlayClip(cutout, maskW, maskH);
             var placement = CalculateBestPlacement(cutout, tipSize, maskW, maskH, step.PreferredPlacement);
             PositionArrow(placement, cutout, tipSize, out double tipX, out double tipY);
 
@@ -432,92 +372,38 @@ public partial class TeachingTipOverlay : UserControl
         return Math.Max(min, Math.Min(value, max));
     }
 
-    private async void GoToNextStep()
+    private void Move(int delta)
     {
-        if (_steps == null) return;
-        if (_currentStep >= _steps.Count - 1)
+        if (_steps == null || _currentStep + delta < 0) return;
+        if (_shouldYield?.Invoke() == true) { AbortTutorial(); return; }
+        if (_currentStep + delta == _steps.Count)
         {
-            CloseTutorial();
+            var completed = _completed;
+            AbortTutorial();
+            completed?.Invoke();
             return;
         }
-
-        // Leave current step
-        _steps[_currentStep].OnLeave?.Invoke();
-
-        _currentStep++;
-
-        // Enter new step (e.g. navigate to a page)
-        var newStep = _steps[_currentStep];
-        newStep.OnEnter?.Invoke();
-
-        // If step has OnEnter, wait for UI to settle
-        if (newStep.OnEnter != null)
-            await WaitForTarget(newStep);
-
+        _currentStep += delta;
+        try { _steps[_currentStep].OnEnter?.Invoke(); }
+        catch (Exception ex) { LoggerHelper.Error("无法切换引导页", ex); }
         ShowCurrentStep();
     }
 
-    private async void GoToPreviousStep()
+    public void AbortTutorial()
     {
-        if (_steps == null || _currentStep <= 0) return;
-
-        // Leave current step
-        _steps[_currentStep].OnLeave?.Invoke();
-
-        _currentStep--;
-
-        // Enter previous step (e.g. navigate back)
-        var prevStep = _steps[_currentStep];
-        prevStep.OnEnter?.Invoke();
-
-        // If step has OnEnter, wait for UI to settle
-        if (prevStep.OnEnter != null)
-            await WaitForTarget(prevStep);
-
-        ShowCurrentStep();
-    }
-
-    private async System.Threading.Tasks.Task WaitForTarget(TutorialStep step, int maxRetries = 15, int delayMs = 200)
-    {
-        for (int i = 0; i < maxRetries; i++)
-        {
-            await System.Threading.Tasks.Task.Delay(delayMs);
-            var target = step.FindTarget?.Invoke();
-            if (target == null || target.Bounds.Width <= 1 || target.Bounds.Height <= 1)
-                continue;
-
-            // Check if target is within the visible overlay area
-            var tb = GetTargetBoundsInOverlay(target);
-            if (tb == null || _overlayRoot == null)
-                return; // Can't determine visibility, proceed anyway
-
-            var overlayBounds = new Rect(0, 0, _overlayRoot.Bounds.Width, _overlayRoot.Bounds.Height);
-            if (overlayBounds.Intersects(tb.Value))
-                return; // Target is visible within overlay
-
-            // Target exists but is off-screen (e.g. inside a ScrollViewer), scroll it into view
-            target.BringIntoView();
-        }
-    }
-
-    private void CloseTutorial()
-    {
-        // Leave current step if needed
-        if (_steps != null && _currentStep >= 0 && _currentStep < _steps.Count)
-            _steps[_currentStep].OnLeave?.Invoke();
-
         StopTracking();
-        IsRunning = false;
-        IsVisible = false;
-        ConfigurationManager.Current.SetValue(
-            ConfigurationKeys.HasCompletedFirstUseTutorial, true);
+        IsRunning = IsVisible = false;
+        _steps = null;
+        _target = null;
+        _completed = null;
+        _shouldYield = null;
     }
 }
 
 public class TutorialStep
 {
-    public string TitleKey { get; set; } = string.Empty;
-    public string DescriptionKey { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
     /// <summary>
     /// Lazy finder that re-locates the target control each time it's needed.
     /// This avoids stale references when SukiSideMenu recreates page content.
@@ -532,10 +418,6 @@ public class TutorialStep
     /// Called when entering this step (e.g. navigate to a page).
     /// </summary>
     public Action? OnEnter { get; set; }
-    /// <summary>
-    /// Called when leaving this step (e.g. navigate back before going to previous step).
-    /// </summary>
-    public Action? OnLeave { get; set; }
 }
 
 public enum TipPlacement

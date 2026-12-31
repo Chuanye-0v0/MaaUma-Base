@@ -186,10 +186,34 @@ def _store_cached_event(root_parent, key, opts):
         pass
 
 
+_KNOWN_STATUS_EFFECTS = {
+    8: '讨人喜欢○',
+    9: '注目株○',
+    10: '练习上手○',
+}
+
+
+def _unknown_reward_labels(items):
+    """Map only verified positive status/heal codes; any other code stays unknown."""
+    labels=[]
+    for u in items or ():
+        if not isinstance(u,(list,tuple)) or not u:
+            return None
+        code=u[0]
+        if code=='he':
+            labels.append('清除负面状态')
+        elif code=='se' and len(u)>=3 and u[1] is None and u[2] in _KNOWN_STATUS_EFFECTS:
+            label=_KNOWN_STATUS_EFFECTS[u[2]]
+            labels.append(f'{label}(随机)' if len(u)>=4 and u[3] is True else label)
+        else:
+            return None
+    return labels
+
+
 def _support_effects(option):
     outcomes=[]
     for branch in option.get('branches',[]):
-        if branch.get('unknown_rewards') or branch.get('effect_basis')=='outcome_unknown':
+        if branch.get('effect_basis')=='outcome_unknown':
             return ''
         parts=[]
         for effect in branch.get('effects',[]):
@@ -203,6 +227,11 @@ def _support_effects(option):
                 parts.append('事件结束')
             else:
                 return ''
+        if branch.get('unknown_rewards'):
+            extra=_unknown_reward_labels(branch.get('unknown_rewards'))
+            if extra is None:
+                return ''
+            parts.extend(extra)
         if not parts:
             return ''
         outcomes.append(' '.join(parts))
@@ -406,6 +435,14 @@ def rank_effect(text, mood, hp, weights, cap=100, conserve=True, *, turn=None, r
         total += (1 if sign=='+' else -1)*min(int(value),100)*(sum(weights)/5.0)*int(cnt)
     if '长距离' in text and distance_type == 'long':
         total+=6
+    if '讨人喜欢○' in text:
+        total += 18. if '(随机)' not in text else 9.
+    if '练习上手○' in text:
+        total += 14. if '(随机)' not in text else 7.
+    if '注目株○' in text:
+        total += 10. if '(随机)' not in text else 5.
+    if '清除负面状态' in text:
+        total += 6.
     if re.search('长胖|皮肤异常|不擅长训练|懒惰|夜不能寐|中断|事件结束|事件终止|失败时',text):
         total-=66
     return round(total,2)

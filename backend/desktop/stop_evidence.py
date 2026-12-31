@@ -207,13 +207,52 @@ def _context(root, run, number, last_turn, failure):
     return result
 
 
+_SAFE_SEL_CODES = frozenset({
+    'current_skill_points_drift', 'fresh_page_capture_failed', 'frame_sha_replayed',
+    'frame_sha_invalid', 'fresh_page_required', 'planned_row_identity_mismatch',
+    'planned_row_price_mismatch', 'planned_row_discount_mismatch', 'planned_row_not_selectable',
+    'selected_group_economics_mismatch', 'selected_row_state_mismatch', 'skill_page_mismatch',
+    'page_swipe_failed', 'planned_plus_tap_failed', 'top_page_unverified',
+    'bottom_page_unverified', 'batch_plan_empty', 'unknown',
+})
+_SAFE_SEL_STAGES = frozenset({
+    'capture', 'page_base_check', 'pre_tap_row_check', 'post_tap_verify',
+    'post_tap_capture', 'selection_unverified', 'page_verified', 'unknown',
+})
+_SAFE_SEL_UNDO = frozenset({'undone_pt_unchanged', 'unverified'})
+
+
+def _clean_selection_diag(ev):
+    out = {}
+    if ev.get('code') in _SAFE_SEL_CODES:
+        out['code'] = ev['code']
+    if ev.get('stage') in _SAFE_SEL_STAGES:
+        out['stage'] = ev['stage']
+    batch = ev.get('batch')
+    if isinstance(batch, str) and re.fullmatch(r'batch_\d{3,4}', batch):
+        out['batch'] = batch
+    if ev.get('undo_status') in _SAFE_SEL_UNDO:
+        out['undo_status'] = ev['undo_status']
+    name = ev.get('skill_name')
+    if (isinstance(name, str) and 1 <= len(name) <= 40
+            and not name.startswith('cn-db:')
+            and not any(c in name for c in ('\r', '\n', '\t', '/', '\\', ':'))
+            and not re.search(r'[0-9]{5,}|127\.0\.0\.1|https?://|[0-9a-fA-F]{8}-', name)):
+        out['skill_name'] = name
+    for k in ('expected_pt', 'observed_pt', 'retry_count', 'excluded_count'):
+        v = ev.get(k)
+        if type(v) is int and 0 <= v <= 999999:
+            out[k] = v
+    return out or None
+
+
 def uaf_failure(root, run, number, expected_at):
     stop, lines, digest = _trace(root, run, number)
     stamp = datetime.strptime(stop["at"], "%Y-%m-%d %H:%M:%S").strftime("%Y-%m-%d %H:%M:%S")
     if stamp != expected_at:
         raise ValueError("stop_changed")
     actions = []
-    last_turn = failure = None
+    last_turn = failure = selection_diag = None
     for line in lines:
         try:
             ev = json.loads(line)
@@ -224,7 +263,10 @@ def uaf_failure(root, run, number, expected_at):
         kind = ev['kind']
         if kind in ('pause', 'return', 'career-start', 'career-complete', 'run'):
             actions.clear()
-            last_turn = failure = None
+            last_turn = failure = selection_diag = None
+            continue
+        if kind == 'skill-selection-diag':
+            selection_diag = _clean_selection_diag(ev)
             continue
         label = _step(kind, ev)
         if not label:
@@ -238,6 +280,8 @@ def uaf_failure(root, run, number, expected_at):
             actions.append(label)
     info = dict(run=run, round=number, trace_sha256=digest, at=stamp)
     info.update(_context(root, run, number, last_turn, failure))
+    if isinstance(selection_diag, dict) and selection_diag:
+        info['selection_diag'] = selection_diag
     # Only the current pause can identify these read failures. An earlier
     # consultation may be complete even when a later training action fails.
     reason = stop.get('message')

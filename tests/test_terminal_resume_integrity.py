@@ -15,6 +15,8 @@ from _backend_isolation import backend_imports
 def api():
     with backend_imports(Path(__file__).resolve().parents[1] / "pacer/backend"):
         from scripts import larc_autonomy_skills as outer, larc_d1_skill_worker as worker
+        from scripts import skill_learning_session as session
+        from core.career_runtime.finish import FreeFinish
         from core.auto_trainer import larc_target_skills as policies
         yield SimpleNamespace(**locals())
 
@@ -40,6 +42,76 @@ def batch(tmp_path):
                 planner_catalog=write(catalogs / "cn_skill_planner_catalog.json", {}),
                 external_skill_db_path=write(tmp_path / "db.json", {}))
     return SimpleNamespace(root=root, out=out, args=args, binding=binding, path=out / "worker_report.json")
+
+
+@pytest.mark.parametrize("status,reason", [
+    ("blocked","optimizer_state_limit_exceeded"), ("ready","missing_plan_paths")
+])
+def test_terminal_preference_block_preserves_reason_without_buying(api, batch, status, reason):
+    first = dict(status="ready", inventory_path="must-not-read", batch_plan_path="must-not-buy")
+    result = dict(status=status, reason=reason, tap_count=0, purchase_executed=False)
+    planner = SimpleNamespace(prepare=Mock(return_value=first), apply_race_preference=Mock(return_value=result),
+                              select=Mock(side_effect=AssertionError("no unfiltered purchase")))
+    sink = {}
+    device = Mock()
+    with pytest.raises(ValueError, match="race_skill_preference_failed:"+reason):
+        api.worker._learn_race_skills(planner, device, batch.out, {}, None, 1518, report_sink=sink)
+    assert sink["prepare_result"]==result and sink["purchase_executed"] is False
+    assert sink["confirmation_opened"] is False and not device.mock_calls
+    planner.select.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["scan","different_balance","selection","confirmation","different_worker","input","ready","other_device"])
+def test_resume_from_skill_list_is_only_for_last_readonly_worker(api,batch,monkeypatch,case):
+    root=batch.root
+    endpoint=batch.args["endpoint"]
+    write(root/"progress.json",dict(run_session_id=root.name,scenario_id="uaf",next_turn=61,device=endpoint))
+    first=batch.out.parent/"batch_001"/"worker_report.json"
+    write(first,dict(batch.binding,ok=True,stage="complete",output_dir=str(first.parent),
+                     turn_id=batch.binding["turn_id"].replace("002","001"),after={"current_skill_points":1518}))
+    old=first.read_bytes()
+    write(batch.path,dict(batch.binding,ok=False,stage="learning_pending",reason="KeyError:'inventory_path'",
+                          before=dict(current_skill_points=1518)))
+    write(batch.out/"transaction/prepare/skill_prepare.report.json",dict(status="ready",purchase_executed=False,tap_count=0))
+    write(batch.out/"transaction/race_preference/skill_prepare.report.json",
+          dict(status="blocked",reason="optimizer_state_limit_exceeded",purchase_executed=False,tap_count=int(case=="input")))
+    write(batch.out/"capture/1-receipt.json",dict(endpoint=endpoint,action_id="open_skills",performed=True))
+    if case in {"selection","confirmation"}:
+        (batch.out/"transaction"/case).mkdir()
+    common=dict(run_session_id=root.name,device=endpoint,turn_index=61)
+    report=write(batch.out.parent/"report.json",dict(common,scenario="uaf",ready_to_finish=case=="ready",
+        batches=[str(first),str(first if case=="different_worker" else batch.path)],
+        remaining_skill_points=1520 if case=="different_balance" else 1518))
+    if case=="other_device":common["device"]="127.0.0.1:65535"
+    write(root/"session/terminal_skills.json",dict(common,status="ready" if case=="ready" else "pending",
+        report_path=str(report),worker_report_path=str(batch.path)))
+    monkeypatch.setattr(api.policies,"policy_from_run",lambda root:{"enabled":False})
+    dispatch=Mock(side_effect=RuntimeError("offline_dispatch"))
+    result,code=api.session.run_terminal_skills(run_root=root,output_dir=root/"s",
+        d1_root=batch.args["d1_root"],external_skill_db_path=batch.args["external_skill_db_path"],
+        adb_port=16448,scenario="uaf",resume_from_skills=True,process_runner=dispatch,
+        resolve_runtime=lambda: SimpleNamespace(executable="fixture"),ocr_environment=lambda *a,**kw:{})
+    assert code==2 and first.read_bytes()==old
+    if case=="scan":
+        dispatch.assert_called_once()
+        argv=dispatch.call_args.args[0]
+        assert argv[argv.index("--resume-readonly-prepare")+1]==str(batch.path)
+        assert argv[argv.index("--turn-id")+1].endswith("batch_003")
+        assert result["readonly_prepare_recoveries"][-1]["purchase_replayed"] is False
+    else:
+        dispatch.assert_not_called()
+        assert not (root/"s3").exists()
+
+
+def test_resume_route_uses_skill_page_recognizer_not_an_extra_back_tap(api,monkeypatch):
+    monkeypatch.setattr("core.career_runtime.finish.manual_finish_home",lambda page:False)
+    page=SimpleNamespace(has=lambda key,*a:key=="^技能获取$")
+    runner=SimpleNamespace(scenario="uaf",final_turn=77,plan={"finish":"list"},
+        state=dict(entered=True,finishing=True,turn=77,skills_started=True),
+        on_skill_page=Mock(return_value=True), run_terminal_session=Mock(return_value=True))
+    assert api.FreeFinish.terminal(runner,page)
+    runner.on_skill_page.assert_called_once_with(page)
+    runner.run_terminal_session.assert_called_once_with(page,resume_from_skills=True)
 
 
 @pytest.mark.parametrize("identity,excluded", [(False,False),(True,False),(False,True),(True,True)])

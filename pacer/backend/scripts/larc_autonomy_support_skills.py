@@ -386,13 +386,16 @@ def prepare_support_skills(ctx,source,provider,output_dir,*,cut_mode=False,navig
 
 def _scheduled_visit(ctx,goal,source,provider,output_dir,*,cut_mode=False,race_id=None,race_context=None,
                      navigation_factory=StartupNavigation,worker=launch_worker):
-    from core.auto_trainer.skill_schedule import for_node, game_date, date_skill_owner
+    from core.auto_trainer.mid_skill_triggers import (
+        evaluate_event_triggers, merge_skill_page_observations, tracker_from_event_progress)
+    from core.auto_trainer.skill_schedule import for_node, game_date, date_skill_owner, has_event_triggers
     race_day=race_context is not None
     state={} if race_day else provider['state_context']
     period=(race_context['period']['value'] if race_day else
             provider.get('larc_period',{}).get('value') or request_period(state))
     timing=for_node(goal.skill_timing,period,before_race=bool(race_id))
     configured=goal.skill_timing.mid_skill_learning
+    event_on=has_event_triggers(configured)
     # Old cut templates must not opt in by carrying a legacy card fact/list.
     if cut_mode and configured is None:
         _learning_status(ctx,"disabled","legacy_cut_disabled","旧刷切批次未启用中途学习",mode=learning_mode(goal.skill_timing))
@@ -403,7 +406,7 @@ def _scheduled_visit(ctx,goal,source,provider,output_dir,*,cut_mode=False,race_i
         try:profile=load_profile(ctx.root,ctx.run_id)
         except (OSError,ValueError):profile=None
     target=startup_target(profile,ctx.run_id,timing)
-    if not target['enabled']:
+    if not target['enabled'] and not event_on:
         if (target.get('reason')=='early_skill_allowlist_empty' and configured and timing is goal.skill_timing
                 and (any(d.get('skill_list') for d in configured['dates'])
                      or configured.get('before_race',{}).get('skill_list'))):
@@ -420,8 +423,43 @@ def _scheduled_visit(ctx,goal,source,provider,output_dir,*,cut_mode=False,race_i
     points=state.get('current_stats',{}).get('skill_pt');turn=ctx.progress['next_turn']
     if ledger.get('status')=='pending_purchase':raise ValueError('support_skill_startup_pending_purchase')
     revision=state.get('scenario_state',{}).get('skill_hint_revision')
+    hint_tracker=None;trigger_catalog=None
+    if event_on:
+        ep_path=ctx.root/'session/event_progress.json'
+        ep_state=read(ep_path) if ep_path.is_file() else None
+        hint_tracker=tracker_from_event_progress(ep_state,ledger.get('hint_tracker'),run_id=ctx.run_id)
+        if getattr(ctx,'startup_skill_catalog_dir',None):
+            cat_file=Path(ctx.startup_skill_catalog_dir)/'cn_skill_planner_catalog.json'
+            if cat_file.is_file():
+                try:trigger_catalog=read(cat_file)
+                except (OSError,ValueError):trigger_catalog=None
+    shared_mid=(getattr(timing,"arc_policy",{}) or {}).get("shared_skill_lists",{}).get("mid")
+    default_avoid=[]
+    if shared_mid:
+        from core.shared_skill_list import selected_skills
+        default_avoid=selected_skills(shared_mid).get("avoid",[])
     reasons=due_reasons(ledger,target,run_id=ctx.run_id,turn=turn,points=points,
-        timing=timing,information_revision=revision,period=period,race_id=race_id,race_day=race_day)
+        timing=timing,information_revision=revision,period=period,race_id=race_id,race_day=race_day,
+        hint_tracker=hint_tracker,deck_profile=profile,catalog=trigger_catalog,
+        default_allowlist=timing.early_skill_allowlist,default_avoid=default_avoid) if target['enabled'] else []
+    trigger_plan=None
+    if event_on:
+        scheduled_firing=any(r.startswith('date:') or r.startswith('race:') or r=='interval' for r in reasons)
+        ev_reasons,trigger_plan=evaluate_event_triggers(
+            normalize_mid_skill_learning(configured),ledger,turn=turn,points=points,
+            hint_tracker=hint_tracker,deck_profile=profile,catalog=trigger_catalog,
+            default_allowlist=timing.early_skill_allowlist,default_avoid=default_avoid,
+            race_day=race_day,scheduled_firing=scheduled_firing)
+        if trigger_plan is not None and scheduled_firing:
+            trigger_plan['include_scheduled']=True
+        reasons=list(dict.fromkeys([*reasons,*ev_reasons]))
+        if not target['enabled'] and isinstance(trigger_plan,dict):
+            merged_allow=[]
+            for key in ('support_unique','full_discount'):
+                sub=trigger_plan.get(key)
+                if isinstance(sub,dict):merged_allow.extend(sub.get('allowlist') or ())
+            if merged_allow:
+                target={'enabled':True,'required':len(dict.fromkeys(merged_allow)),'mode':'allowlist_v1','basis':'event_trigger'}
     if not reasons:
         if race_day:return None,source,provider
         keep=_read_learning_status(ctx)
@@ -454,6 +492,12 @@ def _scheduled_visit(ctx,goal,source,provider,output_dir,*,cut_mode=False,race_i
         ledger["shared_mid_list"] = mid_list
     else:
         ledger.pop("shared_mid_list", None)
+    if trigger_plan is not None:
+        ledger["trigger_plan"] = trigger_plan
+    else:
+        ledger.pop("trigger_plan", None)
+    if hint_tracker is not None:
+        ledger["hint_tracker"] = hint_tracker
     _atomic_write_json(ledger_path,ledger)
     _learning_status(ctx,"checking","checking","正在检查允许中途学习的技能",mode=learning_mode(timing),trigger_reasons=reasons)
     navigation=navigation_factory(ctx)
@@ -498,6 +542,16 @@ def _scheduled_visit(ctx,goal,source,provider,output_dir,*,cut_mode=False,race_i
     diagnostic=result.get('startup',{});held=diagnostic.get('after') if result.get('learning_result',{}).get('ok') is True else diagnostic.get('held')
     if isinstance(held,dict):
         ledger.update(held);ledger.update(learning_completion(target,held))
+    if isinstance(diagnostic,dict) and (diagnostic.get('observed_candidates') or diagnostic.get('held_by_category')):
+        ledger=merge_skill_page_observations(
+            ledger,
+            diagnostic.get('observed_candidates'),
+            revision=diagnostic.get('hint_revision'),
+            turn=turn,
+            held_by_category=diagnostic.get('held_by_category'),
+        )
+        if isinstance(diagnostic.get('observed_hint_snapshot'),dict):
+            ledger['hint_baseline_increments']=dict(diagnostic['observed_hint_snapshot'])
     if result.get('learning_result',{}).get('ok') is True:
         _record_support_purchase_history(
             ledger,

@@ -22,12 +22,20 @@ public sealed class MaaUmaPacerGettingStartedView : UserControl
         Action? openStrategy = null,
         Action? openPlanning = null,
         Action? openSkillSetup = null,
-        Action? openConnection = null)
+        Action? openConnection = null,
+        Action? openTour = null)
     {
         Name = "PacerGettingStarted";
         PacerPolishTheme.Install(this);
 
         var heading = new DockPanel { LastChildFill = true };
+        if (openTour != null)
+        {
+            var replay = NavigationButton("PacerGuideReplay", "重看功能引导", openTour);
+            replay.Margin = new Thickness(12, 0, 0, 0);
+            DockPanel.SetDock(replay, Dock.Right);
+            heading.Children.Add(replay);
+        }
         if (openOverview != null)
         {
             var button = NavigationButton("PacerGuideOpenOverview", "查看运行总览", openOverview);
@@ -58,11 +66,11 @@ public sealed class MaaUmaPacerGettingStartedView : UserControl
                 "PacerGuideNavConnection", "选择模拟器", openConnection),
             NavCard("② 选择马娘和卡组", "在顶栏选剧本、用途和方案。新开局请核对衣装与支援卡，中途接管可沿用当前角色。",
                 "PacerGuideNavConfig", "前往育成配置", openConfig),
-            NavCard("③ 设置学技与收尾", "有技能清单 JSON 时点「导入并选用…」。确认截止档和补学设置，保存当前方案。也可选择手动收尾。",
+            NavCard("③ 设置学技与收尾", "有技能清单 JSON 时点「导入并选用…」。确认截止档和补学设置，种马方案还可在本页设置因子重抽。",
                 "PacerGuideNavSkills", "前往学技与收尾", openSkillSetup));
 
         var navigation = CardGrid(2, 290,
-            NavCard("启动 UAF", "在「赛程安排」核对参赛计划和跑法，确认局数与消耗，保存后直接点「核对并启动 UAF」。暂停后要接回原局，请点「继续本轮」。",
+            NavCard("启动 UAF", "在「赛程与跑法」核对参赛计划、跑法和重赛闹钟。确认局数与消耗，保存后点「核对并启动 UAF」。暂停后请点「继续本轮」。",
                 "PacerGuideNavOverview", "查看本轮进度", openOverview),
             StepCard("日活开种与收菜", "只跑一局时，打开「开种」设置，次数设为 1，勾选「新开 1 局，完成后自动收菜」并保存。已有自主育成时，另勾等待已有育成，它会计入第一局。单独勾「收菜」只检查一次。"),
             NavCard("高级工具", "需要进一步调整评分权重时再打开。新方案可以先使用默认策略。",

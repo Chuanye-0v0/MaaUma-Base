@@ -100,6 +100,18 @@ def for_node(timing, period, *, before_race=False):
                    mid_skill_learning={**settings, "mode": "allowlist_v1"}, arc_policy=snapshot)
 
 
+def has_event_triggers(settings):
+    """True when full-discount or support-unique opt-in triggers are active."""
+    if not isinstance(settings, dict) or not settings.get("enabled"):
+        return False
+    fd = settings.get("full_discount_trigger")
+    su = settings.get("support_unique_trigger")
+    return bool(
+        (isinstance(fd, dict) and fd.get("enabled") is True)
+        or (isinstance(su, dict) and su.get("enabled") is True)
+    )
+
+
 def trigger_reasons(settings, ledger, turn, period, *, race_id=None, race_day=False):
     """Combine coincident checks into one visit. Intervals require a normal action menu."""
     if not settings["enabled"] or ledger.get("last_checked_turn") == turn:

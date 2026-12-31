@@ -908,7 +908,7 @@ void CheckRaceSettings()
         var doc=UmaWorkflowLibraryModel.CompileV2(build,"parent_career");
         const string opts="policies.default.career_options";
         ((JObject)doc.SelectToken(opts)!).Remove("race_retry");
-        var view=new UmaWorkflowRunConfigurationEditor(doc,value=>doc=value,section:"cycle");
+        var view=new UmaWorkflowRunConfigurationEditor(doc,value=>doc=value,section:"custom_races");
         var host=new Window{Content=new ScrollViewer{Content=view},Width=1008,Height=1000,RequestedThemeVariant=ThemeVariant.Light};
         host.Show();
         void Tick(){
@@ -951,8 +951,11 @@ void CheckRaceSettings()
         Check(view.TryCommitPending(),"commit clock settings");
         if(scenario=="uaf")
         {
-            Check(FindControl<TextBox>("failure_limit").Watermark=="默认 28","UAF parent watermark matches default");
-            var scroller=(ScrollViewer)host.Content!;
+            var cycle=new UmaWorkflowRunConfigurationEditor(doc,_=>{},section:"cycle");
+            Check(cycle.GetLogicalDescendants().OfType<TextBox>().Single(c=>c.Name?.EndsWith("failure_limit")==true)
+                .Watermark=="默认 28","UAF parent watermark matches default");
+            Check(!cycle.GetLogicalDescendants().OfType<Control>().Any(c=>c.Name?.EndsWith("RaceRetry")==true),
+                "full career clocks only appear with the calendar");
             host.Height=900;
             // Allow the expander's animation to settle before recording layout.
             for (int i=0;i<36;i++)
@@ -961,7 +964,7 @@ void CheckRaceSettings()
                 AvaloniaHeadlessPlatform.ForceRenderTimerTick(2);
                 Tick();
             }
-            scroller.Offset=new Vector(0,scroller.Extent.Height-scroller.Viewport.Height);
+            FindControl<CheckBox>("RaceRetryRescueMaiden").BringIntoView();
             for (int i=0;i<4;i++)
             {
                 Tick();

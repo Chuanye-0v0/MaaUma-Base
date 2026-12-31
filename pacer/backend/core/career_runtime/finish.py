@@ -165,6 +165,15 @@ class FreeFinish:
                 raise Hold('请确认这次学技是否完成')
             self.tap('open-finish-confirm',(511,1069))
             return True
+        # An interrupted read-only scan can leave the list open. Hand it to
+        # the original worker, which alone can verify both cart and balance.
+        if (self.state.get('skills_started') and not self.state.get('skills_done')
+                and self.state.get('turn') == self.final_turn and self.state.get('entered')
+                and not self.state.get('exit_training') and not self.state.get('factor_submitted')
+                and self.plan.get('finish') == 'list'
+                and (p.has('^技能获取$', 0, 95) or p.has('当前技能点数', 350, 470))
+                and self.on_skill_page(p)):
+            return self.run_terminal_session(p, resume_from_skills=True)
         if pos:=free_finish_button(p):
             if self.state.get('exit_training'):
                 return False

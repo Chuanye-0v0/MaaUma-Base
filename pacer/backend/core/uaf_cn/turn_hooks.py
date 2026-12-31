@@ -72,7 +72,9 @@ class TurnHooks:
             rows.append(row)
         facts=dict(stats={k:numbers.get(k)for k in SLOTS},skill_pt=numbers.get('skill_pt'),
                    friend_outing_unlocked=ryoka_unlocked(self.state,hud),
-                   supports=rows,support_profile_complete=len(rows)==6)
+                   supports=rows,support_profile_complete=len(rows)==6,
+                   locked_deck=list(self.state.get('locked_deck',[])),
+                   hint_tracker=self.state.get('hint_tracker'))
         return visit_turn(self,page,turn,facts,race_day=race_day)
 
     @staticmethod

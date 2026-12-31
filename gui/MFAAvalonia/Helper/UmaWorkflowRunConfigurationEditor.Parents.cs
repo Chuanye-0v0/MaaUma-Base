@@ -391,10 +391,127 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         header.Children.Add(title);Grid.SetColumn(details,1);header.Children.Add(details);
         var divider=new Border { BorderThickness=new Thickness(0,1,0,0),Padding=new Thickness(0,7,0,0),Child=summary };
         PacerPolishTheme.Bind(divider,Border.BorderBrushProperty,PacerPolishTheme.Line);
-        var content=new StackPanel{Spacing=6,Children={header,surface,divider,notice}};
+        var rotationRow=ParentRotationRow(settings,prefix);
+        var content=new StackPanel{Spacing=6,Children={header,surface,divider,rotationRow,notice}};
         var result=PacerPolishTheme.Card(content,10);
         result.Name=prefix+"ParentSelection";
         return result;
+    }
+
+    private static readonly (string Key, string Label)[] ParentRotationModes =
+    {
+        ("current", "沿用当前"),
+        ("own_only", "固定双自出"),
+        ("borrow_then_pause", "借完暂停"),
+        ("borrow_wait_refresh", "等刷新再接"),
+        ("borrow_then_own_resume", "借完双自出 · 次日恢复"),
+    };
+
+    private Control ParentRotationRow(JObject settings, string prefix)
+    {
+        var saved = settings["parent_rotation"] as JObject;
+        var currentMode = saved?.Value<string>("mode") ?? "current";
+        var picker = new ComboBox
+        {
+            Name = prefix + "ParentRotationMode",
+            ItemsSource = ParentRotationModes.Select(x => x.Label).ToArray(),
+            SelectedIndex = Math.Max(0, Array.FindIndex(ParentRotationModes, x => x.Key == currentMode)),
+            MinWidth = 190,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var hint = Note("");
+        hint.Name = prefix + "ParentRotationHint";
+        var setFallback = new Button
+        {
+            Name = prefix + "ParentRotationSetFallback",
+            Content = "将当前双自出设为备用",
+            Padding = new Thickness(8, 3),
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false,
+        };
+        PacerPolishTheme.Secondary(setFallback);
+        var fallbackStatus = Note("");
+        fallbackStatus.Name = prefix + "ParentRotationFallbackStatus";
+        void UpdateHint(string mode)
+        {
+            var rot = settings["parent_rotation"] as JObject;
+            var hasFb = rot?["fallback"] is JObject fb && fb["left"] is JObject && fb["right"] is JObject;
+            var sel = settings["parent_selection"] as JObject;
+            var dualOwnSelected = sel?["left"] is JObject sl && sl.Value<string>("source") != "friend"
+                && sel?["right"] is JObject sr && sr.Value<string>("source") != "friend";
+            setFallback.IsVisible = mode == "borrow_then_own_resume";
+            setFallback.IsEnabled = dualOwnSelected;
+            fallbackStatus.IsVisible = mode == "borrow_then_own_resume";
+            fallbackStatus.Text = hasFb
+                ? $"备用双自出已设置：{ParentLabel(rot!["fallback"]!["left"] as JObject)} + {ParentLabel(rot["fallback"]!["right"] as JObject)}"
+                : "尚未设置备用双自出：请先在上方选两匹自有种马，再点「将当前双自出设为备用」。";
+            hint.Text = mode switch
+            {
+                "own_only" => "仅使用两匹指定自有种马，不消耗每日借用次数。",
+                "borrow_then_pause" => "借用次数确认用完后暂停，不自动切换为自出。",
+                "borrow_wait_refresh" => "次数用完后释放设备，等待北京时间 05:00 刷新后检查续批。",
+                "borrow_then_own_resume" => "次数用完后改用双自出备用方案，次日 05:00 后恢复借用。",
+                _ => "保持游戏内当前亲代选择与原有默认行为。",
+            };
+        }
+        setFallback.Click += (_, _) =>
+        {
+            var sel = settings["parent_selection"] as JObject;
+            if (sel?["left"] is not JObject sl || sel?["right"] is not JObject sr
+                || sl.Value<string>("source") == "friend" || sr.Value<string>("source") == "friend")
+            {
+                fallbackStatus.Text = "当前上方不是两匹自有种马，未写入备用。";
+                return;
+            }
+            var next = (settings["parent_rotation"] as JObject)?.DeepClone() as JObject ?? new JObject();
+            next["fallback"] = new JObject { ["left"] = sl.DeepClone(), ["right"] = sr.DeepClone() };
+            settings["parent_rotation"] = next;
+            UpdateHint(next.Value<string>("mode") ?? "current");
+            Emit();
+        };
+        UpdateHint(currentMode);
+        picker.SelectionChanged += (_, _) =>
+        {
+            var idx = picker.SelectedIndex;
+            if (idx < 0 || idx >= ParentRotationModes.Length) return;
+            var mode = ParentRotationModes[idx].Key;
+            if (mode == "current")
+            {
+                settings.Remove("parent_rotation");
+            }
+            else
+            {
+                var next = (settings["parent_rotation"] as JObject)?.DeepClone() as JObject ?? new JObject();
+                next["mode"] = mode;
+                if (settings["parent_selection"] is JObject sel && sel.HasValues && next["primary"] == null)
+                    next["primary"] = sel.DeepClone();
+                settings["parent_rotation"] = next;
+            }
+            UpdateHint(mode);
+            Emit();
+        };
+        var label = new TextBlock { Text = "借用轮换", FontSize = 13, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        var top = new Grid { ColumnDefinitions = new("Auto,Auto,*"), ColumnSpacing = 10 };
+        top.Children.Add(label);
+        Grid.SetColumn(picker, 1);
+        top.Children.Add(picker);
+        Grid.SetColumn(hint, 2);
+        hint.VerticalAlignment = VerticalAlignment.Center;
+        top.Children.Add(hint);
+        var fbRow = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
+        setFallback.Margin = new Thickness(0, 0, 8, 0);
+        fbRow.Children.Add(setFallback);
+        fallbackStatus.VerticalAlignment = VerticalAlignment.Center;
+        fbRow.Children.Add(fallbackStatus);
+        var wrap = new Border
+        {
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(0, 7, 0, 0),
+            Child = new StackPanel { Spacing = 2, Children = { top, fbRow } },
+        };
+        PacerPolishTheme.Bind(wrap, Border.BorderBrushProperty, PacerPolishTheme.Line);
+        return wrap;
     }
 
     private sealed class FinishedHorsePicker : Window

@@ -399,7 +399,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             ("debut","出道战","初级新人战。未首胜可能无法报名后续 G1。"),
             ("maiden","零胜战","首胜前的补赛。"),
             ("goal","个人目标赛","包括目标赛程里的 G1，不含出道战与剧本决赛。"),
-            ("g1","自选 G1","赛程安排里的 G1。"),
+            ("g1","自选 G1","「赛程与跑法」中的自选 G1。"),
             ("other","其他自选赛","含 G2、G3 和补粉赛事。"),
             ("finals","剧本决赛",uaf?"URA 总决赛预赛、半决赛和决赛，不含 UAF 竞技大会。":"凯旋门奖。")
         };
@@ -598,6 +598,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         polishPendingReaders.Add(()=>midSkills.HasPendingDate?new[]{"mid_skill_learning.dates"}:Array.Empty<string>());
         handoffCommits.Add(()=>{midSkills.Read();return true;});
 
+        Border? factorHost=null;
         UmaArcSkillPolicyEditor CreateArcPolicy()
         {
             var editor=new UmaArcSkillPolicyEditor{Name=prefix+"ArcSkillPolicy"};
@@ -617,6 +618,9 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
                 {
                     automatic=editor.TerminalSkills;
                     if(!editor.TerminalSkills && options["factor_plan"] is JObject existing)FactorPlanPicker.ClearSpend(existing);
+                    // The picker owns a snapshot. Rebind when changing finish
+                    // mode so an old spending allowance cannot reappear.
+                    if(factorHost!=null)factorHost.Child=ParentFactorSettings(options,prefix);
                     changed=true;
                 }
                 if(changed)Emit();
@@ -636,7 +640,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             DockPanel.SetDock(openLists,Dock.Right);
             heading.Children.Add(openLists);heading.Children.Add(Heading("学技计划"));
             timingStack.Children.Add(heading);
-            timingStack.Children.Add(PacerPolishTheme.TextBlock("仅买清单内符合条件的技能，数量不足不补买；同日有人工交接时优先停下。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
+            timingStack.Children.Add(PacerPolishTheme.TextBlock("中途学技只买符合条件的目标技能。同日有人工交接时优先停下。",PacerPolishTheme.HintSize,PacerPolishTheme.Sub));
             midSkills.Name=prefix+"MidSkills";
             timingStack.Children.Add(midSkills);
             if(!cut) {
@@ -646,6 +650,11 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
                 timingStack.Children.Add(CreateArcPolicy());
             }
             body.Children.Add(SettingsCard(prefix+"SkillTimingCard",timingStack));
+            if(!cut && (string?)document["purpose_id"]=="parent_career")
+            {
+                factorHost=new Border { Child=ParentFactorSettings(options,prefix) };
+                body.Children.Add(factorHost);
+            }
         } else {
             body.Children.Add(Section(prefix+"MidSkills","育成中学习 · 名单、时间与预算",midSkills));
             if(!cut)body.Children.Add(Section(prefix+"ArcCmSkillPolicy","育成结束时",CreateArcPolicy()));
@@ -653,6 +662,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         }
 
         if(section is "custom_races") {
+        if(!cut)body.Children.Add(SettingsCard(prefix+"RaceRetryCard",RaceRetry(options,settings,kind,prefix)));
         var raceEditor=new UmaCustomRaceCalendarEditor(options,kind,prefix,Emit,(string?)document["scenario_id"]=="uaf"){Name=prefix+"RaceCalendar"};
         body.Children.Add(raceEditor);
         }

@@ -137,12 +137,12 @@ class TerminalSkills:
     def skill_rules(self):
         return self.plan.get('skill_rules')
 
-    def run_terminal_session(self,p):
+    def run_terminal_session(self,p, *, resume_from_skills=False):
         from scripts.skill_learning_session import run_listed_terminal
         snapshot=self.terminal_list()
         target=self.skill_target()
         self.log.check()
-        identity=terminal_identity(self.eyes,p,self.plan['name'])
+        identity=None if resume_from_skills else terminal_identity(self.eyes,p,self.plan['name'])
         self.log.event('skill-session',message='终局学技 · 按清单扫描全表，购买后复核剩余 Pt')
         self.save(skills_started=True)
         active_batch = None
@@ -161,10 +161,18 @@ class TerminalSkills:
             skill_list=snapshot,adb_path=self.dev.adb,target=target,observed_identity=identity,
             rules=self.skill_rules(),on_batch=progress,
             spend_down=self.plan.get('spend_down') is True,
+            resume_from_skills=resume_from_skills,
             retry_unconfirmed=getattr(self,'retry_unconfirmed',False))
         if code or not report.get('ready_to_finish'):
             msg=report.get('stop_reason','未收到可确认回执')
             self.log.event('skill-block',reason=msg)
+            if 'race_skill_preference_failed:' in msg:
+                stage = f'第 {int(active_batch[0][6:])} 批' if active_batch else '本批'
+                detail = '组合计算达到上限' if msg.endswith(':optimizer_state_limit_exceeded') else '购技计划未生成'
+                raise Hold(f'{stage}学技{detail}，本批未提交购买，已保留此前回执')
+            if resume_from_skills and ('terminal_skill_pending_requires_review' in msg
+                    or 'terminal_skill_readonly_resume_unverified' in msg):
+                raise Hold('未核实本局上次学技是否仅扫描，请检查已学技能和剩余 Pt，不会重复购买')
             if active_batch and msg == ('terminal_skill_stopped:ValueError:terminal_skill_worker_failed:'
                                         'ValueError:fresh_terminal_not_verified'):
                 batch, started = active_batch
@@ -174,6 +182,14 @@ class TerminalSkills:
                 raise Hold(f'第 {int(batch[6:])} 批学技前{detail}，已保留购买回执')
             raise Hold('共用学技暂未完成，已保留现场和购买回执')
         if report.get('ready_reason')=='degraded_terminal_skill_selection_skipped':
+            diag = report.get('selection_diagnostics')
+            if isinstance(diag, dict):
+                self.log.event('skill-selection-diag', **{
+                    k: diag[k] for k in ('code', 'stage', 'batch', 'skill_name',
+                                         'expected_pt', 'observed_pt', 'retry_count',
+                                         'undo_status', 'excluded_count')
+                    if k in diag
+                })
             if report.get('unconfirmed_retry_available') is True:
                 raise Hold('已撤销勾选且 Pt 未扣。点「继续原局」或「继续本轮」可核对余额并重扫一次')
             if report.get('unconfirmed_recoveries'):

@@ -567,7 +567,7 @@ class Skills(TerminalSkills):
             rules['groundwork_gate'] = {'enabled': False}
         return rules
 
-    def run_terminal_session(self, p):
+    def run_terminal_session(self, p, *, resume_from_skills=False):
         learn = self.log.root / 'learn'
         resuming = bool(self.state.get('skills_started')) or learn.exists()
         self._terminal_page = p
@@ -584,7 +584,7 @@ class Skills(TerminalSkills):
                     from .ue_panel import observe
                     p=observe(self,p)
                     self._terminal_page=p
-            done=super().run_terminal_session(p)
+            done=super().run_terminal_session(p, resume_from_skills=resume_from_skills)
             if done and self.plan.get('uaf_parent_ue_finish') is True and self.plan.get('mode')=='parent':
                 from .ue_panel import receipt
                 audit=receipt(learn)

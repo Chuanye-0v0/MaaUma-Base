@@ -5,18 +5,25 @@ MaaUma 是面向《闪耀！优俊少女》国服的 Windows 桌面工具，支�
 **UAF 育成**　日活「开种」使用游戏内自主训练。要选择育成策略，请打开「育成中心 → 育成配置 → 目标与策略」。
 
 <!-- stable-downloads -->
-**社区版 v0.8.45**　[GitHub 完整包](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.45/maauma-community-0.8.45-windows-x64.zip) · [国内备用完整包](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.45/maauma-community-0.8.45-windows-x64.zip) · [更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.45) · [SHA-256 校验](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.45/SHA256SUMS.txt)
+**社区版 v0.8.45** · [更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.45)
+
+**已安装 0.8 系列？优先在客户端更新。** 打开「系统设置 → 更新与反馈」，点击「检查并准备更新」。默认优先下载增量补丁，没有匹配的补丁时自动下载完整包。任务结束后点击「安装并重开」。
+
+**首次安装或手动迁移**　[Windows x64 完整包（GitHub）](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.45/maauma-community-0.8.45-windows-x64.zip) · [SHA-256 校验](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.45/SHA256SUMS.txt)
+
+<details>
+<summary>GitHub 完整包下载失败？展开备用下载</summary>
+
+可改用[国内备用完整包](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.45/maauma-community-0.8.45-windows-x64.zip)。两个下载地址提供同一份文件。
+
+</details>
 <!-- /stable-downloads -->
 
 ## 安装与更新
 
 **MaaUma 免费使用，更新无需 CDK。** 从 0.8.43 起，社区版的「自动」渠道优先从 GitHub 获取更新目录、增量补丁和完整包。GitHub 连不上时会尝试腾讯云备用线路。
 
-| 当前情况 | 操作 |
-| --- | --- |
-| 第一次使用，或版本早于 0.8.0 | 下载上方的 Windows x64 完整包，解压到新的可写目录，双击 `打开MaaUma.cmd`。迁移前请保留旧目录。 |
-| 已安装 0.8 系列社区版 | 进入「系统设置 → 更新与反馈」，点击「检查并准备更新」。任务运行时可以下载，等任务结束后再点「安装并重开」。 |
-| 无法在线更新 | 在[最新正式版](https://github.com/Chuanye-0v0/MaaUma-Base/releases/latest)下载 Windows x64 完整包，或使用上方的国内备用完整包。解压到新目录后导入本地设置。 |
+**首次安装、版本早于 0.8.0 或无法在线更新**　下载上方的 Windows x64 完整包，解压到新的可写目录，双击 `打开MaaUma.cmd`。迁移时保留旧目录，按下方的[手动迁移](#手动迁移)说明导入设置。
 
 **旧版升级**　继续使用原更新入口即可。装好 0.8.43 后，新线路在下次检查更新时生效。手动选过下载渠道的用户会保留原设置。如需切换，请在「系统设置 → 更新与反馈 → 更新设置 → 下载渠道」选择「自动（GitHub 优先，COS 备用）」，再点「保存设置」。腾讯云线路自 0.8.43 正式发布起至少保留两周，期满先复核，切换时间另行通知。
 

@@ -1,80 +1,158 @@
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Presenters;
-using Avalonia.Controls.Primitives;
-using Avalonia.Markup.Xaml;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MFAAvalonia.Configuration;
 using MFAAvalonia.Helper;
+using MFAAvalonia.Views.Pages;
 using MFAAvalonia.Views.UserControls;
-using MFAAvalonia.Views.UserControls.Settings;
+using SukiUI.Controls;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading.Tasks;
-using SukiUI.Controls;
+using UmaCutPanel;
 
 namespace MFAAvalonia.Views.Mobile;
 
 public partial class RootViewContent : UserControl
 {
+    // A single marker across instances and subsequent updates. The old MFA tutorial
+    // does not cover these pages and must not suppress this tour on upgrade.
+    internal const string TourKey = "MaaUma.Tour.0846";
+    private bool _automaticLaunch;
+
     public RootViewContent()
     {
         InitializeComponent();
         Loaded += OnLoaded;
     }
 
+    internal static bool IsInteractiveLaunch(bool autoStart, bool quitAfterRun, bool globalStart,
+        bool suppressConfiguredStart, string beforeTask) =>
+        !autoStart && !quitAfterRun && (suppressConfiguredStart ||
+            (!globalStart && !beforeTask.Contains("Startup", StringComparison.OrdinalIgnoreCase)));
+
     private void OnLoaded(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         Loaded -= OnLoaded;
+        static bool Flag(string key) => bool.TryParse(GlobalConfiguration.GetValue(key), out var v) && v;
+        if (!AppRuntime.IsNewInstance || !IsInteractiveLaunch(AppRuntime.IsAutoStart, AppRuntime.QuitAfterRun,
+                Flag(ConfigurationKeys.GlobalStartEnabled), Flag(ConfigurationKeys.NoAutoStart),
+                ConfigurationManager.CurrentInstance.GetValue(ConfigurationKeys.BeforeTask, "None"))) return;
 
-        if (!AppRuntime.IsNewInstance) return;
-
-        var completed = ConfigurationManager.Current.GetValue(
-            ConfigurationKeys.HasCompletedFirstUseTutorial, false);
-        if (completed) return;
-
-        DispatcherHelper.RunOnMainThread(async () =>
+        Dispatcher.UIThread.Post(() =>
         {
-            await WaitForControlReady("TopToolbar", maxRetries: 30, delayMs: 200);
-            TryStartTutorial();
-        });
+            if (IsLoaded && !_automaticLaunch) OnManualOpen();
+        }, DispatcherPriority.Loaded);
     }
 
-    private async Task WaitForControlReady(string controlName, int maxRetries, int delayMs)
+    internal void YieldToAutomaticStart()
     {
-        for (int i = 0; i < maxRetries; i++)
+        _automaticLaunch = true;
+        this.FindControl<TeachingTipOverlay>("TutorialOverlay")?.AbortTutorial();
+    }
+
+    internal void OnManualOpen()
+    {
+        _automaticLaunch = false;
+        if (GlobalConfiguration.GetValue(TourKey) != "done") TryStartTutorial();
+    }
+
+    public void TryStartTutorial()
+    {
+        var overlay = this.FindControl<TeachingTipOverlay>("TutorialOverlay");
+        var menu = this.FindControl<SukiSideMenu>("MainSidebar");
+        if (overlay == null || menu == null || overlay.IsRunning) return;
+
+        var pages = menu.Items.OfType<SukiSideMenuItem>().ToList();
+        var pacer = pages.FirstOrDefault(i => i.PageContent is MaaUmaPacerPage);
+        var center = pacer?.PageContent as MaaUmaPacerPage;
+        var settings = menu.FooterMenuItems?.OfType<SukiSideMenuItem>().FirstOrDefault(i => i.PageContent is SettingsView);
+        var home = pages.FirstOrDefault(i => i.PageContent is InstanceContainerView);
+        var planning = pages.FirstOrDefault(i => i.PageContent is UmaParentWorkspacePage);
+        bool Busy() => center?.RuntimeView.IsRunActive == true || Instances.InstanceTabBarViewModel.Tabs.Any(tab =>
+            tab.TaskQueueViewModel is { } queue && (queue.IsRunning || queue.Processor.IsTaskRunActive));
+
+        void Navigate(string section)
         {
-            await Task.Delay(delayMs);
-            var control = FindDescendantByName<Control>(this, controlName);
-            if (control != null && control.Bounds.Width > 1 && control.Bounds.Height > 1)
-                return;
+            var page = section switch
+            {
+                "Settings" => settings,
+                "Daily" => home,
+                "Planning" => planning,
+                _ => pacer
+            };
+            if (page == null) return;
+            menu.SelectedItem = page;
+            if (page == pacer && center?.Content is PacerCenterLayout layout)
+                layout.ShowTourSection(section);
         }
+
+        var required = GlobalConfiguration.GetValue(TourKey) != "done";
+        overlay.StartTutorial(TourSteps(Navigate, menu), required,
+            completed: () => { if (required) GlobalConfiguration.SetValue(TourKey, "done"); },
+            shouldYield: Busy);
     }
 
-    #region Navigation Helpers
-
-    private SukiSideMenu? GetSideMenu()
+    internal static List<TutorialStep> TourSteps(Action<string> navigate, Control host)
     {
-        return this.GetVisualDescendants().OfType<SukiSideMenu>().FirstOrDefault();
-    }
-
-    private void NavigateToSettings()
-    {
-        var sideMenu = GetSideMenu();
-        var settingsItem = sideMenu?.FooterMenuItems?.OfType<SukiSideMenuItem>().FirstOrDefault();
-        if (settingsItem != null && sideMenu != null)
-            sideMenu.SelectedItem = settingsItem;
-    }
-
-    private void NavigateToHome()
-    {
-        var sideMenu = GetSideMenu();
-        var homeItem = sideMenu?.Items.OfType<SukiSideMenuItem>().FirstOrDefault();
-        if (homeItem != null && sideMenu != null)
-            sideMenu.SelectedItem = homeItem;
+        Control? Find(string name)
+        {
+            var visible = host.GetVisualDescendants().OfType<Control>()
+                .Where(c => c.Name != null && c.IsEffectivelyVisible && c.Bounds.Width > 0);
+            // Cut-only plans have no calendar. Keep the selected plan intact.
+            var target = name switch
+            {
+                "PacerConfigTabRaces" => visible.FirstOrDefault(c => c.Name!.EndsWith("_RaceRetryCard", StringComparison.Ordinal)),
+                "PacerConfigTabSkills" => visible.FirstOrDefault(c => c.Name == "ArcTerminalImportAndUse"),
+                _ => null
+            };
+            return target ?? visible.FirstOrDefault(c => c.Name == name) ??
+                (name.StartsWith("PacerConfigTab", StringComparison.Ordinal)
+                    ? visible.FirstOrDefault(c => c.Name == "PacerConfigTabBar") : null);
+        }
+        TutorialStep Step(string page, string anchor, string title, string text) => new()
+        {
+            Title = title, Description = text,
+            OnEnter = () => navigate(page), FindTarget = () => Find(anchor),
+            CutoutPadding = new Thickness(3)
+        };
+        return
+        [
+            Step("Settings", "MaaUmaSystemDevice", "先选模拟器",
+                "日活和育成共用当前设备。先确认实例和端口，游戏用 720 × 1280 竖屏。跟着引导看一遍即可，途中不会启动任务。"),
+            Step("Daily", "TaskListHeaderButtons", "今天要做哪些日活？",
+                "在任务列表勾选要做的项目，拖动调整顺序。点每项旁边的齿轮检查次数和补给，尤其是开种、收菜和比赛。"),
+            Step("Overview", "Nav_运行总览", "新开局还是接着跑？",
+                "运行总览会显示当前批次、回合和最近操作。暂停后用「继续本轮」接回原局。新开局先到育成配置选方案。"),
+            Step("Deck", "PacerConfigTabDeck", "选马娘、亲代和支援卡",
+                "先选剧本和用途，再核对衣装、亲代和支援卡。需要借用时，记得检查借用次数和好友位。"),
+            Step("Strategy", "PacerConfigTabStrategy", "定下育成目标",
+                "按这局的用途选基础策略。第一次可以沿用默认设置，换方案时再核对一次目标和策略。"),
+            Step("Cycle", "PacerConfigTabCycle", "跑几局，用多少补给？",
+                "确认局数和停止条件。只勾选允许使用的补给并设置上限，导入别人的方案后也要亲自核对。"),
+            Step("Events", "PacerConfigTabEvents", "遇到分支怎么选？",
+                "想拿特定技能，可以给关键事件指定选项。手动指定优先，其余交给自动判断。事件偏好和实际购买技能分开设置。"),
+            Step("Library", "Nav_技能清单", "给技能排个顺序",
+                "在技能清单里按优先级分档，保存后可供多套方案使用。手里已有清单文件？下一页可以直接导入并选用。"),
+            Step("Skills", "PacerConfigTabSkills", "学技能和重抽因子",
+                "在「学技与收尾」选终局清单、截止档和补学方式。空清单会跳过购买。种马方案的因子重抽也在本页，记得核对次数和消耗。"),
+            Step("Races", "PacerConfigTabRaces", "排赛程，设重赛闹钟",
+                "在「赛程与跑法」选加赛、指定跑法，再设置哪些比赛失利时用闹钟和使用上限。只刷开局的方案在「育成条件」设置闹钟。"),
+            Step("Review", "Nav_复盘与反馈", "这局做了什么？",
+                "按角色或日期找到记录，查看每回合的决定、可学和已学技能、因子对比。提交反馈前先检查脱敏预览。"),
+            Step("Tools", "Nav_策略与权重", "需要细调时再来",
+                "高级工具可以调整策略权重。第一次使用保留原设置即可，熟悉复盘后再按需要调整。"),
+            Step("Planning", "ParentWorkspaceTabs", "资料与规划",
+                "在这里查资料、做规划。切换账号时先核对当前选择，避免把不同账号的资料混在一起。"),
+            Step("Settings", "MaaUmaNotificationToken", "离开电脑也能收到提醒",
+                "在消息推送里设置要接收的通知。需要用 PushPlus 时，保存自己的令牌后可以发测试通知。"),
+            Step("Settings", "MaaUmaUpdateGroup", "保持客户端更新",
+                "平时优先用客户端增量更新。GitHub 可免费使用，Mirror 酱是可选加速。遇到问题时记下版本和最近操作。"),
+            Step("Overview", "PacerGettingStartedTopBtn", "准备好了",
+                "完成后回到运行总览。需要再看时，打开左下角「新手指南」里的「重看功能引导」。开始前再核对一次设备、方案和消耗。")
+        ];
     }
 
     private void SwitchToDarkTheme(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
@@ -85,364 +163,5 @@ public partial class RootViewContent : UserControl
     private void SwitchToLightTheme(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         Instances.GuiSettingsUserControlModel.BaseTheme = ThemeVariant.Light;
-    }
-
-    #endregion
-
-    #region Control Finders
-
-    private Control? FindTaskListHeaderButton(int index)
-    {
-        var panel = FindDescendantByName<StackPanel>(this, "TaskListHeaderButtons");
-        if (panel == null) return null;
-        var buttons = panel.Children.OfType<Button>().ToList();
-        return index < buttons.Count ? buttons[index] : null;
-    }
-
-    private Control? FindLogExportButton()
-    {
-        var logCard = FindDescendantByName<Control>(this, "LogCard");
-        if (logCard == null) return null;
-        // The export button is the first Button inside LogCard's HeaderActions StackPanel
-        var headerPanels = logCard.GetVisualDescendants().OfType<StackPanel>()
-            .Where(sp => sp.Parent is ContentPresenter || sp.Classes.Contains("HeaderActions"))
-            .ToList();
-        foreach (var panel in logCard.GetVisualDescendants().OfType<StackPanel>())
-        {
-            var buttons = panel.Children.OfType<Button>().ToList();
-            if (buttons.Count >= 2)
-            {
-                // Found the header actions panel with export + clear buttons
-                return buttons[0]; // Export button
-            }
-        }
-        return null;
-    }
-
-    private Control? FindStartupSettingsControl()
-    {
-        return FindDescendantOfType<StartSettingsUserControl>(this);
-    }
-
-    private Control? FindBeforeAfterTaskControl()
-    {
-        var startSettings = FindDescendantOfType<StartSettingsUserControl>(this);
-        if (startSettings == null) return null;
-        // The first GlassCard contains BeforeTask and AfterTask ComboBoxes
-        return startSettings.GetVisualDescendants().OfType<GlassCard>().FirstOrDefault();
-    }
-
-    private Control? FindSoftwarePathControl()
-    {
-        var startSettings = FindDescendantOfType<StartSettingsUserControl>(this);
-        if (startSettings == null) return null;
-        // Find the GlassCard containing SoftwarePath by looking for the TextBox bound to it
-        foreach (var card in startSettings.GetVisualDescendants().OfType<GlassCard>())
-        {
-            var hasPath = card.GetVisualDescendants().OfType<TextBox>()
-                .Any(tb => tb.GetValue(TextBox.TextProperty) != null || tb.Width is 215); // SoftwarePath TextBox has Width=215 inside this card
-            var hasNumeric = card.GetVisualDescendants().OfType<NumericUpDown>().Any();
-            if (hasPath && hasNumeric)
-                return card;
-        }
-        return startSettings;
-    }
-
-    private Control? FindFirstTaskCheckBox()
-    {
-        var taskListBox = FindDescendantByName<ListBox>(this, "TaskListBox");
-        if (taskListBox == null) return null;
-        // Find the first visible CheckBox inside the TaskListBox
-        return taskListBox.GetVisualDescendants()
-            .OfType<CheckBox>()
-            .FirstOrDefault(cb => cb.IsVisible && cb.Bounds.Width > 1);
-    }
-
-    private Control? FindFirstTaskListBoxItem()
-    {
-        var taskListBox = FindDescendantByName<ListBox>(this, "TaskListBox");
-        if (taskListBox == null) return null;
-        // Find the first visible ListBoxItem
-        return taskListBox.GetVisualDescendants()
-            .OfType<ListBoxItem>()
-            .FirstOrDefault(item => item.IsVisible && item.Bounds.Width > 1);
-    }
-
-    #endregion
-
-    public void TryStartTutorial()
-    {
-        try
-        {
-            var overlay = this.FindControl<TeachingTipOverlay>("TutorialOverlay");
-            if (overlay == null) return;
-
-            // Always start from the home page
-            NavigateToHome();
-
-            var root = this;
-
-            var steps = new List<TutorialStep>();
-
-            // === Home Page Steps ===
-
-            // Step 1: Toolbar overview
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepConnectTitle,
-                DescriptionKey = LangKeys.TutorialStepConnectDesc,
-                FindTarget = () => FindDescendantByName<Control>(root, "TopToolbar"),
-                PreferredPlacement = TipPlacement.Bottom,
-                CutoutPadding = new Thickness(12, 8, 12, 8)
-            });
-
-            // Step 2: Resource selector (adaptive: wide/compact)
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepResourceTitle,
-                DescriptionKey = LangKeys.TutorialStepResourceDesc,
-                FindTarget = () => FindAdaptiveControl("ResourceSelectorPanel", "ResourceSelectorPanelCompact"),
-                PreferredPlacement = TipPlacement.Bottom
-            });
-
-            // Step 3: Controller type (adaptive: wide/compact)
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepControllerTitle,
-                DescriptionKey = LangKeys.TutorialStepControllerDesc,
-                FindTarget = () => FindAdaptiveControl("ControllerSelectorPanel", "ControllerSelectorPanelCompact"),
-                PreferredPlacement = TipPlacement.Bottom
-            });
-
-            // Step 4: Device selection (adaptive: wide/compact)
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepDeviceTitle,
-                DescriptionKey = LangKeys.TutorialStepDeviceDesc,
-                FindTarget = () => FindAdaptiveControl("DeviceSelectorPanel", "DeviceSelectorPanelCompact"),
-                PreferredPlacement = TipPlacement.Bottom
-            });
-
-            // Step 5: Connection buttons (adaptive: wide/compact)
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepConnectionTitle,
-                DescriptionKey = LangKeys.TutorialStepConnectionDesc,
-                FindTarget = () => FindAdaptiveControl("ConnectionButtonsPanel", "ConnectionButtonsPanelCompact"),
-                PreferredPlacement = TipPlacement.Bottom
-            });
-
-            // Step 6: Task list card overview
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepAddTaskTitle,
-                DescriptionKey = LangKeys.TutorialStepAddTaskDesc,
-                FindTarget = () => FindDescendantByName<Control>(root, "TaskListCard"),
-                PreferredPlacement = TipPlacement.Top
-            });
-
-            // Step 7: SelectAll / DeselectAll buttons
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepSelectAllTitle,
-                DescriptionKey = LangKeys.TutorialStepSelectAllDesc,
-                FindTarget = () => FindTaskListHeaderButton(0),
-                PreferredPlacement = TipPlacement.Bottom,
-                CutoutPadding = new Thickness(4, 4, 50, 4) // extend right to cover DeselectAll
-            });
-
-            // Step 8: AddTask / Reset buttons
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepAddTaskBtnTitle,
-                DescriptionKey = LangKeys.TutorialStepAddTaskBtnDesc,
-                FindTarget = () => FindTaskListHeaderButton(2),
-                PreferredPlacement = TipPlacement.Bottom,
-                CutoutPadding = new Thickness(4, 4, 50, 4) // extend right to cover Reset
-            });
-
-            // Step 9: Start task button
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepResetTaskTitle,
-                DescriptionKey = LangKeys.TutorialStepResetTaskDesc,
-                FindTarget = () => FindAdaptiveControl("TaskToggleBorder", "TaskToggleBorder1"),
-                PreferredPlacement = TipPlacement.Bottom,
-                CutoutPadding = new Thickness(4)
-            });
-
-            // Step 10: Checkbox interaction tips (target the first checkbox)
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepTaskInteractTitle,
-                DescriptionKey = LangKeys.TutorialStepTaskInteractDesc,
-                FindTarget = () => FindFirstTaskCheckBox(),
-                PreferredPlacement = TipPlacement.Right,
-                CutoutPadding = new Thickness(4)
-            });
-
-            // Step 11: Task item right-click tips (target the first ListBoxItem)
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepTaskItemTipTitle,
-                DescriptionKey = LangKeys.TutorialStepTaskItemTipDesc,
-                FindTarget = () => FindFirstTaskListBoxItem(),
-                PreferredPlacement = TipPlacement.Right,
-                CutoutPadding = new Thickness(4)
-            });
-
-            // Step 12: Task settings card
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepTaskOptionsTitle,
-                DescriptionKey = LangKeys.TutorialStepTaskOptionsDesc,
-                FindTarget = () => FindDescendantByName<Control>(root, "SettingCard"),
-                PreferredPlacement = TipPlacement.Top
-            });
-
-            // Step 13: Log card
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepLogTitle,
-                DescriptionKey = LangKeys.TutorialStepLogDesc,
-                FindTarget = () => FindDescendantByName<Control>(root, "LogCard"),
-                PreferredPlacement = TipPlacement.Top
-            });
-
-            // Step 14: Export log button
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepExportLogTitle,
-                DescriptionKey = LangKeys.TutorialStepExportLogDesc,
-                FindTarget = () => FindLogExportButton(),
-                PreferredPlacement = TipPlacement.Bottom,
-                CutoutPadding = new Thickness(6)
-            });
-
-            // Step 15: Instance tab bar (multi-config)
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepMultiConfigTitle,
-                DescriptionKey = LangKeys.TutorialStepMultiConfigDesc,
-                FindTarget = () => FindDescendantOfType<InstanceTabBar>(root),
-                PreferredPlacement = TipPlacement.Bottom
-            });
-
-            // Step 16: Settings sidebar icon
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepSettingsTitle,
-                DescriptionKey = LangKeys.TutorialStepSettingsDesc,
-                FindTarget = () =>
-                {
-                    var sideMenu = root.GetVisualDescendants()
-                        .OfType<SukiSideMenu>()
-                        .FirstOrDefault();
-                    return sideMenu?.FooterMenuItems?.OfType<SukiSideMenuItem>().FirstOrDefault();
-                },
-                PreferredPlacement = TipPlacement.Right
-            });
-
-            // Step 17: Settings page overview (navigate to settings)
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepSettingsPageTitle,
-                DescriptionKey = LangKeys.TutorialStepSettingsPageDesc,
-                FindTarget = () => FindDescendantByName<Control>(root, "SettingsLayout"),
-                PreferredPlacement = TipPlacement.Left,
-                OnEnter = () => NavigateToSettings(),
-                OnLeave = () => NavigateToHome()
-            });
-
-            // Step 18: Startup settings section
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepStartupSettingsTitle,
-                DescriptionKey = LangKeys.TutorialStepStartupSettingsDesc,
-                FindTarget = () => FindStartupSettingsControl(),
-                PreferredPlacement = TipPlacement.Left,
-                OnEnter = () => NavigateToSettings(),
-                OnLeave = () => NavigateToHome()
-            });
-
-            // Step 19: Before/After task actions (first GlassCard)
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepBeforeAfterTaskTitle,
-                DescriptionKey = LangKeys.TutorialStepBeforeAfterTaskDesc,
-                FindTarget = () => FindBeforeAfterTaskControl(),
-                PreferredPlacement = TipPlacement.Left,
-                OnEnter = () => NavigateToSettings(),
-                OnLeave = () => NavigateToHome()
-            });
-
-            // Step 20: Software path suggestion
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepSoftwarePathTitle,
-                DescriptionKey = LangKeys.TutorialStepSoftwarePathDesc,
-                FindTarget = () => FindSoftwarePathControl(),
-                PreferredPlacement = TipPlacement.Left,
-                OnEnter = () => NavigateToSettings(),
-                OnLeave = () => NavigateToHome()
-            });
-
-            // Step 21: Re-watch tutorial hint (navigate to settings → about)
-            steps.Add(new TutorialStep
-            {
-                TitleKey = LangKeys.TutorialStepRewatchTitle,
-                DescriptionKey = LangKeys.TutorialStepRewatchDesc,
-                FindTarget = () =>
-                {
-                    var card = FindDescendantByName<Control>(root, "TutorialCard");
-                    card?.BringIntoView();
-                    return card;
-                },
-                PreferredPlacement = TipPlacement.Top,
-                OnEnter = () => NavigateToSettings(),
-                OnLeave = () => NavigateToHome()
-            });
-
-            overlay.StartTutorial(steps);
-        }
-        catch (Exception ex)
-        {
-            LoggerHelper.Error($"启动新手引导失败：原因={ex.Message}", ex);
-        }
-    }
-
-    /// <summary>
-    /// Finds a visible control by name, trying the compact variant if the primary one is hidden.
-    /// This handles the wide/compact responsive layout in TaskQueueView.
-    /// </summary>
-    private Control? FindAdaptiveControl(string wideName, string compactName)
-    {
-        // Use IsEffectivelyVisible to check the entire visual tree (including parent visibility)
-        // IsVisible only checks the control's own property, not ancestors
-        var wide = FindDescendantByName<Control>(this, wideName);
-        if (wide != null && wide.IsEffectivelyVisible && wide.Bounds.Width > 1)
-            return wide;
-
-        var compact = FindDescendantByName<Control>(this, compactName);
-        if (compact != null && compact.IsEffectivelyVisible && compact.Bounds.Width > 1)
-            return compact;
-
-        // Fallback: return whichever exists
-        return compact ?? wide;
-    }
-
-    private static T? FindDescendantByName<T>(Control root, string name) where T : Control
-    {
-        foreach (var child in root.GetVisualDescendants())
-        {
-            if (child is T control && control.Name == name)
-                return control;
-        }
-        return null;
-    }
-
-    private static T? FindDescendantOfType<T>(Control root) where T : Control
-    {
-        return root.GetVisualDescendants().OfType<T>().FirstOrDefault();
     }
 }

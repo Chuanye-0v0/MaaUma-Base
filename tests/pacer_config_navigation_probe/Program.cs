@@ -442,6 +442,7 @@ if(args.Contains("--uaf-race-styles") || args.Contains("--uaf-events") || args.C
         T BySuffix<T>(string suffix) where T:Control=>edit.GetLogicalDescendants().OfType<T>().Single(x=>x.Name?.EndsWith(suffix,StringComparison.Ordinal)==true);
         BySuffix<CheckBox>("tp_items_enabled").IsChecked=true;
         BySuffix<NumericUpDown>("max_tp_items").Value=2;
+        edit=new UmaWorkflowRunConfigurationEditor(changed, value=>changed=value,section:"mid_skills");
         BySuffix<ComboBox>("FactorProfile").SelectedIndex=1;
         BySuffix<Avalonia.Controls.Primitives.ToggleButton>("FactorTp").IsChecked=true;
         var saved=(JObject)rawBuilds[0].DeepClone();
@@ -452,6 +453,22 @@ if(args.Contains("--uaf-race-styles") || args.Contains("--uaf-events") || args.C
               (string?)allowed.SelectToken("factor_plan.factor_profile.id")=="local" &&
               (int?)allowed.SelectToken("factor_plan.tp_budget")==30 && (int?)allowed.SelectToken("factor_plan.jewel_budget")==0,
               "Explicit local reauthorization survives save, reopen and launch");
+        var finish=BySuffix<ComboBox>("_terminal_skills");
+        finish.SelectedIndex=2;
+        Check((bool?)changed.SelectToken(path+".terminal_skills")==false,"manual finish suspends the reroll plan");
+        finish.SelectedIndex=0;
+        Check(BySuffix<Avalonia.Controls.Primitives.ToggleButton>("FactorTp").IsChecked!=true &&
+              (int?)changed.SelectToken(path+".factor_plan.tp_budget")==0,"switching back does not revive spending");
+        BySuffix<Avalonia.Controls.Primitives.ToggleButton>("MidSkillEnabled").IsChecked=true;
+        BySuffix<CheckBox>("MidSkillFullDiscountEnabled").IsChecked=true;
+        BySuffix<CheckBox>("MidSkillSupportUniqueEnabled").IsChecked=true;
+        Check(edit.TryCommitPending(),"conditional learning can be saved without adding a date");
+        UmaWorkflowLibraryModel.CaptureV2(saved,purpose,changed);
+        var savedTriggerPlan=UmaWorkflowLibraryModel.CompileV2(JObject.Parse(saved.ToString()),purpose);
+        var triggers=FreezeRequest(savedTriggerPlan)["mid_skill_learning"] as JObject;
+        Check((bool?)triggers?["enabled"]==true && (bool?)triggers?["full_discount_trigger"]?["enabled"]==true &&
+              (int?)triggers?["full_discount_trigger"]?["min_discount"]==40 &&
+              (bool?)triggers?["support_unique_trigger"]?["enabled"]==true,"event flags survive save, reopen and launch");
         return;
     }
     if(args.Contains("--uaf-events"))
@@ -667,12 +684,14 @@ parentBuild["purpose_id"]="parent_career";parentBuild["scenario_id"]="larc";
 parentBuild["recipe"]!["setup"]!["character_id"]="100601";
 parentBuild["recipe"]!["setup"]!["character_name"]="小栗帽";
 parentBuild["recipe"]!["setup"]!["support_deck"]=7;
+if(args.Contains("--tour-0846"))parentBuild["scenario_id"]="uaf";
 library.LoadLibrary(new JObject {
     ["schema_version"] = UmaWorkflowLibraryModel.SchemaV2, ["revision"] = 0, ["builds"] = new JArray(build,parentBuild),
     ["selected_build_id"] = build["id"]!.DeepClone(), ["selected_mode_id"] = "direct_career"
 }, new JObject());
 Check(library.LibraryReady, "Loaded in-memory workflow");
-var window = new Window { Content = layout, Width = 1250, Height = 900 };
+var tourOverlay = args.Contains("--tour-0846") ? new MFAAvalonia.Views.UserControls.TeachingTipOverlay() : null;
+var window = new Window { Content = tourOverlay == null ? layout : new Grid { Children={layout,tourOverlay} }, Width = 1250, Height = 900 };
 static void Check(bool condition, string description)
 {
     if (!condition) throw new InvalidOperationException(description);
@@ -705,6 +724,105 @@ var scenarioPicker=Find<ComboBox>("WorkflowScenario");
 Check(!Find<Control>("WorkflowLibraryMode").IsEffectivelyVisible && scenarioPicker.ItemCount==2
     && planPicker.SelectedItem?.ToString()?.Contains("常规")==true,"Three selectors with plan type");
 var original=library.ReadLibraryDraft();
+if (args.Contains("--tour-0846"))
+{
+    const BindingFlags Static = BindingFlags.Static|BindingFlags.NonPublic;
+    var shellType=typeof(MFAAvalonia.Views.Mobile.RootViewContent);
+    var gate=shellType.GetMethod("IsInteractiveLaunch",Static)!;
+    bool Manual(bool auto=false,bool quit=false,bool global=false,bool suppress=false,string before="None") =>
+        (bool)gate.Invoke(null,[auto,quit,global,suppress,before])!;
+    Check(Manual() && !Manual(auto:true) && !Manual(quit:true) && !Manual(global:true)
+        && !Manual(before:"StartupScriptOnly") && !Manual(before:"StartupSoftwareAndScript")
+        && Manual(global:true,suppress:true) && !Manual(auto:true,suppress:true),"manual, CLI and configured startup gates");
+    Check((string?)shellType.GetField("TourKey",Static)!.GetRawConstantValue()=="MaaUma.Tour.0846","upgrade marker independent of MFA guide");
+    scenarioPicker.SelectedIndex=1;Flush();
+    planPicker.SelectedItem=planPicker.Items.Cast<object>().First(p=>p.ToString()!.StartsWith("〔种马〕"));Flush();
+    Check((string?)library.ReadSelectedDocument()["purpose_id"]=="parent_career" &&
+          (string?)library.ReadSelectedDocument()["scenario_id"]=="uaf","UAF parent fixture");
+    var originalTourDraft=library.ReadLibraryDraft().DeepClone();
+    var show=(Action<string>)layoutType.GetProperty("ShowTourSection",Private)!.GetValue(layout)!;
+    var route="";
+    var outside=new HashSet<string>{"Daily","Settings","Planning"};
+    Action<string> go=page=>{route=page;if(!outside.Contains(page))show(page);};
+    Func<string,Control?> lookup=name=>layout.GetVisualDescendants().OfType<Control>()
+        .FirstOrDefault(c=>c.Name==name && c.IsEffectivelyVisible && c.Bounds.Width>0);
+    var steps=(List<MFAAvalonia.Views.UserControls.TutorialStep>)shellType.GetMethod("TourSteps",Static)!.Invoke(null,[go,layout])!;
+    Check(steps.Count>=12 && steps.All(s=>s.Title.Length>0 && s.Description.Length>0),"guided steps include copy");
+    var tip=tourOverlay!;
+    Button ActionButton(string id)=>tip.FindControl<Button>(id)!;
+    void Press(string id){ActionButton(id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Flush();}
+    void Shot(string filename){
+        if(!args.Contains("--render"))return;
+        for(var i=0;i<4;i++){AvaloniaHeadlessPlatform.ForceRenderTimerTick(2);Flush();}
+        using var warm=window.CaptureRenderedFrame();
+        Flush();
+        using var shot=window.CaptureRenderedFrame()!;
+        shot.Save(Path.Combine(output,filename+".png"));
+    }
+    int completed=0;
+    bool busy=true;
+    void Start(bool required=true){tip.StartTutorial(steps,required,()=>completed++,()=>busy);Flush();}
+    Start();
+    Check(!tip.IsRunning && completed==0,"active task bypasses without completion");
+    busy=false;Start();
+    Check(tip.IsRunning && !ActionButton("CloseButton").IsVisible && !ActionButton("PrevButton").IsVisible &&
+          route=="Settings","mandatory first page with no skip");
+    Press("CloseButton");
+    Check(tip.IsRunning && stepVisible(),"unavailable anchor leaves usable next button");
+    bool stepVisible(){
+        var card=tip.FindControl<Border>("TipBorder")!;
+        var pos=card.TranslatePoint(new Point(),window);
+        return pos.HasValue && pos.Value.X>=0 && pos.Value.Y>=0 &&
+            pos.Value.X+card.Bounds.Width<=window.Bounds.Width+1 && pos.Value.Y+card.Bounds.Height<=window.Bounds.Height+1;
+    }
+    Press("NextButton");Press("PrevButton");
+    Check(route=="Settings","previous goes back to first page");
+    busy=true;Press("NextButton");busy=false;
+    Check(!tip.IsRunning && completed==0,"automation interrupts without completing");
+    Start();tip.AbortTutorial();Flush();
+    Check(!tip.IsRunning && completed==0,"aborted tour reopens");
+    Start();
+    for (int i=0;i<steps.Count;i++){
+        var step=steps[i];
+        Check(tip.IsRunning && stepVisible() && tip.FindControl<TextBlock>("TipTitle")!.Text!.Contains(step.Title),
+            "tour step "+(i+1)+" "+route);
+        if(!outside.Contains(route))Check(step.FindTarget!()!=null,"live anchor "+route);
+        if(route=="Skills"){
+            Check(step.FindTarget!()?.Name=="ArcTerminalImportAndUse","tour points at the list import action");
+            Check(lookup("WorkflowConfig_default_career_FactorSettingCard")!=null && lookup("WorkflowConfig_default_career_SkillTimingCard")!=null,
+                "skill plan and rerolls share the UAF page");
+            Shot("tour-skills");
+        }
+        if(route=="Races"){
+            Check(step.FindTarget!()?.Name?.EndsWith("_RaceRetryCard")==true,"tour points at clock settings");
+            Check(lookup("WorkflowConfig_default_career_RaceRetryCard")!=null && lookup("WorkflowConfig_default_career_RaceCalendar")!=null,
+                "clock and calendar share the UAF page");
+            Shot("tour-races");
+        }
+        Press("NextButton");
+    }
+    Check(!tip.IsRunning && completed==1 && route=="Overview","only final action completes once");
+    Check(JToken.DeepEquals(originalTourDraft,library.ReadLibraryDraft()),"walkthrough did not edit plan");
+    window.Width=955;window.Height=705;Flush();
+    Start(false);Check(ActionButton("CloseButton").IsVisible,"replay dismissible");
+    Check(stepVisible() && tip.FindControl<Border>("TipBorder")!.Background is not null,"narrow replay has a solid card");
+    Press("CloseButton");Check(completed==1 && !tip.IsRunning,"closing replay keeps completion");
+    window.Width=1320;window.Height=1170;Flush();
+    show("Skills");Flush();
+    Find<ComboBox>("WorkflowConfig_default_career_terminal_skills").SelectedIndex=1;Flush();
+    var terminalChoice=Find<ComboBox>("SharedSkills_terminal_List");
+    if(terminalChoice.ItemCount>1)terminalChoice.SelectedIndex=1;
+    Flush();
+    var factors=Find<Control>("WorkflowConfig_default_career_FactorSettingCard");
+    factors.BringIntoView();Flush();
+    Check(terminalChoice.IsEffectivelyVisible && factors.IsEffectivelyVisible,"active terminal list and factor picker available together");
+    Shot("grouped-skills");
+    window.Height=900;Flush();
+    show("Races");Flush();Shot("grouped-races");
+    var retry=Find<Expander>("WorkflowConfig_default_career_RaceRetry");
+    retry.IsExpanded=true;Flush();Shot("grouped-clock");
+    window.Close();return;
+}
 if (args.Contains("--guide-skills"))
 {
     scenarioPicker.SelectedIndex=1;Flush();
@@ -918,9 +1036,9 @@ var parentDoc=library.ReadSelectedDocument();
 Check((string?)parentDoc["scenario_id"]=="larc" && (string?)parentDoc["purpose_id"]=="parent_career"
     && (string?)parentDoc["template_id"]=="direct_career", "Parent purpose on ordinary execution path");
 Click("PacerConfigTabCycle");
-Check(Find<ComboBox>("WorkflowConfig_default_career_FactorProfile").IsEffectivelyVisible, "Parent factor settings on cycle page");
+Check(!layout.GetLogicalDescendants().OfType<Control>().Any(c=>c.Name?.EndsWith("FactorSettingCard")==true && c.IsEffectivelyVisible),"No duplicate rerolls on cycle page");
 Click("PacerConfigTabSkills");
-Check(!layout.GetLogicalDescendants().OfType<Control>().Any(c=>c.Name?.EndsWith("FactorSettingCard")==true && c.IsEffectivelyVisible),"No rerolls under skills");
+Check(Find<ComboBox>("WorkflowConfig_default_career_FactorProfile").IsEffectivelyVisible, "Parent factor settings beside terminal skills");
 Check(Find<Control>("WorkflowConfig_default_career_SkillTimingCard").IsEffectivelyVisible,"Date editor kept");
 var more=Find<Expander>("ArcInlineLadder");
 more.IsExpanded=true;Flush();

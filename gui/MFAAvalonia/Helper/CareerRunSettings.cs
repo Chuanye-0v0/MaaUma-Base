@@ -57,10 +57,15 @@ internal static class CareerRunSettings
     internal static string Summary(JObject config,int careers,bool parent,bool manual,int tpLimit)
     {
         var timing=config["mid_skill_learning"] as JObject;
-        int dates=(bool?)timing?["enabled"]==true?(timing?["dates"] as JArray)?.Count??0:0;
+        bool midOn=(bool?)timing?["enabled"]==true;
+        int dates=midOn?(timing?["dates"] as JArray)?.Count??0:0;
+        var midExtras=new System.Collections.Generic.List<string>();
+        if(midOn && (bool?)timing?["full_discount_trigger"]?["enabled"]==true)midExtras.Add("满折即学");
+        if(midOn && (bool?)timing?["support_unique_trigger"]?["enabled"]==true)midExtras.Add("支援卡固有优先");
+        string midLabel=midExtras.Count>0?$"中途学技 {dates} 个日期 · {string.Join(" · ",midExtras)}":$"中途学技 {dates} 个日期";
         var monitor=(bool?)config.SelectToken("continuation.enabled")==true?"开启":"关闭";
         string factor=!parent?"保留初次":manual?"手动收尾，不重抽":UmaWorkflowLibraryView.RerollSummary(config,forceAutoFinish:true);
-        return $"本轮 {careers} 局    /    中途学技 {dates} 个日期    /    条件监控 {monitor}"+Environment.NewLine
+        return $"本轮 {careers} 局    /    {midLabel}    /    条件监控 {monitor}"+Environment.NewLine
             +$"每局因子 · {factor}    /    每局开局最多 {tpLimit} TP · 整轮补给 {RefillSummary(config)} · 重赛 {ClockSummary(config)}";
     }
 

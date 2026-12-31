@@ -45,6 +45,10 @@ def drive_series(owner):
         batch=owner.current()
         if batch['completed']==batch['max_careers'] or stopped_early(batch):
             continue
+        if (getattr(owner,'parent_rotation',None) or {}).get('waiting_refresh_until'):
+            return {**report,'status':'waiting_refresh','career_complete':False,
+                    'stop_reason':'parent_borrow_waiting_refresh',
+                    'career_batch':deepcopy(batch)},0
         row=batch['runs'][-1]
         if row['status']=='completed':
             if batch['completed']<=before:
@@ -82,11 +86,16 @@ class PortraitSeries:
         self.plan=deepcopy(plan)
         self.key=plan_key(plan,serial)
         self.limit=normalize(plan.get('career_batch'))['max_careers']
+        self.parent_rotation=None
+        rotation_cfg=self.plan.get('parent_rotation')
         exists=(self.root/'series.json').exists()
         if not resume:
             if exists or (self.root/'state.json').exists():
                 raise ValueError('请通过继续按钮恢复当前育成')
             self.batch=make_batch(self.root,self.limit)
+            if rotation_cfg:
+                from core.auto_trainer.parent_rotation import make_rotation_state
+                self.parent_rotation=make_rotation_state(rotation_cfg)
             log.save('plan.json',self.plan)
             self._save()
         elif exists:
@@ -95,6 +104,9 @@ class PortraitSeries:
                     or state.get('plan_key')!=self.key):
                 raise ValueError('原局与控制器或本轮方案不匹配')
             self.batch=state['career_batch']
+            if rotation_cfg:
+                from core.auto_trainer.parent_rotation import make_rotation_state
+                self.parent_rotation=state.get('parent_rotation') or make_rotation_state(rotation_cfg)
             self._verify()
         elif self.limit==1 and (self.root/'state.json').exists():
             # Old single-career snapshots remain single. Never recompile from the new UI.
@@ -140,8 +152,57 @@ class PortraitSeries:
                 if debit and debit.get('verified') is True:
                     used[debit['kind']]+=debit['amount']
             self.batch.update(tp_items_used=used['tp_items'],carrots_used=used['carrots'])
-        self.log.save('series.json',dict(schema='maauma.career.series.v1',endpoint=self.serial,
-                      plan_key=self.key,career_batch=self.batch))
+        payload=dict(schema='maauma.career.series.v1',endpoint=self.serial,
+                     plan_key=self.key,career_batch=self.batch)
+        if self.parent_rotation is not None:
+            payload['parent_rotation']=self.parent_rotation
+        self.log.save('series.json',payload)
+
+    def resolve_parent_rotation(self,now_ts=None,*,observed_remaining=None,friend_match=None):
+        """Resolve parent selection for the next run without interrupting an active career."""
+        cfg=self.plan.get('parent_rotation')
+        if not cfg:
+            return None
+        from core.auto_trainer.parent_rotation import make_rotation_state,resolve_next_run
+        if self.parent_rotation is None:
+            self.parent_rotation=make_rotation_state(cfg,now_ts=now_ts)
+        decision=resolve_next_run(cfg,self.parent_rotation,now_ts=now_ts,
+                                  observed_remaining=observed_remaining,friend_match=friend_match)
+        self._save()
+        if decision.get('notify') and decision.get('message'):
+            self.log.event('parent-rotation',reason=decision['reason'],role=decision['role'],
+                           message=decision['message'])
+        return decision
+
+    def record_parent_borrow(self,now_ts=None,*,used_borrow,observed_remaining_after=None):
+        """Persist actual borrow usage after a run finishes."""
+        cfg=self.plan.get('parent_rotation')
+        if not cfg:
+            return None
+        from core.auto_trainer.parent_rotation import make_rotation_state,record_run_borrow_outcome
+        if self.parent_rotation is None:
+            self.parent_rotation=make_rotation_state(cfg,now_ts=now_ts)
+        record_run_borrow_outcome(self.parent_rotation,now_ts=now_ts,
+                                  used_borrow=used_borrow,observed_remaining_after=observed_remaining_after)
+        self._save()
+        return self.parent_rotation
+
+    def check_refresh_resume(self,now_ts=None,*,paused=False,connected=True):
+        """Read-only check whether a waiting-refresh batch may resume after Beijing 05:00."""
+        cfg=self.plan.get('parent_rotation')
+        if not cfg or not self.parent_rotation:
+            return False,'no_rotation'
+        from core.auto_trainer.parent_rotation import can_resume_waiting_batch
+        latest=self._folder(self.batch['started'])/'state.json'
+        has_unfinished=(self.batch['runs'][-1]['status']!='completed'
+                        and latest.is_file()
+                        and json.loads(latest.read_bytes()).get('done') is not True)
+        ok,reason=can_resume_waiting_batch(self.parent_rotation,self.batch,now_ts=now_ts,
+                                           paused=paused,connected=connected,
+                                           has_unfinished_run=has_unfinished)
+        if ok:
+            self.resolve_parent_rotation(now_ts=now_ts)
+        return ok,reason
 
     def _receipt(self,root):
         marker=root/'complete.json'
@@ -222,6 +283,10 @@ class PortraitSeries:
                     self.finish(self._seal(root,state))
         if self._stop_after_current() or batch['completed']>=self.limit or batch['runs'][-1]['status']!='completed':
             return
+        if (self.parent_rotation or {}).get('waiting_refresh_until'):
+            ok,_=self.check_refresh_resume(paused=False,connected=True)
+            if not ok:
+                return
         self.log.check()
         root=self._folder(n+1)
         if root.exists():
@@ -254,6 +319,10 @@ class PortraitSeries:
         if root!=self._folder(n) or root.resolve()!=root:
             raise ValueError('运行目录与本轮不一致')
         self.log.event('career-start',index=n,total=self.limit,message=f'第 {n}/{self.limit} 局 · 核对本局进度')
+        notice=self.plan.get('skill_learning_notice')
+        if isinstance(notice,dict) and notice.get('message'):
+            self.log.event('skill-learning-notice',reason=notice.get('reason','skill_list_empty'),
+                           detail=notice.get('detail',''),message=notice['message'])
         state=self.play(root,deepcopy(self.plan),not (root/'state.json').exists(),n)
         return self._seal(root,state),0
 
@@ -268,6 +337,23 @@ class PortraitSeries:
         previous=self.batch['completed']
         completed_once(self.batch,report)
         self._stop_after_current()
+        if self.batch['completed']!=previous and self.plan.get('parent_rotation'):
+            root=self._folder(self.batch['completed'])
+            state_path=root/'state.json'
+            if state_path.is_file():
+                try:
+                    st=json.loads(state_path.read_bytes())
+                except Exception:
+                    st={}
+                outcome=st.get('parent_borrow_outcome')
+                if isinstance(outcome,dict):
+                    rem_after=outcome.get('observed_remaining_after')
+                    if rem_after is None:
+                        rem_after=(st.get('parent_rotation_state') or {}).get('last_observed_remaining')
+                    self.record_parent_borrow(
+                        used_borrow=bool(outcome.get('used_borrow')),
+                        observed_remaining_after=rem_after,
+                    )
         self._save()
         prefix='已登记手动收尾 · ' if report.get('manual_finish') else ''
         self.log.event('career-complete',completed=self.batch['completed'],total=self.limit,

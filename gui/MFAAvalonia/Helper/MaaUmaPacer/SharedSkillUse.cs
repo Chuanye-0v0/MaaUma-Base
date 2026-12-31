@@ -74,6 +74,8 @@ internal static class SharedSkillUse
         if (key is not ("mid_skill_learning" or "early_skill_allowlist")) return false;
         var mid = options["mid_skill_learning"] as JObject;
         var specific = (bool?)mid?["before_race"]?["enabled"] == true ||
+            (bool?)mid?["full_discount_trigger"]?["enabled"] == true ||
+            (bool?)mid?["support_unique_trigger"]?["enabled"] == true ||
             (mid?["dates"] as JArray)?.OfType<JObject>().Any(x=>x["skill_list"] is JObject) == true;
         return key == "early_skill_allowlist" ? specific && options[Field]?["mid"] == null
             : specific || options[Field]?["mid"] is JObject;
@@ -107,6 +109,8 @@ internal static class SharedSkillUse
             else
             {
                 if(data["before_race"] is JObject race) Refresh(race,"skill_list");
+                if(data["full_discount_trigger"] is JObject fd) Refresh(fd,"skill_list");
+                if(data["support_unique_trigger"] is JObject su) Refresh(su,"skill_list");
                 if(data["dates"] is JArray dates)
                     foreach(var date in dates.OfType<JObject>())Refresh(date,"skill_list");
             }

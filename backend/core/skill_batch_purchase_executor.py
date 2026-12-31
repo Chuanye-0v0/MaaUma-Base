@@ -53,6 +53,7 @@ class SkillBatchExecutionResult:
     swipe_count: int = 0
     error_type: str | None = None
     error_detail: str | None = None
+    failure_diagnostics: dict[str, Any] | None = None
 
 class SkillBatchPurchaseExecutor:
     """Select a precomputed batch without re-planning or rescanning the list."""
@@ -75,6 +76,7 @@ class SkillBatchPurchaseExecutor:
         self._swipe_count = 0
         self._last_group_reveal_retry_used = False
         self._last_fresh_page_error_detail: str | None = None
+        self._last_failure_diag: dict[str, Any] | None = None
 
     def run_selection(self) -> SkillBatchExecutionResult:
         gate_error = self._validate_gate()
@@ -237,6 +239,7 @@ class SkillBatchPurchaseExecutor:
                     return self._result(error)
                 assert post_state is not None
                 base_error = self._validate_page_base(post_state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_after)
+                first_post_state = post_state
                 if base_error:
                     time.sleep(1.2)
                     post_state, error = self._fresh_page(active_ids)
@@ -245,7 +248,40 @@ class SkillBatchPurchaseExecutor:
                         return self._result(error)
                     assert post_state is not None
                     base_error = self._validate_page_base(post_state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_after)
+                if (base_error == 'current_skill_points_drift' and len(items) == 1
+                        and self._validate_page_base(first_post_state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_cost) is None
+                        and self._validate_page_base(post_state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_cost) is None):
+                    first_rows, first_row_err = self._validate_planned_rows(first_post_state, items)
+                    retry_rows, retry_row_err = self._validate_planned_rows(post_state, items)
+                    if first_row_err is None and first_rows is not None and retry_row_err is None and retry_rows is not None:
+                        retry_item = items[0]
+                        retry_aid = str(retry_item['action_id'])
+                        first_ctrl = first_rows[retry_aid]['plus_control']
+                        retry_row = retry_rows[retry_aid]
+                        retry_ctrl = retry_row['plus_control']
+                        if (abs(int(first_ctrl['x']) - int(retry_ctrl['x'])) <= 4
+                                and abs(int(first_ctrl['y']) - int(retry_ctrl['y'])) <= 4):
+                            try:
+                                self.adapter.tap_plus(retry_ctrl, retry_aid)
+                            except Exception as exc:
+                                self._persist_checkpoint(status='tap_failed', page_index=page_index, pending_group_ids=active_ids)
+                                return self._result(f'planned_plus_tap_failed:{retry_aid}', exc=exc)
+                            self._tap_count += 1
+                            post_state, error = self._fresh_page(active_ids)
+                            if error:
+                                self._persist_checkpoint(status='selection_unverified', page_index=page_index, pending_group_ids=active_ids)
+                                return self._result(error)
+                            assert post_state is not None
+                            base_error = self._validate_page_base(post_state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_after)
                 if base_error:
+                    self._last_failure_diag = {
+                        'stage': 'post_tap_verify',
+                        'page_index': page_index,
+                        'action_ids': list(active_ids),
+                        'expected_pt': int(self.plan['initial_skill_points']) - cumulative_after,
+                        'expected_before_pt': int(self.plan['initial_skill_points']) - cumulative_cost,
+                        'observed_pt': post_state.get('current_skill_points') if type(post_state.get('current_skill_points')) is int else None,
+                    }
                     self._persist_checkpoint(status='selection_unverified', page_index=page_index, pending_group_ids=active_ids)
                     return self._result(base_error)
                 selected_error = self._validate_selected_group(post_state, items, selected_after=selected_after, cumulative_cost=cumulative_after)
@@ -445,6 +481,13 @@ class SkillBatchPurchaseExecutor:
         if state.get('dangerous_resource_flags') != []:
             return 'dangerous_resource_detected'
         if state.get('current_skill_points') != expected_current_skill_points:
+            obs_pt = state.get('current_skill_points')
+            self._last_failure_diag = {
+                **(self._last_failure_diag or {}),
+                'stage': (self._last_failure_diag or {}).get('stage', 'page_base_check'),
+                'expected_pt': expected_current_skill_points if type(expected_current_skill_points) is int else None,
+                'observed_pt': obs_pt if type(obs_pt) is int else None,
+            }
             return 'current_skill_points_drift'
         return None
 
@@ -510,7 +553,8 @@ class SkillBatchPurchaseExecutor:
         return self._swipe_count + (extra if type(extra) is int and extra >= 0 else 0)
 
     def _result(self, reason: str, *, confirmation_opened: bool=False, exc: Exception | None=None) -> SkillBatchExecutionResult:
-        return SkillBatchExecutionResult(stop_reason=reason, selected_action_ids=tuple((action for action in self.plan.get('selected_action_ids', []) if action in self._selected)), remaining_action_ids=self._remaining_actions(), confirmation_opened=confirmation_opened, tap_count=self._tap_count, swipe_count=self._total_swipe_count(), error_type=None if exc is None else type(exc).__name__, error_detail=None if exc is None else str(exc))
+        diag = dict(self._last_failure_diag) if isinstance(self._last_failure_diag, dict) else None
+        return SkillBatchExecutionResult(stop_reason=reason, selected_action_ids=tuple((action for action in self.plan.get('selected_action_ids', []) if action in self._selected)), remaining_action_ids=self._remaining_actions(), confirmation_opened=confirmation_opened, tap_count=self._tap_count, swipe_count=self._total_swipe_count(), error_type=None if exc is None else type(exc).__name__, error_detail=None if exc is None else str(exc), failure_diagnostics=diag)
 
     def _recover_missing_planned_rows(
         self,

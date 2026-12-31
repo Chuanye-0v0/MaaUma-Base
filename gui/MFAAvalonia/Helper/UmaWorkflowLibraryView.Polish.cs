@@ -99,7 +99,7 @@ public sealed partial class UmaWorkflowLibraryView
             return new(name,3,true);
         }
         if(p.Split('.').Contains("shared_skill_lists"))return new("技能清单与学习档位",4,false);
-        if(p.Split('.').Contains("factor_plan"))return new("因子与重抽",2,false);
+        if(p.Split('.').Any(key=>key is "factor_plan" or "factor_plan_disabled"))return new("因子与重抽",4,false);
         if(p.Contains("arc_policy.final_target")||p.Contains("arc_policy.preset_id"))return new("目标赛道",1,false);
         if(p.Contains("arc_policy.evolution_policy"))return new("技能进化",4,false);
         if(p.Split('.').Contains("arc_policy"))return new("收尾与方案内清单",4,false);
@@ -116,7 +116,7 @@ public sealed partial class UmaWorkflowLibraryView
         if(p.Contains("graduation")||p.Contains("ace_cycle"))return new("达标与毕业",2,false);
         if(p.Contains("career_batch")||p.Contains("max_careers")||p.Contains("max_attempts")||p.Contains("target_graduates"))return new("育成局数",2,false);
         if(p.Contains("manual_handoff")||p.Contains("manual_pause"))return new("人工交接",2,false);
-        if(p.Contains("race_retry")||p.Contains("retry")||p.Contains("alarm"))return new("失败重赛",2,false);
+        if(p.Contains("race_retry")||p.Contains("retry")||p.Contains("alarm"))return new("失败重赛",p.Contains("cut_options")?2:5,false);
         if(p.Contains("budget")||p.Contains("carrot")||p.Contains("tp_"))return new("资源预算",2,false);
         if(p.Contains("inherit"))return new("种马",0,false);
         if(p.Contains("borrow"))return new("借卡",0,false);
