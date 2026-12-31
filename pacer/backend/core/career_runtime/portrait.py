@@ -41,7 +41,27 @@ def _friend_borrow_authorized(plan, state):
     return False
 
 
-def _guard_connection(p, in_story):
+_UNSAFE_NETWORK_RE = re.compile(
+    r'其他设备|别的设备|其他终端|别处|账号|登录|密码|验证码|购买|支付|充值|宝石|萝卜|删除|放弃|转移'
+)
+
+
+def _safe_network_recovery_action(p, text):
+    """Return ('return_title'|'retry', point) only for safe, non-account network modals."""
+    if _UNSAFE_NETWORK_RE.search(text):
+        return None
+    if ('连接已断开' in text or ('连接冲突错误' in text and '网络环境稳定' in text)):
+        pt = p.point(r'^返回标题(?:页面|界面)?$', 610, 1100, 160, 560)
+        if pt is not None:
+            return 'return_title', pt
+    if re.search(r'网络连接错误|网络错误|通信错误', text):
+        pt = p.point(r'^重试$', 610, 1100, 160, 560)
+        if pt is not None:
+            return 'retry', pt
+    return None
+
+
+def _guard_connection(p, in_story, career=None):
     """Classify the overlay before the story or setup behind it can receive input."""
     text = p.text.replace('|', '').replace('登陆', '登录')
     if not re.search('登录|连接|通信|网络', text):
@@ -66,6 +86,9 @@ def _guard_connection(p, in_story):
     if (disconnect_button(p.im, tokens) or (re.search(network, text) and (
             not in_story or return_button or re.fullmatch(network, heading)
             or p.has('^(' + network + ')$', 250, 750)))):
+        if (career is not None and _safe_network_recovery_action(p, text) is not None
+                and getattr(career, '_network_recoveries', 0) < 3):
+            return
         raise Hold('检测到网络连接异常，已暂停并保留现场，请在游戏内重试后点继续')
 
 
@@ -187,7 +210,7 @@ class PortraitCareer:
                 raise Hold('开局 TP 不足或不允许补给，已暂停，未重复消费')
             raise Halt('出现账号、资源或需要人工确认的页面，未继续操作')
         in_story = p.has('跳过|缩短版|记录', 1180)
-        _guard_connection(p, in_story)
+        _guard_connection(p, in_story, career=self)
         if '充值' in protected and (not in_story or p.has('宝石|购买|支付|商城|商店|余额|不足')):
             raise Halt('出现账号、资源或需要人工确认的页面，未继续操作')
         if not in_story:
@@ -218,6 +241,15 @@ class PortraitCareer:
                 # loading animation. Only read again, never resubmit entry.
                 return None
             if p.has('最终确认|确认执行|选择剧本|协助卡编成|开始养成|^主页$'):
+                if (self.state.get('entry_disconnected') and p.has('^主页$', 1170)
+                        and not p.has('养成中|养成结束前|继续养成')):
+                    self.save(entry_pending=False, entry_disconnected=False, spent_tp=None)
+                    self.log.event(
+                        'entry-reset-after-disconnect',
+                        message='断线重连回到主页且无进行中养成存档，重置未确认开局标记并重新开局',
+                    )
+                    self.log.wait(0.6)
+                    return True
                 raise Hold('本次开局已经提交，未确认结果，不会重复消耗 TP')
             if p.has(r'缩短事件设置|参加初级新人战|初级出道前|继承完毕|养成优俊少女事件|跳过确认|初级新人战|觉醒等级提升'):
                 self.save(entered=True, entry_pending=False)
@@ -320,11 +352,13 @@ class PortraitCareer:
             return dispatch
         cls=type(self)
         from .modals import (dismiss_date_change, handle_passive_guide,
+                             recover_network_disconnect,
                              dismiss_unowned_reversible_modal, resume_interrupted_career)
         route = PageRoute(
             checkpoint=lambda ctx: ctx.log.check(),
             observe=lambda ctx,index:ctx._observe_route(),limit=max_steps,
-            handlers=(handle_passive_guide, cls._loading, handler(dismiss_date_change),
+            handlers=(handle_passive_guide, cls._loading,
+                      handler(recover_network_disconnect), handler(dismiss_date_change),
                       cls._opening, cls._mid_visit, cls._finish,
                       cls._active_turn, handler(cls.route),
                       handler(dismiss_unowned_reversible_modal),

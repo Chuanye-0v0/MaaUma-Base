@@ -65,12 +65,9 @@ def test_partial_conflict_without_account_prefix_or_header(app):
 
 
 @pytest.mark.parametrize('overlay',[
-    [('网络连接错误',420),('重试',830)],
-    [('网络错误',420),('重试',830)],
     [('通信错误',420)],
     [('网络连接',410),('错误',420)],
     [('连接已断开',420)],
-    [('连接冲突错误',410),('即将返回标题界面，请在网络环境稳定后重试',620),('返回标题页面',830)],
 ])
 def test_network_modal_over_story_preserves_recoverable_hold(app,overlay):
     pilot=story(app,*overlay,enabled=True)
@@ -78,6 +75,85 @@ def test_network_modal_over_story_preserves_recoverable_hold(app,overlay):
         pilot.run(max_steps=4)
     assert type(exc.value) is app.screen.Hold
     pilot.tap.assert_not_called()
+
+
+def test_safe_network_disconnect_auto_recovers_with_retry_cap(app):
+    # 1. Idle/server disconnect with 返回标题页面 -> auto-taps return title and arms reload state machine
+    p1 = story(
+        app,
+        ('连接已断开', 410),
+        ('由于长时间内未进行操作，或与服务器的连接发生中断，即将返回游戏标题页面', 620),
+        ('返回标题页面', 830),
+        enabled=True,
+    )
+    page1 = p1.page()
+    from core.career_runtime.modals import recover_network_disconnect
+    assert recover_network_disconnect(p1, page1) is True
+    assert p1._rollover_reads == 60
+    assert p1._network_recoveries == 1
+    assert p1.tap.call_args.args[0] == 'network-return-title'
+
+    # 2. Network error with 重试 -> auto-taps retry up to 3 times, then pauses with Hold on 4th
+    p2 = story(app, ('网络连接错误', 420), ('重试', 830), enabled=True)
+    for expected in (1, 2, 3):
+        pg = p2.page()
+        assert recover_network_disconnect(p2, pg) is True
+        assert p2._network_recoveries == expected
+    assert p2.tap.call_count == 3
+    with pytest.raises(app.screen.Hold, match='网络连接异常'):
+        p2.page()
+
+    # 3. 连接冲突错误 with 网络环境稳定 and 返回标题页面 (no other device text) -> safe return title
+    p3 = story(
+        app,
+        ('连接冲突错误', 410),
+        ('即将返回标题界面，请在网络环境稳定后重试', 620),
+        ('返回标题页面', 830),
+        enabled=True,
+    )
+    assert recover_network_disconnect(p3, p3.page()) is True
+    assert p3.tap.call_args.args[0] == 'network-return-title'
+
+
+def test_expiry_notice_dismissed_without_rollover_and_entry_disconnect_reset(app):
+    from core.career_runtime.modals import dismiss_date_change
+
+    # 1. 兑换积分到期通知 closed via left 关闭 even when _rollover_reads == 0
+    frame = np.full((1280, 720, 3), 240, np.uint8)
+    pilot = app.Pilot.__new__(app.Pilot)
+    pilot.state = dict(entered=False, turn=0)
+    pilot.plan = {}
+    pilot.dev = SimpleNamespace(capture=lambda _: frame)
+    pilot.eyes = SimpleNamespace(scan=lambda _: dict(tokens=[
+        dict(text='兑换积分到期通知', bbox=[180, 360, 540, 420], confidence=0.99),
+        dict(text='关闭', bbox=[140, 810, 260, 860], confidence=0.99),
+        dict(text='前往招募', bbox=[450, 810, 610, 860], confidence=0.99),
+    ]))
+    pilot.log = Mock()
+    pilot.tap = Mock()
+    assert dismiss_date_change(pilot, pilot.page()) is True
+    assert pilot.tap.call_args.args[0] == 'rollover-close-expiry'
+    assert pilot.tap.call_args.args[1][0] < 300  # must tap left 关闭, never right 前往招募
+
+    # 2. entry_pending + entry_disconnected on ordinary 主页 resets cleanly; without flag still holds
+    home_pilot = app.Pilot.__new__(app.Pilot)
+    home_pilot.state = dict(entered=False, entry_pending=True, entry_disconnected=True, spent_tp=15, turn=0)
+    home_pilot.plan = {}
+    home_pilot.dev = SimpleNamespace(capture=lambda _: frame)
+    home_pilot.eyes = SimpleNamespace(scan=lambda _: dict(tokens=[
+        dict(text='主页', bbox=[320, 1210, 400, 1255], confidence=0.99),
+    ]))
+    home_pilot.log = Mock()
+    home_pilot.tap = Mock()
+    home_pilot.save = lambda **kw: home_pilot.state.update(kw)
+    assert home_pilot.entry(home_pilot.page(), allow_start=True) is True
+    assert home_pilot.state['entry_pending'] is False
+    assert home_pilot.state['entry_disconnected'] is False
+    assert home_pilot.state['spent_tp'] is None
+
+    home_pilot.state.update(entry_pending=True, entry_disconnected=False)
+    with pytest.raises(app.screen.Hold, match='本次开局已经提交'):
+        home_pilot.entry(home_pilot.page(), allow_start=True)
 
 
 @pytest.mark.parametrize('text',[

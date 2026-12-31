@@ -653,21 +653,36 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                 )
                 if safe_unconfirmed:
                     reason_text = f"{worker.get('reason', '')} {(worker.get('selection_result') or {}).get('stop_reason', '')}"
-                    mismatch = re.search(r"planned_row_identity_mismatch:([^\s]+)", reason_text)
-                    mismatched_id = mismatch.group(1) if mismatch else None
+                    mismatch = re.search(r"planned_row_identity_mismatch:([^\s,;]+)", reason_text)
+                    raw_mismatched = mismatch.group(1) if mismatch else None
+                    if raw_mismatched:
+                        parts = raw_mismatched.split(":")
+                        mismatched_id = (
+                            f"{parts[0]}:{parts[1]}"
+                            if len(parts) >= 2 and parts[0] in ("cn", "cn-db")
+                            else parts[0]
+                        )
+                    else:
+                        mismatched_id = None
                     retries = report.setdefault("selection_retry_batches", [])
-                    if retry_balance is None and len(retries) < 2:
+                    repeated_mismatch = mismatched_id is not None and any(
+                        isinstance(entry, dict) and (
+                            entry.get("mismatched_skill_id") == mismatched_id
+                            or entry.get("excluded_skill_id") == mismatched_id
+                        ) for entry in retries
+                    )
+                    can_exclude_retry = (
+                        repeated_mismatch
+                        and mismatched_id not in excluded_skill_ids
+                        and len(excluded_skill_ids) < 2
+                        and len(retries) < 3
+                    )
+                    if retry_balance is None and (len(retries) < 2 or can_exclude_retry):
                         # A missed live row does not mean the skill is absent.
                         # The worker has returned with no purchase confirmed;
                         # first allow one fresh inventory/plan using ADB. Only
                         # a repeat identity mismatch may exclude it; never
                         # exclude a target solely due to current_skill_points_drift.
-                        repeated_mismatch = mismatched_id is not None and any(
-                            isinstance(entry, dict) and (
-                                entry.get("mismatched_skill_id") == mismatched_id
-                                or entry.get("excluded_skill_id") == mismatched_id
-                            ) for entry in retries
-                        )
                         excluded_id = mismatched_id if repeated_mismatch else None
                         if excluded_id and excluded_id not in excluded_skill_ids:
                             excluded_skill_ids.append(excluded_id)

@@ -5,6 +5,7 @@ from ..career_runtime.choices import tutorial_navigation, skip_button_state
 from ..career_runtime.presentation import training_visible
 from ..career_runtime.races import race_home
 from .device import Hold, vivid
+from ..career_runtime.screen import WaitRefresh
 from .opening import (
     auto_plan_dismiss_action, borrow_list_visible, bright_green, evaluate_borrow_list_frame,
     final_trainee_matches, inheritance_summary_visible, normal_tab_action,
@@ -346,6 +347,13 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                         self.log.event('parent-rotation', reason=obs['reason'],
                                        message=obs.get('message') or '已切换到双自出备用方案。')
                         return True
+                    if obs['action'] == 'wait_refresh':
+                        self.log.event('parent-rotation', reason=obs.get('reason', 'exhausted_wait_refresh'),
+                                       message=obs.get('message') or '今日借用次数已用完，已释放设备并等待北京时间 05:00 刷新后检查续跑。')
+                        raise WaitRefresh(
+                            obs.get('message') or '今日借用次数已用完，已释放设备并等待北京时间 05:00 刷新后检查续跑。',
+                            rotation_state=self.state.get('parent_rotation_state'),
+                        )
                     if obs['action'] == 'candidate_matched':
                         self.save(parent_rotation_match='matched',
                                   matched_borrow_index=obs.get('index'),
@@ -403,6 +411,14 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                         self.log.event('parent-rotation', reason=rot['reason'],
                                        message=rot.get('message') or '已切换到双自出备用方案。')
                         return True
+                    if rot['action'] == 'wait_refresh':
+                        self.save(parent_rotation_state=self.state.get('parent_rotation_state'))
+                        self.log.event('parent-rotation', reason=rot.get('reason', 'exhausted_wait_refresh'),
+                                       message=rot.get('message') or '今日借用次数已用完，已释放设备并等待北京时间 05:00 刷新后检查续跑。')
+                        raise WaitRefresh(
+                            rot.get('message') or '今日借用次数已用完，已释放设备并等待北京时间 05:00 刷新后检查续跑。',
+                            rotation_state=self.state.get('parent_rotation_state'),
+                        )
                     if rot['action'] == 'needs_verify_current' and rot.get('reason') == 'verify_existing_parent':
                         slot2_change = p.point('^更改$', 860, 922, 360, 720) or (530, 890)
                         self.save(parent_picking_slot='right',

@@ -1206,3 +1206,237 @@ def test_uaf_acupuncture_policy_and_followup():
     from core.auto_trainer.larc_scenario_events import NEEDLE_PROCEED, NEEDLE_REFUSE, acupuncture_followup_options
     assert acupuncture_followup_options(NEEDLE_PROCEED) == NEEDLE_PROCEED
     assert acupuncture_followup_options(NEEDLE_REFUSE) == NEEDLE_REFUSE
+
+
+def test_borrow_wait_refresh_ignores_left_only_fallback_draft():
+    own_a = {'source': 'own', 'score': 16645, 'preferred_slot_index': 3, 'capture_mode': 'picker_lightweight'}
+    friend_b = {'source': 'friend', 'score': 18016, 'preferred_slot_index': 2, 'capture_mode': 'picker_lightweight', 'owner_name': '阿帕茶切切号'}
+    cfg = normalize_parent_rotation({
+        'mode': 'borrow_wait_refresh',
+        'primary': {'left': own_a, 'right': friend_b},
+        'fallback': {'left': own_a},
+    })
+    assert cfg['mode'] == 'borrow_wait_refresh'
+    assert 'fallback' not in cfg
+    assert cfg['fallback_on_borrow_missing'] is False
+    # borrow_then_own_resume still requires fallback.right
+    with pytest.raises(ValueError, match='备用亲代方案必须同时指定左、右两匹自有种马'):
+        normalize_parent_rotation({
+            'mode': 'borrow_then_own_resume',
+            'primary': {'left': own_a, 'right': friend_b},
+            'fallback': {'left': own_a},
+        })
+
+
+def test_borrow_then_pause_ignores_stale_or_partial_fallback_draft():
+    own_a = {'source': 'own', 'score': 16645, 'preferred_slot_index': 3, 'capture_mode': 'picker_lightweight'}
+    own_c = {'source': 'own', 'score': 19000, 'preferred_slot_index': 1, 'capture_mode': 'picker_lightweight'}
+    friend_b = {'source': 'friend', 'score': 18016, 'preferred_slot_index': 2, 'capture_mode': 'picker_lightweight', 'owner_name': '阿帕茶切切号'}
+    for fb in ({'left': own_a}, {'left': own_a, 'right': own_c}):
+        cfg = normalize_parent_rotation({
+            'mode': 'borrow_then_pause',
+            'primary': {'left': own_a, 'right': friend_b},
+            'fallback': fb,
+        })
+        assert cfg['mode'] == 'borrow_then_pause'
+        assert 'fallback' not in cfg
+        assert cfg['fallback_on_borrow_missing'] is False
+
+
+def test_summary_zero_remaining_does_not_loop_when_already_on_fallback():
+    from core.uaf_cn.opening import parent_rotation_opening_decision
+
+    cfg = _rotation_cfg(mode='borrow_then_own_resume')
+    plan = {'name': '特别周', 'parent_rotation': cfg}
+    summary = SimpleNamespace(
+        text='今日剩余借用次数 0/15 请选择',
+        labels=[('更改', 180, 890), ('请选择', 560, 770)],
+        has=lambda pat, *args, **kwargs: pat in ('选择继承优俊少女|契合度', '因子一览', '请选择'),
+    )
+    st = {'parent_rotation_state': {'active_role': 'fallback', 'exhausted_game_day': '2026-12-31'}}
+    dec = parent_rotation_opening_decision(summary, plan, st, now_ts=_ts(2026, 12, 31, 22, 0))
+    assert dec['action'] == 'open_slot2'
+    assert dec['reason'] == 'empty_slot_not_exhausted'
+
+
+def test_authorized_borrow_confirm_modal_waits_while_settling_and_spend_pauses():
+    import numpy as np
+    from core.career_runtime.screen import Page
+    from core.uaf_cn.opening import evaluate_borrow_list_frame
+
+    def _tok(text, x, y):
+        return {'text': text, 'bbox': [x - 25, y - 12, x + 25, y + 12], 'confidence': 0.99}
+
+    plan_friend = {
+        'parent_rotation': normalize_parent_rotation({
+            'mode': 'borrow_then_own_resume',
+            'primary': {
+                'left': {'source': 'own', 'score': 16645, 'preferred_slot_index': 3, 'capture_mode': 'picker_lightweight'},
+                'right': {'source': 'friend', 'score': 18016, 'preferred_slot_index': 2, 'capture_mode': 'picker_lightweight', 'owner_name': '阿帕茶切切号'},
+            },
+            'fallback': {
+                'right': {'source': 'own', 'score': 20235, 'preferred_slot_index': 0, 'capture_mode': 'picker_lightweight'},
+            },
+        }),
+    }
+    plan_own = {
+        'parent_rotation': normalize_parent_rotation({
+            'mode': 'own_only',
+            'fallback': {
+                'left': {'source': 'own', 'score': 16645, 'preferred_slot_index': 3, 'capture_mode': 'picker_lightweight'},
+                'right': {'source': 'own', 'score': 20235, 'preferred_slot_index': 0, 'capture_mode': 'picker_lightweight'},
+            },
+        }),
+    }
+    im = np.full((1280, 720, 3), 245, dtype=np.uint8)
+    settling_modal = Page(im, {'tokens': [
+        _tok('借用确认', 360, 380),
+        _tok('优俊少女名人堂', 132, 657),
+        _tok('借用', 360, 656),
+        _tok('取消', 200, 850),
+        _tok('确定', 520, 850),
+    ]})
+    obs_wait = evaluate_borrow_list_frame(settling_modal, plan_friend, {})
+    assert obs_wait['action'] == 'wait' and obs_wait['reason'] == 'borrow_confirm_modal_settling'
+
+    # Unauthorized (own_only) must still pause
+    obs_unauth = evaluate_borrow_list_frame(settling_modal, plan_own, {})
+    assert obs_unauth['action'] == 'pause' and obs_unauth['reason'] == 'parent_spend_prompt_unverified'
+
+    # Spend prompt must still pause even when friend borrow is authorized
+    spend_modal = Page(im, {'tokens': [
+        _tok('借用确认', 360, 380),
+        _tok('购买宝石', 360, 560),
+        _tok('优俊少女名人堂', 132, 657),
+        _tok('借用', 360, 656),
+    ]})
+    obs_spend = evaluate_borrow_list_frame(spend_modal, plan_friend, {})
+    assert obs_spend['action'] == 'pause' and obs_spend['reason'] == 'parent_spend_prompt_unverified'
+
+
+def test_already_equipped_borrow_owner_name_ignores_whitespace():
+    import numpy as np
+    from core.career_runtime.screen import Page
+    from core.uaf_cn.opening import evaluate_borrow_list_frame
+
+    def _tok(text, x, y):
+        return {'text': text, 'bbox': [x - 20, y - 10, x + 20, y + 10], 'confidence': 0.99}
+
+    im = np.full((1280, 720, 3), 245, dtype=np.uint8)
+    im[640:674, 360 - 60:360 + 60] = (50, 210, 80)  # borrow tab active
+    cx = 222
+    im[755:825, cx - 55:cx - 45] = (40, 215, 70)
+    im[755:825, cx + 45:cx + 55] = (40, 215, 70)
+    page = Page(im, {'tokens': [
+        _tok('优俊少女名人堂', 132, 657),
+        _tok('借用', 360, 656),
+        _tok('显示因子 关', 115, 991),
+        _tok('返回', 115, 1078),
+        _tok('确定', 356, 1078),
+        _tok('22,804', cx, 845),
+        _tok('阿帕茶 切切号', 575, 352),
+        _tok('今日剩余借用次数', 578, 382),
+        _tok('3/15', 577, 407),
+    ]})
+    plan = {
+        'name': '特别周',
+        'parent_rotation': normalize_parent_rotation({
+            'mode': 'borrow_then_own_resume',
+            'primary': {
+                'left': {'source': 'own', 'score': 16645, 'preferred_slot_index': 3, 'capture_mode': 'picker_lightweight'},
+                'right': {'source': 'friend', 'score': 22804, 'preferred_slot_index': 1, 'capture_mode': 'picker_lightweight', 'owner_name': '阿帕茶切切号'},
+            },
+            'fallback': {
+                'right': {'source': 'own', 'score': 16667, 'preferred_slot_index': 1, 'capture_mode': 'picker_lightweight'},
+            },
+        }),
+    }
+    st = {'parent_borrow_card_tapped': True}
+    obs = evaluate_borrow_list_frame(page, plan, st, now_ts=_ts(2026, 12, 31, 12, 0))
+    assert obs['action'] == 'confirm_parent_card'
+    assert obs['reason'] == 'confirm_borrow_already_equipped'
+    assert obs['point'] == (115, 1078)
+
+
+def test_wait_refresh_exception_persists_and_resumes_after_0500(tmp_path, monkeypatch):
+    from core.career_runtime.screen import WaitRefresh
+
+    cfg = _rotation_cfg(mode='borrow_wait_refresh')
+    plan = dict(schema='maauma.uaf.plan.v1', career_batch={'max_careers': 3}, parent_rotation=cfg)
+    log = _MemLog(tmp_path / 'wait_batch')
+    t_exhaust = _ts(2026, 12, 31, 1, 0, 0)
+    t_after = _ts(2026, 12, 31, 5, 0, 1)
+    monkeypatch.setattr('time.time', lambda: t_exhaust)
+
+    called = []
+
+    def _play(root, _plan, _fresh, n):
+        called.append(n)
+        if len(called) == 1:
+            rot_st = make_rotation_state(cfg, now_ts=t_exhaust)
+            dec = resolve_next_run(cfg, rot_st, now_ts=t_exhaust, observed_remaining=0)
+            assert dec['action'] == 'wait_refresh'
+            (root / 'state.json').write_text(json.dumps({
+                'entered': False,
+                'entry_pending': False,
+                'done': False,
+                'parent_rotation_state': rot_st,
+            }), encoding='utf-8')
+            raise WaitRefresh(dec['message'], rotation_state=rot_st)
+        st = dict(done=True, final_page='home', endpoint='emu-1', owner_plan_key=series.key, key=f'k-{n}')
+        (root / 'state.json').write_text(json.dumps(st), encoding='utf-8')
+        return st
+
+    series = PortraitSeries(log, 'emu-1', plan, _play, resume=False)
+    out, code = drive_series(series)
+    assert code == 0 and out['status'] == 'waiting_refresh'
+    assert series.batch['completed'] == 0 and series.batch['started'] == 1
+    assert series.parent_rotation['waiting_refresh_until'] == _ts(2026, 12, 31, 5, 0, 0)
+    assert not (series.root / 'round-0002').exists()
+
+    # Before 05:00: cannot resume
+    assert series.check_refresh_resume(now_ts=_ts(2026, 12, 31, 4, 59, 59))[0] is False
+
+    # After 05:00: resumes cleanly into round 1 without creating duplicate round-0002
+    monkeypatch.setattr('time.time', lambda: t_after)
+    resumed = PortraitSeries(log, 'emu-1', plan, _play, resume=True)
+    resumed.prepare()
+    assert resumed.parent_rotation['waiting_refresh_until'] is None
+    assert resumed.batch['started'] == 1
+    assert not (resumed.root / 'round-0002').exists()
+
+
+def test_finish_propagates_round_rotation_state_to_series(tmp_path):
+    cfg = _rotation_cfg(mode='borrow_then_own_resume')
+    plan = dict(schema='maauma.uaf.plan.v1', career_batch={'max_careers': 3}, parent_rotation=cfg)
+    log = _MemLog(tmp_path / 'prop_batch')
+
+    def _play(root, _plan, _fresh, n):
+        rot_st = make_rotation_state(cfg, now_ts=_ts(2026, 12, 31, 10, 0))
+        rot_st.update(
+            exhausted_game_day='2026-12-31',
+            active_role='fallback',
+            last_observed_remaining=0,
+            preferred_friend_index=4,
+            notified_keys=['2026-12-31:exhausted_fallback'],
+            transitions=[{'game_day': '2026-12-31', 'role': 'fallback', 'reason': 'exhausted_fallback'}],
+        )
+        st = dict(
+            done=True, final_page='home', endpoint='emu-1',
+            owner_plan_key=series.key, key=f'k-{n}',
+            parent_rotation_state=rot_st,
+            parent_borrow_outcome={'used_borrow': True, 'observed_remaining_after': 0},
+        )
+        (root / 'state.json').write_text(json.dumps(st), encoding='utf-8')
+        return st
+
+    series = PortraitSeries(log, 'emu-1', plan, _play, resume=False)
+    report1, code1 = series.run(series._folder(1))
+    assert code1 == 0
+    series.finish(report1)
+    assert series.parent_rotation['exhausted_game_day'] == '2026-12-31'
+    assert series.parent_rotation['active_role'] == 'fallback'
+    assert series.parent_rotation['last_observed_remaining'] == 0
+    assert series.parent_rotation['preferred_friend_index'] == 4
+    assert '2026-12-31:exhausted_fallback' in series.parent_rotation['notified_keys']
+    assert len(series.parent_rotation['transitions']) == 1

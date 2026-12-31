@@ -160,6 +160,8 @@ def normalize_parent_rotation(value):
         and primary['left'].get('source') == 'own'
     )
     raw_fallback = value.get('fallback')
+    if mode in ('borrow_wait_refresh', 'borrow_then_pause'):
+        raw_fallback = None
     if allow_right_only and isinstance(raw_fallback, dict) and raw_fallback.get('left') in (None, {}) and raw_fallback.get('right'):
         raw_fallback = {'left': deepcopy(primary['left']), 'right': raw_fallback['right']}
     fallback = _normalize_pair(raw_fallback, require_dual_own=True, allow_right_only_fallback=False)

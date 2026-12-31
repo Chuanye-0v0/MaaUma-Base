@@ -16,6 +16,12 @@ class Halt(Hold):
     pass
 
 
+class WaitRefresh(Exception):
+    def __init__(self, message, *, rotation_state=None):
+        super().__init__(message)
+        self.rotation_state = rotation_state
+
+
 def norm(text):
     return ''.join(unicodedata.normalize('NFKC', text).split()).upper()
 

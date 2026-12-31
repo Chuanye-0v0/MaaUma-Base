@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from core.career_batch import normalize
+from .screen import WaitRefresh
 
 
 def make_batch(root, limit):
@@ -58,6 +59,16 @@ def drive_series(owner):
         owner.mark('running')
         try:
             report,code=owner.run(Path(row['run_root']))
+        except WaitRefresh as wr:
+            if isinstance(wr.rotation_state,dict) and hasattr(owner,'parent_rotation'):
+                owner.parent_rotation=deepcopy(wr.rotation_state)
+            if owner.current()['runs'][-1]['status']!='completed':
+                owner.mark('stopped')
+            elif hasattr(owner,'_save'):
+                owner._save()
+            return {**report,'status':'waiting_refresh','career_complete':False,
+                    'stop_reason':'parent_borrow_waiting_refresh','message':str(wr),
+                    'career_batch':deepcopy(owner.current())},0
         except Exception:
             if owner.current()['runs'][-1]['status']!='completed':
                 owner.mark('stopped')
@@ -194,9 +205,16 @@ class PortraitSeries:
             return False,'no_rotation'
         from core.auto_trainer.parent_rotation import can_resume_waiting_batch
         latest=self._folder(self.batch['started'])/'state.json'
-        has_unfinished=(self.batch['runs'][-1]['status']!='completed'
-                        and latest.is_file()
-                        and json.loads(latest.read_bytes()).get('done') is not True)
+        has_unfinished=False
+        if self.batch['runs'][-1]['status']!='completed' and latest.is_file():
+            st=json.loads(latest.read_bytes())
+            if st.get('done') is not True:
+                if st.get('entered') is False and st.get('entry_pending') is not True:
+                    has_unfinished=False
+                elif (st.get('parent_rotation_state') or {}).get('waiting_refresh_until') and not st.get('entered') and not st.get('entry_pending'):
+                    has_unfinished=False
+                else:
+                    has_unfinished=True
         ok,reason=can_resume_waiting_batch(self.parent_rotation,self.batch,now_ts=now_ts,
                                            paused=paused,connected=connected,
                                            has_unfinished_run=has_unfinished)
@@ -281,12 +299,12 @@ class PortraitSeries:
                             or state.get('final_page')!='home' or state.get('pending')):
                         raise ValueError('上局结算证据不足，已停止连开')
                     self.finish(self._seal(root,state))
-        if self._stop_after_current() or batch['completed']>=self.limit or batch['runs'][-1]['status']!='completed':
-            return
         if (self.parent_rotation or {}).get('waiting_refresh_until'):
             ok,_=self.check_refresh_resume(paused=False,connected=True)
             if not ok:
                 return
+        if self._stop_after_current() or batch['completed']>=self.limit or batch['runs'][-1]['status']!='completed':
+            return
         self.log.check()
         root=self._folder(n+1)
         if root.exists():
@@ -345,6 +363,29 @@ class PortraitSeries:
                     st=json.loads(state_path.read_bytes())
                 except Exception:
                     st={}
+                rot_st=st.get('parent_rotation_state')
+                if isinstance(rot_st,dict):
+                    if self.parent_rotation is None:
+                        self.parent_rotation=deepcopy(rot_st)
+                    else:
+                        for key in ('exhausted_game_day','active_role','last_observed_remaining','preferred_friend_index'):
+                            if key in rot_st and rot_st.get(key) is not None:
+                                self.parent_rotation[key]=deepcopy(rot_st[key])
+                        if isinstance(rot_st.get('notified_keys'),list):
+                            merged_keys=list(self.parent_rotation.get('notified_keys') or [])
+                            for k in rot_st['notified_keys']:
+                                if k not in merged_keys:
+                                    merged_keys.append(k)
+                            self.parent_rotation['notified_keys']=merged_keys
+                        if isinstance(rot_st.get('transitions'),list) and rot_st['transitions']:
+                            merged_tr=list(self.parent_rotation.get('transitions') or [])
+                            seen_tr={json.dumps(x,sort_keys=True,ensure_ascii=False) for x in merged_tr}
+                            for tr in rot_st['transitions']:
+                                sig=json.dumps(tr,sort_keys=True,ensure_ascii=False)
+                                if sig not in seen_tr:
+                                    merged_tr.append(deepcopy(tr))
+                                    seen_tr.add(sig)
+                            self.parent_rotation['transitions']=merged_tr[-50:]
                 outcome=st.get('parent_borrow_outcome')
                 if isinstance(outcome,dict):
                     rem_after=outcome.get('observed_remaining_after')

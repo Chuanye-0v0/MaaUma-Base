@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import builtins
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -264,6 +265,13 @@ def main(argv=None):
             with profile(log,resume=not fresh) as timing:
                 log.check()
                 runner=scenario.build(frozen,log,device,fresh=fresh)
+                if (owner.parent_rotation is not None and not runner.state.get('entered')
+                        and not runner.state.get('entry_pending')):
+                    owner.resolve_parent_rotation()
+                    cur_rot=runner.state.get('parent_rotation_state') or {}
+                    if (fresh or not cur_rot
+                            or cur_rot.get('waiting_refresh_until')!=owner.parent_rotation.get('waiting_refresh_until')):
+                        runner.save(parent_rotation_state=deepcopy(owner.parent_rotation))
                 runner.retry_unconfirmed = bool(args.resume and not fresh and runner.state.get('skills_started')
                                                 and not runner.state.get('skills_done'))
                 if timing is not None and runner.state.get('entered'):
@@ -289,6 +297,8 @@ def main(argv=None):
                     if other!=root and other.is_dir() and unfinished(other):
                         (other/'discarded.flag').write_text('superseded',encoding='utf-8')
             report,code=drive_series(owner)
+            if report.get('status')=='waiting_refresh':
+                log.event('waiting-refresh',message=report.get('message') or '今日借用次数已用完，已释放设备并等待北京时间 05:00 刷新后检查续跑。')
             if code==0:
                 log.cleanup_scratch()
             log.event('return',count=device.action_count,batch_count=report['career_batch']['completed'])

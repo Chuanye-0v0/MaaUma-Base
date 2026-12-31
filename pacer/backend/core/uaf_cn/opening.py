@@ -394,7 +394,13 @@ def evaluate_borrow_list_frame(p, plan, state, *, now_ts=None):
     )
     remaining = parse_picker_borrow_remaining(p)
     rot_state = state.setdefault('parent_rotation_state', make_rotation_state(cfg, now_ts=now_ts))
-    if p.has('宝石|购买|支付|确认借用|是否借用|是否租借'):
+    from ..career_runtime.portrait import _friend_borrow_authorized
+    if (_friend_borrow_authorized(plan, state)
+            and p.has('借用确认|确认借用', 200, 560)
+            and not p.has('宝石|购买|支付|充值|萝卜|使用道具|回复训练值|删除|放弃')):
+        return dict(action='wait', reason='borrow_confirm_modal_settling',
+                    message='等待借用确认弹窗动画稳定。', remaining=remaining)
+    if p.has('宝石|购买|支付|借用确认|确认借用|是否借用|是否租借'):
         return dict(action='pause', reason='parent_spend_prompt_unverified',
                     message='借用列表出现未授权的借用或支付提示，已停止操作。', remaining=remaining)
     active_tab = active_parent_picker_tab(p)
@@ -558,7 +564,7 @@ def evaluate_borrow_list_frame(p, plan, state, *, now_ts=None):
                 sel = parse_selected_parent_from_picker(p, expected_source='friend')
                 if (sel.get('ok') and target.get('score') is not None
                         and sel['target'].get('score') == int(target['score'])
-                        and (not target.get('owner_name') or sel['target'].get('owner_name') == target.get('owner_name'))):
+                        and (not target.get('owner_name') or _norm_text(sel['target'].get('owner_name')) == _norm_text(target.get('owner_name')))):
                     return dict(dec, action='confirm_parent_card', point=back_pos,
                                 index=fm.get('index'), remaining=remaining,
                                 reason='confirm_borrow_already_equipped',
@@ -610,7 +616,7 @@ def parent_rotation_opening_decision(p, plan, state, *, now_ts=None):
     has_risk = bool(p.has('宝石|购买|支付'))
     rot_state = state.setdefault('parent_rotation_state', make_rotation_state(cfg, now_ts=now_ts))
 
-    if remaining == 0:
+    if remaining == 0 and rot_state.get('active_role') != 'fallback':
         dec = resolve_next_run(cfg, rot_state, now_ts=now_ts, observed_remaining=0)
         return dict(dec, remaining=0, changed=changed)
     if has_risk:

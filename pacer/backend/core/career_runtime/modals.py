@@ -53,8 +53,61 @@ def handle_passive_guide(career, p):
     return career._acted()
 
 
+def recover_network_disconnect(career, p) -> bool:
+    """Safely retry or return-to-title on transient network disconnects (capped at 3 consecutive)."""
+    from .portrait import _safe_network_recovery_action
+    text = p.text.replace('|', '').replace('登陆', '登录')
+    action = _safe_network_recovery_action(p, text)
+    if action is None:
+        if p.labels and not p.has('加载中|连接中|正在启动游戏') and not getattr(career, '_rollover_reads', 0):
+            career._network_recoveries = 0
+        return False
+    kind, pt = action
+    attempt = getattr(career, '_network_recoveries', 0) + 1
+    career._network_recoveries = attempt
+    if kind == 'return_title':
+        if career.state.get('entry_pending') and not career.state.get('entered'):
+            career.save(entry_disconnected=True)
+        career.log.event(
+            'network-reconnect',
+            kind='return_title',
+            attempt=attempt,
+            message='检测到网络断开弹窗，已自动点击返回标题页面并重新进入',
+        )
+        career.tap('network-return-title', pt, limit=3)
+        career._rollover_reads = 60
+        career._title_started = False
+        career.log.wait(1.0)
+        return True
+    career.log.event(
+        'network-reconnect',
+        kind='retry',
+        attempt=attempt,
+        message='检测到网络错误弹窗，已自动点击重试',
+    )
+    career.tap('network-retry', pt, limit=3)
+    career.log.wait(1.2)
+    return True
+
+
 def dismiss_date_change(career, p):
     """Follow only the rollover we just observed. Never choose an account."""
+    if not p.has(_SPEND_OR_ERROR) and not p.has('密码|验证码|账号.*其他设备|同意协议'):
+        if (p.has('^兑换积分到期通知$', 300, 500) and p.has('^前往招募$', 750, 935, 390, 685)
+                and (close := p.point('^关闭$', 750, 935, 60, 340))):
+            career.tap('rollover-close-expiry', close, limit=2)
+            career.log.wait(.65)
+            return True
+        if (p.has('^优俊月享$', 300, 500) and p.has('^购买$', 750, 935, 390, 685)
+                and (cancel := p.point('^取消$', 750, 935, 60, 340))):
+            career.tap('rollover-cancel-offer', cancel, limit=2)
+            career.log.wait(.65)
+            return True
+        if (not career.state.get('entered') and p.has('^公告$|^通知$', 0, 150)
+                and (close := p.point('^关闭$', 1070, 1265, 195, 520))):
+            career.tap('rollover-close-notice', close, limit=2)
+            career.log.wait(.65)
+            return True
     if (p.has('^日期变化$', 300, 500) and p.has('^日期发生了变化$', 510, 745)
             and not p.has(_SPEND_OR_ERROR) and not p.has('取消|消耗|登录|账号|删除|放弃|确认开局')):
         ok = p.point('^确定$', 740, 960, 220, 500)

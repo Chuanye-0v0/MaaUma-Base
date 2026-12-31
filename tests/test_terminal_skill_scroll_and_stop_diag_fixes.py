@@ -797,6 +797,119 @@ class TestSkillScrollOverlapHardeningAndDegradation(unittest.TestCase):
 
         self._run_with_root(self._PACER_BACKEND, check)
 
+    def test_terminal_skills_excludes_repeated_identity_mismatch_on_third_batch(self) -> None:
+        def check():
+            from scripts import larc_autonomy_skills as las
+
+            def make_run(tmp: Path, next_turn: int = 77) -> tuple[Path, Path, Path, Path]:
+                run = tmp / "cut_pacer_test_bf0370"
+                (run / "session").mkdir(parents=True, exist_ok=True)
+                d1 = tmp / "d1"
+                cat = d1 / "data/skills/cn-20260916"
+                cat.mkdir(parents=True, exist_ok=True)
+                (cat / "cn_skill_resolver_catalog.json").write_text("{}", encoding="utf-8")
+                (cat / "cn_skill_planner_catalog.json").write_text("{}", encoding="utf-8")
+                (run / "progress.json").write_text(
+                    json.dumps({"run_session_id": run.name, "device": "127.0.0.1:16384", "next_turn": next_turn}),
+                    encoding="utf-8",
+                )
+                ext_db = tmp / "ext.json"
+                ext_db.write_text("{}", encoding="utf-8")
+                return run, run / "s", d1, ext_db
+
+            class FakeProc:
+                def __init__(self, rc=0):
+                    self.returncode = rc
+                    self.stdout = ""
+                    self.stderr = ""
+                    self.startup_stalled = False
+                    self.timed_out = False
+                    self.diagnostics_path = None
+
+            def write_worker(argv, payload):
+                out_dir = Path(argv[argv.index("--output-dir") + 1])
+                out_dir.mkdir(parents=True, exist_ok=True)
+                turn_id = argv[argv.index("--turn-id") + 1]
+                proof = out_dir / "proof.json"
+                proof.write_text("{}", encoding="utf-8")
+                run_name = Path(argv[argv.index("--run-root") + 1]).name
+                full = {
+                    "run_session_id": run_name,
+                    "endpoint": "127.0.0.1:16384",
+                    "turn_id": turn_id,
+                    "output_dir": str(out_dir),
+                    "return_proof_path": str(proof),
+                    **payload,
+                }
+                (out_dir / "worker_report.json").write_text(json.dumps(full), encoding="utf-8")
+
+            policy = {"enabled": True, "mode": "tiered_ladder",
+                      "ladder": {"tiers": [{"id": "T0", "skills": ["情绪提升"]}]}}
+            fake_rt = mock.Mock(executable="tesseract.exe")
+
+            with (
+                mock.patch.object(las, "resolve_tesseract_runtime", return_value=fake_rt),
+                mock.patch.object(las, "skill_ocr_environment", side_effect=lambda env, **kw: dict(env)),
+                mock.patch("core.auto_trainer.larc_target_skills.policy_from_run", return_value=policy),
+                mock.patch("core.auto_trainer.larc_target_skills.list_only_policy", return_value={"enabled": True}),
+                mock.patch("core.auto_trainer.larc_target_skills.summarize_run_skill_pt", return_value={}),
+                tempfile.TemporaryDirectory() as tmp_dir,
+            ):
+                run, out, d1, ext = make_run(Path(tmp_dir))
+                calls = []
+
+                def side(argv, **kwargs):
+                    excluded = [argv[i + 1] for i, tok in enumerate(argv) if tok == "--exclude-skill-id"]
+                    calls.append(excluded)
+                    n = len(calls)
+                    if n == 1:
+                        # Transient non-mismatch unconfirmed selection
+                        write_worker(argv, {
+                            "ok": False, "stage": "learn",
+                            "reason": "ValueError:race_skill_confirmation_not_opened:current_skill_points_drift",
+                            "selection_result": {"stop_reason": "current_skill_points_drift"},
+                            "purchase_executed": False, "confirmation_opened": False,
+                            "returned_after_unconfirmed_selection": True,
+                            "before": {"current_skill_points": 500}, "after_return_points": 500,
+                        })
+                        return FakeProc(2)
+                    if n in (2, 3):
+                        # Repeated identity mismatch with trailing :skill_type field suffix
+                        write_worker(argv, {
+                            "ok": False, "stage": "learn",
+                            "reason": "ValueError:race_skill_confirmation_not_opened:planned_row_identity_mismatch:cn:情绪提升:skill_type",
+                            "selection_result": {"stop_reason": "planned_row_identity_mismatch:cn:情绪提升:skill_type"},
+                            "purchase_executed": False, "confirmation_opened": False,
+                            "returned_after_unconfirmed_selection": True,
+                            "before": {"current_skill_points": 500}, "after_return_points": 500,
+                        })
+                        return FakeProc(2)
+                    if n > 5:
+                        raise AssertionError(f"unexpected extra batch: {n}")
+                    write_worker(argv, {
+                        "ok": True, "stage": "complete", "reason": "race_skill_learning_verified",
+                        "before": {"current_skill_points": 500}, "after": {"current_skill_points": 0},
+                        "finish_identity": {"name": "Oguri"},
+                    })
+                    return FakeProc(0)
+
+                with (
+                    mock.patch("core.auto_trainer.larc_target_skills.scenario_skill_catalog",
+                               return_value=d1 / "data/skills/cn-20260916"),
+                    mock.patch.object(las, "run_controlled_process", side_effect=side),
+                ):
+                    rep, rc = las.run_larc_terminal_skills(
+                        run_root=run, output_dir=out, d1_root=d1, external_skill_db_path=ext, adb_port=16384
+                    )
+                self.assertEqual(rc, 0, rep)
+                self.assertEqual(len(calls), 4)
+                self.assertEqual(calls[0], [])
+                self.assertEqual(calls[1], [])
+                self.assertEqual(calls[2], [])
+                self.assertEqual(calls[3], ["cn:情绪提升"])
+
+        self._run_with_root(self._PACER_BACKEND, check)
+
 
 if __name__ == "__main__":
     unittest.main()
