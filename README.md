@@ -5,16 +5,16 @@ MaaUma 是面向《闪耀！优俊少女》国服的 Windows 桌面工具，支�
 **UAF 育成**　日活「开种」使用游戏内自主训练。要选择育成策略，请打开「育成中心 → 育成配置 → 目标与策略」。
 
 <!-- stable-downloads -->
-**社区版 v0.8.45** · [更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.45)
+**社区版 v0.8.46** · [更新说明](https://github.com/Chuanye-0v0/MaaUma-Base/releases/tag/v0.8.46)
 
 **已安装 0.8 系列？优先在客户端更新。** 打开「系统设置 → 更新与反馈」，点击「检查并准备更新」。默认优先下载增量补丁，没有匹配的补丁时自动下载完整包。任务结束后点击「安装并重开」。
 
-**首次安装或手动迁移**　[Windows x64 完整包（GitHub）](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.45/maauma-community-0.8.45-windows-x64.zip) · [SHA-256 校验](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.45/SHA256SUMS.txt)
+**首次安装或手动迁移**　[Windows x64 完整包（GitHub）](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.46/maauma-community-0.8.46-windows-x64.zip) · [SHA-256 校验](https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/v0.8.46/SHA256SUMS.txt)
 
 <details>
 <summary>GitHub 完整包下载失败？展开备用下载</summary>
 
-可改用[国内备用完整包](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.45/maauma-community-0.8.45-windows-x64.zip)。两个下载地址提供同一份文件。
+可改用[国内备用完整包](https://maauma-downloads-1508966578.cos.ap-guangzhou.myqcloud.com/public/0.8.46/maauma-community-0.8.46-windows-x64.zip)。两个下载地址提供同一份文件。
 
 </details>
 <!-- /stable-downloads -->
