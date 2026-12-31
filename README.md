@@ -19,6 +19,14 @@ MaaUma 是面向《闪耀！优俊少女》国服的 Windows 桌面工具，支�
 </details>
 <!-- /stable-downloads -->
 
+## 定位说明与免责声明
+
+- **开源免费 · 日常减负**：100% 开源免费（GNU GPL v3），仅用于清日活、防爆体与攒日常垫脚种马。严禁倒卖及商业代养/刷单盈利，花钱购得软件本体一律属被骗。
+- **纯外部视觉 · 白盒规则**：仅通过外部截屏识图 + 模拟普通点击运行，不抓包、不篡改网络、不读写内存、不注入、不 Hook、无需 Root；内部为本地白盒数学打分规则，无黑盒神经网络/强化学习模型，无运行时 MCTS。
+- **非官方 · 边界与风险自担**：与游戏官方无任何关联；策略与出分不代表强于手操，不参与 96 冲榜、代养刷切或社区引战；外部社区晒图被问及时请如实说明由辅助养成。不保证零 Bug 或绝对安全，请理性评估、自愿使用。
+
+详见[完整定位说明与免责声明](DISCLAIMER.md)。
+
 ## 安装与更新
 
 **MaaUma 免费使用，更新无需 CDK。** 从 0.8.43 起，社区版的「自动」渠道优先从 GitHub 获取更新目录、增量补丁和完整包。GitHub 连不上时会尝试腾讯云备用线路。
@@ -73,4 +81,4 @@ MaaUma 是面向《闪耀！优俊少女》国服的 Windows 桌面工具，支�
 
 源码面向 Windows x64，使用 Python 3.11 和 .NET 10 SDK。请先阅读[源码范围](docs/SOURCE-CONTENTS.md)、[构建指南](docs/BUILD.md)及[资源说明](docs/RESOURCES.md)。发行版的游戏素材、识别数据和运行环境需要单独准备。当前分支在已发布版本基础上持续维护，查阅指定版本时请使用对应的 Git 标签。
 
-代码采用 [GNU GPL v3](LICENSE) 许可。MFAAvalonia 等上游组件及第三方资源的版权与许可说明见 [NOTICE.md](NOTICE.md) 和[第三方许可](docs/LICENSING.md)。
+代码采用 [GNU GPL v3](LICENSE) 许可。MFAAvalonia 等上游组件及第三方资源的版权与许可说明见 [NOTICE.md](NOTICE.md) 和[第三方许可](docs/LICENSING.md)；项目定位、技术边界与免责声明见 [DISCLAIMER.md](DISCLAIMER.md)。

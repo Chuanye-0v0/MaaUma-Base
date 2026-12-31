@@ -48,3 +48,7 @@ The Windows GUI uses Simplified Chinese game race-title images from a local refe
 The N1 parent and ace strategies each include a JSON transcription of the 2,801 entries of
 [FiveStatusFinalScore in UmaAi](https://github.com/hzyhhzy/UmaAi/blob/5c310ddc3d4acccfdfbc6b94c2e53aa64907b33d/UmaSimulator/GameDatabase/GameConstants.cpp#L176).
 See the [upstream MIT license](licenses/UmaAi-UAF-LICENSE.txt).
+
+## Positioning, scope and disclaimer
+
+MaaUma is an unofficial, free, open-source daily-relief tool and is not affiliated with Cygames, bilibili, or the game rightsholders. It operates strictly through external screen capture and simulated ordinary taps (no packet capture, memory reading/writing, injection, hooking, or root required) using transparent local rule-based scoring (no neural/RL black-box model or runtime MCTS). Use is voluntary and at the user's own risk; see [DISCLAIMER.md](DISCLAIMER.md) for the full project positioning, community guidelines, and disclaimer.

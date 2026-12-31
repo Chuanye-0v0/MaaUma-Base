@@ -5,6 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
+        MaaUma 为开源免费的日常减负工具（不提供商业代养/倒卖支持），详见仓库根目录 `DISCLAIMER.md`。
+
         此表单提交的 Issue、截图和错误片段会**公开可见**。
 
         在 GitHub 提交需要先登录 GitHub 账号。
@@ -15,7 +17,7 @@ body:
     attributes:
       label: MaaUma 版本
       description: 请填写发生问题时使用的版本；自行构建请同时填写提交号（如有）。
-      placeholder: "例如：0.4.6；或版本 + 提交号"
+      placeholder: "例如：0.8.46；或版本 + 提交号"
     validations:
       required: true
   - type: textarea

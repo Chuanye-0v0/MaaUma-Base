@@ -515,7 +515,7 @@ class Training:
                 self.log.shot(im,f'changed-{turn:02d}')
                 self.save(conversion=None,converted_turn=turn)
                 return tab
-            if n==1:
+            if not dismissed and n in (1, 2, 3, 4):
                 p=Page(im,self.eyes.scan(im))
                 if p.has('已更换竞技训练项目|获得了建议'):
                     self.tap('consult-result',(357,1010))
@@ -524,7 +524,24 @@ class Training:
                 page = Page(im, self.eyes.scan(im))
                 preview = (page.has('返回', 1165, 1279, 0, 179)
                            and page.has('失败率|决定|连携', 880, 1190))
-                if not preview or not (dismissed or page.has('完成|达成', 0, 125)):
+                has_risk = not page.has('购买|支付|充值|消耗|取消|确认')
+                course_hit = False
+                if not preview and has_risk and (
+                    page.has('训练|调练', 0, 55, 0, 120) or page.has('商量|等级', 300, 760, 0, 220)
+                ):
+                    if any(label in _CN_TRAINING for label, _, _ in page.labels):
+                        course_hit = True
+                    elif callable(getattr(self.eyes, 'read', None)):
+                        vals = self.eyes.read(im, [(93, 232, 290, 275)])
+                        course_hit = bool(vals and vals[0] in _CN_TRAINING)
+                transitioning_training = bool(
+                    has_risk and course_hit and (
+                        page.has('失败率|决定|连携', 880, 1190)
+                        or (callable(getattr(self.eyes, 'read', None))
+                            and any('决定' in x for x in self.eyes.read(im, [(x-42, 1111, x+43, 1158) for x in SLOT_X])))
+                    )
+                )
+                if not ((preview and (dismissed or page.has('完成|达成', 0, 125))) or transitioning_training):
                     break
                 self.log.event('consult-preview-wait', turn=turn,
                                message='商量后训练标题暂不可见，等待提示消失再核对五格')

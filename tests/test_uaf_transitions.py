@@ -548,3 +548,65 @@ def test_consult_failure_distinguishes_incomplete_color_and_bad_count(api, monke
         pilot._wait_consult_result(48, ['blue','blue','blue','yellow','blue'], 2)
     assert pilot.state == state
     pilot.tap.assert_not_called()
+
+
+def test_reward_text_supports_verified_positive_status_and_heal_only(api, tmp_path):
+    event = dict(story_id='830142002', options=[
+        dict(index=1, reference_effects=[['st','+10'],['po','+10'],['gu','+10'],['se',None,10],['bo','+5',1076]]),
+        dict(index=2, reference_effects=[['sp','+15'],['in','+15'],['se',None,9],['bo','+5',1076]]),
+        dict(index=3, reference_effects=[['en','+20'],['mo','+1'],['he'],['bo','+5',1076]]),
+    ])
+    out = api.events.local_effects(tmp_path, event, {}, 3)
+    assert len(out) == 3
+    assert '练习上手○' in out[0]
+    assert '注目株○' in out[1]
+    assert '清除负面状态' in out[2]
+    bad = dict(story_id='999', options=[
+        dict(index=1, reference_effects=[['se', None, 99]]),
+        dict(index=2, reference_effects=[['en', '+10']]),
+    ])
+    assert api.events.local_effects(tmp_path, bad, {}, 2) == []
+
+
+def test_effects_popup_waits_for_fade_in_without_extra_taps(api, monkeypatch, tmp_path):
+    known = None
+    c, p = event_case(api, monkeypatch, tmp_path, known)
+    c.plan = dict(uma_id=106701, event_choices={})
+    fading = scene(api, ('选项', 322), ('关闭', 919))
+    settled = scene(api, ('选项', 322), ('关闭', 919))
+    c.page.side_effect = [fading, settled, p]
+    monkeypatch.setattr(api.events, 'button_points', lambda page: [(360,717),(360,829)] if page is p else [])
+    monkeypatch.setattr(api.events, '_bar', lambda *_: None)
+    monkeypatch.setattr(api.events, 'vitality', lambda *_: (90, 100, 0))
+    monkeypatch.setattr(api.events, 'effects', lambda page, *_: ['耐力+10'] if page is fading else ['耐力+10','力量+10'])
+    assert api.events.Events.handle_options(c, p)
+    assert [call.args[0] for call in c.tap.call_args_list[:2]] == ['event-effects', 'hide-effects']
+
+
+def test_consult_waits_for_delayed_popup_and_blurred_training_frame(api, monkeypatch):
+    pilot = api.training.Training()
+    pilot.state = dict(turn=77, conversion=dict(turn=77, count=2, cost=1))
+    pilot.tap = Mock()
+    pilot.save = Mock()
+    pilot.log = Mock()
+    blurred = api.Page(object(), dict(tokens=[
+        dict(text='调练', bbox=[10, 18, 100, 26], confidence=.99),
+        dict(text='特技弓箭', bbox=[95, 240, 285, 260], confidence=.99),
+        dict(text='决定', bbox=[570, 1126, 650, 1142], confidence=.99),
+    ]))
+    popup = scene(api, ('已更换竞技训练项目', 485))
+    clear = scene(api, ('训练', 22))
+    popup.im, clear.im = object(), object()
+    frames = [blurred, blurred, popup, blurred, blurred, blurred, blurred, clear]
+    seen = []
+    pilot.dev = NS(capture=lambda wait: (seen.append(wait), frames[min(len(seen)-1, len(frames)-1)].im)[1])
+    pilot.eyes = NS(
+        scan=lambda im: next(f.info for f in (blurred, popup, clear) if f.im is im),
+        read=lambda im, boxes: ['特技弓箭'] if len(boxes) == 1 else ['', '', '', '', '决定'],
+    )
+    tab = dict(colors=['yellow','blue','yellow','blue','yellow'], consults=1)
+    pilot.wait_preview = Mock(return_value=(clear.im, tab))
+    monkeypatch.setattr(api.training, 'selected_slot', lambda eyes, im: 4 if im is clear.im else None)
+    assert pilot._wait_consult_result(77, tab['colors'], 2) == tab
+    assert [c.args[0] for c in pilot.tap.call_args_list] == ['consult-result']
+    assert len(seen) >= 8

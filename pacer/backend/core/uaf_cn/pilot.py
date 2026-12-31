@@ -274,9 +274,29 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                     self.save(parent_rotation_state=self.state.get('parent_rotation_state'))
                     if obs['action'] == 'wait':
                         return self._wait(obs.get('message') or '借用列表加载中，暂不切换方案', 12, 0.5)
+                    if obs['action'] == 'switch_tab':
+                        self.tap('parent-tab-' + obs.get('tab', 'other'), obs['point'], limit=3)
+                        self.log.wait(0.55)
+                        return True
+                    if obs['action'] == 'probe_borrow_card':
+                        self.save(parent_borrow_probed=True)
+                        self.tap('parent-probe-borrow', obs['point'], limit=2)
+                        self.log.wait(0.55)
+                        return True
+                    if obs['action'] == 'select_parent_card':
+                        self.save(parent_fallback_card_tapped=True)
+                        self.tap('parent-select-card', obs['point'], limit=2)
+                        self.log.wait(0.55)
+                        return True
+                    if obs['action'] == 'confirm_parent_card':
+                        self.save(parent_fallback_card_tapped=False)
+                        self.tap('parent-confirm-card', obs['point'], limit=2)
+                        self.log.wait(0.55)
+                        return True
                     if obs['action'] == 'use_fallback':
                         self.save(active_parent_selection=obs['selection'],
-                                  parent_rotation_match=None)
+                                  parent_rotation_match=None,
+                                  parent_fallback_card_tapped=False)
                         self.log.event('parent-rotation', reason=obs['reason'],
                                        message=obs.get('message') or '已切换到双自出备用方案。')
                         return True
@@ -287,11 +307,20 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                                                              observed_remaining_before=obs.get('remaining')))
                         self.log.event('parent-rotation', reason=obs['reason'],
                                        message=obs.get('message') or '已在借用列表核对到目标好友种马。')
-                        raise Hold('已在借用列表核对到目标好友种马，但当前尚无已实测的列表点击坐标，请手动点选后继续。')
+                        if obs.get('point'):
+                            self.tap('parent-select-borrow', obs['point'], limit=2)
+                            self.log.wait(0.55)
+                            return True
+                        raise Hold('已在借用列表核对到目标好友种马，但未能确认卡片坐标，请手动点选后继续。')
                     raise Hold(obs.get('message') or '已识别借用列表，待核对目标候选。')
             if self.plan.get('parent_rotation') and inheritance_summary_visible(p):
                 rot = parent_rotation_opening_decision(p, self.plan, self.state)
                 if rot:
+                    if rot['action'] == 'open_slot2':
+                        self.save(parent_borrow_probed=False, parent_fallback_card_tapped=False)
+                        self.tap('parent-open-slot2', rot['point'], limit=2)
+                        self.log.wait(0.55)
+                        return True
                     if rot['action'] == 'continue':
                         rot_state = self.state.get('parent_rotation_state') or {}
                         used_borrow = (rot_state.get('active_role') != 'fallback'

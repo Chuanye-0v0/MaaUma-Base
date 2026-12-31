@@ -75,15 +75,18 @@ public sealed partial class UmaPacerView
             prefs=>workflowLibrary.ApplyPrimaryEventPreferences(prefs),
             ()=>workflowLibrary.SelectedConfigurationLabel,
             ()=>workflowLibrary.SaveAsync());
+        editor.BindDeckCardIds(()=>workflowLibrary.ReadActiveDeckCardIds());
         editor.PreferencesChanged+=RefreshOverviewPreflightCard;
         workflowLibrary.SelectionChanged+=()=>{
             editor.SetLarcEventRules(workflowLibrary.ScenarioId=="larc");
             editor.ReloadFromBoundProfile();
+            editor.RefreshDeckEventsIfChanged();
         };
+        workflowLibrary.PolishDirtyChanged+=editor.RefreshDeckEventsIfChanged;
         workflowLibrary.SavedEventPreferences+=prefs=>{
             if(prefs is {Count:>0})editor.PersistPortableFallback(prefs);
         };
-        if(workflowLibrary.LibraryReady)editor.ReloadFromBoundProfile();
+        if(workflowLibrary.LibraryReady){editor.ReloadFromBoundProfile();editor.RefreshDeckEventsIfChanged();}
         RefreshOverviewPreflightCard();
     }
     internal void BindExchangeView(UmaCutPanel.ScoringExchangeView exchange)

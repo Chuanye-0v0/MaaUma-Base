@@ -100,6 +100,12 @@ def _reward_text(items):
             if code in ('ee','no') and len(item)==1:
                 parts.append('事件结束' if code=='ee' else '无数值收益')
                 continue
+            if code in ('he','se'):
+                extra=_unknown_reward_labels([item])
+                if extra is None:
+                    return ''
+                parts.extend(extra)
+                continue
             if code=='all_disc' and len(item)==2 and re.fullmatch(r'[+-][0-9]{1,2}',str(item[1])):
                 parts.append('全部竞技等级'+str(item[1]))
                 continue
@@ -571,6 +577,8 @@ class Events:
             for attempt in range(8):
                 detail=self.page(.5 if not attempt else .22)
                 if detail.has('^选项$') and (back:=detail.point('^关闭$',680)):
+                    if attempt < 7 and not _bar(detail) and len(effects(detail)) < len(points):
+                        continue
                     break
             else:
                 raise Hold('未打开选项效果，停止推进')
@@ -593,6 +601,32 @@ class Events:
                 _offset(more[-1] if more else detail,tail)
                 more.append(tail)
             opts=effects(detail,more)
+            if not more and len(opts) < len(points):
+                for _ in range(2):
+                    settled = self.page(.28)
+                    if not (settled.has('^选项$') and (settled_back := settled.point('^关闭$', 680))):
+                        break
+                    detail, back = settled, settled_back
+                    more = []
+                    while bar := _bar(more[-1] if more else detail):
+                        if bar[1] >= 447:
+                            break
+                        if len(more) >= 5:
+                            raise Hold('选项效果未完整显示，禁止按半页内容选项')
+                        self.dev.swipe('scroll-effects', 473, 757, 473, 540, 500)
+                        tail = self.page(.60)
+                        for _ in range(2):
+                            if tail.has('^选项$') and tail.has('^关闭$'):
+                                break
+                            tail = self.page(.20)
+                        if not tail.has('^选项$') or not tail.has('^关闭$'):
+                            raise Hold('滚动后未能确认选项效果框')
+                        self.log.shot(tail.im, 'effects-more')
+                        _offset(more[-1] if more else detail, tail)
+                        more.append(tail)
+                    opts = effects(detail, more)
+                    if len(opts) >= len(points):
+                        break
             self.tap('hide-effects',back)
             # Do not let the override list choose its own identity. Require
             # an exact, unique match across all ordered effect rows.

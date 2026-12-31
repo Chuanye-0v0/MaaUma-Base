@@ -114,11 +114,27 @@ internal sealed partial class PacerCenterLayout
     }
 
     private static (Grid Hub, Action<int> SelectTab) BuildStrategyHub(
-        UmaPacerView runtime, Control weights, Control ai, Control? exchange)
+        UmaPacerView runtime, Control weights, Control ai, Control? exchange, UmaWorkflowLibraryView? libView = null)
     {
         var localFiles = exchange==null?null:LocalWeightFiles(exchange);
-        var workflowSettings = Settings(localFiles==null?weights:
-            new StackPanel { Spacing=12, Children={localFiles,weights} });
+        static Border LegacyLarcBanner()
+        {
+            var note = PacerPolishTheme.TextBlock(
+                "当前剧本为 UAF，此页设置为凯旋门（L'Arc）专用，不会影响 UAF 育成决策。",
+                13, PacerPolishTheme.Warn);
+            var banner = PacerPolishTheme.Card(note, 10);
+            banner.Name = "PacerLegacyLarcOnlyBanner";
+            banner.IsVisible = false;
+            PacerPolishTheme.Bind(banner, Border.BackgroundProperty, PacerPolishTheme.WarnSoft);
+            PacerPolishTheme.Bind(banner, Border.BorderBrushProperty, PacerPolishTheme.Warn);
+            return banner;
+        }
+        var weightsBanner = LegacyLarcBanner();
+        var aiBanner = LegacyLarcBanner();
+        var workflowStack = new StackPanel { Spacing = 12, Children = { weightsBanner } };
+        if (localFiles != null) workflowStack.Children.Add(localFiles);
+        workflowStack.Children.Add(weights);
+        var workflowSettings = Settings(workflowStack);
         void ShowWeights(bool enabled)
         {
             if(localFiles!=null && enabled!=localFiles.IsVisible)
@@ -128,7 +144,7 @@ internal sealed partial class PacerCenterLayout
             }
             runtime.SetCustomWeightsPage(enabled);
         }
-        var aiSettings = Settings(ai);
+        var aiSettings = Settings(new StackPanel { Spacing = 12, Children = { aiBanner, ai } });
         var strategyTabs = new List<(string Name, string Label, Control Page, Control? Visibility, Action? OnActivate)>
         {
             ("PacerStrategyTabWeights", "评分权重与基础倍率", workflowSettings, weights, () => ShowWeights(true)),
@@ -140,11 +156,52 @@ internal sealed partial class PacerCenterLayout
         };
         strategyTabs.Add(("PacerStrategyTabAi", "AI 决策", aiSettings, ai, null));
         strategyTabs.Add(("PacerUafReferenceTab","UAF 资料库",new UmaUafReferenceView(),null,null));
-        return BuildSubHub(
+        var (hub, select) = BuildSubHub(
             "PacerStrategyHub",
             "PacerStrategyTabBar",
             strategyTabs.ToArray()
         );
+        if (libView != null)
+        {
+            var bar = hub.Children.OfType<GlassCard>().Single();
+            var pills = (WrapPanel)bar.Content!;
+            var btns = pills.Children.OfType<Button>().ToArray();
+            bool? lastIsUaf = null;
+            void SyncScenario()
+            {
+                var isUaf = libView.IsUaf;
+                if (lastIsUaf == isUaf) return;
+                lastIsUaf = isUaf;
+                weightsBanner.IsVisible = isUaf;
+                aiBanner.IsVisible = isUaf;
+                if (isUaf)
+                {
+                    btns[0].Content = "评分权重与基础倍率（仅凯旋门）";
+                    btns[1].Content = "分年阶段策略（仅凯旋门）";
+                    btns[2].Content = "AI 决策（仅凯旋门）";
+                    pills.Children.Clear();
+                    pills.Children.Add(btns[3]);
+                    pills.Children.Add(btns[0]);
+                    pills.Children.Add(btns[1]);
+                    pills.Children.Add(btns[2]);
+                    select(3);
+                }
+                else
+                {
+                    btns[0].Content = "评分权重与基础倍率";
+                    btns[1].Content = "分年阶段策略";
+                    btns[2].Content = "AI 决策";
+                    pills.Children.Clear();
+                    pills.Children.Add(btns[0]);
+                    pills.Children.Add(btns[1]);
+                    pills.Children.Add(btns[2]);
+                    pills.Children.Add(btns[3]);
+                }
+            }
+            libView.SelectionChanged += SyncScenario;
+            SyncScenario();
+        }
+        return (hub, select);
     }
 
     internal static Control LocalWeightFiles(Control exchange)

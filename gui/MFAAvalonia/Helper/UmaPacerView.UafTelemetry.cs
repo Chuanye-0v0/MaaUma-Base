@@ -12,6 +12,7 @@ namespace MFAAvalonia.Helper;
 public sealed partial class UmaPacerView
 {
     private const string UafDailyLuckFileName = "_uaf_realtime_luck_daily.json";
+    private const string UafDailyLuckSchema = "uma.uaf_realtime_luck_daily.v2";
 
     private sealed record UafBoardLuckSample(
         int Turn,
@@ -21,9 +22,26 @@ public sealed partial class UmaPacerView
         double RbObs,
         double RbExp,
         double RbVar,
+        double SynObs,
+        double SynExp,
+        double SynVar,
         double PresObs,
         double PresExp,
-        double PresVar);
+        double PresVar,
+        bool HasRyoka,
+        bool RyokaUnlocked,
+        int? HudStatSum,
+        int ActionRiskPercent,
+        int ActionExpectedGain);
+
+    private static readonly (int Level, string Key)[] UafEffectLevelKeys =
+    [
+        (0, "init"), (5, "limit_lv5"), (10, "limit_lv10"), (15, "limit_lv15"),
+        (20, "limit_lv20"), (25, "limit_lv25"), (30, "limit_lv30"), (35, "limit_lv35"),
+        (40, "limit_lv40"), (45, "limit_lv45"), (50, "limit_lv50"),
+    ];
+
+    private static readonly int[] UafMeetTurns = [24, 36, 48, 60, 72];
 
     private sealed record UafRunTraceSummary(
         long TraceLength,
@@ -36,6 +54,8 @@ public sealed partial class UmaPacerView
 
     private readonly Dictionary<string, UafBoardLuckSample> uafBoardLuckCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, UafRunTraceSummary> uafTraceCache = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<int, JObject>? uafSupportCatalog;
+    private readonly Dictionary<(int CardId, int LimitBreak), double> uafSpecialtyCache = new();
 
     private bool uafClockHasRun;
     private bool uafClockRunning;
@@ -309,14 +329,117 @@ public sealed partial class UmaPacerView
             PacerPolishTheme.Mute);
     }
 
-    private static double UafStageBond80Prob(int turn)
+    private static string UafDailyRunId(string roundDir)
     {
-        if (turn <= 8) return 0.0;
-        if (turn <= 12) return 0.03 * (turn - 8);
-        if (turn <= 19) return 0.14 + 0.42 * (turn - 13) / 6.0;
-        if (turn <= 27) return 0.60 + 0.25 * (turn - 20) / 7.0;
-        if (turn <= 38) return 0.87 + 0.07 * (turn - 28) / 10.0;
-        return 0.94;
+        if (string.IsNullOrEmpty(roundDir)) return "";
+        var name = Path.GetFileName(roundDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        if (name.StartsWith("round-", StringComparison.OrdinalIgnoreCase))
+        {
+            var parent = Path.GetFileName(Path.GetDirectoryName(roundDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? "");
+            if (!string.IsNullOrEmpty(parent))
+                return $"{parent}/{name}";
+        }
+        return name;
+    }
+
+    private static double EvaluateUafEffectAtLevel(JObject eff, int level)
+    {
+        var anchors = new List<(int Level, double Value)>(UafEffectLevelKeys.Length);
+        foreach (var (lv, key) in UafEffectLevelKeys)
+        {
+            var tok = eff[key];
+            if (tok?.Type is JTokenType.Integer or JTokenType.Float)
+            {
+                var val = tok.Value<double>();
+                if (val >= 0) anchors.Add((lv, val));
+            }
+        }
+        if (anchors.Count == 0 || level < anchors[0].Level) return 0.0;
+        for (int i = 0; i < anchors.Count; i++)
+        {
+            var (l1, v1) = anchors[i];
+            if (l1 == level) return v1;
+            if (l1 > level)
+            {
+                var (l0, v0) = anchors[i - 1];
+                return v0 + (v1 - v0) * (level - l0) / (l1 - l0);
+            }
+        }
+        return anchors[^1].Value;
+    }
+
+    private double GetUafCardSpecialtyPriority(int cardId, int limitBreak)
+    {
+        int clampedLb = Math.Clamp(limitBreak, 0, 4);
+        var key = (cardId, clampedLb);
+        if (uafSpecialtyCache.TryGetValue(key, out var cached))
+            return cached;
+
+        if (uafSupportCatalog == null)
+        {
+            var map = new Dictionary<int, JObject>();
+            try
+            {
+                foreach (var entry in UmaUafPreviewCatalog.Entries(AppContext.BaseDirectory, "supports.json"))
+                {
+                    var idTok = entry["card_id"];
+                    if (idTok != null && int.TryParse(idTok.ToString(), out var cid))
+                        map[cid] = entry;
+                }
+            }
+            catch (Exception) { }
+            uafSupportCatalog = map;
+        }
+
+        double sp = 50.0;
+        if (uafSupportCatalog.TryGetValue(cardId, out var row))
+        {
+            var rarity = ((string?)row["rarity"] ?? "SSR").ToUpperInvariant();
+            int baseLv = rarity == "SSR" ? 30 : rarity == "SR" ? 25 : 20;
+            int lv = baseLv + clampedLb * 5;
+            sp = 0.0;
+            if (row["effects"] is JArray effects)
+            {
+                foreach (var eff in effects.OfType<JObject>())
+                {
+                    if ((int?)eff["type"] == 19)
+                        sp += EvaluateUafEffectAtLevel(eff, lv);
+                }
+            }
+            if (row["unique"] is JObject uniq && lv >= ((int?)uniq["lv"] ?? 999))
+            {
+                if ((int?)uniq["type_0"] == 19) sp += (double?)uniq["value_0"] ?? 0.0;
+                if ((int?)uniq["type_1"] == 19) sp += (double?)uniq["value_1"] ?? 0.0;
+            }
+        }
+
+        uafSpecialtyCache[key] = sp;
+        return sp;
+    }
+
+    private static int? ParseHudStatSum(JObject root)
+    {
+        if (root["hud"]?["stats"] is not JArray stats || stats.Count < 5)
+            return null;
+        int sum = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            if (stats[i].Type != JTokenType.Integer) return null;
+            sum += stats[i].Value<int>();
+        }
+        return sum;
+    }
+
+    private static int[] ReadStateWins(string roundDir)
+    {
+        var st = ReadJsonShared(Path.Combine(roundDir, "state.json"));
+        if (st?["wins"] is not JArray arr) return [];
+        var list = new List<int>(arr.Count);
+        foreach (var item in arr)
+        {
+            if (item.Type == JTokenType.Integer) list.Add(item.Value<int>());
+        }
+        return [.. list];
     }
 
     private UafBoardLuckSample? GetBoardLuckSample(string boardPath)
@@ -326,7 +449,7 @@ public sealed partial class UmaPacerView
 
         var root = ReadJsonShared(boardPath);
         var board = root?["board"] as JObject;
-        if (board == null) return null;
+        if (root == null || board == null) return null;
 
         var turnToken = board["turn"];
         var trainings = board["trainings"] as JArray;
@@ -335,20 +458,24 @@ public sealed partial class UmaPacerView
 
         int turn = turnToken.Value<int>();
         var cards = board["cards"] as JArray;
-        var supTypes = root?["decision"]?["support_types"] as JArray;
+        var supTypes = root["decision"]?["support_types"] as JArray;
 
         int cRed = 0, cBlue = 0, cYellow = 0;
-        foreach (var tr in trainings.OfType<JObject>())
+        var slotColors = new string?[5];
+        for (int s = 0; s < 5; s++)
         {
-            switch ((string?)tr["color"])
+            var col = (string?)trainings[s]?["color"];
+            slotColors[s] = col;
+            switch (col)
             {
                 case "red": cRed++; break;
                 case "blue": cBlue++; break;
                 case "yellow": cYellow++; break;
             }
         }
+        bool colorsValid = cRed + cBlue + cYellow == 5;
         double colObs = 0, colExp = 0, colVar = 0;
-        if (cRed + cBlue + cYellow == 5)
+        if (colorsValid)
         {
             colObs = Math.Max(cRed, Math.Max(cBlue, cYellow));
             colExp = 25.0 / 9.0;
@@ -356,11 +483,18 @@ public sealed partial class UmaPacerView
         }
 
         double rbObs = 0, rbExp = 0, rbVar = 0;
+        double synObs = 0, synExp = 0, synVar = 0;
         double presObs = 0, presExp = 0, presVar = 0;
-        const double sp = 65.0;
-        double pHome = (100.0 + sp) / (550.0 + sp);
-        double pPresStat = (500.0 + sp) / (550.0 + sp);
-        double pBond = UafStageBond80Prob(turn);
+        bool hasRyoka = false;
+        bool ryokaUnlocked = (bool?)board["ryoka_unlocked"] == true;
+
+        bool isSummer = turn is 36 or 37 or 38 or 39 or 60 or 61 or 62 or 63;
+        double absWeight = isSummer ? 20.0 : 35.0;
+        double pFriend = isSummer ? 0.918 : 0.870;
+
+        var slotRbCount = new int[5];
+        var slotRbProbs = new List<double>[5];
+        for (int s = 0; s < 5; s++) slotRbProbs[s] = [];
 
         if (cards != null)
         {
@@ -368,75 +502,203 @@ public sealed partial class UmaPacerView
             for (int i = 0; i < count; i++)
             {
                 if (cards[i] is not JObject card) continue;
+                int cardId = (int?)card["card_id"] ?? 0;
+                int limitBreak = (int?)card["limit_break"] ?? 4;
                 int ctype;
                 if (supTypes != null && i < supTypes.Count && supTypes[i]?.Type == JTokenType.Integer)
                     ctype = supTypes[i]!.Value<int>();
                 else
-                    ctype = (int?)card["card_id"] == 30188 ? 5 : 0;
+                    ctype = cardId == 30188 ? 5 : 0;
 
-                double present = (card["trainings"] as JArray)?.Count > 0 ? 1.0 : 0.0;
-                if (ctype is >= 0 and <= 4)
+                var cTrs = card["trainings"] as JArray;
+                var cShining = card["shining_trainings"] as JArray;
+                double present = cTrs?.Count > 0 ? 1.0 : 0.0;
+
+                if (ctype == 5 || cardId == 30188)
                 {
+                    hasRyoka = true;
                     presObs += present;
-                    presExp += pPresStat;
-                    presVar += pPresStat * (1.0 - pPresStat);
-
-                    double pRb = pHome * pBond;
-                    double isRb = (card["shining_trainings"] as JArray)?.Count > 0 ? 1.0 : 0.0;
-                    rbObs += isRb;
-                    rbExp += pRb;
-                    rbVar += pRb * (1.0 - pRb);
+                    presExp += pFriend;
+                    presVar += pFriend * (1.0 - pFriend);
                 }
-                else
+                else if (ctype is >= 0 and <= 4)
                 {
-                    const double pPresFriend = 0.935;
+                    double sp = GetUafCardSpecialtyPriority(cardId, limitBreak);
+                    double denom = 500.0 + absWeight + sp;
+                    double pHome = (100.0 + sp) / denom;
+                    double pPres = (500.0 + sp) / denom;
+
                     presObs += present;
-                    presExp += pPresFriend;
-                    presVar += pPresFriend * (1.0 - pPresFriend);
+                    presExp += pPres;
+                    presVar += pPres * (1.0 - pPres);
+
+                    bool inHome = cShining?.Count > 0
+                        || (cTrs != null && cTrs.Any(t => t.Type == JTokenType.Integer && t.Value<int>() == ctype));
+                    int bond = (int?)card["bond"] ?? 0;
+                    if (bond >= 80 || cShining?.Count > 0)
+                    {
+                        rbObs += inHome ? 1.0 : 0.0;
+                        rbExp += pHome;
+                        rbVar += pHome * (1.0 - pHome);
+                        slotRbProbs[ctype].Add(pHome);
+                        if (inHome)
+                        {
+                            slotRbCount[ctype]++;
+                            if (colorsValid && slotColors[ctype] is "red" or "blue" or "yellow")
+                            {
+                                int linkSize = slotColors[ctype] == "red" ? cRed : slotColors[ctype] == "blue" ? cBlue : cYellow;
+                                synObs += linkSize;
+                                synExp += 7.0 / 3.0;
+                                synVar += 8.0 / 9.0;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        const double w = 0.35;
+                        rbObs += w * (inHome ? 1.0 : 0.0);
+                        rbExp += w * pHome;
+                        rbVar += (w * w) * pHome * (1.0 - pHome);
+                    }
                 }
             }
         }
 
-        var sample = new UafBoardLuckSample(turn, colObs, colExp, colVar, rbObs, rbExp, rbVar, presObs, presExp, presVar);
+        for (int s = 0; s < 5; s++)
+        {
+            var ps = slotRbProbs[s];
+            if (ps.Count < 2) continue;
+            int k = slotRbCount[s];
+            double obsPairs = k * (k - 1) / 2.0;
+            double expPairs = 0.0;
+            for (int a = 0; a < ps.Count; a++)
+                for (int b = a + 1; b < ps.Count; b++)
+                    expPairs += ps[a] * ps[b];
+            synObs += 1.5 * obsPairs;
+            synExp += 1.5 * expPairs;
+            synVar += 2.25 * Math.Max(0.02, expPairs * (1.0 - Math.Min(0.95, expPairs)));
+        }
+
+        int actionRisk = 0;
+        int actionExpectedGain = 0;
+        var act = (string?)root["decision"]?["action"] ?? "";
+        var trainPos = act.LastIndexOf("train:", StringComparison.Ordinal);
+        if (trainPos >= 0 && int.TryParse(act[(trainPos + 6)..], out var slotIdx) && slotIdx is >= 0 and <= 4)
+        {
+            if (trainings[slotIdx] is JObject chosen)
+            {
+                actionRisk = (int?)chosen["failure_rate"] ?? 0;
+                if (chosen["gains"] is JArray gains)
+                {
+                    for (int g = 0; g < Math.Min(5, gains.Count); g++)
+                        if (gains[g].Type == JTokenType.Integer)
+                            actionExpectedGain += gains[g].Value<int>();
+                }
+            }
+        }
+
+        var sample = new UafBoardLuckSample(
+            turn, colObs, colExp, colVar, rbObs, rbExp, rbVar,
+            synObs, synExp, synVar, presObs, presExp, presVar,
+            hasRyoka, ryokaUnlocked, ParseHudStatSum(root), actionRisk, actionExpectedGain);
         if (uafBoardLuckCache.Count > 500)
             uafBoardLuckCache.Clear();
         uafBoardLuckCache[boardPath] = sample;
         return sample;
     }
 
-    private (int Count, double Score, double? RecentDelta) ComputeUafRunLuck(string roundDir)
+    private (int Count, double Score, double? RecentDelta) ComputeUafRunLuck(string roundDir, int[]? winsOverride = null)
     {
         if (string.IsNullOrEmpty(roundDir) || !Directory.Exists(roundDir))
             return (0, 0.0, null);
 
         string[] files;
-        try { files = Directory.EnumerateFiles(roundDir, "board-*.json").OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray(); }
+        try { files = Directory.EnumerateFiles(roundDir, "board-*.json").ToArray(); }
         catch (IOException) { return (0, 0.0, null); }
 
-        double colObs = 0, colExp = 0, colVar = 0;
-        double rbObs = 0, rbExp = 0, rbVar = 0;
-        double presObs = 0, presExp = 0, presVar = 0;
-        var scores = new List<double>(files.Length);
-
+        var samples = new List<UafBoardLuckSample>(files.Length);
+        var byTurn = new Dictionary<int, UafBoardLuckSample>(files.Length);
         foreach (var path in files)
         {
             var sample = GetBoardLuckSample(path);
             if (sample == null) continue;
+            samples.Add(sample);
+            byTurn[sample.Turn] = sample;
+        }
+        if (samples.Count == 0)
+            return (0, 0.0, null);
+        samples.Sort((a, b) => a.Turn.CompareTo(b.Turn));
+
+        var wins = winsOverride ?? ReadStateWins(roundDir);
+        double colObs = 0, colExp = 0, colVar = 0;
+        double rbObs = 0, rbExp = 0, rbVar = 0;
+        double synObs = 0, synExp = 0, synVar = 0;
+        double presObs = 0, presExp = 0, presVar = 0;
+        double riskZSum = 0;
+        int riskN = 0;
+        bool hasRyoka = false;
+        int? ryokaUnlockTurn = null;
+        var scores = new List<double>(samples.Count);
+
+        for (int idx = 0; idx < samples.Count; idx++)
+        {
+            var sample = samples[idx];
             colObs += sample.ColObs; colExp += sample.ColExp; colVar += sample.ColVar;
             rbObs += sample.RbObs; rbExp += sample.RbExp; rbVar += sample.RbVar;
+            synObs += sample.SynObs; synExp += sample.SynExp; synVar += sample.SynVar;
             presObs += sample.PresObs; presExp += sample.PresExp; presVar += sample.PresVar;
+            hasRyoka |= sample.HasRyoka;
+            if (sample.RyokaUnlocked && !ryokaUnlockTurn.HasValue)
+                ryokaUnlockTurn = sample.Turn;
+
+            if (sample.ActionRiskPercent >= 3 && sample.HudStatSum.HasValue
+                && byTurn.TryGetValue(sample.Turn + 1, out var next) && next.HudStatSum.HasValue)
+            {
+                int delta = next.HudStatSum.Value - sample.HudStatSum.Value;
+                bool failed = delta <= 0 || (sample.ActionExpectedGain >= 25 && delta < 0.35 * sample.ActionExpectedGain);
+                double pf = Math.Clamp(sample.ActionRiskPercent / 100.0, 0.01, 0.99);
+                riskZSum += (pf - (failed ? 1.0 : 0.0)) / Math.Sqrt(Math.Max(pf * (1.0 - pf), 0.035));
+                riskN++;
+            }
 
             double zRb = rbVar > 0.05 ? (rbObs - rbExp) / Math.Sqrt(Math.Max(0.25, rbVar)) : 0.0;
             double zCol = colVar > 0.05 ? (colObs - colExp) / Math.Sqrt(Math.Max(0.25, colVar)) : 0.0;
+            double zSyn = synVar > 0.10 ? (synObs - synExp) / Math.Sqrt(Math.Max(0.50, synVar)) : 0.0;
             double zPres = presVar > 0.05 ? (presObs - presExp) / Math.Sqrt(Math.Max(0.25, presVar)) : 0.0;
-            double z = rbVar > 0.15
-                ? (0.76 * zRb + 0.52 * zCol + 0.39 * zPres)
-                : (0.80 * zCol + 0.60 * zPres);
-            scores.Add(Math.Round(30.0 * Math.Tanh(z / 2.65), 1));
+            double zRisk = riskN > 0 ? riskZSum / Math.Sqrt(riskN) : 0.0;
+
+            double zRyoka = 0.0;
+            if (hasRyoka)
+            {
+                if (ryokaUnlockTurn.HasValue)
+                    zRyoka = Math.Clamp((12.0 - ryokaUnlockTurn.Value) / 10.0, -1.5, 1.0);
+                else if (sample.Turn >= 14)
+                    zRyoka = Math.Max(-1.5, (12.0 - sample.Turn) / 12.0);
+            }
+
+            double zWins = 0.0;
+            if (wins.Length > 0)
+            {
+                bool isFinal = idx == samples.Count - 1;
+                double diffSum = 0.0;
+                int used = 0;
+                for (int m = 0; m < wins.Length && m < UafMeetTurns.Length; m++)
+                {
+                    if (isFinal || sample.Turn >= UafMeetTurns[m])
+                    {
+                        diffSum += wins[m] - 14.5;
+                        used++;
+                    }
+                }
+                if (used > 0)
+                    zWins = Math.Clamp(diffSum * 0.35, -2.0, 1.0);
+            }
+
+            double z = 0.65 * zRb + 0.38 * zSyn + 0.35 * zCol + 0.18 * zPres
+                + 0.38 * zRisk + 0.30 * zRyoka + 0.38 * zWins;
+            scores.Add(Math.Round(30.0 * Math.Tanh(z / 2.35), 1));
         }
 
-        if (scores.Count == 0)
-            return (0, 0.0, null);
         double latest = scores[^1];
         double? recentDelta = scores.Count >= 2
             ? Math.Round(latest - (scores.Count > 5 ? scores[^6] : 0.0), 1)
@@ -453,7 +715,9 @@ public sealed partial class UmaPacerView
 
         var dailyPath = Path.Combine(UafRunsHome, UafDailyLuckFileName);
         var saved = ReadJsonShared(dailyPath);
-        if (saved != null && (string?)saved["date"] == today)
+        if (saved != null
+            && (string?)saved["schema"] == UafDailyLuckSchema
+            && (string?)saved["date"] == today)
         {
             uafDailyBest = saved["best"] as JObject;
             uafDailyWorst = saved["worst"] as JObject;
@@ -467,7 +731,17 @@ public sealed partial class UmaPacerView
         {
             var (count, score, _) = ComputeUafRunLuck(dir);
             if (count >= 5)
-                changed |= ApplyUafDailyExtrema(Path.GetFileName(dir), count, score);
+                changed |= ApplyUafDailyExtrema(UafDailyRunId(dir), count, score);
+
+            IEnumerable<string> rounds;
+            try { rounds = Directory.EnumerateDirectories(dir, "round-*"); }
+            catch (IOException) { continue; }
+            foreach (var round in rounds)
+            {
+                var (rc, rs, _) = ComputeUafRunLuck(round);
+                if (rc >= 5)
+                    changed |= ApplyUafDailyExtrema(UafDailyRunId(round), rc, rs);
+            }
         }
         if (changed)
             PersistUafDailyLuck(today);
@@ -500,6 +774,7 @@ public sealed partial class UmaPacerView
             var tmp = target + ".tmp";
             var payload = new JObject
             {
+                ["schema"] = UafDailyLuckSchema,
                 ["date"] = today,
                 ["best"] = uafDailyBest,
                 ["worst"] = uafDailyWorst,
@@ -515,10 +790,10 @@ public sealed partial class UmaPacerView
         var today = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         EnsureUafDailyLuckLoaded(today);
 
-        var (scoredCount, score, recentDelta) = ComputeUafRunLuck(roundDir);
+        var (scoredCount, score, recentDelta) = ComputeUafRunLuck(roundDir, wins);
         if (scoredCount >= 5 && !string.IsNullOrEmpty(roundDir))
         {
-            if (ApplyUafDailyExtrema(Path.GetFileName(roundDir), scoredCount, score))
+            if (ApplyUafDailyExtrema(UafDailyRunId(roundDir), scoredCount, score))
                 PersistUafDailyLuck(today);
         }
         RenderDailyExtrema(uafDailyBest, uafDailyWorst);
@@ -547,8 +822,8 @@ public sealed partial class UmaPacerView
             realtimeLuckRecentBadge.IsVisible = recentDelta.HasValue;
             realtimeLuckRecentTag.Text = recentDelta.HasValue ? $"近5手 {recentDelta.Value:+0.0;-0.0;0.0}" : "";
             realtimeLuckCardCoverage.Text = wins.Length == 0
-                ? $"彩圈/同色较期望 · {scoredCount} 手 · 大赛待开赛"
-                : $"彩圈/同色较期望 · {scoredCount} 手 · 分届 {string.Join("/", wins)}";
+                ? $"综合胡度（彩圈/同色/成败/凉花） · {scoredCount} 手 · 大赛待开赛"
+                : $"综合胡度（彩圈/同色/成败/凉花） · {scoredCount} 手 · 分届 {string.Join("/", wins)}";
             realtimeLuckCardJudgment.IsVisible = false;
             UpdateThermometerVisuals(score);
             UpdateLuckBubble(uafState, score);

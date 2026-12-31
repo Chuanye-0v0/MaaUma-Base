@@ -10,7 +10,7 @@
 | 启动与检查 | `gui/MaaUma.Entry/`、`tools/` 和 `scripts/` |
 | 更新分发 | `backend/desktop/` 和 [Mirror 酱完整包预检与联调](MIRRORCHYAN.md) |
 | 运行输入 | `config/`、`resource/` 和 [外部资源清单](../resources/required-inputs.json) |
-| 许可与署名 | [LICENSE](../LICENSE)、[NOTICE.md](../NOTICE.md) 和 `licenses/` |
+| 许可与署名 | [LICENSE](../LICENSE)、[NOTICE.md](../NOTICE.md)、[DISCLAIMER.md](../DISCLAIMER.md) 和 `licenses/` |
 
 旧配置的字段会为迁移和查看历史记录保留。当前能启动的育成方案是常规育成和历战种马。UAF 支持常规育成、历战种马与连续育成。详见[剧本接入说明](CAREER_RUNTIME.md)。
 

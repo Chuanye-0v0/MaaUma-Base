@@ -21,11 +21,83 @@ public sealed partial class EventPreferenceEditor
         public override string ToString()=>(string?)Data["label"] ?? Key;
     }
     private sealed record OptionRow(int Index,string Label) {public override string ToString()=>Label;}
+    private sealed record DeckCardEvents(string CardId,string Label,EventRow[] Events);
 
     private readonly Dictionary<string,JObject> knownEvents;
     private readonly Dictionary<string,string> localCardNames;
     private readonly HashSet<string> inFlightKeys;
     private readonly HashSet<string> unresolvableKeys;
+    private Func<IReadOnlyList<string>>? readDeckCardIds;
+    private string deckCardSignature="";
+    private bool deckLoading;
+    private string? deckError;
+    private int deckRevision;
+    private DeckCardEvents[] deckCards=Array.Empty<DeckCardEvents>();
+
+    public void BindDeckCardIds(Func<IReadOnlyList<string>> reader)
+    {
+        readDeckCardIds=reader;
+        deckCardSignature="";
+    }
+
+    public void RefreshDeckEventsIfChanged()
+    {
+        if(readDeckCardIds==null)return;
+        var ids=readDeckCardIds().Where(s=>!string.IsNullOrWhiteSpace(s)).Take(6).ToArray();
+        var sig=string.Join(",",ids);
+        if(sig==deckCardSignature && (ids.Length==0 || deckCards.Length>0 || deckLoading))return;
+        deckCardSignature=sig;
+        var rev=++deckRevision;
+        if(ids.Length==0)
+        {
+            deckLoading=false;deckError=null;deckCards=Array.Empty<DeckCardEvents>();
+            RefreshActiveOverrides();
+            return;
+        }
+        deckLoading=true;deckError=null;deckCards=Array.Empty<DeckCardEvents>();
+        RefreshActiveOverrides();
+        _=LoadDeckEventsAsync(ids,rev);
+    }
+
+    private async Task LoadDeckEventsAsync(string[] ids,int rev)
+    {
+        try {
+            var response=await bridge.Request(new JObject {
+                ["action"]="deck_main_events",
+                ["card_ids"]=new JArray(ids)
+            });
+            if(rev!=deckRevision)return;
+            var list=new List<DeckCardEvents>();
+            foreach(var cardObj in (response.Arr("cards")??new()).OfType<JObject>())
+            {
+                var cid=(string?)cardObj["card_id"]??"";
+                var label=(string?)cardObj["label"]??$"支援卡 #{cid}";
+                var evRows=new List<EventRow>();
+                foreach(var ev in (cardObj.Arr("events")??new()).OfType<JObject>())
+                {
+                    var key=(string?)ev["key"];
+                    if(string.IsNullOrEmpty(key))continue;
+                    knownEvents[key]=(JObject)ev.DeepClone();
+                    evRows.Add(new EventRow(ev));
+                }
+                list.Add(new DeckCardEvents(cid,label,evRows.ToArray()));
+            }
+            deckCards=list.ToArray();
+            deckError=null;
+        } catch(Exception ex) {
+            if(rev!=deckRevision)return;
+            deckError=$"读取当前卡组主线事件失败：{ex.Message}";
+            deckCardSignature="";
+        } finally {
+            if(rev==deckRevision)
+            {
+                deckLoading=false;
+                void Redraw() { try { RefreshActiveOverrides(); } catch { } }
+                if(Avalonia.Threading.Dispatcher.UIThread.CheckAccess())Redraw();
+                else Avalonia.Threading.Dispatcher.UIThread.Post(Redraw);
+            }
+        }
+    }
     private readonly TextBox query;
     private readonly CheckBox configured;
     private readonly StackPanel results;
@@ -167,10 +239,30 @@ public sealed partial class EventPreferenceEditor
         if(q.Length==0) {
             counter.Text=$"已指定 {rules.Count} 项 · 可通过关键词搜索其他事件。";
             if(configured.IsChecked!=true) {
-                ListHeading("最近遇到");
-                // The catalog search endpoint has no encounter-history field.
-                // Do not pass arbitrary catalog hits off as recent encounters.
-                Empty("暂无可展示的近期遇到记录。");
+                ListHeading("当前卡组 · 主线事件");
+                if(readDeckCardIds==null || deckCardSignature.Length==0)
+                    Empty("尚未在「马娘与卡组」选定支援卡；配置支援卡或借卡后，这里会直接列出主线/连续事件供快速选几。");
+                else if(deckLoading)
+                    Empty("正在读取当前卡组的主线事件…");
+                else if(deckError!=null)
+                    Empty(deckError);
+                else {
+                    var noBranch=new List<string>();
+                    foreach(var card in deckCards) {
+                        if(card.Events.Length==0) {
+                            noBranch.Add(card.Label);
+                            continue;
+                        }
+                        var cardHead=PacerPolishTheme.TextBlock(card.Label,12.5,PacerPolishTheme.Accent);
+                        cardHead.FontWeight=FontWeight.SemiBold;
+                        cardHead.Margin=new Thickness(0,6,0,0);
+                        results.Children.Add(cardHead);
+                        foreach(var ev in card.Events)
+                            results.Children.Add(EventListRow(ev.Key,ev.Data));
+                    }
+                    if(noBranch.Count>0)
+                        Empty("无分支选项的主线事件："+string.Join("、",noBranch));
+                }
             }
             ListHeading("常用 · 已指定");
             if(!rules.HasValues)Empty("尚未指定事件；搜索后即可在每行选择选项。");

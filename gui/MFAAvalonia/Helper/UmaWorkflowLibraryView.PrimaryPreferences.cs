@@ -112,6 +112,33 @@ public sealed partial class UmaWorkflowLibraryView
             return (policy.Obj("cut_options").Obj("cut").Obj("event_preferences") ?? policy.Obj("cut_options").Obj("event_preferences"))?.DeepClone() as JObject;
         return policy.Obj("career_options").Obj("event_preferences")?.DeepClone() as JObject;
     }
+    public IReadOnlyList<string> ReadActiveDeckCardIds()
+    {
+        if(!initialized||!HasValidSelection())return Array.Empty<string>();
+        var doc=ReadSelectedDocument();
+        var options=PrimaryPhaseOptions(doc,out _);
+        var setup=options.Obj("setup");
+        var seen=new HashSet<string>(StringComparer.Ordinal);
+        var ordered=new List<string>();
+        void AddId(JToken? tok)
+        {
+            if(tok==null||tok.Type==JTokenType.Null||ordered.Count>=6)return;
+            var raw=tok.ToString().Trim();
+            if(int.TryParse(raw,out var num)&&num>0&&seen.Add(num.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                ordered.Add(num.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        var cards=(options.Obj("support_profile").Arr("cards")??new()).OfType<JObject>()
+            .OrderBy(c=>(int?)c["slot"]??99).ToArray();
+        foreach(var c in cards.Where(c=>((int?)c["slot"]??99)<5))
+            AddId(c["card_id"]);
+        var borrow=setup["borrow_card_id"] ?? options["borrow_card_id"];
+        if(borrow!=null && int.TryParse(borrow.ToString().Trim(),out var bid) && bid>0)
+            AddId(borrow);
+        else
+            foreach(var c in cards.Where(c=>(int?)c["slot"]==5))
+                AddId(c["card_id"]);
+        return ordered;
+    }
     private static bool ShouldMirrorSecondary(JToken? secPrev, JToken? primPrev) =>
         secPrev==null || secPrev.Type==JTokenType.Null
         || (primPrev!=null && JToken.DeepEquals(secPrev,primPrev))

@@ -1643,3 +1643,17 @@ def test_consult_unidentified_page_does_not_extend_or_resubmit(tmp_path, monkeyp
     with pytest.raises(Hold, match='不重复发送'):
         pilot._wait_consult_result(10, ['yellow'] * 5, 1)
     assert len(seen) == 6 and not pilot.taps
+
+
+def test_peer_fallback_color_recovers_clipped_yellow_and_abstains_on_conflict():
+    import numpy as np
+    from core.uaf_cn.vision import _peer_fallback_color
+    im = np.zeros((1280, 720, 3), dtype=np.uint8)
+    cx = 104
+    # Clean yellow BGR (70, 215, 250) on right-side swatch cx+30..cx+45 at both y=1026 and y=1042
+    im[1022:1031, cx+30:cx+45] = (70, 215, 250)
+    im[1038:1047, cx+30:cx+45] = (70, 215, 250)
+    assert _peer_fallback_color(im, cx) == 'yellow'
+    # Conflict: bottom swatch blue BGR (245, 180, 105) -> must abstain
+    im[1038:1047, cx+30:cx+45] = (245, 180, 105)
+    assert _peer_fallback_color(im, cx) is None

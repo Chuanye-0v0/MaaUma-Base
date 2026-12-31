@@ -1,7 +1,7 @@
 {
   "schema_version": "maauma.public_source_inventory.v1",
   "project": "MaaUma Base",
-  "based_on_version": "0.8.46",
+  "based_on_version": "0.8.47",
   "code_license": "GPL-3.0; third-party source retains its notices",
   "files": [
     ".gitattributes",
@@ -11,6 +11,7 @@
     ".github/workflows/mirrorchyan_release.yml",
     ".github/workflows/readme_release.yml",
     ".gitignore",
+    "DISCLAIMER.md",
     "LICENSE",
     "MaaUma.Entry.deps.json",
     "MaaUma.Entry.dll",
@@ -3089,6 +3090,7 @@
     "pacer/backend/scripts/ug_parent_speed_toggle.py",
     "pacer/backend/scripts/ug_parent_supervised_run.py",
     "pacer/backend/scripts/validate_event_knowledge.py",
+    "pacer/backend/tests/test_deck_main_events.py",
     "pacer/backend/tests/test_uaf_event_energy_and_gold_skill.py",
     "pacer/backend/tests/test_uaf_event_routes.py",
     "pacer/backend/tests/test_uaf_fan_plaque.py",
@@ -3112,6 +3114,7 @@
     "requirements-dev.txt",
     "requirements-runtime.txt",
     "requirements.txt",
+    "resource/announcement/00-定位说明与免责声明.md",
     "resource/pipeline/public-tasks.json",
     "resource/pipeline/strongest-team.json",
     "resources/required-inputs.json",

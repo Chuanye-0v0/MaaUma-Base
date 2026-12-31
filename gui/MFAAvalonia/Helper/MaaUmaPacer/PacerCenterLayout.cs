@@ -127,7 +127,7 @@ internal sealed partial class PacerCenterLayout : Grid
         workspace.Children.Add(content);
 
         var (configHub, selectConfigTab) = BuildConfigurationHub(runtime, preferences, settings.MidSkills, libView);
-        var (strategyHub, selectStrategyTab) = BuildStrategyHub(runtime, settings.Weights, settings.AI, exchange);
+        var (strategyHub, selectStrategyTab) = BuildStrategyHub(runtime, settings.Weights, settings.AI, exchange, libView);
 
         // Compatibility Navigation & Pages collection preserved for host bindings/tests
         var pages = new List<SukiSideMenuItem>();

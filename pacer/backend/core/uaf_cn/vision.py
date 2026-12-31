@@ -73,6 +73,16 @@ def _restricted_peer_color(im, x, selected_color):
     return candidates.pop() if len(candidates) == 1 else None
 
 
+def _peer_fallback_color(im, cx):
+    """Fallback to clean right-side swatch when Lv/badge clips cx+22 on a peer tile."""
+    candidates = set()
+    for y in (1026, 1042):
+        swatch = classify_color(im[y-4:y+5, cx+30:cx+45])
+        if swatch.confidence >= .63:
+            candidates.add(swatch.color)
+    return candidates.pop() if len(candidates) == 1 else None
+
+
 def int_token(text, high, prefix='', suffix='', low=0):
     match = re.fullmatch(prefix+r'([0-9]{1,4})'+suffix, text)
     if match and low <= int(match[1]) <= high:
@@ -379,6 +389,10 @@ class Vision:
             for j, cx in enumerate(SLOT_X):
                 if j != slot and colors[j] is None:
                     colors[j] = _restricted_peer_color(im, cx, colors[slot])
+        if None in colors and colors[slot] in COLORS:
+            for j, cx in enumerate(SLOT_X):
+                if j != slot and colors[j] is None:
+                    colors[j] = _peer_fallback_color(im, cx)
         gains = [int_token(v, 50, r'\+?') for v in vals[4:7]]
         candidates = Counter(v for v in gains if v is not None)
         inc = None

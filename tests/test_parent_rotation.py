@@ -316,7 +316,7 @@ def test_parent_rotation_opening_decision_distinguishes_matched_empty_exhausted_
     # Empty slot -> NEVER marked as 0/N daily exhaustion
     st_empty = {}
     d_empty = parent_rotation_opening_decision(_page("", empty=True, changed=1), plan, st_empty, now_ts=_ts(2026, 12, 31, 6, 0))
-    assert d_empty["action"] == "needs_selection" and d_empty["reason"] == "empty_slot_not_exhausted"
+    assert d_empty["action"] == "open_slot2" and d_empty["reason"] == "empty_slot_not_exhausted"
     assert st_empty["parent_rotation_state"]["exhausted_game_day"] is None
 
     # Verified 0/N remaining -> triggers configured fallback
@@ -531,3 +531,60 @@ def test_parent_rotation_match_generated_from_observed_parents_and_series_calls_
     series.finish(rep)
     assert series.parent_rotation["last_observed_remaining"] == 0
     assert series.parent_rotation["exhausted_game_day"] is not None
+
+
+def test_parent_rotation_2tab_and_exhausted_toast():
+    from core.auto_trainer.parent_rotation import parse_borrow_remaining
+    from core.uaf_cn.opening import (
+        borrow_list_visible, inheritance_summary_visible,
+        parent_picker_tab_point, parse_picker_borrow_remaining,
+    )
+
+    assert parse_borrow_remaining('今日无剩余借用次数') == 0
+    assert parse_borrow_remaining('剩余05:53 35/100 剩余1:42:48 2/5') is None
+    assert parse_borrow_remaining('今日剩余借用次数 1/15') == 1
+    assert parse_borrow_remaining('今日剩余借用次数 0/15') == 0
+
+    class FakePage:
+        def __init__(self, labels):
+            self.labels = labels
+            self.im = None
+            self.text = ' '.join(s for s, _, _ in labels)
+
+        def has(self, pat, y0=0, y1=1280, x0=0, x1=720):
+            import re
+            return any(y0 <= y <= y1 and x0 <= x <= x1 and re.search(pat, s) for s, x, y in self.labels)
+
+        def point(self, pat, y0=0, y1=1280, x0=0, x1=720):
+            import re
+            for s, x, y in self.labels:
+                if y0 <= y <= y1 and x0 <= x <= x1 and re.search(pat, s):
+                    return (x, y)
+            return None
+
+    # Synthetic 2-tab 50/50 layout (no 活动 tab)
+    p_2tab = FakePage([
+        ('优俊少女名人堂', 180, 657),
+        ('借用', 540, 657),
+        ('显示因子', 86, 991),
+        ('确定', 356, 1078),
+        ('因子一览', 623, 1078),
+        ('剩余05:20', 239, 50),
+        ('今日剩余借用次数', 578, 382),
+        ('0/15', 577, 407),
+    ])
+    assert borrow_list_visible(p_2tab) is True
+    assert inheritance_summary_visible(p_2tab) is False
+    assert parent_picker_tab_point(p_2tab, 'own') == (180, 657)
+    assert parent_picker_tab_point(p_2tab, 'borrow') == (540, 657)
+    assert parse_picker_borrow_remaining(p_2tab) == 0
+
+    # Real toast overrides everything
+    p_toast = FakePage([
+        ('优俊少女名人堂', 132, 657),
+        ('借用', 361, 656),
+        ('今日无剩余借用次数', 361, 639),
+        ('因子一览', 623, 1078),
+    ])
+    assert borrow_list_visible(p_toast) is True
+    assert parse_picker_borrow_remaining(p_toast) == 0

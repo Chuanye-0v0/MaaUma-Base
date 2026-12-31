@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using MFAAvalonia.Helper;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -14,6 +16,169 @@ internal static class CareerReviewTurns
     private const int MaxRows = 1024;
     private const int MaxBytes = 8 * 1024 * 1024;
     private static readonly string[] Training = ["速度", "耐力", "力量", "毅力", "智力"];
+    private static readonly string[] MoodLabels = ["", "极差", "较差", "一般", "上佳", "极佳"];
+    private static Dictionary<string, string>? _supportNames;
+
+    private static Dictionary<string, string> SupportNames()
+    {
+        if (_supportNames != null) return _supportNames;
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var entry in UmaUafPreviewCatalog.Entries(AppContext.BaseDirectory, "supports.json"))
+            {
+                var id = entry["card_id"]?.ToString();
+                var name = (string?)entry["character_name"] ?? (string?)entry["name"];
+                if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(name))
+                    map[id] = name;
+            }
+        }
+        catch { }
+        _supportNames = map;
+        return map;
+    }
+
+    private static string ActionLabel(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var parts = raw.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var labels = new List<string>();
+        foreach (var part in parts)
+        {
+            if (part.StartsWith("train:", StringComparison.Ordinal)
+                && int.TryParse(part[6..], out var slot) && slot is >= 0 and <= 4)
+                labels.Add(Training[slot] + "训练");
+            else if (part.StartsWith("consult:", StringComparison.Ordinal))
+            {
+                var c = part.Split(':');
+                labels.Add(c.Length == 3 ? $"商量({ColorName(c[1])}→{ColorName(c[2])})" : "商量");
+            }
+            else if (part == "rest") labels.Add("休息");
+            else if (part == "infirmary") labels.Add("医务室");
+            else if (part == "outing:ryoka") labels.Add("凉花外出");
+            else if (part.StartsWith("outing", StringComparison.Ordinal)) labels.Add("外出");
+            else if (part.StartsWith("race", StringComparison.Ordinal)) labels.Add("比赛");
+            else labels.Add(part);
+        }
+        return string.Join(" + ", labels);
+    }
+
+    private static JObject? ReadUafBoardInspect(DirectoryInfo dir, int zeroBasedTurn)
+    {
+        var raw = Snapshot(dir, $"board-{zeroBasedTurn:00}.json");
+        var doc = Parse(raw);
+        if (doc == null) return null;
+        var inspect = new JObject { ["kind"] = "turn" };
+        if (doc["hud"] is JObject hud)
+        {
+            var moodIdx = Number(hud["mood"], 5) ?? 0;
+            inspect["hud"] = new JObject
+            {
+                ["vital"] = hud["vital"]?.DeepClone(),
+                ["max_vital"] = hud["max_vital"]?.DeepClone(),
+                ["mood"] = moodIdx is >= 1 and <= 5 ? MoodLabels[moodIdx] : "",
+                ["stats"] = hud["stats"]?.DeepClone(),
+                ["totals"] = hud["totals"]?.DeepClone(),
+            };
+        }
+        string chosenRaw = "";
+        if (doc["decision"] is JObject dec)
+        {
+            chosenRaw = Text(dec["action"]);
+            inspect["rule"] = Text(dec["applied_rule"]);
+            inspect["risk_limit"] = dec["risk_limit"]?.DeepClone();
+            inspect["consults"] = dec["consults_before"]?.DeepClone();
+            inspect["action"] = ActionLabel(chosenRaw);
+            var top3 = new JArray();
+            if (dec["top3"] is JArray arr)
+            {
+                foreach (var entry in arr.OfType<JArray>().Take(3))
+                {
+                    if (entry.Count < 2) continue;
+                    var act = Text(entry[0]);
+                    var score = entry[1].Type is JTokenType.Float or JTokenType.Integer ? entry[1].Value<double>() : (double?)null;
+                    if (score == null) continue;
+                    top3.Add(new JObject
+                    {
+                        ["label"] = ActionLabel(act),
+                        ["score"] = Math.Round(score.Value, 2),
+                        ["chosen"] = act == chosenRaw,
+                    });
+                }
+            }
+            inspect["top3"] = top3;
+        }
+        if (doc["tabs"] is JArray tabs)
+        {
+            var names = SupportNames();
+            var list = new JArray();
+            foreach (var tab in tabs.OfType<JObject>().Take(5))
+            {
+                var slot = Number(tab["slot"], 4) ?? list.Count;
+                var cards = new JArray();
+                if (tab["cards"] is JArray cardArr)
+                {
+                    foreach (var c in cardArr.OfType<JObject>())
+                    {
+                        var cid = c["card_id"]?.ToString() ?? "";
+                        var cname = names.TryGetValue(cid, out var found) ? found : (cid.Length > 0 ? $"卡#{cid}" : "支援卡");
+                        cards.Add(new JObject
+                        {
+                            ["name"] = cname,
+                            ["bond"] = c["bond_estimate"]?.DeepClone(),
+                            ["shining"] = (bool?)c["shining"] == true,
+                            ["hint"] = (bool?)c["hint"] == true,
+                        });
+                    }
+                }
+                list.Add(new JObject
+                {
+                    ["slot"] = slot,
+                    ["slot_name"] = Training[Math.Clamp(slot, 0, 4)],
+                    ["name"] = Text(tab["name"]),
+                    ["color"] = ColorName(Text(tab["color"])),
+                    ["risk"] = Number(tab["risk"], 100),
+                    ["gain"] = tab["gain"]?.DeepClone(),
+                    ["level_gain"] = Number(tab["level_gain"], 99),
+                    ["hp_delta"] = tab["hp_delta"]?.DeepClone(),
+                    ["cards"] = cards,
+                });
+            }
+            inspect["tabs"] = list;
+        }
+        return inspect;
+    }
+
+    private static JObject BuildEventInspect(JObject choice)
+    {
+        var opts = choice["options"] as JArray ?? new JArray();
+        var visible = choice["visible_effects"] as JArray ?? new JArray();
+        var local = choice["local_effects"] as JArray ?? new JArray();
+        var scores = choice["scores"] as JArray ?? new JArray();
+        var chosen = Number(choice["chosen"], 20) ?? 0;
+        var items = new JArray();
+        for (int idx = 0; idx < opts.Count && idx < 6; idx++)
+        {
+            var eff = idx < visible.Count ? Text(visible[idx]) : "";
+            if (eff.Length == 0 && idx < local.Count) eff = Text(local[idx]);
+            double? sc = idx < scores.Count && scores[idx].Type is JTokenType.Float or JTokenType.Integer
+                ? Math.Round(scores[idx].Value<double>(), 2) : null;
+            items.Add(new JObject
+            {
+                ["index"] = idx + 1,
+                ["text"] = Text(opts[idx]),
+                ["effect"] = eff,
+                ["score"] = sc,
+                ["chosen"] = idx + 1 == chosen,
+            });
+        }
+        return new JObject
+        {
+            ["kind"] = "event",
+            ["source"] = Text(choice["source"]),
+            ["options"] = items,
+        };
+    }
 
     internal static JArray Read(string directory, bool uaf)
     {
@@ -97,6 +262,18 @@ internal static class CareerReviewTurns
         int? turn = null, rank = null;
         string race = "", from = "", to = "", submitted = "";
         JObject? choice = null, verified = null, primary = null;
+        var boardCache = new Dictionary<int, JObject?>();
+        JObject? GetBoard(int oneBasedTurn)
+        {
+            int idx = oneBasedTurn - 1;
+            if (idx < 0 || idx > 77) return null;
+            if (!boardCache.TryGetValue(idx, out var cached))
+            {
+                cached = ReadUafBoardInspect(dir, idx);
+                boardCache[idx] = cached;
+            }
+            return cached?.DeepClone() as JObject;
+        }
         for (int i = 0; i < 32000 && result.Count < MaxRows && reader.ReadLine() is { } line; i++)
         {
             if (line.Length > 65536 || Parse(line) is not { } entry) { choice = null; continue; }
@@ -123,7 +300,10 @@ internal static class CareerReviewTurns
                 var source = Text(choice["source"]);
                 var option = Option(choice["options"], Number(choice["chosen"], 20));
                 var detail = string.Join(" · ", new[] { option, source.Length == 0 ? "" : "依据 " + source }.Where(s => s.Length > 0));
-                result.Add(Row(turn, time, "事件", title.Length > 0 ? title : "事件选择", detail));
+                var row = Row(turn, time, "事件", title.Length > 0 ? title : "事件选择", detail);
+                if (choice["options"] is JArray)
+                    row["inspect"] = BuildEventInspect(choice);
+                result.Add(row);
             }
             choice = kind == "event" ? entry : null;
             if (kind == "race-start") race = Text(entry["name"]);
@@ -200,6 +380,8 @@ internal static class CareerReviewTurns
             }
             if (actionRow != null)
             {
+                if (turn is > 0 && GetBoard(turn.Value) is JObject inspect)
+                    actionRow["inspect"] = inspect;
                 primary = actionRow;
                 result.Add(actionRow);
             }

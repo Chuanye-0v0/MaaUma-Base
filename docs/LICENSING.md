@@ -25,3 +25,7 @@ MaaFramework/绑定依赖采用 LGPLv3，参考副本为 [MaaFramework-LGPL-3.0.
 ## 来源记录
 
 [licenses/ORIGINS.json](../licenses/ORIGINS.json) 记录从官方项目获取的许可文件 URL、Git blob 标识、SHA-256 与获取时间；许可副本保持原文。当前源码基准与调整说明在 [PROVENANCE.md](PROVENANCE.md)。
+
+## 项目定位与免责声明
+
+关于本项目与游戏官方的无关联声明、纯外部视觉与白盒规则技术边界、反倒卖提醒以及风险自担免责条款，详见根目录 [DISCLAIMER.md](../DISCLAIMER.md)。

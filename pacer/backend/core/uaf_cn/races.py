@@ -125,8 +125,29 @@ def _green_giii_badge(image):
     return True
 
 
+_JBC_COURSES = {
+    '1103': frozenset({('大井', 1800), ('盛冈', 1800), ('船桥', 1600), ('川崎', 1600)}),
+    '1104': frozenset({('大井', 1200), ('盛冈', 1200), ('船桥', 1000), ('川崎', 1400)}),
+    '1105': frozenset({('大井', 2000), ('盛冈', 2000), ('船桥', 1800), ('川崎', 2100)}),
+}
+
+
+def _row_course_variants(row):
+    apk = str(row.get('apk_code') or '')
+    if apk in _JBC_COURSES:
+        return _JBC_COURSES[apk]
+    venue = {'oi': '大井'}.get(row['venue_zh'], row['venue_zh'])
+    return frozenset({(venue, int(row['distance_m']))})
+
+
+def _course_text_matches_row(text, row):
+    if row['surface_zh'] not in text:
+        return False
+    return any(v in text and f'{d}米' in text for v, d in _row_course_variants(row))
+
+
 def _same_open_course(text, row):
-    return all(k in text for k in (row['venue_zh'], row['surface_zh'], str(row['distance_m'])+'米'))
+    return _course_text_matches_row(text, row)
 
 
 def races_for_plan(plan):
@@ -249,9 +270,10 @@ def _unique_planned_course(row, turn):
 
 def _green_corners(p, y):
     # Green corners follow each list row; a yellow recommendation is not a selection.
+    iy = int(y)
     return (p.im is not None and p.im.shape[:2] == (1280,720)
             and all(vivid(p.im,(cx-17,cy-19,cx+17,cy+19),28,78,108,150)>.07
-                    for cy in (y-23,y+101) for cx in (36,683)))
+                    for cy in (iy-23,iy+101) for cx in (36,683)))
 
 
 def _marked_row(p):
@@ -299,9 +321,8 @@ def _marked_unique_course_matches(p, row, turn, marked):
     grades = {g for g in row_badges if g is not None}
     if grades != {row['grade']}:
         return False
-    venue = {'oi': '大井'}.get(row['venue_zh'], row['venue_zh'])
     course = ''.join(t for t, xx, yy in p.labels if xx >= 260 and abs(yy - marked) <= 18)
-    if not all(tok in course for tok in (venue, row['surface_zh'], f"{row['distance_m']}米")):
+    if not _course_text_matches_row(course, row):
         return False
     from .plan import race_map
     if any(_calendar_plaque(p, other, 210, 493, 510)
@@ -886,14 +907,25 @@ class Races(RaceControls):
             heading = _joined_plaque_text(p.labels,309,440,410,609)
             slip = _single_heading_slip(title, heading)
             if listed is None:
-                # Keep the course fallback for unreadable plaques and course
-                # aliases (oi / 大井). Two partial names cannot corroborate a slip.
-                if (slip and _joined_plaque_text(p.labels,marked-18,marked+93,42,240)
-                        and title_cluster(p,name,marked-18,marked+93,141) is None):
+                row_plaque = _joined_plaque_text(p.labels, marked-18, marked+93, 42, 240)
+                same_dropped_glyph = bool(
+                    row.get('race_id') == 'race.1007.classic.05.first'
+                    and slip and len(heading) == len(title) - 1
+                    and heading == title[1:] and row_plaque == heading
+                )
+                # Keep the course fallback for unreadable plaques, course aliases
+                # (oi / 大井), and a single dropped glyph repeated identically on
+                # both plaques of a unique scheduled course (e.g. 播协会英里杯).
+                if (slip and row_plaque and not same_dropped_glyph
+                        and title_cluster(p, name, marked-18, marked+93, 141) is None):
                     return False
                 return _marked_unique_course_matches(p, row, self.state['turn'], marked)
             if (_calendar_plaque(p,row,210,493,510,corroborated=True)
                     or not any(409 < x < 610 and 309 <= y < 440 for _,x,y in p.labels)):
+                return True
+            if (not re.search(r'[0-9A-Za-z]', title)
+                    and re.sub(r'[0-9A-Za-z]+', '', heading) == title
+                    and title_cluster(p, name, marked-18, marked+93, 141) is not None):
                 return True
             if slip and title_cluster(p,name,marked-18,marked+93,141) is not None:
                 if len(heading) > len(title):
@@ -937,13 +969,11 @@ class Races(RaceControls):
                 return pos
         if not row or row.get('grade') != 'G1' or not _unique_planned_course(row,self.state['turn']):
             return None
-        venue = {'oi': '大井'}.get(row['venue_zh'], row['venue_zh'])
-        need = (venue, row['surface_zh'], f"{row['distance_m']}米")
         for s, x, y in p.labels:
             if not (672 <= y <= 1005 and x >= 260):
                 continue
             row_text = ''.join(s2 for s2, xx, yy in p.labels if xx >= 260 and abs(yy - y) <= 18)
-            if all(tok in row_text for tok in need):
+            if _course_text_matches_row(row_text, row):
                 bad_grade = any(
                     g in s2
                     for s2, xx, yy in p.labels
@@ -983,8 +1013,14 @@ class Races(RaceControls):
         # A confirmed selection and a unique course identify the event even
         # when its ornamental lettering is unreadable or has a stray stroke.
         course = ''.join(s for s,x,y in p.labels if 638 <= y <= 731 and x < 495)
+        variants = _row_course_variants(row)
+        allowed_distances = {d for _, d in variants}
+        allowed_venues = {v for v, _ in variants}
         distances = {int(n) for n in re.findall(r'([0-9]{3,4})米', course)}
-        if distances and distances != {row['distance_m']}:
+        if distances and not (distances <= allowed_distances):
+            return False
+        matched_venues = {v for v in allowed_venues if v in course}
+        if matched_venues and distances and not any(v in matched_venues and d in distances for v, d in variants):
             return False
         surfaces = {s for s in ('泥地', '草地') if s in course}
         if surfaces and surfaces != {row['surface_zh']}:
@@ -1003,16 +1039,15 @@ class Races(RaceControls):
                     and _same_open_course(course, row) and _green_giii_badge(p.im))
         if exact or any(target_visible(p, alias) for alias in row.get('ocr_names', ())):
             return True
-        venue = {'oi':'大井'}.get(row['venue_zh'], row['venue_zh'])
         if _race_date_mismatch(p,race['turn']):
             return False
-        if surfaces and distances and venue not in course:
+        if surfaces and distances and not matched_venues:
             from .plan import race_map
             venues = {'大井' if item['venue_zh']=='oi' else item['venue_zh']
                       for _,item in race_map().values()}
             if any(v in course for v in venues):
                 return False
-        course_ok = bool(venue in course and distances and surfaces)
+        course_ok = bool(matched_venues and distances and surfaces)
         grade_ok = bool(grades or (row['grade']=='G1' and _blue_grade_badge(p.im)))
         if _calendar_plaque(p,row,230,677,360,corroborated=course_ok and grade_ok):
             return True
@@ -1165,10 +1200,14 @@ class Races(RaceControls):
                 self._align_resume = True
             self.tap('meet-continue', pos, limit=3)
             return True
-        if pos := self._meet_overview_button(p, require_green=not on_clock):
+        if pos := self._meet_overview_button(p, require_green=True):
             self.save(meet_playing=None, meet_skipped=None)
             if not on_clock:
                 self._align_resume = True
-            self.tap('meet-overview', pos, limit=3)
+            self.tap('meet-overview', pos, limit=6)
+            self.log.wait(.55)
+            return True
+        if (self._meet_overview_button(p, require_green=False) is not None):
+            self.log.wait(.45)
             return True
         return False

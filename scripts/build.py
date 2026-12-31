@@ -378,7 +378,7 @@ def assemble(work, base, output):
                 ignore=shutil.ignore_patterns(*SKIP, '*.pyc'))
     for name in ('interface.json', 'appsettings.json', 'maauma-suite.json'):
         if (ROOT/name).is_file(): shutil.copy2(ROOT/name, output/name)
-    for name in ('LICENSE', 'NOTICE.md', 'SOURCE-ORIGIN.json'):
+    for name in ('LICENSE', 'NOTICE.md', 'DISCLAIMER.md', 'SOURCE-ORIGIN.json'):
         if (ROOT/name).is_file(): shutil.copy2(ROOT/name, output/name)
     if (ROOT/'licenses').is_dir():
         shutil.copytree(ROOT/'licenses', output/'licenses', dirs_exist_ok=True)
@@ -746,6 +746,7 @@ def assemble_release(
         'docs/PARENT-PLANNING-DATA-SOURCES.md',
         'LICENSE',
         'NOTICE.md',
+        'DISCLAIMER.md',
         'README.md',
         'appsettings.json',
         'interface.json',

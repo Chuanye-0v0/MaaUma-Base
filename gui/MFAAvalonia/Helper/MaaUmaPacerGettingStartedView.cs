@@ -114,6 +114,17 @@ public sealed class MaaUmaPacerGettingStartedView : UserControl
             },
         };
 
+        var disclaimer = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                StepCard("一、开源免费与日常减负定位", "100% 开源免费（GNU GPL v3），仅用于清日活、防爆体与攒日常垫脚种马。严禁二道贩子倒卖及商业代养/刷单盈利，凡花钱购买软件本体均属被骗。"),
+                StepCard("二、纯外部视觉与白盒规则路线", "仅通过外部截屏识图 + 模拟普通点击运行，不抓包、不拦截或篡改网络通信、不读写游戏内存、不注入、不 Hook、无需 Root；内部为公开透明的本地白盒数学打分规则，无黑盒神经网络/强化学习模型，无运行时蒙特卡洛搜索（MCTS）。"),
+                StepCard("三、使用边界与风险自担免责", "与游戏官方无任何关联；策略与出分不代表强于手操，不参与 96 冲榜、商业代养、刷切接单或社区引战；外部社区晒图被问及时请如实说明由辅助养成。不保证零 Bug 或永不封号，第三方辅助存在违反用户协议风险，请理性评估、自愿使用。"),
+            },
+        };
+
         var guide = new StackPanel
         {
             Spacing = 12,
@@ -131,6 +142,7 @@ public sealed class MaaUmaPacerGettingStartedView : UserControl
                 StepCard("技能清单怎么分享？", "在「技能清单」点「导出」保存 JSON。只想存进本机库时用「导入」，想让当前育成方案直接使用时，在「学技与收尾」点「导入并选用…」，选好档位后保存方案。"),
                 CollapsedSection("PacerGuideSkillsExpander", "手动学技能：4 步口诀", skills),
                 CollapsedSection("PacerGuideFaqExpander", "高频排障速查（6 条）", faq),
+                CollapsedSection("PacerGuideDisclaimerExpander", "定位说明、技术边界与免责声明", disclaimer),
             },
         };
         var scroll = new ScrollViewer

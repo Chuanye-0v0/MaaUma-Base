@@ -227,6 +227,9 @@ class StandaloneHost(PacerHost):
         if request.get('action')=='search_events':
             from core.auto_trainer.larc_event_catalog import search_events
             return search_events(request.get('query',''),keys=request.get('keys'),limit=request.get('limit',40))
+        if request.get('action')=='deck_main_events':
+            from core.auto_trainer.larc_event_catalog import deck_main_events
+            return deck_main_events(request.get('card_ids') or [])
         if request.get('action')=='list_reviews':
             from core.auto_trainer.career_review_export import list_career_reviews
             return {'records':list_career_reviews(self.root,mode=mode)}

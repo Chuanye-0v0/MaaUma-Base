@@ -200,7 +200,7 @@ public sealed partial class EventPreferenceEditor:Expander
         var eventListHeader=new Grid {ColumnDefinitions=new("*,Auto"),ColumnSpacing=8};
         eventListHeader.Children.Add(SectionHeading("事件选择"));Grid.SetColumn(clear,1);eventListHeader.Children.Add(clear);
         var eventListCard=PacerPolishTheme.Card(new StackPanel {Spacing=8,Children={eventListHeader,queryRow,configured,tips,counter,
-            new ScrollViewer {Name="EventResultRowsScroll",Content=results,MaxHeight=470,
+            new ScrollViewer {Name="EventResultRowsScroll",Content=results,MaxHeight=560,
                 HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}}},14);
         eventListCard.Name="EventListCard";eventListCard.VerticalAlignment=VerticalAlignment.Top;
         var inlineRulesGrid=new Grid {Name="EventInlineRulesGrid",ColumnDefinitions=new("1.3*,*"),ColumnSpacing=12,RowSpacing=12};
@@ -287,6 +287,7 @@ public sealed partial class EventPreferenceEditor:Expander
         choicesBody.Loaded+=(_,_)=>{
             if(rules.Properties().Any(p=>!knownEvents.ContainsKey(p.Name)&&!unresolvableKeys.Contains(p.Name)))
                 RefreshActiveOverrides();
+            RefreshDeckEventsIfChanged();
         };
     }
 

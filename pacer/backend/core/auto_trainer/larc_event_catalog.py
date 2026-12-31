@@ -118,7 +118,9 @@ def event_catalog():
             row_titles.append(alias)
         add({'key':event['event_id'],'source':'support_library','title':event['titles'].get('zh_cn') or event['titles']['ja'],
             'titles':row_titles,'owner':owner,'scope_kind':'support','support_card_id':event['support_card_id'],
-            'character_id':event['owner_character_id'],'stage':stage,'story_id':event['story_id'],
+            'character_id':event['owner_character_id'],'stage':stage,
+            'is_chain':(stage is not None) or str(event['story_id']).startswith(('82','83','809')),
+            'story_id':event['story_id'],
             'aliases':[*card.get('aliases',[]),stage_text,*(['根成'] if event['support_card_id']=='30153' else [])],
             'scope_label':'对应支援卡的同名事件','options':options,'reference_basis':event.get('selected_history_period')})
     from core.auto_trainer.cut_farming import EVENT_OWNERS
@@ -170,7 +172,201 @@ def event_catalog():
             'character_id':oid if namespace in {'trainee_id','support_chara_id'} else card.get('character_id'),
             'story_id':str(event.get('story_id') or event['event_id'].split(':',1)[1]) if event['event_id'].startswith('jp.single_mode_story:') else event.get('story_id'),
             'scope_label':'已整理的事件及选项','options':options,'reference_basis':'reviewed_local_catalog'})
+    uaf_supports, uaf_events, uaf_skills = _load_uaf_end_support_bundle()
+    types = {'speed':'速度','stamina':'耐力','power':'力量','guts':'根性','intelligence':'智力','wit':'智力','friend':'友人','group':'小组'}
+    for event in uaf_events:
+        opts_raw = event.get('options') or []
+        if len(opts_raw) < 2:
+            continue
+        sid = str(event.get('story_id') or '')
+        if not sid:
+            continue
+        support_ids = [str(x) for x in (event.get('support_ids') or []) if str(x)]
+        if not support_ids:
+            continue
+        title = event.get('name') or event.get('name_tw') or event.get('name_ja') or ''
+        if not title:
+            continue
+        raw_titles = [t for t in (event.get('name'), event.get('name_tw'), event.get('name_ja'), *(event.get('aliases') or [])) if isinstance(t, str) and t]
+        for alias in support_cn_alias_titles(raw_titles):
+            raw_titles.append(alias)
+        row_titles = list(dict.fromkeys(raw_titles))
+        options = []
+        for opt in opts_raw:
+            idx = opt.get('index')
+            if type(idx) is not int or idx <= 0:
+                continue
+            eff = _format_uaf_reference_effects(opt.get('reference_effects'), uaf_skills)
+            txt = opt.get('text_zh_cn') or opt.get('text_ja') or ''
+            options.append({'index': idx, 'text': txt, 'effects': eff})
+        if len(options) < 2:
+            continue
+        for cid in support_ids:
+            key = f'support:{cid}:story:{sid}'
+            if key in rows:
+                continue
+            card = uaf_supports.get(cid)
+            if not card:
+                continue
+            stage = None
+            is_chain = False
+            card_type = card.get('type') or ''
+            for ch in (card.get('chains') or []):
+                sids = [str(x) for x in (ch.get('story_ids') or [])]
+                if sid in sids:
+                    if ch.get('kind') == 'continuous':
+                        stage = sids.index(sid) + 1
+                        is_chain = True
+                    elif ch.get('kind') == 'outings':
+                        is_chain = True
+                    break
+            if not is_chain and ((card_type in ('friend', 'group') and sid.startswith('809')) or sid.startswith(('82', '83'))):
+                is_chain = True
+            stage_text = {1:'第一段',2:'第二段',3:'第三段',4:'第四段',5:'第五段'}.get(stage, '')
+            card_name = card.get('name') or card.get('character_name') or cid
+            owner = f"{card.get('rarity','')} {types.get(card_type,'')} {card_name}".strip()
+            aliases = list(dict.fromkeys([*(card.get('aliases') or []), *( [stage_text] if stage_text else [] )]))
+            add({
+                'key': key,
+                'source': 'support_library',
+                'title': title,
+                'titles': row_titles,
+                'owner': owner,
+                'scope_kind': 'support',
+                'support_card_id': cid,
+                'character_id': card.get('character_id'),
+                'stage': stage,
+                'is_chain': is_chain,
+                'story_id': sid,
+                'aliases': aliases,
+                'scope_label': '对应支援卡的同名事件',
+                'options': options,
+                'reference_basis': 'cn_uaf_end',
+            })
     return rows
+
+
+_UAF_EFF_LABELS = {
+    'sp':'速度', 'st':'耐力', 'po':'力量', 'gu':'根性', 'in':'智力',
+    'en':'体力', 'me':'体力上限', 'mo':'干劲', 'bo':'羁绊', 'pt':'技能Pt',
+    '5s':'全属性', 'all_disc':'全部竞技等级',
+}
+_UAF_STATUS_LABELS = {
+    ('se', 1): '熬夜倾向',
+    ('se', 10): '负面状态',
+    ('he', 9): '好调/正面状态',
+}
+
+
+@lru_cache(maxsize=1)
+def _load_uaf_end_support_bundle():
+    root = Path(__file__).resolve().parents[2] / 'data' / 'cn_uaf_end'
+    if not (root / 'supports.json').is_file() or not (root / 'events.json').is_file():
+        return {}, [], {}
+    try:
+        supports_raw = json.loads((root / 'supports.json').read_bytes()).get('entries', [])
+        events_raw = json.loads((root / 'events.json').read_bytes()).get('entries', [])
+        skills_map = {}
+        skills_path = root / 'skills.json'
+        if skills_path.is_file():
+            for sk in json.loads(skills_path.read_bytes()).get('entries', []):
+                sid = str(sk.get('skill_id') or '')
+                sname = sk.get('name') or sk.get('name_tw') or sk.get('name_ja') or ''
+                if sid and sname:
+                    skills_map[sid] = sname
+        supports_map = {str(s['card_id']): s for s in supports_raw if s.get('card_id')}
+        return supports_map, events_raw, skills_map
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}, [], {}
+
+
+def _format_uaf_reference_effects(items, skill_names):
+    if not isinstance(items, list) or not items:
+        return '收益资料未整理'
+    branches = [[]]
+    for item in items:
+        if not isinstance(item, list) or not item or not isinstance(item[0], str):
+            continue
+        if item[0] in ('di', 'di_s'):
+            branches.append([])
+            continue
+        branches[-1].append(item)
+    texts = []
+    for branch in branches:
+        parts = []
+        for item in branch:
+            code = item[0]
+            if code in ('nl', 'brf'):
+                continue
+            if code == 'ee':
+                parts.append('结束连续事件')
+                continue
+            if code == 'ds':
+                parts.append('解锁外出')
+                continue
+            if code == 'no':
+                parts.append('无数值收益')
+                continue
+            if code == 'sk' and len(item) >= 2:
+                sid = str(item[2]) if len(item) >= 3 else ''
+                sname = skill_names.get(sid, '技能')
+                parts.append(f'{sname}启发Lv{item[1]}')
+                continue
+            if code == 'rs' and len(item) >= 3:
+                parts.append(f'随机属性{item[1]}×{item[2]}')
+                continue
+            if code in ('he', 'se'):
+                stat_code = item[2] if len(item) >= 3 else None
+                label = _UAF_STATUS_LABELS.get((code, stat_code))
+                if label:
+                    parts.append(label)
+                continue
+            if code in _UAF_EFF_LABELS and len(item) >= 2:
+                parts.append(f'{_UAF_EFF_LABELS[code]}{item[1]}')
+                continue
+        if parts:
+            texts.append('；'.join(parts))
+    result = ' / '.join(texts)
+    if len(texts) > 1:
+        result += '（分支结果，非全部同时获得）'
+    return result or '收益资料未整理'
+
+
+def deck_main_events(card_ids):
+    """Return chain/main branching events for up to 6 deck support card IDs in slot order."""
+    seen = set()
+    ordered = []
+    for raw in (card_ids or []):
+        s = str(raw).strip()
+        if not s.isdigit() or int(s) <= 0 or s in seen:
+            continue
+        seen.add(s)
+        ordered.append(s)
+        if len(ordered) >= 6:
+            break
+    uaf_supports, _, _ = _load_uaf_end_support_bundle()
+    lib_cards = default_library().cards
+    cat = event_catalog()
+    by_card = {}
+    for row in cat.values():
+        if row.get('scope_kind') == 'support' and row.get('is_chain') is True:
+            cid = str(row.get('support_card_id') or '')
+            if cid in seen:
+                by_card.setdefault(cid, []).append({k: v for k, v in row.items() if k != 'search_text'})
+    result_cards = []
+    for cid in ordered:
+        uaf_card = uaf_supports.get(cid)
+        lib_card = lib_cards.get(cid)
+        if uaf_card:
+            label = uaf_card.get('name') or uaf_card.get('character_name') or f'支援卡 #{cid}'
+        elif lib_card:
+            label = lib_card.get('name_zh_cn') or lib_card.get('name_ja') or f'支援卡 #{cid}'
+        else:
+            label = f'支援卡 #{cid}'
+        evs = by_card.get(cid, [])
+        evs.sort(key=lambda r: (r.get('stage') is None, r.get('stage') or 99, str(r.get('story_id') or ''), r.get('title') or ''))
+        result_cards.append({'card_id': cid, 'label': label, 'events': evs})
+    return {'cards': result_cards}
 
 
 @lru_cache(maxsize=1)

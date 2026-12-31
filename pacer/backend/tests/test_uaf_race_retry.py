@@ -2175,3 +2175,69 @@ def test_uaf_style_resume_from_selected_modal(tmp_path,style_plan):
     assert names(h)==["race-style-confirm"]
     assert h.race_screen(_lineup_frame("跟前"))
     assert names(h)==["race-style-confirm","view-race-result"]
+
+
+def test_same_dropped_glyph_on_unique_course_selects_without_looping(tmp_path):
+    h = _heading_case(tmp_path, 32, 'race.1007.classic.05.first', '广播协会英里杯')
+    def mk(heading, row_text):
+        p = frame(
+            ('经典级5月上半月', 359, 650),
+            (heading, 507, 393),
+            ('GI', 293, 895),
+            ('东京草地1600米(英里)逆', 470, 895),
+            (row_text, 144, 913),
+            ('参赛', 361, 1084),
+            ('预测', 139, 1082),
+            ('参赛计划', 604, 1082),
+        )
+        for cy in (895 - 23, 895 + 101):
+            for cx in (36, 683):
+                p.im[cy-10:cy+10, cx-10:cx+10] = (47, 207, 69)
+        return p
+    assert h.selected_race_visible(mk('播协会英里杯', '播协会英里杯'), '广播协会英里杯')
+    assert not h.selected_race_visible(mk('播协会英里杯', '其他英里杯'), '广播协会英里杯')
+    assert not h.selected_race_visible(mk('广播放协会英里杯', '广播放协会英里杯'), '广播协会英里杯')
+
+
+def test_jbc_rotating_venues_and_asahi_hai_stray_digit(tmp_path):
+    from core.uaf_cn.races import _course_text_matches_row
+
+    # All 3 JBC dirt races match their rotating venues/distances and reject cross-race courses.
+    jbc_1103 = {'apk_code': '1103', 'venue_zh': 'oi', 'surface_zh': '泥地', 'distance_m': 1800, 'grade': 'G1'}
+    jbc_1104 = {'apk_code': '1104', 'venue_zh': 'oi', 'surface_zh': '泥地', 'distance_m': 1200, 'grade': 'G1'}
+    jbc_1105 = {'apk_code': '1105', 'venue_zh': 'oi', 'surface_zh': '泥地', 'distance_m': 2000, 'grade': 'G1'}
+    assert _course_text_matches_row('船桥 泥地 1600米（英里）逆', jbc_1103)
+    assert _course_text_matches_row('大井 泥地 1800米', jbc_1103)
+    assert _course_text_matches_row('盛冈 泥地 1800米', jbc_1103)
+    assert _course_text_matches_row('川崎 泥地 1600米', jbc_1103)
+    assert not _course_text_matches_row('船桥 泥地 1000米', jbc_1103)
+    assert not _course_text_matches_row('船桥 泥地 1600米', jbc_1104)
+    assert _course_text_matches_row('川崎 泥地 1400米', jbc_1104)
+    assert _course_text_matches_row('川崎 泥地 2100米', jbc_1105)
+    assert not _course_text_matches_row('大井 草地 2000米', jbc_1105)
+
+    # Synthetic JBC Ladies' Classic confirmation page (Funabashi 1600m dirt).
+    h11 = _heading_case(tmp_path / 'jbc', 68, 'race.1103.senior.11.first', '全国育成杯女士经典赛')
+    page11 = frame(
+        ('全国育成杯女士经典赛', 360, 420),
+        ('船桥 泥地 1600米（英里）逆', 360, 478),
+    )
+    assert h11.confirmed_race_title(page11, {'turn': 68, 'phase': 'ready', 'name': '全国育成杯女士经典赛'}) is True
+
+    # Synthetic race-list page where the heading contains stray ASCII OCR noise.
+    h12 = _heading_case(tmp_path / 'asahi', 22, 'race.1022.junior.12.first', '朝日杯未来锦标赛')
+    page12 = frame(
+        ('初级12月上半月', 359, 650),
+        ('朝日杯HANSHHV1未来锦标赛', 507, 393),
+        ('GI', 293, 895),
+        ('阪神草地1600米(英里)顺外', 470, 895),
+        ('朝日杯未来锦标赛', 144, 913),
+        ('参赛', 361, 1084),
+        ('预测', 139, 1082),
+        ('参赛计划', 604, 1082),
+    )
+    for cy in (895 - 23, 895 + 101):
+        for cx in (36, 683):
+            page12.im[cy-10:cy+10, cx-10:cx+10] = (47, 207, 69)
+    assert h12.selected_race_visible(page12, '朝日杯未来锦标赛') is True
+    assert h12.selected_race_visible(page12, '阪神初级少女杯赛') is False

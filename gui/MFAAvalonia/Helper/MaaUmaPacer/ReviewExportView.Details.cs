@@ -161,7 +161,7 @@ internal sealed partial class ReviewExportView
         list.ItemTemplate=new Avalonia.Controls.Templates.FuncDataTemplate<JObject>((r,_)=>{
             if(r==null)return new TextBlock();
             var kind=(string?)r["kind"]??"其他";
-            var group=new Grid{ColumnDefinitions=new("68,Auto,*"),ColumnSpacing=10,Margin=new Thickness(0,5)};
+            var group=new Grid{ColumnDefinitions=new("68,Auto,*,Auto"),ColumnSpacing=10,Margin=new Thickness(0,5)};
             var turn=(int?)r["turn"];
             var stamp=new StackPanel{Spacing=3,VerticalAlignment=VerticalAlignment.Center};
             stamp.Children.Add(Heading(turn.HasValue?$"第 {turn} 回合":"其他",12,T.Sub));
@@ -173,7 +173,23 @@ internal sealed partial class ReviewExportView
             if((string?)r["detail"] is string line&&line.Length>0)text.Children.Add(T.TextBlock(line,13,T.Sub));
             group.Children.Add(stamp);Grid.SetColumn(tag,1);group.Children.Add(tag);
             Grid.SetColumn(text,2);group.Children.Add(text);
-            return group;
+            if(r["inspect"] is not JObject inspect)return group;
+            var toggleLabel=T.TextBlock("查看详情 ▾",12,T.Accent);
+            toggleLabel.VerticalAlignment=VerticalAlignment.Center;
+            Grid.SetColumn(toggleLabel,3);group.Children.Add(toggleLabel);
+            var detailBox=new Border{
+                IsVisible=false,CornerRadius=new CornerRadius(8),Padding=new Thickness(10,8),
+                Margin=new Thickness(68,2,0,6),BorderThickness=new Thickness(1)
+            };
+            T.Bind(detailBox,Border.BackgroundProperty,T.Panel2);
+            T.Bind(detailBox,Border.BorderBrushProperty,T.Line);
+            detailBox.Child=BuildTurnInspectPanel(inspect);
+            var wrap=new StackPanel{Spacing=2,Children={group,detailBox},Cursor=new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand)};
+            wrap.Tapped+=(_,_)=>{
+                detailBox.IsVisible=!detailBox.IsVisible;
+                toggleLabel.Text=detailBox.IsVisible?"收起 ▴":"查看详情 ▾";
+            };
+            return wrap;
         });
         var empty=T.TextBlock("没有匹配的操作，试试其他关键词。",14,T.Sub);
         Grid.SetRow(list,1);Grid.SetRow(empty,1);grid.Children.Add(list);grid.Children.Add(empty);
@@ -190,6 +206,122 @@ internal sealed partial class ReviewExportView
         filter.SelectionChanged+=(_,_)=>Filter();
         search.TextChanged+=(_,_)=>Filter();Filter();
         return T.Card(grid,12);
+    }
+
+    private static Control BuildTurnInspectPanel(JObject inspect)
+    {
+        var panel=new StackPanel{Spacing=6};
+        if((string?)inspect["kind"]=="event")
+        {
+            var src=(string?)inspect["source"]??"";
+            if(src.Length>0)panel.Children.Add(T.TextBlock("决策依据："+src,12,T.Sub));
+            foreach(var opt in (inspect["options"] as JArray??[]).OfType<JObject>())
+            {
+                var chosen=(bool?)opt["chosen"]==true;
+                var idx=(int?)opt["index"]??0;
+                var txt=(string?)opt["text"]??"";
+                var eff=(string?)opt["effect"]??"";
+                var sc=opt["score"]?.Type is JTokenType.Float or JTokenType.Integer ? $"{opt["score"]!.Value<double>():0.##}" : "";
+                var line=new WrapPanel();
+                line.Children.Add(chosen
+                    ? Badge($"✓ 第 {idx} 项",T.Ok,T.OkSoft)
+                    : Badge($"第 {idx} 项",T.Sub,T.Panel));
+                if(sc.Length>0)
+                {
+                    var scoreTxt=T.TextBlock($"  评分 {sc}",12,chosen?T.Ok:T.Sub);
+                    scoreTxt.FontWeight=chosen?FontWeight.SemiBold:FontWeight.Normal;
+                    scoreTxt.VerticalAlignment=VerticalAlignment.Center;
+                    line.Children.Add(scoreTxt);
+                }
+                if(txt.Length>0)
+                {
+                    var body=T.TextBlock("  "+txt,12,T.Text);
+                    body.VerticalAlignment=VerticalAlignment.Center;
+                    line.Children.Add(body);
+                }
+                var block=new StackPanel{Spacing=2,Children={line}};
+                if(eff.Length>0)
+                    block.Children.Add(T.TextBlock("  效果："+eff,12,T.Sub));
+                panel.Children.Add(block);
+            }
+            return panel;
+        }
+
+        // Training / turn board inspect
+        if(inspect["hud"] is JObject hud)
+        {
+            var parts=new List<string>();
+            if(hud["vital"]!=null&&hud["max_vital"]!=null)parts.Add($"体力 {hud["vital"]}/{hud["max_vital"]}");
+            var mood=(string?)hud["mood"]??"";
+            if(mood.Length>0)parts.Add($"干劲 {mood}");
+            if(inspect["consults"]!=null)parts.Add($"商量余 {inspect["consults"]}");
+            if(hud["stats"] is JArray stats && stats.Count>=6)
+                parts.Add($"五维 {stats[0]}/{stats[1]}/{stats[2]}/{stats[3]}/{stats[4]} · Pt {stats[5]}");
+            if(parts.Count>0)panel.Children.Add(T.TextBlock(string.Join("  ·  ",parts),12,T.Sub));
+        }
+
+        var rule=(string?)inspect["rule"]??"";
+        var riskLimit=inspect["risk_limit"]?.ToString()??"";
+        if(rule.Length>0||riskLimit.Length>0)
+            panel.Children.Add(T.TextBlock(
+                $"策略：{rule}"+(riskLimit.Length>0?$"  ·  失败率上限 {riskLimit}%":""),12,T.Accent));
+
+        if(inspect["top3"] is JArray top3 && top3.Count>0)
+        {
+            var row=new WrapPanel();
+            row.Children.Add(T.TextBlock("候选 Top 3：",12,T.Sub));
+            int rank=1;
+            foreach(var item in top3.OfType<JObject>())
+            {
+                var chosen=(bool?)item["chosen"]==true;
+                var chip=chosen
+                    ? Badge($"{rank}. {item["label"]}  {item["score"]:0.##}",T.Accent,T.AccentSoft)
+                    : Badge($"{rank}. {item["label"]}  {item["score"]:0.##}",T.Sub,T.Panel);
+                chip.Margin=new Thickness(0,0,6,3);
+                row.Children.Add(chip);
+                rank++;
+            }
+            panel.Children.Add(row);
+        }
+
+        if(inspect["tabs"] is JArray tabs && tabs.Count>0)
+        {
+            string[] statNames=["速","耐","力","毅","智"];
+            foreach(var tab in tabs.OfType<JObject>())
+            {
+                var slotName=(string?)tab["slot_name"]??"";
+                var name=(string?)tab["name"]??"";
+                var color=(string?)tab["color"]??"";
+                var risk=tab["risk"]?.ToString()??"?";
+                var lv=tab["level_gain"]?.ToString()??"";
+                var hp=tab["hp_delta"]?.ToString()??"";
+                var gains=new List<string>();
+                if(tab["gain"] is JArray g && g.Count>=6)
+                {
+                    for(int i=0;i<5;i++)
+                        if(g[i].Type==JTokenType.Integer && g[i].Value<int>()>0)
+                            gains.Add($"{statNames[i]}+{g[i]}");
+                    if(g[5].Type==JTokenType.Integer && g[5].Value<int>()>0)
+                        gains.Add($"Pt+{g[5]}");
+                }
+                var colorDot=color switch{"蓝色"=>"🔵","红色"=>"🔴","黄色"=>"🟡",_=>"⚪"};
+                var meta=string.Join(" · ",new[]{
+                    gains.Count>0?string.Join(" ",gains):"无增益",
+                    lv.Length>0?$"Lv+{lv}":"",
+                    $"失败 {risk}%",
+                    hp.Length>0?$"体{hp}":""
+                }.Where(s=>s.Length>0));
+                var cardNames=(tab["cards"] as JArray??[]).OfType<JObject>().Select(c=>{
+                    var n=(string?)c["name"]??"支援卡";
+                    var marks=((bool?)c["shining"]==true?"★":"")+((bool?)c["hint"]==true?"！":"");
+                    var bond=c["bond"]?.ToString();
+                    return marks+n+(bond!=null?$"({bond})":"");
+                }).ToArray();
+                var text=$"{colorDot} {slotName}（{name}）：{meta}"+(cardNames.Length>0?"  ["+string.Join("、",cardNames)+"]":"");
+                panel.Children.Add(T.TextBlock(text,12,T.Text));
+            }
+        }
+        return panel;
     }
 
     private static string BatchSummary(JObject batch)
