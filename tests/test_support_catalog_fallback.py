@@ -68,7 +68,7 @@ class SupportCatalogFallbackTests(unittest.TestCase):
             self.assertIn(30173, plant_mod.catalog())
 
             cut_mod = _load_module("_test_cut_support_bridge", cut_dst)
-            with patch("core.cut_portable_runtime.portable_root", return_value=pacer_backend):
+            with patch("core.portable_runtime.portable_root", return_value=pacer_backend):
                 cut_mod.support_api.cache_clear()
                 api = cut_mod.support_api()
                 self.assertEqual(api.CATALOG.resolve(), bridge_cat.resolve())
@@ -101,7 +101,7 @@ class SupportCatalogFallbackTests(unittest.TestCase):
             self.assertIn(30173, plant_mod.catalog())
 
             cut_mod = _load_module("_test_cut_support_top", cut_dst)
-            with patch("core.cut_portable_runtime.portable_root", return_value=pacer_backend):
+            with patch("core.portable_runtime.portable_root", return_value=pacer_backend):
                 cut_mod.support_api.cache_clear()
                 api = cut_mod.support_api()
                 self.assertEqual(api.CATALOG.resolve(), top_cat.resolve())

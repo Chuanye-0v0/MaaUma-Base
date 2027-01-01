@@ -21,7 +21,7 @@ from core.skill_batch_purchase_executor import SKILL_BATCH_PURCHASE_SAFETY_TOKEN
 from core.skill_purchase_live_adapter import SkillPurchaseLiveCaptureSession
 from core.skill_ocr_performance import harvest_skill_ocr
 from core.skill_purchase_plan_promotion import promote_planner_final_skill_plan
-from core.skill_scroll import SKILL_OVERLAP_TRAVEL_PX, is_skill_overlap_swipe, skill_nudge_shell, skill_overlap_shell
+from core.skill_scroll import MAX_SKILL_NUDGE_PX, SKILL_OVERLAP_TRAVEL_PX, is_skill_overlap_swipe, skill_overlap_shell
 _ALLOWED_DEVICE_ENDPOINT = _public_endpoint()
 _RESOURCE_CHECKS = {'uses_skill_points_only': True, 'uses_carrots': False, 'uses_clocks': False, 'uses_paid_currency': False}
 
@@ -286,8 +286,15 @@ class ExplicitDeviceTransportFacade:
         return True
 
     def swipe_skill_nudge(self, *, reverse: bool = False, travel_px: int = 140) -> bool:
-        self._device.command('-s', self._endpoint, 'shell', skill_nudge_shell(reverse=reverse, travel_px=travel_px))
-        return True
+        if type(reverse) is not bool or type(travel_px) is not int or not 12 <= travel_px <= MAX_SKILL_NUDGE_PX:
+            raise ValueError('skill_nudge_gesture_invalid')
+        # Android 9 lacks input motionevent. Use one slow stroke and let the
+        # caller verify actual displacement on the next fresh frame.
+        start = 560 if reverse else 900
+        end = start + travel_px if reverse else start - travel_px
+        response = self._device.command('-s', self._endpoint, 'shell', 'input', 'swipe',
+                                        '360', str(start), '360', str(end), str(max(600, travel_px*6)))
+        return response in (b'', '')
 
 def _native_point(x: Any, y: Any) -> bool:
     return type(x) is int and type(y) is int and (0 <= x < 720) and (0 <= y < 1280)

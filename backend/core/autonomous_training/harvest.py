@@ -2,6 +2,7 @@
 from desktop.umaa_public_context import endpoint as _public_endpoint
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import time

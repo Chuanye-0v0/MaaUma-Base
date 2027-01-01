@@ -240,7 +240,7 @@ public sealed partial class UmaPacerView
             {
                 var choices=(records.ItemsSource as IEnumerable<Choice>)?.ToList() ?? new List<Choice>();
                 var selected=choices.FirstOrDefault(choice=>choice.Path==runRoot);
-                if (selected==null) { selected=new(runRoot,IsCut ? "当前刷切批次" : "当前育成记录",Options()); choices.Add(selected); }
+                if (selected==null) { selected=new(runRoot,IsCut ? "当前历史记录" : "当前育成记录",Options()); choices.Add(selected); }
                 applying=true; records.ItemsSource=choices; records.SelectedItem=selected; applying=false;
             }
             Render(current); hint.Text="控制请求已发送；以上状态以后台实际响应为准。"+continuation.DraftNotice;

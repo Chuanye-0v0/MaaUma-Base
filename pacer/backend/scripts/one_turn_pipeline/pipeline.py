@@ -39,14 +39,13 @@ def run_pipeline(
     larc_fan_ss_only: bool = False,
     larc_fan_plan: dict[str, Any] | None = None,
     larc_pre_action: Callable[[Any], dict[str, Any] | None] | None = None,
-    larc_ss_sieve_pre_action: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
 ) -> tuple[dict[str, Any], int]:
     turn = PipelineTurn(
         args=args, formal_condition_binding_key=formal_condition_binding_key,
         control_driver=control_driver, training_parser=training_parser,
         larc_supporter_goal=larc_supporter_goal, larc_friend_outing=larc_friend_outing,
         larc_fan_ss_only=larc_fan_ss_only, larc_fan_plan=larc_fan_plan,
-        larc_pre_action=larc_pre_action, larc_ss_sieve_pre_action=larc_ss_sieve_pre_action,
+        larc_pre_action=larc_pre_action,
     )
     for stage in (
         _validate_turn,
@@ -186,12 +185,6 @@ def _capture_turn(turn: PipelineTurn):
         )
     if not turn.capture_report.get("is_valid", True):
         return _stage_error("capture", turn.capture_report), 2
-
-    if turn.larc_ss_sieve_pre_action is not None:
-        sieve = turn.larc_ss_sieve_pre_action(turn.capture_report)
-        if sieve is not None:
-            return {"is_valid": True, "status": "ss_sieve_return_home", "turn_consumed": False,
-                    "ss_sieve_evidence": sieve, "stages": {"capture": turn.capture_report}}, 0
 
     if args.collect_larc_ss_information or turn.initialize_cycles:
         information = ({"status": "not_required", "reason": "independent_deadline_ss"}

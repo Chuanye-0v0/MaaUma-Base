@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import time
 
-from core.auto_trainer.cut_farming import atomic_json, at_cutoff
+from core.auto_trainer.atomic_io import atomic_json
 from core.career_workflow import normalize, evaluate, ss_sieve_node, ace_cycle_node, cycle_sieve_config
 
 from scripts.career_workflow_runtime_parts.state import (

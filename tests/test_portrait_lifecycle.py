@@ -15,7 +15,7 @@ from _backend_isolation import backend_imports
 def app():
     with backend_imports(Path(__file__).resolve().parents[1]/'pacer/backend',
                          ('core','bridges','scripts','desktop','config')):
-        from core import cut_portable_lease
+        from core import portable_lease as cut_portable_lease
         from core.career_runtime import device, screen, series
         from core.career_runtime.portrait import PortraitCareer
         from core.uaf_cn.pilot import Pilot

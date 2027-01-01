@@ -8,8 +8,8 @@ import cv2
 import numpy as np
 
 from core.adb import ADB
-from core.auto_trainer.cut_farming import atomic_json
-from core.cut_portable_runtime import portable_root,device_ports,screenshot_output_allowed
+from core.auto_trainer.atomic_io import atomic_json
+from core.portable_runtime import portable_root,device_ports,screenshot_output_allowed
 from core.auto_trainer.frame_safety import FrameSafetyAnalyzer
 from core.auto_trainer.safe_advance import SafeAdvancePlanner,SafeAdvanceExecutor,ADVANCE_CONFIRM_TOKEN
 from core.auto_trainer.route_transition_session import RouteTransitionSession

@@ -172,7 +172,7 @@ def record_turn_primary_gain_occlusion(session_dir, run_session_id, turn_index, 
               'should_stop': bool(confirmed), 'stop_attribute': first['attribute'] if first else None,
               'alert_message': format_primary_gain_occlusion_alert(first) if first else None}
     if path is not None and (last_turn is None or turn_index >= last_turn):
-        from core.auto_trainer.cut_farming import atomic_json
+        from core.auto_trainer.atomic_io import atomic_json
         atomic_json(path, {'run_session_id': run_session_id, **result})
     return result
 

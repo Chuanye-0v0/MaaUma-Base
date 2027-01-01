@@ -80,7 +80,7 @@ def test_nonmatching_or_disabled_row_retains_filter_path(support, changes):
 
 def test_ordinary_career_rechecks_first_page_with_or_without_cache(monkeypatch):
     with backend_imports(PACER, ("core", "desktop", "scripts", "config", "_cut_d1_plant_support")):
-        from core.auto_trainer import cut_support_selection as selector
+        from core.auto_trainer import support_selection as selector
         from core.career_runtime.support import SupportRequest, prepare_support, advance_support
         monkeypatch.setenv("UMA_CUT_PORTABLE_ROOT", str(PACER))
         api = selector.support_api()

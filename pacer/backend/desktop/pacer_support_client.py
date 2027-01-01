@@ -104,7 +104,7 @@ def config(root):
 
 
 def credentials(root, cfg, *, migrate=True, timeout=45, product=PRODUCT):
-    from desktop.cut_package_profile import is_community
+    from desktop.package_profile import is_community
     if is_community(root):
         raise SupportError('local_only')
     root = _maauma_authorization_root(root)
@@ -510,7 +510,7 @@ def service_info(root):
     try:
         cfg = config(root)
     except SupportError:
-        from desktop.cut_package_profile import profile
+        from desktop.package_profile import profile
         cfg = {'base_url': '', 'channel': profile(root)['channel']}
     auth = {}
     try:
@@ -773,7 +773,7 @@ def feedback_status(root, identifier):
 
 def dispatch(root, value):
     action = value.get('action')
-    from desktop.cut_package_profile import is_community, profile
+    from desktop.package_profile import is_community, profile
     if is_community(root):
         if action == 'service_info':
             return result('service_info', edition='community', configured=False,
@@ -791,7 +791,7 @@ def dispatch(root, value):
     if action == 'refresh_distribution':
         return refresh_distribution(root)
     if action == 'configure_service':
-        from desktop.cut_package_profile import profile
+        from desktop.package_profile import profile
         return configure_service(root, value.get('base_url'), value.get('channel', profile(root)['channel']), value.get('api_transport'))
     if action == 'migrate_service_transport':
         return migrate_service_transport(root, value.get('base_url'))

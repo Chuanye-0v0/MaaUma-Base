@@ -105,7 +105,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             if(!countDirty)return true;
             if(!int.TryParse(minimum.Text,out var value)||value<1||value>24){status.Text="年末次数请填1—24的整数。";return false;}
             sieve["year1_min"]=value;
-            countDirty=false;status.Text="筛局条件已更新，请保存配置。";Emit();
+            countDirty=false;status.Text="历史规则条件已更新，请保存配置。";Emit();
             return true;
         }
         minimum.PropertyChanged+=(_,e)=>{if(!changingPreset&&e.Property==TextBox.TextProperty){countDirty=true;PendingChanged?.Invoke();}};
@@ -122,7 +122,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
                 minimum.Text=count.ToString();readyFive.IsChecked=allowReady;
                 changingPreset=false;countDirty=false;
                 sieve["year1_min"]=count;sieve["allow_ready_five"]=allowReady;
-                status.Text="筛局条件已更新，请保存配置。";Emit();
+                status.Text="历史规则条件已更新，请保存配置。";Emit();
             };
             return button;
         }
@@ -133,9 +133,9 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             WithDirtyDot(debut,BoolDirty((bool?)baseline?["pre_debut"]==true,debut)),shortcuts,
             Field("初级年末至少完成的五人SS次数（1—24）",minimum,TextDirty(baseline?["year1_min"],minimum,integer:true)),
             WithDirtyDot(readyFive,BoolDirty((bool?)baseline?["allow_ready_five"]==true,readyFive)),status,
-            Note("判定不明时继续原局。确认未达标会在局数和TP资源限额内弃养重开。首个正常结算、达到限额或实际失败后结束。请在马娘与卡组中选择具体角色和衣装。"),
+            Note("此历史模式已下线，仅支持只读查看旧档。"),
             Note("提示：当前循环模式暂不启用「黄帽低体选2重开」与「训练失败重开」。"),budgets}};
-        return CommonGroup(prefix+"Group","SS筛局",()=>
+        return CommonGroup(prefix+"Group","历史规则",()=>
             ((bool?)sieve["pre_debut"]==true?"出道前检查 · ":"")+"年末至少 "+sieve["year1_min"]+" 次"+
             ((bool?)sieve["allow_ready_five"]==true?" · 差一次且满员也通过":""),body,dirtyCount:DirtyCountSince(start));
     }
@@ -272,7 +272,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         var ssStart=dirtyFieldDots.Count;
         var savedSs=baseline?["ss_sieve"] as JObject;
         var existingSs=ace["ss_sieve"] as JObject;
-        var ssEnabled=new CheckBox{Name=prefix+"SsSieveEnabled",Content="嵌入首年五人SS前筛（第1年末未达标直接放弃重开）",IsChecked=existingSs!=null};
+        var ssEnabled=new CheckBox{Name=prefix+"SsSieveEnabled",Content="历史选项（已停用）",IsChecked=existingSs!=null,IsEnabled=false};
         var ssDebut=new CheckBox{Name=prefix+"SsPreDebut",Content="出道前至少完成一次五人SS",HorizontalAlignment=HorizontalAlignment.Left,IsChecked=(bool?)existingSs?["pre_debut"]==true};
         var ssMin=new TextBox{Name=prefix+"SsYear1Min",Text=existingSs?["year1_min"]?.ToString()??"4",Width=110};
         var ssReady=new CheckBox{Name=prefix+"SsAllowReadyFive",Content="年末恰少一次且五人SS已满员也通过",HorizontalAlignment=HorizontalAlignment.Left,IsChecked=(bool?)existingSs?["allow_ready_five"]==true};
@@ -305,7 +305,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             Field("初级年末至少完成的五人SS次数（1—24）",ssMin,TextDirty(savedSs?["year1_min"]??new JValue(4),ssMin,integer:true,active:SsActive)),
             WithDirtyDot(ssReady,BoolDirty((bool?)savedSs?["allow_ready_five"]==true,ssReady,SsActive)),ssStatus
         }};
-        var ssCard=DirtySubCard("首年五人 SS 前筛",new StackPanel{Spacing=8,Children={ssToggle,ssControls}},DirtyCountSince(ssStart));
+        var ssCard=DirtySubCard("历史选项（已停用）",new StackPanel{Spacing=8,IsVisible=false,Children={ssToggle,ssControls}},DirtyCountSince(ssStart));
+        ssCard.IsVisible=false;
         ssEnabled.IsCheckedChanged+=(_,_)=>{
             if(changingSs)return;
             var on=ssEnabled.IsChecked==true;
@@ -323,9 +324,9 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         // Training failure auto-restart controls inside ace
         var tfStart=dirtyFieldDots.Count;
         bool syncingTf=false;
-        var tfRestart=new CheckBox{Name=prefix+"TfRestart",Content="训练失败时自动弃养重开（适合凹上限）",IsChecked=(bool?)ace["restart_after_training_failure"]==true};
-        var tfIgnoreWisdom=new CheckBox{Name=prefix+"TfIgnoreWisdom",Content="容忍智力训练失败（仅体力不足失败不算致命，推荐开启）",IsChecked=(bool?)ace["training_failure_ignore_wisdom"]!=false};
-        var tfStopSenior=new CheckBox{Name=prefix+"TfStopSenior",Content="进入第3年远征（7月上半）后停止因训练失败弃养（保底养完，推荐开启）",IsChecked=(bool?)ace["training_failure_stop_at_senior_expedition"]!=false};
+        var tfRestart=new CheckBox{Name=prefix+"TfRestart",Content="历史选项（已停用）",IsChecked=(bool?)ace["restart_after_training_failure"]==true,IsEnabled=false};
+        var tfIgnoreWisdom=new CheckBox{Name=prefix+"TfIgnoreWisdom",Content="容忍智力训练失败（仅体力不足失败不算致命，推荐开启）",IsChecked=(bool?)ace["training_failure_ignore_wisdom"]!=false,IsEnabled=false};
+        var tfStopSenior=new CheckBox{Name=prefix+"TfStopSenior",Content="历史选项（已停用）",IsChecked=(bool?)ace["training_failure_stop_at_senior_expedition"]!=false,IsEnabled=false};
         void RefreshTfEnabled(){var on=tfRestart.IsChecked==true;tfIgnoreWisdom.IsEnabled=on;tfStopSenior.IsEnabled=on;}
         RefreshTfEnabled();
         void WriteTf(){
@@ -356,7 +357,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         var tfSenior=WithDirtyDot(tfStopSenior,BoolDirty((bool?)baseline?["training_failure_stop_at_senior_expedition"]!=false,tfStopSenior));
         tfWisdom.Margin=tfSenior.Margin=new Thickness(24,0,0,0);
         var tfPanel=new StackPanel{Spacing=8,Children={tfToggle,tfWisdom,tfSenior}};
-        var tfCard=DirtySubCard("训练失败自动弃养重开",tfPanel,DirtyCountSince(tfStart));
+        var tfCard=DirtySubCard("历史选项（已停用）",tfPanel,DirtyCountSince(tfStart));
 
         var budgetStart=dirtyFieldDots.Count;
         var settings=ReadObject(ReadObject(policy,"cut_options"),"cut");
@@ -366,17 +367,17 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
             Text(settings,"max_tp_items","TP药最多用几瓶",prefix),Text(settings,"max_carrots","萝卜最多消耗",prefix)}};
         var budgetCard=DirtySubCard("产出目标与资源预算",budgets,DirtyCountSince(budgetStart));
         var body=new StackPanel{Spacing=10,Children={
-            Note("支持首年SS前筛、训练失败自动重开、多节点杀马线与终局属性/距离/场地验货；未识别适性或属性时保底保留马匹。"),
+            Note("此历史模式已下线，仅支持只读查看旧档。"),
             budgetCard,ssCard,tfCard,gradCard,status}};
         return CommonGroup(prefix+"Group","筛选后养",()=> {
             var targetNum=ace["target_graduates"]?.ToString()??"1";
             var gEnabled=ace.Obj("graduation").Bool("enabled")==true;
             var parts=new List<string>{"目标 "+targetNum+" 只"};
-            if(ace["ss_sieve"] is JObject sObj)parts.Add("SS前筛"+(sObj["year1_min"]?.ToString()??"4")+"次");
+            if(ace["ss_sieve"] is JObject sObj)parts.Add("历史项"+(sObj["year1_min"]?.ToString()??"4")+"次");
             if((bool?)ace["restart_after_training_failure"]==true)parts.Add("失败重开");
             parts.Add(gEnabled?"毕业验货已开":"完整养完即毕业");
             return string.Join(" · ",parts);
-        },body,description:"前筛 · 杀马重开 · 毕业门槛",dirtyCount:DirtyCountSince(start));
+        },body,description:"历史规则（只读查看，不可启动）",dirtyCount:DirtyCountSince(start));
     }
     private Control RaceRetry(JObject options,JObject settings,string kind,string prefix)
     {
@@ -714,7 +715,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         });
         var comparison=TokenDirty(savedProjection,()=>continuationProjection);
         return CommonGroup(prefix+"ContinuationSection",ordinary?
-            (allowRestart?(aceCycle?"分阶段筛选":"刷切筛选与续养"):"育成检查点"):
+            (allowRestart?(aceCycle?"分阶段筛选":"育成检查点"):"育成检查点"):
             "当前方案 · 育成检查点",
             ()=>continuation.Summary,continuation,
             description:allowRestart?"设置检查日期、达标要求和未达标处理。":"按日期记录育成进度，也可设置未达标时暂停。",

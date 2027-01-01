@@ -5,8 +5,9 @@ from types import SimpleNamespace
 import cv2
 import pytest
 
-from core.auto_trainer.cut_farming import CutFarmingConfig
-from core.auto_trainer.cut_support_selection import SupportPreparation, owned_plan, support_api
+from core.auto_trainer.ordinary_career_start import OrdinaryStartConfig, OrdinaryStartSession
+from core.career_execution_guard import require_mode
+from core.auto_trainer.support_selection import SupportPreparation, owned_plan, support_api
 from core.auto_trainer.run_support_profile import SCHEMA, normalize_declaration, freeze_declaration
 from scripts.larc_ordinary_start import start_preselected_ordinary_career
 from test_owned_support import TARGET, OLD, deck, picker, token, cards, support, DECK, LIST
@@ -19,7 +20,7 @@ def profile(ids=TARGET, active=True):
 
 
 def config(**kwargs):
-    return CutFarmingConfig('104602', device_port=16416, support_deck=7, **kwargs)
+    return OrdinaryStartConfig('104602', '醒目飞鹰', device_port=16416, support_deck=7, **kwargs)
 
 
 def test_declaration_cannot_silently_edit():
@@ -96,6 +97,10 @@ def build_doc(mode):
     ('direct_career',['career']),('cut_preserve',['cut']),('cut_then_career',['cut','career']),
     ('ss_sieve_cycle',['career']),('ace_career_cycle',['career'])])
 def test_five_workflow_modes_keep_intent(mode, phases):
+    if mode != 'direct_career':
+        with pytest.raises(ValueError, match='常规育成或历战种马'):
+            build_doc(mode)
+        return
     options=build_doc(mode)['policies']['default']
     for phase in phases:
         value=options[phase+'_options']
@@ -103,14 +108,10 @@ def test_five_workflow_modes_keep_intent(mode, phases):
         assert value['cut' if phase=='cut' else 'setup']['support_deck']==7
 
 
-@pytest.mark.parametrize('mode',['ss_sieve_cycle','ace_career_cycle'])
-def test_cycle_freezes_the_numbered_deck_before_dispatch(tmp_path,mode):
-    from scripts.career_sieve_cycle import create_sieve_batch
-    from core.auto_trainer.cut_farming import CutSession
-    doc=build_doc(mode)
-    root,cfg=create_sieve_batch(tmp_path,'127.0.0.1:16416',doc)
-    reloaded=CutSession(root,cfg)
-    assert reloaded.data['owned_support_plan']==dict(deck=7,card_ids=list(TARGET),borrow_card_id=30172)
+@pytest.mark.parametrize('mode', ['ss_sieve_cycle', 'ace_career_cycle', 'cut_preserve', 'cut_then_career'])
+def test_retired_modes_rejected_by_execution_guard(mode):
+    with pytest.raises(ValueError, match='常规育成或历战种马'):
+        require_mode(mode)
 
 
 def test_old_friend_must_move_before_same_character_owned(cards,monkeypatch):
@@ -131,7 +132,6 @@ def test_old_friend_must_move_before_same_character_owned(cards,monkeypatch):
 
 
 def test_v2_save_and_start_reject_wrong_deck_before_directory(tmp_path):
-    from scripts.larc_umaa_cut import create_batch
     from core.career_workflow import validate_start_document
     from core.career_workflow_library_v2 import normalize_library_v2, SCHEMA_V2
     setup={'character_id':'104602','character_name':'醒目飞鹰','support_deck':0}
@@ -142,5 +142,5 @@ def test_v2_save_and_start_reject_wrong_deck_before_directory(tmp_path):
         normalize_library_v2({'schema_version':SCHEMA_V2,'builds':[{'id':'test','name':'test',
             'recipe':{'setup':setup,'support_profile':profile()}}]})
     with pytest.raises(ValueError,match='五张'):
-        create_batch(tmp_path,config(),support_profile=profile(TARGET[:-1]))
+        owned_plan(profile(TARGET[:-1]), vars(config()))
     assert not (tmp_path/'runs').exists()

@@ -260,9 +260,9 @@ public static partial class UmaWorkflowLibraryModel
     {
         ("direct_career", "常规育成"),
         ("parent_career", "历战种马"),
-        ("cut_preserve", "刷切"),
-        ("cut_then_career", "刷切（出切后同局养完）"),
-        ("ss_sieve_cycle", "SS筛局循环（旧版）"),
+        ("cut_preserve", "历史模式（已停用·只读）"),
+        ("cut_then_career", "历史模式（已停用·只读）"),
+        ("ss_sieve_cycle", "历史模式（已停用·只读）"),
         ("ace_career_cycle", "筛选后养"),
     };
 

@@ -144,6 +144,23 @@ def learn_harvest_skills(device: Any, output_dir: Path, build_context: dict, sto
         result.update(learned_count=len(actions), selected_skill_ids=[item['skill_id'] for item in items])
     return result
 
+def _current_reset_selection(device, batch, root, selection):
+    # The terminal worker owns <batch>/capture and creates a fresh forward
+    # selection after verifying the reset. Never reuse its earlier reverse ledger.
+    capture = getattr(device, 'output_dir', None)
+    ledger = selection.get('selection_ledger_path')
+    frame = selection.get('selection_ledger_frame_path')
+    if (not isinstance(capture, Path) or capture.resolve() != batch.parent / 'capture'
+            or root.resolve() != batch / 'selection_forward_after_reset_run'
+            or selection.get('confirmation_opened') is not True or selection.get('stop_reason') != 'confirmation_opened'
+            or not isinstance(ledger, str) or not isinstance(frame, str)):
+        return False
+    return (Path(ledger).resolve() == root / 'selection_ledger.json'
+            and Path(frame).resolve().parent == root / 'live_capture'
+            and all(p.is_file() and p.resolve() == p for p in
+                    (root / 'selection_checkpoint.json', Path(ledger), Path(frame))))
+
+
 def complete_harvest_selection(device, output_dir, selection_root, selection, base, remaining, action_count, stop_event, expected_endpoint):
     if _stop_requested(stop_event):
         return {**base, 'reason': 'stop_requested', 'remaining_skill_points': remaining}
@@ -152,11 +169,13 @@ def complete_harvest_selection(device, output_dir, selection_root, selection, ba
     # contract further to the current batch, never to a drive or common parent.
     scope = {}
     run = getattr(device,'skill_run_root',None)
-    if isinstance(run,Path):
+    reset = selection_root.name == 'selection_forward_after_reset_run'
+    if isinstance(run,Path) or reset:
         batch = Path(output_dir).resolve()
-        if (not batch.is_relative_to(run.resolve()) or batch.name!='transaction'
+        if (not isinstance(run,Path) or not batch.is_relative_to(run.resolve()) or batch.name!='transaction'
                 or selection_root.resolve().parent!=batch
-                or selection_root.name not in ('selection','selection_forward')
+                or (selection_root.name not in ('selection','selection_forward')
+                    and not (reset and _current_reset_selection(device, batch, selection_root, selection)))
                 or (selection_root/'selection_checkpoint.json').resolve().parent!=selection_root.resolve()):
             return {**base,'reason':'selection_outside_skill_batch','remaining_skill_points':remaining}
         scope['project_root'] = selection_root.resolve()

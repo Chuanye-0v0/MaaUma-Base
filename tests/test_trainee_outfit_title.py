@@ -123,7 +123,7 @@ def test_no_bracket_pair_keeps_full_line_fallback(backend):
 @pytest.mark.parametrize('low_token', [True, False])
 def test_ordinary_opening_reads_bare_title_when_low_or_filtered(tmp_path, monkeypatch, low_token):
     with backend_imports(ROOT / 'pacer/backend'):
-        from core.auto_trainer import cut_condition_probe, ordinary_trainee_selection as ordinary
+        from core.auto_trainer import ability_ocr_probe as cut_condition_probe, ordinary_trainee_selection as ordinary
         from core.autonomous_training.trainee import variant_observation
         image = banner(48, 128)
         tokens = [dict(text='选择养成优俊少女', confidence=0.99, bbox=[20, 163, 188, 191]),

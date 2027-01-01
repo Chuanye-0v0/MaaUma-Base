@@ -4,11 +4,11 @@ from types import SimpleNamespace
 import cv2
 import pytest
 
-from core.auto_trainer import cut_restart_route as route
-from core.auto_trainer.cut_farming import CutFarmingConfig, CutSession
+from core.auto_trainer import ordinary_career_start as route
+from core.auto_trainer.ordinary_career_start import OrdinaryStartConfig, OrdinaryStartSession
 from core.auto_trainer.parent_picker import ParentPicker
+from core.career_execution_guard import require_mode
 from core.career_workflow_library_v2_parts.compiler import compile_v2_document
-from scripts.career_sieve_cycle import create_sieve_batch
 from scripts.larc_ordinary_start import start_preselected_ordinary_career
 from scripts.larc_ordinary_setup import parse_ordinary_setup
 from test_parent_picker import DEFAULT, grid, label, summary, target
@@ -24,30 +24,26 @@ def document(mode):
 
 @pytest.mark.parametrize('mode', ['direct_career','cut_preserve','cut_then_career','ss_sieve_cycle','ace_career_cycle'])
 def test_named_plan_reaches_opening(mode, tmp_path):
+    if mode != 'direct_career':
+        with pytest.raises(ValueError, match='常规育成或历战种马'):
+            document(mode)
+        return
     doc = document(mode)
     options = doc['policies']['default']
-    if mode.startswith('cut'):
-        assert options['cut_options']['cut']['parent_selection']['left']['score']==DEFAULT[1]
-    else:
-        setup = parse_ordinary_setup(options['career_options']['setup'])
-        batch=None
-        if mode!='direct_career':
-            root, cfg=create_sieve_batch(tmp_path,'127.0.0.1:16416',doc)
-            batch=CutSession(root,cfg)
-        observed=[]
-        def make(session,**kwargs):
-            observed.append(session.config.parent_selection)
-            return lambda *args,**kw: {'ok':True}
-        start_preselected_ordinary_career(SimpleNamespace(port=16416), tmp_path/'opening',
-            trainee_name='醒目飞鹰', trainee_variant='104602', setup=setup, route_factory=make,
-            batch_session=batch)
-        assert observed[0]['left']['variant_id']==DEFAULT[0]
-        assert observed[0]['left']['score']==DEFAULT[1]
+    setup = parse_ordinary_setup(options['career_options']['setup'])
+    observed=[]
+    def make(session,**kwargs):
+        observed.append(session.config.parent_selection)
+        return lambda *args,**kw: {'ok':True}
+    start_preselected_ordinary_career(SimpleNamespace(port=16416), tmp_path/'opening',
+        trainee_name='醒目飞鹰', trainee_variant='104602', setup=setup, route_factory=make)
+    assert observed[0]['left']['variant_id']==DEFAULT[0]
+    assert observed[0]['left']['score']==DEFAULT[1]
 
 
 def test_cn_picker_routes_return_to_existing_continue(tmp_path,monkeypatch):
     picker=ParentPicker({'left':target()})
-    cfg=CutFarmingConfig('104602',device_port=16416)
+    cfg=OrdinaryStartConfig('104602','醒目飞鹰',device_port=16416)
     assert 'parent_selection' not in cfg.public_dict()
     monkeypatch.setattr(route,'connecting_overlay_visible',lambda *a:False)
     monkeypatch.setattr(route,'career_comic_loading_visible',lambda *a:False)
@@ -59,7 +55,8 @@ def test_cn_picker_routes_return_to_existing_continue(tmp_path,monkeypatch):
         f=tmp_path/'frame.png'
         cv2.imencode('.png',image)[1].tofile(str(f))
         monkeypatch.setattr(route,'ocr_tokens',lambda *a:tokens)
-        return route.analyze_restart_frame(f,config=cfg,phase='setup',check_start_tp=False,
+        monkeypatch.setattr(route,'setup_ocr',lambda *a:(tokens,tokens))
+        return route.analyze_ordinary_start_frame(f,config=cfg,phase='setup',check_start_tp=False,
                                          parent_picker=picker if with_selection else None)
     image,labels=summary()
     pair=image,labels+[label('继续',360,1100)]

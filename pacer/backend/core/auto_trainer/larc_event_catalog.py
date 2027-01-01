@@ -123,7 +123,7 @@ def event_catalog():
             'story_id':event['story_id'],
             'aliases':[*card.get('aliases',[]),stage_text,*(['根成'] if event['support_card_id']=='30153' else [])],
             'scope_label':'对应支援卡的同名事件','options':options,'reference_basis':event.get('selected_history_period')})
-    from core.auto_trainer.cut_farming import EVENT_OWNERS
+    from core.auto_trainer.career_character_identity import CHARACTER_EVENT_OWNERS as EVENT_OWNERS
     variants={title_key(v):k for k,v in EVENT_OWNERS.items()}
     overlay_events=overlay.get('events') or {}
     if PERSONAL_PATH.is_file():

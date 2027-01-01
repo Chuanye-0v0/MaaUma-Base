@@ -11,7 +11,7 @@ from _backend_isolation import backend_imports
 def test_install_probe_needs_no_adb_or_history(tmp_path, monkeypatch):
     monkeypatch.setenv("UMA_ADB_PORT", "16384")
     with backend_imports(Path(__file__).resolve().parents[1] / "pacer/backend"):
-        from scripts.larc_cut_standalone_host_parts.host import StandaloneHost
+        from scripts.larc_pacer_standalone_host_parts.host import StandaloneHost
 
         forbidden = Mock(side_effect=AssertionError("unexpected dependency on device, history or presets"))
         host = StandaloneHost(tmp_path, root=tmp_path, lease=SimpleNamespace(probe=forbidden))
@@ -47,7 +47,7 @@ def test_full_snapshot_and_load_workflow_tolerate_unregistered_historical_revisi
         from core.career_workflow import templates
         from core.career_workflow_library_v2 import PREVIEW_ONLY
         from core.cut_panel_presets import CutPanelPresets
-        from scripts.larc_cut_standalone_host_parts.host import StandaloneHost
+        from scripts.larc_pacer_standalone_host_parts.host import StandaloneHost
 
         # Simulate community edition where an old extension pack revision is not installed.
         missing_rev = "9.9_uninstalled"

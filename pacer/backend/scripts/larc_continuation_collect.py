@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import re
 
-from core.auto_trainer.cut_farming import atomic_json
+from core.auto_trainer.atomic_io import atomic_json
 
 _LOG = logging.getLogger(__name__)
 

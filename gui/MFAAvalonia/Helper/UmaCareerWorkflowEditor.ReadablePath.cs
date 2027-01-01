@@ -71,7 +71,7 @@ public sealed partial class UmaCareerWorkflowEditor
         var aceSteps=prefix.Where(node=>node["ace_cycle"] is JObject).ToArray();
         panel.Children.Add(Note(isCut ? CustomScreening(check!) ? "按本配置培养 → 依次检查自定义条件 → 按每点的通过／未通过处理执行；结果未明暂停保留。" : "按本配置前期培养 → 检查切状态 → 有切、截止无切、结果未明分别走下方对应路径。"
             : check != null ? "先执行培养步骤 → 到检查点判断条件 → 只进入对应结果的后续路径。" : sieveSteps.Length>0
-            ? "按本配置培养 → SS筛局 → 在限额内重开，直到首个正常结算或停止。" : aceSteps.Length>0
+            ? "按本配置培养 → 历史规则 → 在限额内重开，直到首个正常结算或停止。" : aceSteps.Length>0
             ? "按本配置连养 → 中途筛马 / 终局毕业验货 → 达目标毕业数或限额时停机。" : "按本配置培养 → 实际育成结算完成 → 保存结果。"));
         if(check != null)panel.Children.Add(BuildDemonstration(isCut && !CustomScreening(check)));
         readableGrid = new Grid { Name = "CareerWorkflowPlanningLanes", ColumnSpacing = 80, RowSpacing = 10 };
@@ -122,7 +122,7 @@ public sealed partial class UmaCareerWorkflowEditor
         }
         else if(tail != null)followup.Children.Add(BuildDirectResult(tail, ancestors));
         readableGrid.Children.Add(ReadableColumn("CareerWorkflowCultivationLane", "① 培养", cultivation));
-        readableGrid.Children.Add(ReadableColumn("CareerWorkflowScreeningLane", check == null ? (sieveSteps.Length>0 ? "② SS筛局" : aceSteps.Length>0 ? "② 成品筛验" : "② 完成确认") : "② 检查", screening));
+        readableGrid.Children.Add(ReadableColumn("CareerWorkflowScreeningLane", check == null ? (sieveSteps.Length>0 ? "② 历史规则" : aceSteps.Length>0 ? "② 成品筛验" : "② 完成确认") : "② 检查", screening));
         readableGrid.Children.Add(ReadableColumn("CareerWorkflowFollowupLane", "③ 后续（只走一条）", followup));
         readableArrow1 = PathArrow("CareerWorkflowPathArrow_1");readableGrid.Children.Add(readableArrow1);
         foreach(var arrow in resultArrows.Values)readableGrid.Children.Add(arrow.Arrow);
@@ -283,7 +283,7 @@ public sealed partial class UmaCareerWorkflowEditor
         if(CustomScreening(node))return ScreeningPlanDescription(node);
         var settings = CutSettings(node);var knownDeadline = (string?)schema?["cut_deadline"] == "existing_junior_december_second_half"
             && (string?)node["check_at"] == "cut_checkpoint";
-        var timing = knownDeadline ? "初级年12月下为本阶段截止点；提前确认有切即走满足分支。" : "截止点按实际刷切执行器条件；提前确认有切即走满足分支。";
+        var timing = knownDeadline ? "初级年12月下为本阶段截止点；提前确认有切即走满足分支。" : "历史节点仅用于只读查看。";
         var mode = (string?)settings?["check_mode"];
         if(mode == "every_turn")timing += " 本配置为每回合检查。";
         else if(mode == "event_triggered")timing += " 本配置按事件触发及已设补查节奏检查。";

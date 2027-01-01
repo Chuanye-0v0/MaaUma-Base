@@ -10,7 +10,7 @@ import uuid
 import cv2
 import numpy as np
 
-from core.auto_trainer.cut_training_transition_recovery import (
+from core.auto_trainer.training_transition_recovery import (
     ordinary_period_scope, recovered_header, same_or_next_ordinary_period,
     training_transition, turn_identity, valid_ordinary_before_period,
 )

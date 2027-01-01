@@ -231,9 +231,53 @@ _SAFE_SEL_DETAILS = {
     'fresh_page_capture_failed': ('multi_review_target_missing', 'partial_target_not_fully_revealed'),
 }
 
+# Legacy skill-block traces contain nested exceptions. Only expose exact
+# stage/code pairs, never the exception text or a suffix such as a skill ID.
+_WORKER_FAILURES = {
+    'race_skill_confirmation_not_opened': _SAFE_SEL_CODES - {'unknown'},
+    'race_skill_prepare_failed': {
+        'skill_planner_failed', 'skill_capture_repeated_frame', 'skill_list_bottom_unknown',
+        'skill_scroll_overlap_not_verified', 'skill_scroll_boundary_unverified',
+        'skill_points_changed_during_rewind', 'skill_scroll_fresh_observation_missing',
+        'skill_capture_limit_reached', 'skill_forward_unknown_budget_exhausted',
+    },
+    'unconfirmed_cart_reset_failed': {'reset_control_missing', 'reset_unverified'},
+    'race_skill_learning_failed': {
+        'selection_outside_skill_batch', 'selection_artifacts_invalid', 'selection_ledger_artifacts_missing',
+        'confirmation_capture_invalid', 'confirmation_frame_unreadable', 'confirmation_modal_unrecognized',
+        'final_issuer_not_ready', 'final_issuer_single_purchase_unsupported', 'final_confirmation_not_verified',
+        'success_close_not_verified', 'return_after_learning_not_verified',
+    },
+    'terminal_skill_worker_failed': {
+        'terminal_identity_unverified', 'skill_entry_not_verified', 'race_skill_plan_points_or_count_invalid',
+        'terminal_return_page_not_settled', 'empty_plan_return_points_changed', 'learning_return_points_missing',
+        'return_proof_missing_or_outside_batch', 'unconfirmed_retry_terminal_changed',
+    },
+}
+
+
+def _skill_block_diag(reason, batch):
+    prefix = 'terminal_skill_stopped:ValueError:terminal_skill_worker_failed:ValueError:'
+    if not isinstance(reason, str) or not reason.startswith(prefix):
+        return None
+    stage, _, detail = reason[len(prefix):].partition(':')
+    if stage in _WORKER_FAILURES['terminal_skill_worker_failed']:
+        stage, code = 'terminal_skill_worker_failed', stage
+    else:
+        code = detail.partition(':')[0]
+    if stage not in _WORKER_FAILURES:
+        return None
+    return _clean_selection_diag(dict(stage=stage, code=code, batch=batch))
+
 
 def _clean_selection_diag(ev):
     out = {}
+    stage, code, batch = ev.get('stage'), ev.get('code'), ev.get('batch')
+    if isinstance(stage, str) and stage in _WORKER_FAILURES:
+        if (isinstance(code, str) and code in _WORKER_FAILURES[stage]
+                and isinstance(batch, str) and re.fullmatch(r'batch_[0-9]{3,4}', batch) and int(batch[6:])):
+            return dict(stage=stage, code=code, batch=batch)
+        return None
     if ev.get('code') in _SAFE_SEL_CODES:
         out['code'] = ev['code']
     if ev.get('stage') in _SAFE_SEL_STAGES:
@@ -270,7 +314,7 @@ def uaf_failure(root, run, number, expected_at):
     if stamp != expected_at:
         raise ValueError("stop_changed")
     actions = []
-    last_turn = failure = selection_diag = None
+    last_turn = failure = selection_diag = batch = worker_reason = None
     for line in lines:
         try:
             ev = json.loads(line)
@@ -281,8 +325,13 @@ def uaf_failure(root, run, number, expected_at):
         kind = ev['kind']
         if kind in ('pause', 'return', 'career-start', 'career-complete', 'run'):
             actions.clear()
-            last_turn = failure = selection_diag = None
+            last_turn = failure = selection_diag = batch = worker_reason = None
             continue
+        if kind in ('skill-session', 'skill-batch', 'skill-done', 'skill-retry'):
+            selection_diag = None
+            batch = ev.get('batch') if kind == 'skill-batch' else None
+        if kind == 'skill-block':
+            worker_reason = ev.get('reason')
         if kind == 'skill-selection-diag':
             selection_diag = _clean_selection_diag(ev)
             continue
@@ -298,6 +347,8 @@ def uaf_failure(root, run, number, expected_at):
             actions.append(label)
     info = dict(run=run, round=number, trace_sha256=digest, at=stamp)
     info.update(_context(root, run, number, last_turn, failure))
+    if stop.get('message') == '共用学技暂未完成，已保留现场和购买回执':
+        selection_diag = _skill_block_diag(worker_reason, batch) if failure == '终局学技' else None
     if isinstance(selection_diag, dict) and selection_diag:
         info['selection_diag'] = selection_diag
     # Only the current pause can identify these read failures. An earlier

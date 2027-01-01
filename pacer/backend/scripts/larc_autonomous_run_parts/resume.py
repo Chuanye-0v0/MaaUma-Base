@@ -18,7 +18,7 @@ def attach(career, live_takeover, attachment):
     if live_takeover and not hooks._terminal_finish_verified(ctx):
         from scripts.larc_live_takeover import observe_current
         if getattr(args, '_player_live_takeover', False):
-            from core.auto_trainer.cut_pause_resume import return_from_inspection
+            from core.auto_trainer.inspection_resume import return_from_inspection
             inspection = return_from_inspection(ctx, None, output/'player_inspection',
                 allow_handoff=True)
             summary['player_inspection'] = inspection

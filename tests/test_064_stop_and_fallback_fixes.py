@@ -353,7 +353,7 @@ class Test064StopAndFallbackFixes(unittest.TestCase):
                 patch.object(lar, "_make_transition_probe", return_value=None),
                 patch.object(lar, "_terminal_finish_verified", return_value=False),
                 patch("scripts.larc_live_takeover.observe_current", side_effect=raise_capture_error),
-                patch("core.auto_trainer.cut_stop_diagnostic.save_ordinary_stop_diagnostic", return_value={"status": "unavailable"}),
+                patch("core.auto_trainer.stop_diagnostic.save_ordinary_stop_diagnostic", return_value={"status": "unavailable"}),
                 patch("core.auto_trainer.recognition_failure_archive.archive_abnormal_stop", return_value={}),
                 patch("core.auto_trainer.recognition_failure_archive.archive_segment_failure", return_value={}),
             ):

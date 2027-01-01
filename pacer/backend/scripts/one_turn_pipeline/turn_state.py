@@ -22,7 +22,6 @@ class PipelineTurn:
     larc_fan_ss_only: bool
     larc_fan_plan: dict[str, Any] | None
     larc_pre_action: Callable[[Any], dict[str, Any] | None] | None
-    larc_ss_sieve_pre_action: Callable[[dict[str, Any]], dict[str, Any] | None] | None
 
     attribute_session: Path | None = field(init=False)
     attribute_state: Any | None = field(init=False)

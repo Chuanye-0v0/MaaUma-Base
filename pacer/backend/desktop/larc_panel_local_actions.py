@@ -28,7 +28,11 @@ def handle(host,request,*,root,center_enabled):
         store=host._career_presets if mode=='career' else host._panel_presets
         active=host.run_root if state in ACTIVE and host.mode==mode else getattr(host,
             '_successful_career' if mode=='career' else '_successful_batch',None)
-        return {'snapshot':snapshot,mode+'_presets':store.payload(active_root=active),
+        if store is None:
+            presets={'selected_id':1,'slots':[],'read_only':True} if mode=='cut' else {'selected_id':1,'slots':[]}
+        else:
+            presets=store.payload(active_root=active)
+        return {'snapshot':snapshot,mode+'_presets':presets,
             'local_configuration':True}
     if action in {'cut_presets','career_presets','save_cut_preset','save_career_preset',
             'select_cut_preset','select_career_preset'}:
@@ -38,6 +42,11 @@ def handle(host,request,*,root,center_enabled):
         if action.startswith(('save_','select_')) and state in ACTIVE:
             raise ValueError('请先结束当前任务，再修改或切换配置槽；暂停局仍沿用原设置。')
         store=host._career_presets if career else host._panel_presets
+        if store is None:
+            if action.startswith(('save_','select_')):
+                from core.career_execution_guard import reject_unsupported
+                reject_unsupported()
+            return {'selected_id':1,'slots':[],'read_only':True}
         active=getattr(host,'_successful_career' if career else '_successful_batch',None)
         if action.startswith('save_'):
             return store.save(request.get('slot_id'),request.get('settings'),active_root=active)

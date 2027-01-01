@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 import re
-from core.auto_trainer.ace_graduation import normalize_ace_cycle
+from core.career_workflow import normalize_ace_cycle
 from core.career_workflow import (
     ACE_CYCLE_MODE,
     SS_SIEVE_MODE,

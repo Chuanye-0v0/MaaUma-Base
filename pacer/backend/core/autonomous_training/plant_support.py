@@ -432,7 +432,7 @@ def enrich(observed, image, tokens, context, ocr=None):
             observed['support_deck_title_matches'] = titles[0] == index
     observed['actions'].pop('auto_support', None)
     boxes = [(x, y, x + 196, y + 260) for y in (260, 535) for x in (50, 265, 478)]
-    from core.auto_trainer.cut_setup_observation import support_slot_observation
+    from core.auto_trainer.setup_observation import support_slot_observation
     observed['owned_support_full'] = support_slot_observation(image, tokens)['owned_full']
     if index is not None:
         for name, x in [('support_prev', 32), ('support_next', 690)]:

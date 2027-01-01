@@ -54,6 +54,25 @@ def test_face_only_crop_scoring_and_identity(backend, monkeypatch):
 
 
 @pytest.mark.parametrize('backend', BACKENDS)
+def test_outfit_cannot_supply_its_own_trainee_alias(backend):
+    with backend_imports(ROOT / backend):
+        from core.autonomous_training.trainee import variant_observation
+        image = np.zeros((1280, 720, 3), np.uint8)
+        title = dict(text='[乌菈菈一等奖♪]', confidence=.99, bbox=[40, 390, 320, 412])
+        name = dict(text='乌拉拉', confidence=.99, bbox=[40, 418, 300, 443])
+        merged = dict(text=title['text'] + '春乌菈菈', confidence=.99, bbox=[40, 390, 320, 443])
+
+        def selected(*tokens):
+            return variant_observation(image, tokens, '105201')['selected_variant']
+
+        assert selected(title) is None
+        assert selected(title, title) is None
+        assert selected(title, dict(name, confidence=.89)) is None
+        assert selected(title, name) == '105201'
+        assert selected(merged) == '105201'
+
+
+@pytest.mark.parametrize('backend', BACKENDS)
 def test_fast_hint_order_and_same_page_dedupe(backend):
     with backend_imports(ROOT / backend):
         from core.autonomous_training.trainee import fast_portrait_keys
@@ -142,7 +161,7 @@ def test_ordinary_selector_reserves_the_whole_fallback_pass(tmp_path, monkeypatc
 def test_restart_dispatches_identical_grid_to_bounded_selector(tmp_path, monkeypatch):
     monkeypatch.setenv('UMA_PUBLIC_ENDPOINT', '127.0.0.1:65535')
     with backend_imports(ROOT / 'pacer/backend'):
-        from core.auto_trainer import cut_restart_route as route
+        from core.auto_trainer import ordinary_career_start as route
         from core.auto_trainer.ordinary_trainee_selection import OrdinaryTraineeSelection
         session = SimpleNamespace(config=SimpleNamespace(support_deck=0, borrow_card_id=0, setup_reference_dir=None),
                                   data=dict(status='running'), remaining_resources=lambda: {}, save=lambda: None)
@@ -158,7 +177,7 @@ def test_restart_dispatches_identical_grid_to_bounded_selector(tmp_path, monkeyp
         monkeypatch.setattr(route, 'ExecutionFrames', lambda _: frames)
         monkeypatch.setattr(route, 'target_from_profile', lambda _: None)
         monkeypatch.setattr(route, 'input_guard', lambda _: nullcontext())
-        owner = route.CutRestartRoute(session, adb_factory=lambda _: None, sleep=lambda _: None,
+        owner = route.OrdinaryStartRoute(session, adb_factory=lambda _: None, sleep=lambda _: None,
                                       perceptor=lambda *a, **kwargs: picker.analyze(None, None, TOKENS),
                                       on_submitted=picker.submitted)
         outcome = owner(SimpleNamespace(), tmp_path / 'route', start_phase='setup')

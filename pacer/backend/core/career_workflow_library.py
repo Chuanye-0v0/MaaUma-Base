@@ -211,7 +211,7 @@ class LibraryStore:
         # for an unrelated mode without any saved slots.
         seed = (initial_policies or {}).get('default')
         if isinstance(seed, dict) and (cut or career):
-            from core.cut_panel_presets import unavailable_revision
+            from core.panel_slot_utils import unavailable_revision
             seed = dict(seed)
             for key, slots in (('career_options', career), ('cut_options', cut)):
                 revision = unavailable_revision(seed.get(key))

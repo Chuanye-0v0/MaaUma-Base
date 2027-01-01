@@ -1,6 +1,7 @@
 """Opt-in, one-shot recovery at the portrait runner's existing navigation stops."""
 from __future__ import annotations
 
+import re
 import time
 
 from bridges.skills.backend.core.stall_watch import STALL_SECONDS, StallWatch, pixel_digest
@@ -13,8 +14,8 @@ class NavigationLimit(Hold):
     """Unwind the handler first. Never resume in the middle of an input."""
 
 
-# Only reversible navigation and already completed presentations. In particular
-# this excludes training, consultations, purchases, clocks and event decisions.
+# Only reversible navigation and result presentations. A recovery must never
+# issue a training, consultation, purchase, clock or event decision.
 _NAVIGATION = {
     'open-race', 'open-race-retry', 'select-planned', 'review-race',
     'meet-overview', 'meet-continue', 'meet-details-close', 'goal-continue',
@@ -24,6 +25,22 @@ _NAVIGATION = {
 _BLOCK = ('支付|购买|消耗|充值|验证码|密码|登录|登陆|协议|切换账号|其他设备|'
           '连接冲突|网络错误|断开|重试|放弃|删除|重新挑战|闹钟|借用|确认|确定|取消|'
           '回复训练值|使用道具|重新获得因子|指定因子|技能获取|技能点不足|是否')
+_STORY_NUDGES = ('story-nudge-3', 'story-nudge-6')
+
+
+def story_reward(page):
+    """A result bubble with a story footer, not a skill button or a choice."""
+    return (page.has('跳过',1190) and page.has('缩短版|记录',1190)
+            and page.has(r'(?:技能点数|友情槽|体力|速度|耐力|力量|毅力|智力)(?:提升|增加|回复|恢复|降低|减少)了?[0-9]+',920,1160)
+            and not page.has(_BLOCK+'|选项效果|^选项$|^关闭$|连接中|加载中|通信错误')
+            and not page.has('^(?:休息|休养|外出|技能|商量|医务室|保健室|赛事|训练|比赛|出赛)$',930,1190))
+
+
+def may_nudge_story(page):
+    if page.has(_BLOCK+'|选项效果|^选项$|^关闭$|连接中|加载中|通信错误'):
+        return False
+    return (not page.has('休息|休养|外出|技能|商量|医务室|保健室|赛事|训练',930,1190)
+            or story_reward(page))
 
 
 def eligible(career, page, *, preview=None):
@@ -47,6 +64,15 @@ def eligible(career, page, *, preview=None):
                 and not page.has('关闭|帮助|进行商量|可商量次数|选择训练|连接中|加载中|通信错误'))
     if race.get('retry_phase') or (race and race.get('turn') != state.get('turn')):
         return False
+    if career.prev in _STORY_NUDGES:
+        # Only the post-action result is reversible. Preserve the pending
+        # training receipt until the actual successor date is observed.
+        if (career.scenario != 'uaf' or race or state.get('fan_search') or not story_reward(page)):
+            return False
+        return not pending or (
+            pending.get('turn') == state['turn'] and isinstance(pending.get('action'),str) and
+            re.fullmatch(r'(?:consult:(?:red|blue|yellow|all):(?:red|blue|yellow)\+)?train:[0-4]',
+                         pending.get('action','')) is not None)
     if pending:
         # A race can still be on its list even after the confirmation input.
         # Never clear that receipt or authorize a second submission.
@@ -144,10 +170,12 @@ def reconnect(c, *, preview_turn=None):
 
     c.idle = c.repeats = 0
     c.prev = c._transition_budget = None
+    c.last_story, c.unchanged_story = None, 0
     c._rollover_reads, c._title_started = 60, False
     c._opened_review = None
     race = c.state.get('race') or {}
     c._resumed_race_menu = race.get('phase') in ('menu', 'ready') and not c.state.get('pending')
+    after_story = (c.state.get('stall_restart') or {}).get('action') in _STORY_NUDGES
     continued = False
     for _ in range(60):
         page = c.page(.7)
@@ -185,7 +213,14 @@ def reconnect(c, *, preview_turn=None):
                 raise Hold('重启后训练日期与原回合不符，未继续操作')
             c._rollover_reads = 0
             return
-        if c.in_career_screen(page) or race_home(page) or fan_list_visible(page):
+        if after_story and c.state.get('pending') and (c.home_visible(page) or race_home(page)):
+            day = c.eyes.hud(page.im).get('turn')
+            if day is None:
+                continue
+            if day != c.state['turn'] + 1:
+                raise Hold('重启后未核实训练的下一回合，已保留原操作，不重复训练')
+        if (c.in_career_screen(page) or race_home(page) or fan_list_visible(page)
+                or (after_story and story_reward(page))):
             if fan_list_visible(page) and c.state.get('pending'):
                 raise Hold('重启后仍停在已提交的赛事列表，未再次参赛，请核对原局')
             # Automatic restart is not authorization to skip intervening days

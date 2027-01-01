@@ -7,8 +7,12 @@ import re
 from pathlib import Path
 
 from core.auto_trainer.career_review_export import SCHEMA, TABS, _state, _training
-from core.auto_trainer.cut_training_failure import completed_training_failure
 from core.auto_trainer.larc_calendar import period_ordinal
+
+
+def completed_training_failure(report, run_id):
+    """Historical read-only placeholder; auto-restart injury detection is retired."""
+    return None
 from core.auto_trainer.pacer_storage import _io
 from core.auto_trainer.run_support_profile import canonical_type
 

@@ -24,7 +24,7 @@ class SupportRequest:
 def prepare_support(config, session_data, *, ocr=None):
     if not (config.support_deck or config.borrow_card_id):
         return None
-    from core.auto_trainer.cut_support_selection import SupportPreparation
+    from core.auto_trainer.support_selection import SupportPreparation
     return SupportPreparation(config, ocr=ocr,
                               filter_cache=session_data.setdefault('support_filter_cache', {}),
                               plan=session_data.get('owned_support_plan'))

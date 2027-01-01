@@ -21,7 +21,7 @@ def slots(request, tmp_path, monkeypatch):
         from core.auto_trainer import larc_strategy_versions as versions
         from core.career_workflow_library import LibraryStore
         from desktop import larc_ai_status
-        from scripts.larc_cut_standalone_host_parts.host import StandaloneHost
+        from scripts.larc_pacer_standalone_host_parts.host import StandaloneHost
         from scripts.larc_panel_setup import prepare_panel_policy
 
         monkeypatch.setattr(larc_ai_status, 'for_host', lambda *a, **kw: {})

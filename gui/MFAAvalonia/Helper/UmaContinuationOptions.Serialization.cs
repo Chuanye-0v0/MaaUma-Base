@@ -190,7 +190,7 @@ public sealed partial class UmaContinuationOptions
     {
         _allowRestart = allowRestart;
         _aceCycle = aceCycle;
-        var restartLabel = aceCycle ? "放弃本局并重开下一把" : "结束本局后回刷切";
+        var restartLabel = aceCycle ? "已停用（仅保留暂停）" : "已停用（仅保留暂停）";
         ApplyCheckChoices(inheritanceMode, allowRestart);
         ApplyCheckChoices(classicArcMode, allowRestart);
         ApplyCheckChoices(inh2Mode, allowRestart);

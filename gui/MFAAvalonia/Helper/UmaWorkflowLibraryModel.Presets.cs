@@ -81,7 +81,7 @@ public static partial class UmaWorkflowLibraryModel
         {
             "cut_preserve" => Make(
                 "cut_preserve",
-                "刷切并保留",
+                "历史模式（已停用·只读）",
                 new JArray
                 {
                     new JObject { ["id"] = "start", ["kind"] = "entry" },
@@ -124,7 +124,7 @@ public static partial class UmaWorkflowLibraryModel
                 "cut"),
             "ss_sieve_cycle" => Make(
                 "ss_sieve_cycle",
-                "SS筛局循环",
+                "历史模式（已停用·只读）",
                 new JArray
                 {
                     new JObject { ["id"] = "start", ["kind"] = "entry" },

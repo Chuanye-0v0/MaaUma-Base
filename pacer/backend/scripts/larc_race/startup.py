@@ -98,7 +98,7 @@ def _start_segment(race: RaceRun):
 def _connect_executor(race: RaceRun):
     fan_goal = race.fan_goal
     from core.native_capture_adb import native_instance_id
-    from core.cut_portable_runtime import portable_root
+    from core.portable_runtime import portable_root
     race.native_capture = native_instance_id(race.adb_port) is not None
     race.managed_capture = race.native_capture or portable_root() is not None
     if race.managed_capture:

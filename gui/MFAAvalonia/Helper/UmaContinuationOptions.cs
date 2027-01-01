@@ -55,11 +55,11 @@ public sealed partial class UmaContinuationOptions : StackPanel
     private readonly CheckBox distanceEnabled = new() { Content = "检查距离适性" };
     private readonly ComboBox distance = Choice("短距离", "英里", "中距离", "长距离");
     private readonly ComboBox rank = Choice("G", "F", "E", "D", "C", "B", "A", "S");
-    private readonly ComboBox inheritanceFailure = Choice(PauseLabel, "结束本局后回刷切");
+    private readonly ComboBox inheritanceFailure = Choice(PauseLabel, "已停用（仅保留暂停）");
 
     private readonly ComboBox classicArcMode = Choice("检查条件", "不检查");
     private readonly TextBox classicArcMaxRank = Input("1", "1 至 20，填 1 需夺冠");
-    private readonly ComboBox classicArcFailure = Choice(PauseLabel, "结束本局后回刷切");
+    private readonly ComboBox classicArcFailure = Choice(PauseLabel, "已停用（仅保留暂停）");
 
     private readonly ComboBox inh2Mode = Choice("检查条件", "仅记录");
     private readonly TextBox inh2Skills = new()
@@ -73,7 +73,7 @@ public sealed partial class UmaContinuationOptions : StackPanel
     private readonly CheckBox inh2DistanceEnabled = new() { Content = "检查距离适性" };
     private readonly ComboBox inh2Distance = Choice("短距离", "英里", "中距离", "长距离");
     private readonly ComboBox inh2Rank = Choice("G", "F", "E", "D", "C", "B", "A", "S");
-    private readonly ComboBox inh2Failure = Choice(PauseLabel, "结束本局后回刷切");
+    private readonly ComboBox inh2Failure = Choice(PauseLabel, "已停用（仅保留暂停）");
 
     private readonly StackPanel timeline = new() { Name = "PacerContinuationTimeline", Spacing = 8 };
     private readonly WrapPanel dates = new() { Orientation = Orientation.Horizontal, IsVisible = false };

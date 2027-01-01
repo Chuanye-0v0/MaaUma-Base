@@ -25,7 +25,7 @@ from scripts.larc_umaa_common import occupancy
 
 ACTIVE = {'starting', 'running', 'pause_requested', 'paused', 'resume_requested',
           'stop_requested', 'unresponsive'}
-from core.cut_portable_runtime import device_ports
+from core.portable_runtime import device_ports
 ENDPOINTS = {f'127.0.0.1:{port}' for port in device_ports()}
 
 
@@ -160,8 +160,8 @@ class PacerHost:
 
     def records(self, endpoint, mode='career'):
         if mode == 'cut':
-            from scripts.larc_umaa_cut import batch_records
-            return batch_records(self.root, endpoint)
+            from core.panel_history import legacy_archive_records
+            return legacy_archive_records(self.root, endpoint)
         rows = []
         for path in self.root.joinpath('runs').glob('larc_panel_*'):
             try:
@@ -267,8 +267,8 @@ class PacerHost:
             from scripts.career_batch_runtime import current_run
             selected_root = current_run(selected_root, endpoint)
         if mode=='cut' and state['state'] not in ACTIVE and selected_run_root:
-            from scripts.larc_umaa_cut import checked_batch
-            selected_root,_,_=checked_batch(selected_run_root,root=self.root,endpoint=endpoint)
+            from core.panel_history import read_legacy_archive
+            selected_root,_,_=read_legacy_archive(selected_run_root,root=self.root,endpoint=endpoint)
         elif mode == 'career' and state['state'] not in ACTIVE and selected_run_root:
             if self.immutable_career_settings:
                 # Viewing an ended/handed-off record is not permission to resume it.
@@ -280,10 +280,10 @@ class PacerHost:
                 selected_root = self.checked_run(selected_run_root, endpoint)
         record_root = selected_root
         if selected_root and mode == 'cut':
-            from scripts.larc_umaa_cut import checked_batch, cut_snapshot
+            from core.panel_history import read_legacy_archive, legacy_archive_snapshot
             try:
-                path, data, config = checked_batch(selected_root, root=self.root, endpoint=endpoint)
-                cut = cut_snapshot(path, data, config)
+                path, data, config = read_legacy_archive(selected_root, root=self.root, endpoint=endpoint)
+                cut = legacy_archive_snapshot(path, data, config)
                 candidate = cut.get('current_attempt_root')
                 record_root = Path(candidate).resolve() if candidate else None
                 if record_root and not record_root.is_relative_to(selected_root / 'attempts'):
@@ -426,7 +426,7 @@ class PacerHost:
         if request.get('run_root'):
             path = self.checked_run(request['run_root'], endpoint)
         else:
-            from core.auto_trainer.cut_support_selection import owned_plan
+            from core.auto_trainer.support_selection import owned_plan
             owned_plan(options.get('support_profile'), setup)
             path = create_panel_run(device_port=port, targets=targets, runs_dir=self.root / 'runs',
                 strategy=strategy, failure_limit=failure, mei_breaks=breaks,
@@ -633,8 +633,7 @@ class PacerHost:
             records = self.records(endpoint, mode)
             result = dict(mode=mode, records=records, snapshot=self.snapshot(endpoint, mode))
             if mode == 'cut':
-                from scripts.larc_umaa_cut import new_batch_defaults
-                result['defaults'] = new_batch_defaults(records)
+                result['defaults'] = {}
             return result
         if action == 'snapshot':
             return self.snapshot(endpoint, mode, request.get('run_root'))

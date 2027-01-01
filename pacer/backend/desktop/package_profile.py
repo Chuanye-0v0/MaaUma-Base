@@ -26,8 +26,8 @@ CONTINUATION_RUNTIME_DEPENDENCIES=frozenset({
 })
 PACER_CENTER_FILES=frozenset({
     'backend/core/career_panel_presets.py','backend/scripts/larc_panel_runner.py',
-    'backend/scripts/larc_control_window.py','backend/scripts/larc_cut_standalone_host.py',
-    'backend/scripts/larc_umaa_host.py','backend/core/auto_trainer/cut_runtime_license.py',
+    'backend/scripts/larc_control_window.py','backend/scripts/larc_pacer_standalone_host.py',
+    'backend/scripts/larc_umaa_host.py','backend/core/auto_trainer/pacer_runtime_license.py',
     'backend/core/auto_trainer/career_review_export.py',
 })
 

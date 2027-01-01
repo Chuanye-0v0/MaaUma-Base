@@ -2,8 +2,8 @@
 from pathlib import Path
 import time
 
-from core.auto_trainer.cut_condition_probe import analyze_cut_details,locate_ability_button,locate_race_ability_button
-from core.auto_trainer.cut_training_transition_recovery import recovered_header
+from core.auto_trainer.ability_ocr_probe import locate_ability_button, locate_race_ability_button
+from core.auto_trainer.training_transition_recovery import recovered_header
 from core.auto_trainer.frame_safety import FrameSafetyAnalyzer
 from core.auto_trainer.runtime_control import current
 from core.auto_trainer.safe_advance import SafeAdvancePlanner
@@ -18,7 +18,7 @@ NOTES={'resume_unknown_page':'当前页面未识别，请回到育成主页后�
 
 
 def return_from_inspection(ctx,expected,output,*,adb=None,safety=None,header_reader=recovered_header,
-        details_reader=analyze_cut_details,ss_reader=read_navigation,sleep=time.sleep,clock=time.monotonic,
+        details_reader=None,ss_reader=read_navigation,sleep=time.sleep,clock=time.monotonic,
         allow_handoff=False):
     output=Path(output);output.mkdir(parents=True,exist_ok=False)
     frames=ExecutionFrames(adb or adb_for_capture(ctx.port));safety=safety or getattr(ctx,'screen_reader',None) or FrameSafetyAnalyzer()
@@ -32,7 +32,7 @@ def return_from_inspection(ctx,expected,output,*,adb=None,safety=None,header_rea
             observed=header_reader(path)
             return {'ok':True,'source':str(path),'identity':observed,
                     'manual_progress_observed':expected is not None and observed!=expected}
-        detail=details_reader(path)
+        detail=details_reader(path) if callable(details_reader) else {}
         if detail.get('page_verified'):
             action='details_close';center=detail.get('close_center')
             if not center:return {'ok':False,'reason':'resume_unknown_page'}
@@ -72,14 +72,12 @@ def pause_at_home(ctx,source,output,*,restorer=return_from_inspection):
     expected=recovered_header(Path(source))
     original_epoch=control.epoch
     while True:
-        control.checkpoint('cut_safe_boundary')
+        control.checkpoint('safe_boundary')
         if control.epoch==original_epoch:return None # A pending pause was cancelled before it took effect.
         control.note='正在重新识别当前页面…'
         result=restorer(ctx,expected,Path(output)/f'epoch_{control.epoch}')
         if result.get('ok'):
             control.note=None
-            if getattr(ctx,'cut_farming_hook',None) is not None:
-                ctx.cut_farming_hook.sampling_fault(('pause_resume',control.epoch))
             return {**result,'pause_identity':expected}
         control.note=NOTES.get(result.get('reason'),NOTES['resume_unknown_page'])
         control.request('pause')

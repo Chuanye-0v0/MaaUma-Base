@@ -68,7 +68,7 @@ def _inside(path, root):
 
 def _enabled(root):
     import os
-    from desktop.cut_package_profile import is_community
+    from desktop.package_profile import is_community
     if os.environ.get("MAAUMA_SESSION_CATALOG") or is_community(root):
         return False
     path = root / SETTINGS

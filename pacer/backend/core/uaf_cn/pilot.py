@@ -70,17 +70,13 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                                    and not self.state.get('pending'))
         if self._resumed_race_menu and race.get('scroll', 0) != 0:
             self.save(race={**race, 'scroll': 0})
-        if self.state.get('locked_deck'):
-            self.bind_team(self.state['locked_deck'])
-        elif self.state.get('entered') or self.state.get('entry_pending'):
-            self.plan = dict(self.plan, deck=[])
-            self.save(observed_only=True)
+        self.restore_active_deck()
 
     def run_label(self):
         return 'UAF · '+self.plan['name']+' · '+self.policy.version+' · '+self.policy.strategy_id
 
     def _opening(self, p):
-        if self.state.get('deck_inspection'):
+        if self.state.get('deck_inspection') or self.resume_open_formation(p):
             return self.inspect_deck_step(p)
         # Earlier builds could mistake the pre-start race-plan popup for
         # proof of a live career. Repair only an untouched turn-zero record
@@ -573,13 +569,15 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                     return True
                 signature = tuple(s for s, x, y in p.labels if 210 < y < 1160)
                 if getattr(self, 'last_story', None) == signature:
+                    from ..career_runtime.stalls import NavigationLimit, may_nudge_story, story_reward
                     self.unchanged_story += 1
                     if self.unchanged_story > 9:
+                        if getattr(self, '_stall_watch', None) is not None and story_reward(p):
+                            raise NavigationLimit('剧情画面没有推进，保留现场')
                         raise Hold('剧情画面没有推进，保留现场')
                     # The next home grid can appear between capture and tap.
                     # Keep the nudge over the character, clear of both rows of actions.
-                    if (self.unchanged_story in (3, 6)
-                            and not p.has('休息|休养|外出|技能|商量|医务室|保健室|赛事|训练', 930, 1190)):
+                    if self.unchanged_story in (3, 6) and may_nudge_story(p):
                         self.tap(f'story-nudge-{self.unchanged_story}', (360, 600), limit=2)
                     self.log.wait(.24)
                     return True

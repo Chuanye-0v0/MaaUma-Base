@@ -77,34 +77,8 @@ def authorized_mei_unlock_restart(store, run_root, report):
 
 
 def authorized_training_failure_restart(store, run_root, report):
-    from core.auto_trainer.cut_training_failure import training_failure_should_restart
-
-    run_root = Path(run_root).resolve()
-    progress = read(run_root / 'progress.json')
-    if (report.get('stop_reason') != TRAINING_FAILURE_RESTART
-            or report.get('run_session_id') != run_root.name
-            or (ss_sieve_node(store.document) is None and ace_cycle_node(store.document) is None)
-            or store.data.get('run_id') != run_root.name or store.data.get('attempt_root') != str(run_root)
-            or progress.get('run_session_id') != run_root.name or progress.get('device') != store.data.get('endpoint')
-            or read(run_root / DOCUMENT) != store.document):
-        return False
-    packet = read(run_root / 'session/ace_training_failure.json')
-    if (not isinstance(packet, dict) or packet.get('run_id') != run_root.name
-            or packet.get('endpoint') != progress.get('device')):
-        return False
-    binding = read(run_root / 'session/ace_cycle_binding.json')
-    tf_cfg = binding.get('training_failure_restart') if isinstance(binding, dict) else None
-    if not isinstance(tf_cfg, dict) or tf_cfg.get('enabled') is not True:
-        return False
-    failure = packet.get('failure')
-    return (isinstance(failure, dict)
-            and failure.get('run_id') == run_root.name
-            and training_failure_should_restart(
-                failure,
-                ignore_wisdom=bool(tf_cfg.get('ignore_wisdom', True)),
-                stop_at_senior_expedition=bool(tf_cfg.get('stop_at_senior_expedition', True)),
-                period=packet.get('period'),
-            ))
+    """Training-failure auto-restart is retired in public builds."""
+    return False
 
 
 def authorized_classic_arc_loss_restart(store, run_root, report):

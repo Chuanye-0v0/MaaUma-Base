@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -38,8 +40,51 @@ internal sealed partial class ReviewExportView
         return result.Length==0?"未记录":result.ToString().TrimEnd();
     }
 
-    private static IEnumerable<string> OutcomeLines(CareerReviewData data)
+    private string? PauseReason(ReviewRun run)
     {
+        if(!run.Uaf||run.Status!="已暂停")return null;
+        const string unavailable="未附带";
+        try {
+            // The batch root also receives markers for later rounds. Never fall back to it or an older pause.
+            if(run.Folder==null||run.Index is not int round||round<1)return unavailable;
+            var batch=run.Id.Split('/');
+            if(batch.Length!=3||run.Id!=$"uaf/{batch[1]}/{round}")return unavailable;
+            var relative="runs/uaf-cn/"+batch[1]+(round==1?"":$"/round-{round:D4}");
+            if(CareerReviewData.Subfolder(packageRoot,relative)!=run.Folder)return unavailable;
+            var path=Path.Combine(run.Folder,"trace.jsonl");
+            if(!File.Exists(path)||!CareerReviewData.Local(path))return unavailable;
+            using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+            var size=file.Length;
+            var tail=new byte[(int)Math.Min(size,4096)];
+            file.Position=size-tail.Length;
+            file.ReadExactly(tail);
+            if(tail.Length<2||tail[^1]!='\n'||file.Length!=size)return unavailable;
+            var start=Array.LastIndexOf(tail,(byte)'\n',tail.Length-2)+1;
+            if(start==0&&size>tail.Length)return unavailable;
+            var row=JObject.Parse(Encoding.UTF8.GetString(tail,start,tail.Length-start),
+                new JsonLoadSettings{DuplicatePropertyNameHandling=DuplicatePropertyNameHandling.Error});
+            if(row["kind"] is not JValue {Value:"pause"}||row["at"] is not JValue {Value:string at}
+                ||!DateTime.TryParseExact(at,"yyyy-MM-dd HH:mm:ss",CultureInfo.InvariantCulture,DateTimeStyles.None,out _)
+                ||row["message"] is not JValue {Value:string message})return unavailable;
+            // Only fixed runtime prompts. Free-form errors, filenames and frame references stay local.
+            return message switch {
+                "已按要求暂停" or "检测到本局养成目标未达成，已暂停并保留现场" or
+                "已取消重赛，等待返回结果页" or "重赛窗口尚未打开，请查看比赛结果" or
+                "重赛已提交，等待比赛画面更新" or "闹钟重赛已提交，等待次数更新" or
+                "重赛弹窗未核实，未消耗闹钟" or "上次闹钟使用结果未确认，未重复提交" or
+                "重赛需单独确认" or "比赛重试页面，请核对资源选项" or
+                "请手动确认或取消重赛，再点继续原局" or
+                "检测到网络连接异常，已暂停并保留现场，请在游戏内重试后点继续"=>message,
+                _=>unavailable
+            };
+        } catch(Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException or Newtonsoft.Json.JsonException){
+            return unavailable;
+        }
+    }
+
+    private static IEnumerable<string> OutcomeLines(CareerReviewData data,string? pause)
+    {
+        if(pause!=null)yield return "暂停原因 · "+pause;
         yield return $"已学技能 · {SkillCount(data)} 项";
         foreach(var b in data.Skills.OfType<JObject>()){
             yield return $"{ReviewValue(b["label"])}　{BatchSummary(b)}";
@@ -69,7 +114,8 @@ internal sealed partial class ReviewExportView
             if(extra is "已确认执行" or "回合已推进" or "已点击")extra="";
             return $"{r["turn"]??"–"} {ReviewValue(r["title"])} {extra}".TrimEnd();
         }));
-        var outcome=ReviewLines(OutcomeLines(data));
+        var pause=PauseReason(run);
+        var outcome=ReviewLines(OutcomeLines(data,pause));
         var grid=new Grid{Name="ReviewSubmission",RowDefinitions=new("Auto,*,Auto"),RowSpacing=10};
         var head=new StackPanel{Spacing=6,Children={
             Heading("提交复盘 · 本地预览",18),
@@ -81,7 +127,7 @@ internal sealed partial class ReviewExportView
         var note=new TextBox{Name="FeedbackDescription",Watermark="补充说明（可选，请勿填写个人信息）",
             AcceptsReturn=true,MinHeight=64,MaxHeight=110,MaxLength=2000,TextWrapping=TextWrapping.Wrap};
         body.Children.Add(note);
-        body.Children.Add(Heading("技能与因子",15));
+        body.Children.Add(Heading(pause==null?"技能与因子":"暂停原因、技能与因子",15));
         var rows=T.TextBlock(outcome,14,T.Text);rows.Name="FeedbackOutcome";body.Children.Add(rows);
         body.Children.Add(Heading("回合记录",15));
         var timeline=T.TextBlock(steps,14,T.Text);timeline.Name="FeedbackSteps";body.Children.Add(timeline);

@@ -221,7 +221,7 @@ def resolve_support_catalog_path(catalog_path=None):
         return explicit.resolve() if explicit.is_file() else None
     candidates = []
     try:
-        from core.cut_portable_runtime import portable_root
+        from core.portable_runtime import portable_root
         portable = portable_root()
     except Exception:
         portable = None

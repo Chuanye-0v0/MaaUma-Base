@@ -22,13 +22,13 @@ import shutil
 import tempfile
 import uuid
 from core.auto_trainer import larc_strategy_versions as _strategy_versions
-from core.auto_trainer.ace_graduation import normalize_ace_cycle
-from core.career_execution_guard import UNSUPPORTED_MESSAGE, SCENARIO_MESSAGE, require_mode
+from core.career_execution_guard import SCENARIO_MESSAGE, UNSUPPORTED_MESSAGE, require_mode
 from core.career_workflow import (
     ACE_CYCLE_MODE,
     PREVIEW_ONLY,
     SS_SIEVE_MODE,
     normalize as normalize_document,
+    normalize_ace_cycle,
     normalize_ss_sieve,
     templates as workflow_templates,
 )

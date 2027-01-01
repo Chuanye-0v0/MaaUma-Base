@@ -47,7 +47,7 @@ def schema(root=None):
 
 
 def save_options(run,options,connection=None):
-    from core.auto_trainer.cut_farming import atomic_json
+    from core.auto_trainer.atomic_io import atomic_json
     run=Path(run).resolve();path=run/RELATIVE_PATH
     if not path.resolve().is_relative_to(run):raise ValueError('AI设置路径不在当前局内。')
     value=normalize(options)

@@ -49,7 +49,7 @@ from core.auto_trainer.larc_ss_matched_stock import structural_status  # noqa: E
 from core.auto_trainer.larc_strategy181_asset import earned_qualification  # noqa: E402
 from core.auto_trainer.larc_training_value import score_training_progress  # noqa: E402
 from core.larc_reward_cycle import observe_cycle  # noqa: E402
-from scripts.larc_cut_standalone_host import runtime_capture_info  # noqa: E402
+from scripts.larc_pacer_standalone_host import runtime_capture_info  # noqa: E402
 
 
 STAT_TABS = ("speed", "stamina", "power", "guts", "wisdom")

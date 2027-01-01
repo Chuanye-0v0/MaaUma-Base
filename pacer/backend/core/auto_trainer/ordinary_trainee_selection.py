@@ -5,12 +5,12 @@ import subprocess
 import sys
 import tempfile
 
-from core.auto_trainer.cut_restart_route import button_boxes, visible_control
+from core.auto_trainer.setup_ui_controls import button_boxes, visible_control
 from scripts.ug_parent_one_turn_pipeline import _atomic_write_json
 
 
 def _read_outfit_line(crop):
-    from core.auto_trainer.cut_condition_probe import _default_ocr_reader
+    from core.auto_trainer.ability_ocr_probe import _default_ocr_reader
     from core.auto_trainer.frame_safety import RapidOCRTextReaderError
     try:
         return _default_ocr_reader().read_line(crop)
@@ -86,7 +86,7 @@ class OrdinaryTraineeSelection:
             return None
         from core.autonomous_training.trainee import fast_portrait_keys, same_trainee_list, trainee_swipe, with_outfit_title
         if self.observer == self.observe and image is not None:
-            from core.auto_trainer.cut_condition_probe import ocr_tokens
+            from core.auto_trainer.ability_ocr_probe import ocr_tokens
             # Supplement before the isolated worker so a missing label never
             # needs a second subprocess and portrait search on the same frame.
             tokens = with_outfit_title(image, tokens, _read_outfit_line, read_strip=ocr_tokens)

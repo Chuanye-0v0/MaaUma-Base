@@ -286,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(f"unsupported_training_layout:{scenario}")
         requested_transport = args.capture_transport
         if requested_transport == "auto":
-            from core.cut_portable_runtime import generic_adb_capture
+            from core.portable_runtime import generic_adb_capture
             args.capture_transport = (
                 "mumu-ipc" if scenario == "larc" and native_instance_id(args.adb_port) is not None
                 else "adb-png" if scenario=='larc' and generic_adb_capture()

@@ -95,7 +95,7 @@ def test_non_pending_or_unverifiable_is_rejected(case, flag):
 @pytest.mark.parametrize('domain', ['portrait','shared'])
 def test_locked_run_cannot_be_archived(case, domain):
     api, root, args=case
-    from core.cut_portable_lease import _path
+    from core.portable_lease import _path
     os.environ.update(UMA_CUT_PORTABLE_ROOT=str(api.BACKEND),UMA_ADB_PORT='16384')
     path=api._owner_path(root.parent,SERIAL) if domain=='portrait' else _path(root.parent,SERIAL)
     path.parent.mkdir(parents=True,exist_ok=True)

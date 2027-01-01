@@ -119,6 +119,7 @@ def test_memory_fallback_replaces_stale_evidence_and_drops_unknown_fields(lab):
     assert res["job_id"] is None and res["image"] is None
     assert "Agent" in res["preview_text"] and "previous_failure" not in res["preview_text"]
     assert PRIVATE not in str(res) and "agent_start_failed" in res["preview_text"]
+    assert "basePath" in res["preview_text"] and "文件不存在" in res["preview_text"]
     assert preview(lab,launch_context=snapshot)["report_id"]==res["report_id"]
     with pytest.raises(lab.f.FeedbackError):
         preview(lab,launch_context=context(lab,PRIVATE))

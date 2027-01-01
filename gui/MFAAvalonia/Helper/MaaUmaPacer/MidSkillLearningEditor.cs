@@ -182,7 +182,7 @@ public sealed partial class MidSkillLearningEditor : StackPanel
     }
     public void SetPresetSaveAvailable(bool available){save.IsVisible=available;RefreshStatus();}
     public void SetSavedMessage(string text){status.Text=text;status.IsVisible=true;}
-    public void SetMode(bool cut,int slot)=>scope.Text=$"当前编辑：{(cut?"刷切筛选":"自动育成")} · 配置{slot}。保存后从下一局生效。";
+    public void SetMode(bool cut,int slot)=>scope.Text=$"当前编辑：{(cut?"历史模式（只读）":"自动育成")} · 配置{slot}。保存后从下一局生效。";
 
     public void Load(JObject settings,bool cut,int slot)
     {

@@ -181,7 +181,7 @@ def review_candidate_failures(run_root, *, include_previews=False):
                     if frame is None:
                         view['status'] = 'missing'
                     elif include_previews and len(attachments) < MAX_IMAGES:
-                        from core.auto_trainer.cut_stop_diagnostic import preview_jpeg
+                        from core.auto_trainer.stop_diagnostic import preview_jpeg
                         raw, _, _, _ = preview_jpeg(frame)
                         if total_bytes + len(raw) <= MAX_TOTAL_BYTES:
                             attachment = f'识别异常/{len(records) + 1:02d}_{entry["training_type"]}_{Path(name).stem}.jpg'

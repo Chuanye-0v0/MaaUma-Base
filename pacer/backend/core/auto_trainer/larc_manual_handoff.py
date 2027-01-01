@@ -11,7 +11,7 @@ import threading
 import time
 from uuid import uuid4
 
-from core.auto_trainer.cut_farming import atomic_json
+from core.auto_trainer.atomic_io import atomic_json
 from core.auto_trainer import runtime_control
 
 OPTIONS = "session/larc_manual_handoff_options.json"

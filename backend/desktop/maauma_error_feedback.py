@@ -362,7 +362,7 @@ def _launch_failure(pointer):
             "adb_not_found":"请在连接设置中重新选择 ADB 程序。",
             "device_selection_failed":"请在连接设置中重新选择本机模拟器。",
             "seed_previous_unverified":"可继续原任务或重新检测游戏状态。已手动收完时，请回主页归档旧记录。",
-            "agent_start_failed":"请检查程序包是否已完整解压。",
+            "agent_start_failed":"若提示 basePath，请将整套程序放入单独的文件夹后重开。若提示文件不存在，请检查是否完整解压。",
             "worker_start_failed":"请检查安装目录的权限及程序文件是否完整。",
         }
         if uncertain:details.append("请先核对游戏进度，再决定是否重试。")

@@ -148,9 +148,16 @@ def bright_green(im, x, y):
 def home_portal(p):
     if not p.has('^主页$',1200,1280,272,430) or not p.has('^(赛事|强化编成|剧情|招募)$',1200,1280):
         return None
-    if p.has(r'消耗|领取确认|是否|支付|训练值回复|回复训练值|购买|放弃'):
+    if p.has(r'消耗|领取确认|支付|训练值回复|回复训练值|购买|放弃'):
         return None
     point = p.point('^(养成|育成)$', 993,1150,394,684)
+    if p.has('是否'):
+        # A lobby character's speech bubble can contain a rhetorical question.
+        # Require the visible portal, menu, lower-left dialogue and no dialog controls.
+        if (not point or not p.has('^菜单$',0,115,580,720)
+                or p.has('确认|取消|确定|关闭|登录|验证码|密码|其他设备|连接中|加载中')
+                or any(not (65<=x<=419 and 714<=y<=859) for s,x,y in p.labels if '是否' in s)):
+            return None
     if point:
         _,nav,selected = home_layout_anchors(p.im)
         return point if nav and selected and not has_blocking_home_overlay(p.im) else None

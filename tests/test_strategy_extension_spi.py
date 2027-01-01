@@ -47,7 +47,7 @@ class TestStrategyExtensionSPI(unittest.TestCase):
     def test_builtin_larc_and_open_run_control(self) -> None:
         from core.auto_trainer import larc_strategy_params as sp
         from core.auto_trainer import larc_strategy_versions as sv
-        from core.auto_trainer.cut_runtime_license import LicensedRunControl
+        from core.auto_trainer.pacer_runtime_license import LicensedRunControl
         from core.auto_trainer.larc_strategy_extension import strategy_pack_status
         from core.skill_planner import tiered_ladder_presets
 

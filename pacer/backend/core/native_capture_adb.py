@@ -15,7 +15,7 @@ from core.auto_trainer.runtime_control import capture_checkpoint
 
 def native_instance_id(port: int | None) -> int | None:
     """Explicit capture targets; never fall through to another emulator."""
-    from core.cut_portable_runtime import generic_adb_capture
+    from core.portable_runtime import generic_adb_capture
     if generic_adb_capture():return None
     return {16384: 0, 16416: 1, 16448: 2}.get(port)
 

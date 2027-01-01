@@ -214,6 +214,23 @@ def condition_catalog():
     return rows
 
 
+def normalize_ace_cycle(value=None):
+    """Read-only schema passthrough for legacy archived workflow documents."""
+    if value is None:
+        return {
+            'target_graduates': 1,
+            'graduation': {'enabled': False, 'min_stats': {}, 'min_stat_sum': None, 'distances': {}, 'surfaces': {}},
+            'ss_sieve': None,
+            'restart_after_training_failure': False,
+            'training_failure_ignore_wisdom': True,
+            'training_failure_stop_at_senior_expedition': True,
+            'abandon_on_classic_arc_loss': False,
+        }
+    if not isinstance(value, dict):
+        raise ValueError('历史方案配置格式不正确。')
+    return deepcopy(value)
+
+
 def templates():
     def make(identifier, label, nodes, edges):
         # Only the first execution step starts a new setup. Later steps inherit
@@ -253,7 +270,6 @@ def templates():
     sieve['policies']['default']['cut_options'] = {'cut': {
         'max_attempts': 20, 'max_tp_items': 0, 'max_carrots': 0}}
     result.append(sieve)
-    from core.auto_trainer.ace_graduation import normalize_ace_cycle
     ace = make(ACE_CYCLE_MODE, '大赛成品马连开循环',
         [{'id': 'grow', 'kind': 'career', 'policy': 'default', 'ace_cycle': normalize_ace_cycle(None)},
          {'id': 'done', 'kind': 'finish'}],
@@ -381,7 +397,7 @@ def normalize(document):
             profile = options.get('support_profile')
             if isinstance(profile, dict) and profile.get('apply_owned_cards') is True:
                 from core.auto_trainer.run_support_profile import normalize_declaration
-                from core.auto_trainer.cut_support_selection import owned_plan
+                from core.auto_trainer.support_selection import owned_plan
                 if not isinstance(setup, dict):
                     raise ValueError('请先指定开局卡组。')
                 owned_plan(normalize_declaration(profile), setup)
@@ -431,7 +447,6 @@ def normalize(document):
         if 'ace_cycle' in node:
             if kind != 'career' or result.get('template_id') != ACE_CYCLE_MODE:
                 raise ValueError('大赛成品马连开循环只用于独立成品循环模式的普通育成节点。')
-            from core.auto_trainer.ace_graduation import normalize_ace_cycle
             node['ace_cycle'] = normalize_ace_cycle(node['ace_cycle'])
         if kind == 'cut' and 'screening' in node:
             node['screening'] = normalize_screening(node['screening'])

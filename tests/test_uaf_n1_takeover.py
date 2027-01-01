@@ -57,6 +57,17 @@ def host(tmp_path_factory):
         yield make
 
 
+def test_observed_parent_variant_uses_empty_slots_only_for_scoring(host):
+    driver,board=host('parent',turn=48)
+    driver.strategy_id='uaf.n_test.gauge_ue'
+    before=deepcopy(board)
+    with patch.object(driver.engine,'decide',wraps=driver.engine.decide) as called:
+        result=driver.decide(board)
+    people=called.call_args.args[0]['people']
+    assert len(people)==6 and all(x['kind']=='unknown' and not x['bond'] for x in people)
+    assert board==before and board['cards']==[] and result['support_types']==[]
+
+
 @pytest.mark.parametrize('mode', STRATEGIES)
 @pytest.mark.parametrize('turn', [1, 76])
 def test_unknown_slots_are_inert_and_never_persisted(host, mode, turn):

@@ -149,13 +149,13 @@ def _diagnostic_owned(run):
 
 def review_feedback_image(run):
     if not _diagnostic_owned(run):return None
-    from core.auto_trainer.cut_stop_diagnostic import feedback_image
+    from core.auto_trainer.stop_diagnostic import feedback_image
     return feedback_image(run)
 
 
 def _review_diagnostic(run):
     if not _diagnostic_owned(run):return None,None
-    from core.auto_trainer.cut_stop_diagnostic import read_stop_diagnostic
+    from core.auto_trainer.stop_diagnostic import read_stop_diagnostic
     return read_stop_diagnostic(run)
 
 

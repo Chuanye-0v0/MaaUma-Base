@@ -174,7 +174,7 @@ internal sealed partial class ReviewExportView : UserControl
             DateTimeStyles.None,out var date)?date:null;
         var folder=CareerReviewData.Subfolder(packageRoot,"backend/runs/"+id)
             ??CareerReviewData.Subfolder(packageRoot,"runs/"+id);
-        var scenario=(string?)row["mode"]=="cut"?"刷切":"凯旋门";
+        var scenario=(string?)row["mode"]=="cut"?"历史归档":"凯旋门";
         return new(id,name,(string?)row["status_label"]??"待查看",
             $"{scenario} {name} {id} {characterId} {trainee?.Aliases} {started:yyyy-MM-dd HH:mm}",
             started,folder,scenario,(int?)row["attempt_index"]);

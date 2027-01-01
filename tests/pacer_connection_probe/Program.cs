@@ -37,6 +37,37 @@ static void Check(bool pass, string name)
     Console.WriteLine("PASS " + name);
 }
 
+if (args is ["--agent-paths"])
+{
+    // Resolve synthetic roots only. Never initialize the GUI or start an Agent.
+    const string baseKey = "APP_CONTEXT_BASE_DIRECTORY";
+    var original = AppContext.BaseDirectory;
+    try
+    {
+        var volume = Path.GetPathRoot(original)!;
+        AppContext.SetData(baseKey, volume);
+        Check(Path.GetFullPath("./runtime/python.exe", AppPaths.DataRoot) == Path.Combine(volume, "runtime", "python.exe")
+            && Path.GetFullPath("./agent/connection_bootstrap.py", AppPaths.DataRoot) == Path.Combine(volume, "agent", "connection_bootstrap.py")
+            && AppPaths.DataRoot == volume, "Agent executable, script and working directory at volume root");
+
+        var backups = typeof(AppPaths).GetMethod("EnumerateBackupFiles", BindingFlags.Static | BindingFlags.NonPublic)!
+            .CreateDelegate<Func<string, SearchOption, IEnumerable<string>>>();
+        Check(!backups(volume, SearchOption.AllDirectories).Any()
+            && !backups(volume, SearchOption.TopDirectoryOnly).Any(), "skip backup scans and cleanup at volume root");
+        foreach (var folder in new[] { "MaaUma", "奇宝 测试" })
+        {
+            var directory = Path.Combine(original, folder);
+            AppContext.SetData(baseKey, directory + Path.DirectorySeparatorChar);
+            Check(AppPaths.InstallRoot == directory
+                && Path.GetFullPath("./runtime/python.exe", AppPaths.InstallRoot) == Path.Combine(directory, "runtime", "python.exe")
+                && Path.GetFullPath("./agent/connection_bootstrap.py", AppPaths.InstallRoot) == Path.Combine(directory, "agent", "connection_bootstrap.py"),
+                "Agent paths under " + folder);
+        }
+    }
+    finally { AppContext.SetData(baseKey, original); }
+    return 0;
+}
+
 const string endpoint = "127.0.0.1:16416";
 const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
 AppBuilder.Configure<Application>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();

@@ -8,7 +8,7 @@ import stat
 import threading
 import time
 
-from core.cut_portable_runtime import device_ports, portable_root
+from core.portable_runtime import device_ports, portable_root
 
 _held=ContextVar('cut_portable_device_leases',default=frozenset())
 _handles=ContextVar('cut_portable_native_handles',default=None)

@@ -3,7 +3,7 @@ from copy import deepcopy
 from pathlib import Path
 import re
 
-from core.auto_trainer.cut_farming import atomic_json
+from core.auto_trainer.atomic_io import atomic_json
 from core.career_workflow import ace_cycle_node, normalize, schema, ss_sieve_node, templates, validate_start_document
 from core.career_execution_guard import reject_unsupported, require_document, require_mode, require_run
 from core.career_workflow_library import LibraryStore, SCHEMA as LIBRARY_SCHEMA

@@ -29,6 +29,29 @@ FORBIDDEN_PATHS = (
     'pacer/backend/core/auto_trainer/cut_race_freeze_recovery.py',
     'pacer/backend/core/auto_trainer/cut_screenshot_lifecycle.py',
     'pacer/backend/core/auto_trainer/larc_ss_sieve.py',
+    'pacer/backend/core/auto_trainer/cut_restart_route.py',
+    'pacer/backend/core/auto_trainer/cut_farming.py',
+    'pacer/backend/core/auto_trainer/ace_graduation.py',
+    'pacer/backend/core/auto_trainer/cut_training_failure.py',
+    'pacer/backend/core/auto_trainer/cut_condition_probe.py',
+    'pacer/backend/core/auto_trainer/cut_tp_refill.py',
+    'pacer/backend/core/auto_trainer/cut_support_selection.py',
+    'pacer/backend/core/auto_trainer/cut_stop_diagnostic.py',
+    'pacer/backend/core/auto_trainer/cut_setup_observation.py',
+    'pacer/backend/core/auto_trainer/cut_friend_support.py',
+    'pacer/backend/core/auto_trainer/cut_pause_resume.py',
+    'pacer/backend/core/auto_trainer/cut_training_freeze_recovery.py',
+    'pacer/backend/core/auto_trainer/cut_training_transition_recovery.py',
+    'pacer/backend/core/auto_trainer/cut_runtime_license.py',
+    'pacer/backend/core/cut_panel_presets.py',
+    'pacer/backend/core/cut_portable_runtime.py',
+    'pacer/backend/core/cut_portable_lease.py',
+    'pacer/backend/desktop/cut_package_profile.py',
+    'pacer/backend/desktop/cut_support_client.py',
+    'pacer/backend/scripts/cut_support_client.py',
+    'pacer/backend/scripts/larc_umaa_cut.py',
+    'pacer/backend/scripts/larc_cut_standalone_host.py',
+    'pacer/backend/scripts/larc_cut_standalone_host_parts/',
     'pacer/runtime/', 'pacer/ocr/', 'pacer/backend/data/', 'pacer/backend/assets/',
     'pacer/backend/bridges/', 'pacer/backend/runs/', 'pacer/backend/logs/',
     'pacer/backend/.cache/', 'pacer/strategy_packs/',
@@ -156,6 +179,17 @@ def write_inventory(root=ROOT) -> dict:
     manifest['files'] = files
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
     return {'ok': True, 'files': len(files), 'path': str(manifest_path)}
+FORBIDDEN_RETIRED_ENTRIES = tuple(
+    (label, re.compile(pat))
+    for label, pat in (
+        ('CutRestartRoute', r'\bCutRestartRoute\b'),
+        ('CutFarmingConfig', r'\bCutFarmingConfig\b'),
+        ('CutFarmingHook', r'\bCutFarmingHook\b'),
+        ('larc_ss_sieve_pre_action', r'\blarc_ss_sieve_pre_action\b'),
+        ('choose_abandon', r'\bchoose_abandon\b'),
+        ('confirm_abandon', r'\bconfirm_abandon\b'),
+    )
+)
 STRATEGY_LEAK_PATTERNS = tuple(
     (label, re.compile(pat))
     for label, pat in (
@@ -323,7 +357,17 @@ def check(root=ROOT, *, strict_legacy=False, verify_inventory=False):
                             'token': label,
                         })
                         break
-        if name == 'pacer/backend/core/auto_trainer/cut_runtime_license.py':
+            if path.suffix.lower() in {'.py', '.cs'} and name.startswith(('pacer/backend/core/', 'pacer/backend/scripts/', 'gui/MFAAvalonia/')):
+                for lineno, line in enumerate(text.splitlines(), 1):
+                    for label, rx in FORBIDDEN_RETIRED_ENTRIES:
+                        if rx.search(line):
+                            issues.append({
+                                'path': f'{name}:{lineno}',
+                                'kind': 'retired_cut_entry_forbidden',
+                                'token': label,
+                            })
+                            break
+        if name == 'pacer/backend/core/auto_trainer/pacer_runtime_license.py':
             if 'ensure_runtime_license' in text or '_online_check' in text:
                 issues.append({'path': name, 'kind': 'runtime_license_gate'})
         if path.suffix == '.py':

@@ -367,11 +367,11 @@ class Policy:
         obs=self.current_menu(board,wins)
         if self.local_version or self.version in ('R3','R3-Local'):
             scoring = obs
-            if (self.strategy_id in ('uaf.n1l.reserve', 'uaf.n1p0.gauge_ue')
+            if (self.strategy_id.startswith('uaf.n')
                     and board.get('observed_only') is True
                     and board.get('cards') == [] and obs.get('people') == []):
-                # N1 packs six slots. A zero-filled slot means speed support on speed;
-                # a non-support kind encodes type 5, skipped by both N1 encoders.
+                # N-family encoders pack six slots. Zero would mean speed support
+                # on speed. A non-support kind encodes an inactive type instead.
                 # Keep these placeholders out of the observed menu and decision log.
                 scoring = dict(obs, people=[
                     dict(kind='unknown', typ=None, at=None, bond=0, hint=False,

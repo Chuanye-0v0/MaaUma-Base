@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import time
 
-from core.auto_trainer.cut_farming import atomic_json
+from core.auto_trainer.atomic_io import atomic_json
 from core.career_workflow import normalize, ss_sieve_node, ace_cycle_node
 
 DOCUMENT = 'session/career_workflow.json'
@@ -145,6 +145,4 @@ def attach_attempt(session, root):
     if not (session.root / DOCUMENT).is_file():
         return
     store = WorkflowState(session.root, endpoint=f'127.0.0.1:{session.config.device_port}')
-    if store.node['kind'] == 'restart':
-        store.choose('next', evidence={'restart_owner': 'CutRestartRoute', 'new_attempt_created': True})
     store.bind(root)

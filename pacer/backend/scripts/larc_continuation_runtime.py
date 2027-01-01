@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import time
 
-from core.auto_trainer.cut_farming import atomic_json
+from core.auto_trainer.atomic_io import atomic_json
 from core.auto_trainer.larc_classic_arc_result import (
     extract_classic_arc_result,
     load_classic_arc_result,

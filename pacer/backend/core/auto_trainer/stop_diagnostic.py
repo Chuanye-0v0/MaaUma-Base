@@ -40,7 +40,7 @@ def preview_jpeg(frame, *, max_bytes=MAX_IMAGE_BYTES):
 
 def _folder(run):
     run=Path(run).resolve();folder=run/FOLDER
-    from core.cut_portable_runtime import screenshot_output_allowed
+    from core.portable_runtime import screenshot_output_allowed
     if not screenshot_output_allowed(run) or not folder.resolve().is_relative_to(run):raise ValueError('diagnostic_path_outside_run')
     if any(not (folder/name).resolve().is_relative_to(run) for name in ('manifest.json','stop.png','stop.jpg','recent.json','recent.png')):
         raise ValueError('diagnostic_path_outside_run')
@@ -149,7 +149,7 @@ def _capture_error(error):
 
 def _capture(port):
     from config.settings import ADB_PATH
-    from core.cut_portable_runtime import device_ports
+    from core.portable_runtime import device_ports
     if port not in device_ports():raise ValueError('diagnostic_device_not_selected')
     # The controller still holds this device's lease. Do not reconnect, restart,
     # tap, or consult another device when the selected connection has failed.

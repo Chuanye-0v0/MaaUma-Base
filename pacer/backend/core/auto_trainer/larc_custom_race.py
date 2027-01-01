@@ -11,7 +11,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from core.auto_trainer.cut_farming import atomic_json
+from core.auto_trainer.atomic_io import atomic_json
 from core.auto_trainer.larc_custom_race_catalog import due_custom_race_for_period
 
 SESSION_REL = "session/larc_custom_races.json"

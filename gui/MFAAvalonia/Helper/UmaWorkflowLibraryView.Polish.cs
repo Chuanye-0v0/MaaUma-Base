@@ -115,7 +115,7 @@ public sealed partial class UmaWorkflowLibraryView
         if(p.Contains("max_actions"))return new("最多推进回合",2,false);
         if(p.Contains("continuation"))return new("多节点条件筛选",2,false);
         if(p.Contains("restart_after_training_failure")||p.Contains("training_failure_"))return new("训练失败重开",2,false);
-        if(p.Contains("screening")||p.Contains("sieve"))return new("刷切筛选",2,false);
+        if(p.Contains("screening")||p.Contains("sieve"))return new("历史模式（只读）",2,false);
         if(p.Contains("graduation")||p.Contains("ace_cycle"))return new("达标与毕业",2,false);
         if(p.Contains("career_batch")||p.Contains("max_careers")||p.Contains("max_attempts")||p.Contains("target_graduates"))return new("育成局数",2,false);
         if(p.Contains("manual_handoff")||p.Contains("manual_pause"))return new("人工交接",2,false);

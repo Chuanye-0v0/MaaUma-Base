@@ -13,7 +13,7 @@ from _backend_isolation import backend_imports
 @pytest.fixture(scope='module')
 def pacer():
     with backend_imports(Path(__file__).resolve().parents[1] / 'pacer/backend'):
-        from core.auto_trainer import cut_condition_probe, frame_safety, runtime_control
+        from core.auto_trainer import ability_ocr_probe as cut_condition_probe, frame_safety, runtime_control
         from core.career_runtime import home_entry
         from scripts import larc_live_takeover, larc_ordinary_entry
         yield SimpleNamespace(entry=larc_ordinary_entry, live=larc_live_takeover, home=home_entry,

@@ -188,7 +188,7 @@ class Test0612HotfixRegressions(unittest.TestCase):
             patch.object(lar, "_route_to_menu", return_value=(source_path, "ready_main_menu")),
             patch.object(lar, "provide_main_menu_state", return_value=provider_doc),
             patch("core.auto_trainer.larc_mei_unlock_policy.observe_mei_gamble_menu", return_value=None),
-            patch("core.auto_trainer.cut_stop_diagnostic.save_ordinary_stop_diagnostic", return_value={"status": "unavailable"}),
+            patch("core.auto_trainer.stop_diagnostic.save_ordinary_stop_diagnostic", return_value={"status": "unavailable"}),
             patch("core.auto_trainer.recognition_failure_archive.archive_abnormal_stop", return_value={}),
             patch("core.auto_trainer.recognition_failure_archive.archive_segment_failure", return_value={}),
         ):
@@ -230,7 +230,7 @@ class Test0612HotfixRegressions(unittest.TestCase):
             patch.object(lar, "_make_transition_probe", return_value=None),
             patch.object(lar, "_route_to_menu", return_value=(source_path, "ready_main_menu")),
             patch.object(lar, "provide_main_menu_state", side_effect=boom),
-            patch("core.auto_trainer.cut_stop_diagnostic.save_ordinary_stop_diagnostic", return_value={"status": "unavailable"}),
+            patch("core.auto_trainer.stop_diagnostic.save_ordinary_stop_diagnostic", return_value={"status": "unavailable"}),
             patch("core.auto_trainer.recognition_failure_archive.archive_abnormal_stop", return_value={}),
             patch("core.auto_trainer.recognition_failure_archive.archive_segment_failure", return_value={}),
         ):
@@ -301,7 +301,7 @@ class Test0612HotfixRegressions(unittest.TestCase):
             patch("scripts.larc_ordinary_entry.prepare_ordinary_entry") as entry,
             patch.object(lar, "_make_transition_probe", return_value=None),
             patch.object(lar, "_route_to_menu") as route,
-            patch("core.auto_trainer.cut_stop_diagnostic.save_ordinary_stop_diagnostic", return_value={"status":"unavailable"}),
+            patch("core.auto_trainer.stop_diagnostic.save_ordinary_stop_diagnostic", return_value={"status":"unavailable"}),
             patch("core.auto_trainer.recognition_failure_archive.archive_abnormal_stop", return_value={}),
             patch("core.auto_trainer.recognition_failure_archive.archive_segment_failure", return_value={}),
         ):

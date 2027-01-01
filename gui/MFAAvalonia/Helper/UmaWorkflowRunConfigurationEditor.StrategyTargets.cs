@@ -397,7 +397,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor
         bool NeedsConcrete(string? cid)=>!allowCurrent&&(string.IsNullOrWhiteSpace(cid)||cid=="current"||(isCycleWithoutCut&&cid=="validation"));
         var concreteHint=new TextBlock{
             Name=prefix+"ConcreteCharacterHint",
-            Text="当前循环/筛局/成品模式不能沿用当前角色，请选择具体马娘与衣装。",
+            Text="当前方案不能沿用当前角色，请选择具体马娘与衣装。",
             FontSize=PacerPolishTheme.HintSize,
             TextWrapping=TextWrapping.Wrap,
             IsVisible=NeedsConcrete(id)

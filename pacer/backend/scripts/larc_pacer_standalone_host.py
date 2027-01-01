@@ -11,7 +11,7 @@ ROOT=Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
 
 
-from scripts.larc_cut_standalone_host_parts.diagnostics import (
+from scripts.larc_pacer_standalone_host_parts.diagnostics import (
     capture_probe, runtime_capture_info, runtime_race_error,
 )
 
@@ -39,46 +39,44 @@ def configure(path):
     os.chdir(ROOT)
     scratch=ROOT/'runs/runtime-temp';scratch.mkdir(parents=True,exist_ok=True)
     os.environ['TEMP']=os.environ['TMP']=str(scratch)
-    from core.cut_portable_runtime import enable_unicode_image_paths
+    from core.portable_runtime import enable_unicode_image_paths
     enable_unicode_image_paths()
     return {'adb_path':adb,'adb_port':port,'capture_backend':backend}
 
 
 def make_host(config):
-    from core.cut_panel_presets import CutPanelPresets
-    from scripts.larc_cut_standalone_host_parts.host import StandaloneHost
-    from scripts.larc_umaa_cut import create_cut_control_service
-    from core import cut_portable_lease
-    from desktop.cut_package_profile import pacer_center_enabled
+    from scripts.larc_pacer_standalone_host_parts.host import StandaloneHost
+    from core import portable_lease as cut_portable_lease
+    from desktop.package_profile import pacer_center_enabled
     center_enabled=pacer_center_enabled(ROOT)
     endpoint=f"127.0.0.1:{config['adb_port']}"
     def career_service(*args, **kwargs):
         from scripts.larc_panel_runner import create_larc_control_service
         return create_larc_control_service(*args, **kwargs, lease=cut_portable_lease)
 
-    class CutHost(StandaloneHost):
+    class PacerStandaloneHost(StandaloneHost):
         def __init__(self, *args, **kwargs):
             super().__init__(*args,**kwargs)
             self._connection = config
             self._center_enabled = center_enabled
             self._connection_endpoint = endpoint
-            self._panel_presets=CutPanelPresets(self.root,endpoint,lambda:self.records(endpoint,'cut'))
+            self._panel_presets=None
             self._successful_batch=None
             self._successful_career=None
-            self._view_mode=self.mode='career' if center_enabled else 'cut'
+            self._view_mode=self.mode='career'
             self.pacer_center=center_enabled
             self._career_presets=None
             self._realtime_luck=None
             if center_enabled:
                 from core.career_panel_presets import CareerPanelPresets
-                self._career_presets=CareerPanelPresets(self.root,endpoint,self._panel_presets)
+                self._career_presets=CareerPanelPresets(self.root,endpoint,None)
                 try:
                     from core.pacer_luck_session import RealtimeLuckSession
                     self._realtime_luck=RealtimeLuckSession(self.root/'runs')
                 except ImportError:
                     logging.getLogger(__name__).debug("Realtime luck display adapter is unavailable", exc_info=True)
 
-    return CutHost(ROOT.parent.parent/"backend",root=ROOT,lease=cut_portable_lease,cut_service_factory=create_cut_control_service,
+    return PacerStandaloneHost(ROOT.parent.parent/"backend",root=ROOT,lease=cut_portable_lease,cut_service_factory=None,
         service_factory=career_service,immutable_career_settings=center_enabled)
 
 
@@ -87,7 +85,6 @@ def self_test():
     import cv2
     import numpy as np
     from core.auto_trainer.frame_safety import LocalRapidOCRScreenTextReader
-    from core.auto_trainer.cut_farming import CutFarmingConfig,load_event_references
     from core.native_capture_adb import native_instance_id
     from core.training_parser import TrainingParser
     from scripts.larc_umaa_host import ENDPOINTS
@@ -112,8 +109,8 @@ def self_test():
                 coordinates.require_verified(section,name);verified+=1
     assert native_instance_id(int(os.environ['UMA_ADB_PORT'])) is None
     assert ENDPOINTS=={f"127.0.0.1:{os.environ['UMA_ADB_PORT']}"}
-    for char in ('101001','103102','106501'):
-        load_event_references(CutFarmingConfig(char,device_port=int(os.environ['UMA_ADB_PORT'])))
+    from core.auto_trainer.larc_event_library import _cut_references
+    _cut_references('103102')
     _load_assets();TrainingParser(use_mimo=False,recognition_mode='lightweight')
     LightweightGainReader();default_library();events=load_reviewed_events()
     import struct
@@ -131,9 +128,10 @@ def self_test():
     packaged=(ROOT.parent/'runtime/python.exe').is_file()
     if packaged:
         import onnxruntime
-        from core.auto_trainer.cut_support_selection import support_api,support_options
-        assert support_options(CutFarmingConfig('103102',device_port=int(os.environ['UMA_ADB_PORT']),support_deck=1))=={'support_deck':1}
-        borrowed=support_options(CutFarmingConfig('103102',device_port=int(os.environ['UMA_ADB_PORT']),
+        from core.auto_trainer.ordinary_career_start import OrdinaryStartConfig
+        from core.auto_trainer.support_selection import support_api,support_options
+        assert support_options(OrdinaryStartConfig('103102','艾尼风神',device_port=int(os.environ['UMA_ADB_PORT']),support_deck=1))=={'support_deck':1}
+        borrowed=support_options(OrdinaryStartConfig('103102','艾尼风神',device_port=int(os.environ['UMA_ADB_PORT']),
             support_deck=1,borrow_card_id=30160,borrow_min_level=50,borrow_min_break=4))
         assert borrowed['borrow_card_id']==30160 and borrowed['borrow_min_level']==50
         assert len(support_api().matcher().templates)>0

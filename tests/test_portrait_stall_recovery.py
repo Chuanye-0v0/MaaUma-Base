@@ -71,6 +71,69 @@ def test_real_entry_points_do_not_click_again(rt, case):
     a.dev.restart_game.assert_called_once()
 
 
+def _training_reward(rt, case, monkeypatch, *extra):
+    from core.uaf_cn import pilot
+    monkeypatch.setattr(pilot,'skip_button_state',lambda im:'double')
+    a=case.host
+    a.state.update(turn=52,converted_turn=52,pending={'turn':52,'action':'consult:yellow:blue+train:0'})
+    a.prev='execute-speed'
+    a.movie_skip=lambda page:False
+    a.story=lambda page:pilot.Pilot.story(a,page)
+    p=frame(rt,case.page.im,('养成',41,26),('高级3月上半月',229,52),
+            ('技能点数提升了4',170,990),('秋川理事长的友情槽提升了5',238,1030),
+            ('跳过',224,1249),('缩短版',406,1246),('记录',544,1247),*extra)
+    return a,p
+
+
+@pytest.mark.parametrize('enabled',[False,True])
+def test_story_result_nudges_then_uses_opt_in_clock_without_replaying_training(rt,case,monkeypatch,enabled):
+    a,p=_training_reward(rt,case,monkeypatch)
+    a.plan['uaf_restart_on_stall']=enabled
+    pending=a.state['pending'].copy()
+    if not enabled:a._stall_watch=None
+    for _ in range(10):
+        if enabled:case.w.observe(p)
+        assert a.story(p)
+        case.clock.value+=2
+    assert [call.args for call in a.dev.tap.call_args_list]==[
+        ('story-nudge-3',360,600),('story-nudge-6',360,600)]
+    a.dev.restart_game.assert_not_called()
+    if enabled:
+        case.w.observe(p)
+        with pytest.raises(rt.stalls.NavigationLimit) as exc:a.story(p)
+        case.w.recover(exc.value)
+        assert 30<=a.state['stall_restart']['seconds']<31
+        a.dev.restart_game.assert_called_once()
+        assert a.dev.read_adb_frame.call_count==2
+        case.reconnect.assert_called_once_with(a)
+    else:
+        with pytest.raises(rt.screen.Hold,match='剧情画面') as exc:a.story(p)
+        assert not isinstance(exc.value,rt.stalls.NavigationLimit)
+        a.dev.restart_game.assert_not_called()
+    assert a.state['pending']==pending and a.dev.tap.call_count==2
+
+
+@pytest.mark.parametrize('word',['技能','训练','选项效果','确认','支付','使用道具','闹钟','取消'])
+def test_reward_text_never_overrides_real_buttons(rt,case,monkeypatch,word):
+    a,p=_training_reward(rt,case,monkeypatch,(word,597,1026))
+    for _ in range(7):a.story(p)
+    a.dev.tap.assert_not_called()
+    a.prev='story-nudge-6'
+    assert not rt.stalls.eligible(a,p)
+
+
+def test_story_recovery_only_for_recognized_post_training_results(rt,case,monkeypatch):
+    a,p=_training_reward(rt,case,monkeypatch)
+    assert not rt.stalls.eligible(a,p)
+    a.prev='story-nudge-6'
+    assert rt.stalls.eligible(a,p)
+    assert not rt.stalls.eligible(a,case.page)
+    for bad in (dict(turn=51,action='train:0'),dict(turn=52,action='race:goal'),
+                dict(turn=52,action='consult:yellow:blue'),dict(turn=52,action='buy')):
+        a.state['pending']=bad
+        assert not rt.stalls.eligible(a,p)
+
+
 def test_submitted_race_frozen_on_list_preserves_receipts(rt,case):
     a=case.host
     a.prev='confirm-race'
@@ -282,6 +345,66 @@ def test_runner_unwinds_then_reobserves_without_a_fourth_input(rt,monkeypatch,on
         c.dev.restart_game.assert_not_called()
         c.dev.read_adb_frame.assert_not_called()
     assert c.dev.tap.call_count==3
+
+
+@pytest.mark.parametrize('restored',[52,53,54,'story'])
+def test_uaf_story_reconnect_preserves_training_until_next_date(rt,monkeypatch,restored):
+    from core.uaf_cn import pilot
+    monkeypatch.setattr(pilot,'skip_button_state',lambda im:'double')
+    class Session(rt.portrait.PortraitCareer):
+        scenario='uaf'
+        story=pilot.Pilot.story
+        def run_label(self):return 'offline'
+        def _opening(self,p):return rt.portrait.NEXT_HANDLER
+        def _finish(self,p):return rt.portrait.NEXT_HANDLER
+        def home_visible(self,p):return p.has('育成主页')
+        def in_career_screen(self,p):return self.home_visible(p)
+        def _active_turn(self,p):
+            if self.home_visible(p):
+                self.found=True
+                return None
+            return rt.portrait.NEXT_HANDLER
+        def movie_skip(self,p):return False
+        def route(self,p):return False
+        def handle_options(self,p):return False
+        def save(self,**changes):self.state.update(changes)
+
+    c=Session()
+    c.plan={'uaf_restart_on_stall':True}
+    pending=dict(turn=52,action='consult:yellow:blue+train:0')
+    c.state=dict(entered=True,turn=52,converted_turn=52,pending=pending.copy())
+    c.prev='execute-speed'
+    c.dev=Mock(serial='127.0.0.1:4321',size=(720,1280))
+    c.log,c.eyes=Mock(),Mock()
+    im=np.zeros((1280,720,3),np.uint8)
+    home=im.copy()
+    home[0,0]=255
+    result=frame(rt,im,('技能点数提升了4',142,990),('跳过',222,1240),('记录',545,1240))
+    c.eyes.scan.side_effect=lambda image: (frame(rt,image,('育成主页',344,254))
+                                          if image is home else result).info
+    c.eyes.hud.return_value=dict(turn=restored)
+    clock=SimpleNamespace(value=0.,after=0)
+    monkeypatch.setattr(rt.stalls,'time',SimpleNamespace(monotonic=lambda:clock.value))
+    def wait(seconds):clock.value+=seconds
+    def capture(delay,**kwargs):
+        wait(delay)
+        if c.dev.restart_game.called:clock.after+=1
+        c.dev.last_frame=home if clock.after>(1 if restored=='story' else 0) else im
+        return c.dev.last_frame
+    c.log.wait.side_effect=wait
+    c.dev.capture.side_effect=capture
+    c.dev.read_adb_frame.return_value=im
+    if restored in (52,54):
+        with pytest.raises(rt.screen.Hold,match='下一回合'):c.run()
+        assert c.state['stall_restart']['status']=='launched'
+    else:
+        c.run()
+        assert c.found and c.state['stall_restart']['status']=='resumed'
+    assert c.state['pending']==pending and c.state['turn']==52
+    assert c.unchanged_story==0 and c.last_story is None
+    c.dev.restart_game.assert_called_once()
+    assert 30<=c.state['stall_restart']['seconds']<31
+    assert [x.args[0] for x in c.dev.tap.call_args_list]==['story-nudge-3','story-nudge-6']
 
 
 def test_partial_title_footer_is_a_wait_not_login_or_an_input(rt):

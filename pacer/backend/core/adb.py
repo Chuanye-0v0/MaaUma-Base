@@ -340,7 +340,7 @@ class ADB:
         NemuIpcCapture.save_image(save_path, image)
 
     def _read_portable_native_frame(self, *, deadline=None):
-        from core.cut_portable_runtime import portable_root, portable_capture_preference, device_ports
+        from core.portable_runtime import portable_root, portable_capture_preference, device_ports
         if portable_root() is None or portable_capture_preference() == 'adb':
             return None
         port = next(iter(device_ports()))
@@ -545,7 +545,7 @@ class ADB:
                 return default_timeout
             return capture_deadline - time.monotonic()
 
-        from core.cut_portable_runtime import generic_adb_capture
+        from core.portable_runtime import generic_adb_capture
         self._capture_stage = ('portable-native', 'native')
         image = self._read_portable_native_frame(deadline=capture_deadline)
         if image is not None:
@@ -671,7 +671,7 @@ class ADB:
 
     def _read_compatible_adb_frame(self, *, deadline=None):
         from pathlib import Path
-        from core.cut_portable_runtime import portable_root, portable_capture_preference
+        from core.portable_runtime import portable_root, portable_capture_preference
         if (portable_root() is None or portable_capture_preference() not in {'auto','ldplayer'}
                 or not (Path(ADB_PATH).parent/'ldconsole.exe').is_file()):
             return self._read_png_frame(deadline=deadline)[0]

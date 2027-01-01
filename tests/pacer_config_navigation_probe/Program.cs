@@ -282,6 +282,7 @@ if(args.Contains("--review-history"))
     reviewType.GetField("sendReview",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(view,receive);
     Select("PrepareFeedback");
     var report=Part<TextBlock>("FeedbackOutcome")!.Text!;
+    Check(!report.Contains("暂停原因"),"No pause reason for a completed career");
     Check(!report.Contains("抢占先机")&&!report.Contains("样例待核")&&report.Contains("放弃")&&report.Contains("弯道恢复○")&&report.Contains("73.6 分")&&
         Part<TextBlock>("FeedbackSteps")!.Text!.Contains("回家"),"Preview selected run only");
     Check(!Part<Button>("SubmitFeedback")!.IsEnabled&&deliveries.Count==0,"Preview is local and opt in");
@@ -308,6 +309,30 @@ if(args.Contains("--review-history"))
     Pump(()=>Part<Button>("PrepareFeedback")!=null,"Switched to sibling");
     prior.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     Check(deliveries.Count==2&&Part<Button>("SubmitFeedback")==null,"Changing runs invalidates preview");
+    {
+        var trace=Path.Combine(historyRoot,"runs","uaf-cn","65535-20261228-135554-136","round-0002","trace.jsonl");
+        const string pause="""{"kind":"pause","at":"2026-12-28 15:06:04","message":"已取消重赛，等待返回结果页","frame":"private.jpg"}""";
+        const string earlier="""{"kind":"pause","at":"2026-12-28 15:02:13","message":"已按要求暂停"}""";
+        File.WriteAllLines(trace,[earlier,"""{"kind":"run"}""",pause]);
+        Select("PrepareFeedback");
+        var paused=Part<TextBlock>("FeedbackOutcome")!.Text!;
+        Check(paused.StartsWith("暂停原因 · 已取消重赛，等待返回结果页")&&!paused.Contains("已按要求暂停")
+            &&!paused.Contains("private.jpg"),"Only the selected round's final pause message appears in the preview");
+        File.AppendAllText(trace,"{\"kind\":\"run\"}\n");
+        Part<CheckBox>("ConfirmFeedback")!.IsChecked=true;
+        Select("SubmitFeedback");
+        Check(deliveries.Count==3&&(string?)deliveries[^1]["actual"]==paused,"Submit exactly the consented pause preview");
+        Select("CancelFeedback");
+        foreach(var tail in new[]{ "{\"kind\":\"run\"}\n",pause,
+            pause.Replace("已取消重赛，等待返回结果页","账号 12345678 Alice /home/secret")+"\n" }){
+            File.WriteAllText(trace,earlier+"\n"+tail);
+            Select("PrepareFeedback");
+            var safe=Part<TextBlock>("FeedbackOutcome")!.Text!;
+            Check(!safe.Contains("已按要求暂停")&&!safe.Contains("等待返回结果页")&&!safe.Contains("Alice")
+                &&!safe.Contains("secret")&&!safe.Contains("12345678"),"No stale, partial or sensitive pause text");
+            Select("CancelFeedback");
+        }
+    }
     historyList.SelectedItem=historyList.Items.Cast<object>().First(item=>item.GetType().GetProperty("Index")?.GetValue(item) is 1);
     Pump(()=>Part<Button>("ReviewTabFactors")?.Content?.ToString()?.Contains("2")==true,"Back to selected career");
     Select("ReviewTabTools");Shot("tools");

@@ -410,16 +410,13 @@ def resolve_support(text,count,context):
 
 
 def resolve_cut_character(text,count,context):
-    # Reuse the cut module's exact costume/story binding and its local U3 data.
-    from core.auto_trainer.cut_farming import CutFarmingConfig,load_event_references,CHARACTERS
+    # Legacy alias retained only for known costume reference event 501031802.
     identity=str(context.get('trainee_variant_id') or '')
-    if identity not in CHARACTERS:return None
-    references=_cut_references(identity)
-    # This structured adapter covers the user-confirmed MELTY GIFT choice.
-    # Other unstructured JP effects remain references, never invented outcomes.
     if identity!='103102' or count!=2:return None
+    references=_cut_references(identity)
     event_id='501031802'
     rows=references.get(event_id,[])
+    if not rows:return None
     keys={title_key(value) for row in rows for value in row['titles'].values() if value}
     titles=[line.strip() for line in text.splitlines() if title_key(line) in keys]
     if len(titles)!=1:return None
@@ -429,14 +426,26 @@ def resolve_cut_character(text,count,context):
              {'index':2,'branches':[{'effects':[{'kind':'guts','value':20},chance],
                                    'probability':1,'unknown_rewards':[]}],'chain_transition':'continue'}]
     return {'kind':'character','title':titles[0],'event':{'event_id':'character:103102:'+event_id,
-        'story_id':event_id,'options':options},'identity_basis':'exact_cut_costume_title_and_option_count',
+        'story_id':event_id,'options':options},'identity_basis':'exact_costume_title_and_option_count',
         'reference_basis':rows[0]['source_id'],'effects_are_observed':False}
 
 
 @lru_cache(maxsize=3)
 def _cut_references(identity):
-    from core.auto_trainer.cut_farming import CutFarmingConfig,load_event_references
-    return load_event_references(CutFarmingConfig(identity))
+    from core.auto_trainer.career_character_identity import CHARACTER_EVENT_OWNERS
+    from core.event_knowledge_lookup import PERSONAL_PATH
+    owner=CHARACTER_EVENT_OWNERS.get(identity)
+    if not owner or not PERSONAL_PATH.is_file():return {}
+    data=json.loads(PERSONAL_PATH.read_text(encoding='utf-8-sig'))
+    target_key=title_key(owner)
+    found={}
+    for event in data.get('events',[]):
+        if title_key(event.get('owner_name_ja',''))!=target_key:continue
+        for event_id in (event.get('cn_title_alignment') or {}).get('candidate_story_ids',[]):
+            found.setdefault(str(event_id),[]).append({'source_id':event.get('source_id'),
+                'titles':event.get('titles',{}),'options':event.get('options',[]),
+                'source_url':event.get('source_url')})
+    return found
 
 
 def _char_ref_row_matches(row,*,variant,effective_char):

@@ -114,6 +114,72 @@ def test_transport_defaults_use_shared_shorter_gesture(backend):
     assert 'motionevent UP 360 940' in adb._run.call_args.args[-1]
 
 
+def test_explicit_nudge_uses_slow_android_swipe_and_checks_failure(backend):
+    endpoint=backend.public.endpoint()
+    device=SimpleNamespace(endpoint=endpoint,command=Mock(return_value=b''))
+    facade=backend.purchase.ExplicitDeviceTransportFacade(device,expected_endpoint=endpoint)
+    for reverse,t,y0,y1,ms in [(True,41,560,601,600),(False,140,900,760,840)]:
+        assert facade.swipe_skill_nudge(reverse=reverse,travel_px=t)
+        device.command.assert_called_with('-s',endpoint,'shell','input','swipe','360',str(y0),'360',str(y1),str(ms))
+    device.command.return_value=b'Error: Unknown command'
+    assert not facade.swipe_skill_nudge(travel_px=45)
+    with pytest.raises(ValueError):
+        facade.swipe_skill_nudge(travel_px=221)
+    assert device.command.call_count==3
+
+
+def test_nudge_binds_hashed_review_keys_and_measures_neighbors(backend,tmp_path):
+    import numpy as np
+    import cv2
+    mod=importlib.import_module('scripts.ug_parent_skill_purchase_batch')
+    folder=tmp_path/'prepare/capture'
+    folder.mkdir(parents=True)
+    rng=np.random.default_rng(445)
+    def page():
+        im=np.full((1280,720,3),255,np.uint8)
+        im[475:956,145:464]=rng.integers(0,255,(481,319,3),dtype=np.uint8)
+        return im
+    def save(i,im):
+        path=folder/f'page_{i:02d}.png'
+        path.write_bytes(cv2.imencode('.png',im)[1].tobytes())
+        return str(path)
+    path=save(5,page())
+    above,below=page(),page()
+    save(3,above)
+    save(7,below)
+    review={'reviewed_rows':{'a1b2':dict(item_id='x',source_binding={'source_page':path})}}
+    a=mod._LiveBatchAdapter(adb=Mock(),session=Mock(),review=review,
+        screenshot_dir=tmp_path/'selection/live_capture',checkpoint=tmp_path/'checkpoint.json')
+    assert a._active_page_template(('x',)) is not None
+    assert a._active_page_template(('a1b2',)) is None
+    assert a._active_page_template(('missing',)) is None
+    for current,expected in ((above,548),(below,-548)):
+        assert a._nearby_page_offset(path,current)==expected
+    assert a._nearby_page_offset(path,page()) is None
+    a._reverse_shifts=[220]*9
+    assert a._nearby_page_offset(path,below)==-440
+    assert a._nearby_page_offset(str(tmp_path/'page_05.png'),below) is None
+
+
+def test_forward_nudges_remeasure_and_stop_on_no_motion_or_pt_change(backend,tmp_path,monkeypatch):
+    mod=importlib.import_module('scripts.ug_parent_skill_purchase_batch')
+    monkeypatch.setattr(mod.time,'sleep',lambda _:None)
+    for offsets,pt,count in [([510,380,220,80,4],223,4),([100,100],223,1),([100],222,0),
+                             ([1500,1300,1100,900,700,500,300,100],223,7)]:
+        a=mod._LiveBatchAdapter(adb=Mock(),session=Mock(),review={},
+            screenshot_dir=tmp_path/'selection/live_capture',checkpoint=tmp_path/'checkpoint.json')
+        a._reviewed_page_template=Mock(return_value=object())
+        a._capture_raw_frame=Mock(side_effect=[(i,x) for i,x in enumerate(offsets)])
+        a._measured_nudge_against=Mock(side_effect=offsets)
+        a.session.capture.return_value=dict(fresh=True,page_kind='skill_acquisition',currency_scope='skill_points_only',
+                                            dangerous_resource_flags=[],current_skill_points=pt)
+        a.adb.swipe_skill_nudge.return_value=True
+        assert a.align_reviewed_page(items=[{'action_id':'x'}],expected_points=223)==count
+        assert a.adb.swipe_skill_nudge.call_count==count
+        assert a._reverse_pending_frame==(len(offsets)-1,offsets[-1])
+        a.adb.tap.assert_not_called()
+
+
 @pytest.mark.parametrize('case',[
     'advanced','delayed','static','backwards','overshoot','unsettled','points','missing_pt',
     'cart','unknown_cart','nudge_only','other_page','other_device','stale','bad_hash','operator_stop','other_exit','acknowledged',
@@ -271,7 +337,7 @@ def test_clipped_overlap_fails_without_stable_verified_target(backend,tmp_path,m
 def test_clipped_legacy_transport_waits_for_stable_rows_without_held_control(backend,tmp_path,monkeypatch):
     adapter=_partial_adapter(backend,tmp_path,monkeypatch,(290,330,330),transport='fallback')
     assert adapter.capture_page(('gold',))['rows']
-    adapter.adb.swipe.assert_called_once_with(360,860,360,720,duration_ms=250,scaled=False)
+    adapter.adb.swipe.assert_called_once_with(360,860,360,720,duration_ms=600,scaled=False)
     assert adapter.session.capture.call_args.args[0]==tmp_path/'batch_004.png'
     assert adapter.session.capture.call_count==2
 

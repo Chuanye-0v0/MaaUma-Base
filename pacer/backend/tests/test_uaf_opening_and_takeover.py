@@ -1551,6 +1551,105 @@ def test_actual_deck_returns_to_same_turn_before_binding(tmp_path,monkeypatch,vi
         [('inspect-deck-close-menu',(359,917))] if via_menu else [])
 
 
+def test_reattach_reopens_failed_deck_only_once_per_visit(tmp_path,monkeypatch):
+    c,home,menu,info,rows=_current_deck_scene(tmp_path,monkeypatch)
+    c.state.update(deck_inspected=True,locked_deck=[],checked_deck=False)
+    c.restore_active_deck()
+    assert c.start_deck_inspection(home,1)
+    c._opening(menu)
+    rows[1]['card_id']=None
+    c._opening(info)
+    rows[1]['card_id']=str(LOCKED_DECK[1]['card_id'])
+    rows[4]['limit_breaks']=None
+    c._opening(info)
+    assert not c.state.get('locked_deck')
+    c._opening(home)
+    assert c.state['locked_deck']==c.plan['deck']==LOCKED_DECK
+    assert not c.state['observed_only'] and not c.start_deck_inspection(home,1)
+    c.restore_active_deck()
+    assert not c.start_deck_inspection(home,1)
+
+
+def test_conflicting_deck_frames_keep_preview_mode_and_do_not_loop(tmp_path,monkeypatch):
+    from core.career_runtime.device import _is_error_shot_tag
+    c,home,menu,info,rows=_current_deck_scene(tmp_path,monkeypatch)
+    assert c.start_deck_inspection(home,1)
+    c._opening(menu)
+    rows[0]['limit_breaks']=None
+    c._opening(info)
+    rows[0]['limit_breaks']=4
+    rows[2]['limit_breaks']=4
+    c._opening(info)
+    c._opening(home)
+    assert c.state['observed_only'] and not c.state.get('locked_deck')
+    assert not c.start_deck_inspection(home,1)
+    assert c.log.events[-1][1]['verified'] is False
+    _, report = next(row for row in c.log.events if row[0]=='deck-incomplete')
+    assert _is_error_shot_tag(report['frame'])
+
+
+def test_trainee_lobby_question_is_not_a_confirmation(tmp_path,monkeypatch):
+    from core.career_runtime import screen
+    monkeypatch.setattr(screen,'home_layout_anchors',lambda im:(True,True,True))
+    monkeypatch.setattr(screen,'has_blocking_home_overlay',lambda im:False)
+    def page(*extra):
+        labels=[('菜单',656,63),('养成',523,1101),('主页',360,1251),('剧情',192,1245),
+                ('是否做到了完美，是否有所遗漏',242,789),('是否无愧于我身体里这份血脉。',237,814)]
+        return _synth_page([_tok(s,x-14,y-6,x+14,y+6) for s,x,y in labels+list(extra)])
+    assert screen.home_portal(page())==(523,1101)
+    for label,x,y in [('是否回复',356,646),('确认',360,415),('支付',200,810),('取消',180,912)]:
+        assert screen.home_portal(page((label,x,y))) is None
+    monkeypatch.setattr(screen,'has_blocking_home_overlay',lambda im:True)
+    assert screen.home_portal(page()) is None
+
+
+@pytest.mark.parametrize('offset', [0, 70, 97, 109])
+def test_formation_tracks_the_support_strip_without_moving_controls(offset):
+    from core.uaf_cn.presets import _formation_region
+    labels=[_tok('协助卡',31,606+offset,110,630+offset),
+            _tok('等级50',80,757+offset,118,775+offset),
+            _tok('关闭',320,1168,400,1198)]
+    p=_synth_page(labels,fill=[((31,606+offset,568,630+offset),(8,196,110)),
+                               ((38,646+offset,125,733+offset),(100,40,31))])
+    view,tokens=_formation_region(p)
+    assert view[646,38].tolist()==[100,40,31]
+    assert tokens[1]['bbox']==[80,757,118,775]
+    assert labels[1]['bbox'][1]==757+offset
+    assert p.point('^关闭$',1100,1250,195,525)==(360,1183)
+    if offset:
+        assert p.im[646,38].tolist()!=[100,40,31]
+    # A text-only hit without the section stripe cannot move the card reader.
+    other=_synth_page(labels)
+    assert _formation_region(other)[0] is other.im
+
+
+def test_formation_open_at_takeover_uses_current_six_before_home(tmp_path,monkeypatch):
+    c,home,menu,info,rows=_current_deck_scene(tmp_path,monkeypatch)
+    c.state.update(entered=False,turn=0)
+    info.labels.extend([('U.A.F.READYGO!',256,129),(c.plan['name'],203,330)])
+    info.text='|'.join(s for s,_,_ in info.labels)
+    c._opening(info)
+    assert not c.state.get('entered') and not c.state.get('locked_deck')
+    c._opening(menu)
+    c._opening(home)
+    assert c.state['locked_deck']==LOCKED_DECK and not c.state['entered']
+    assert c.adopt_active_career(home)
+    assert c.state['entered'] and c.plan['deck']==LOCKED_DECK
+    assert [k for k,_ in c.taps]==['inspect-deck-close','inspect-deck-close-menu']
+
+
+@pytest.mark.parametrize('block',['different_character','different_scenario','pending','entry_pending','refill_flow','confirm'])
+def test_manual_formation_never_accepts_unbound_context(tmp_path,monkeypatch,block):
+    c,home,menu,info,_=_current_deck_scene(tmp_path,monkeypatch)
+    c.state.update(entered=False,turn=0)
+    info.labels.extend([('凯旋门' if block=='different_scenario' else 'U.A.F.READYGO!',256,129),
+                        ('其他角色' if block=='different_character' else c.plan['name'],230,332)])
+    if block=='confirm':info.labels.append(('确认',360,300))
+    if block in ('pending','entry_pending','refill_flow'):c.state[block]=True
+    assert not c.resume_open_formation(info)
+    assert not c.taps and not c.state.get('deck_inspection')
+
+
 @pytest.mark.parametrize('bad',[dict(card_id='30028'),dict(card_id=None),dict(limit_breaks=None),
                                dict(art_match={'status':'unmatched'}),dict(card_id='99881')])
 def test_partial_current_deck_falls_back_to_previews_not_another_run(tmp_path,monkeypatch,bad):

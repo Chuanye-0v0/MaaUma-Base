@@ -554,7 +554,7 @@ def test_race_checkpoint_and_early_exit(scripts, tmp_path, monkeypatch, invalid_
     monkeypatch.setattr(race, "advance", lambda args: ({"is_valid": True, "stop_reason": "race_day_main_menu"}, 0))
     monkeypatch.setattr(race, "_settle_race_day_owner_preflight", lambda *args: None)
     monkeypatch.setattr(importlib.import_module("core.native_capture_adb"), "native_instance_id", lambda port: None)
-    monkeypatch.setattr(importlib.import_module("core.cut_portable_runtime"), "portable_root", lambda: None)
+    monkeypatch.setattr(importlib.import_module("core.portable_runtime"), "portable_root", lambda: None)
     monkeypatch.setattr(race, "ADB", Mock())
     executor = Mock()
     executor.run_once.return_value = {"performed": False, "reason": "fixture_stop"}

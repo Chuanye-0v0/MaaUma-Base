@@ -133,7 +133,7 @@ public sealed partial class UmaPacerView
             return workflowLibrary?.LibraryReady==true?workflowLibrary.PrimaryScoringProfile:decisionPreferences.ReadProfile();
         }
     }
-    public string CurrentPresetLabel=>workflowLibrary?.LibraryReady==true ? workflowLibrary.SelectedConfigurationLabel : (pacerCenter?(IsCut?"刷切":"育成"):"")+$"配置{presetId}";
+    public string CurrentPresetLabel=>workflowLibrary?.LibraryReady==true ? workflowLibrary.SelectedConfigurationLabel : (pacerCenter?(IsCut?"历史归档":"育成"):"")+$"配置{presetId}";
     public bool CanApplySharedWeights=>standaloneCutProfiles&&decisionPreferencesAvailable&&!submitting&&!presetBusy&&!pushBusy
         &&snapshot!=null&&snapshot.Obj("control").Str("state") is "idle" or "stopped";
     public async Task<bool> PreviewSharedWeights(Window owner,JObject profile,string title)
@@ -264,18 +264,18 @@ public sealed partial class UmaPacerView
     }
     private void ApplyModePresentation()
     {
-        presetModeCaption.Text=pacerCenter?(IsCut?"刷切筛选 · 常用配置":"自动育成 · 常用配置"):"常用配置";
+        presetModeCaption.Text=pacerCenter?(IsCut?"历史配置（只读）":"自动育成 · 常用配置"):"常用配置";
         careerOptions.IsVisible=!IsCut; cutOptions.IsVisible=IsCut;
         arcSkillSection.IsVisible=!IsCut;
         continuation.SetMode(IsCut);
         midSkillLearning.SetMode(IsCut,presetId);midSkillSummary.Text=IsCut?midSkillLearning.Summary:midSkillLearning.Summary+" · "+arcSkillPolicy.Summary;
-        recordLabel.Text=IsCut ? "刷切批次" : "当前局记录";
+        recordLabel.Text=IsCut ? "历史记录" : "当前局记录";
         recordNote.Text=IsCut ? "新建批次从当前第一回合接管；已有中断批次可选择后续跑。" : "记录只建立本地档案；点击开始时根据现场继续育成或按配置开局。";
         if(standaloneCutProfiles)recordNote.Text=pacerCenter&&!IsCut ? "上方配置用于下一次开始；续跑原局沿用原记录，暂停后继续不更换配置。" : "切换配置会保存当前设置。开始新一轮重新计数，当前局算第1次；暂停后继续不重计。";
-        subtitle.Text=IsCut ? cutDiscardFound.IsChecked==true ? "刷切耐久测试 · 有切通知后弃养继续" : "凯旋门刷切 · 12月下截止 · 有切保留停止" : "接管当前育成 / 按配置开局 · 凯旋门";
+        subtitle.Text=IsCut ? cutDiscardFound.IsChecked==true ? "历史记录（只读）" : "历史记录（只读）" : "接管当前育成 / 按配置开局 · 凯旋门";
         if(workflowLibrary == null && continuationAvailable && continuation.EnabledForRun)
             subtitle.Text="自定义续养 · 初级12月下 → 继承后 → 首次远征前交接 · 有切保护不变";
-        if(pacerCenter)subtitle.Text=(IsCut?"刷切筛选":"自动育成")+" · "+subtitle.Text;
+        if(pacerCenter)subtitle.Text=(IsCut?"历史模式（只读）":"自动育成")+" · "+subtitle.Text;
     }
     private void ApplySettings(JObject value)
     {

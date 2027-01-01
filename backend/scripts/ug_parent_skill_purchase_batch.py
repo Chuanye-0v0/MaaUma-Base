@@ -7,6 +7,7 @@ purchase confirmation dialog.
 from __future__ import annotations
 import argparse
 import json
+import re
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -246,6 +247,26 @@ class _LiveBatchAdapter:
         self._last_skill_points = None
         self._rewound_to_top = False
 
+    def _reviewed_rows_by_id(self):
+        # The mapping keys bind evidence hashes. Item IDs live on the rows.
+        result = {}
+        for row in self.review.get('reviewed_rows', {}).values():
+            if not isinstance(row, Mapping):
+                continue
+            item_id = row.get('item_id')
+            if isinstance(item_id, str) and item_id:
+                result[item_id] = row if item_id not in result else None
+        return result
+
+    def _active_page_items(self, active_ids):
+        by_id = self._reviewed_rows_by_id()
+        rows = [by_id.get(key) for key in active_ids]
+        return [row['source_binding'] for row in rows] if rows and all(
+            row and isinstance(row.get('source_binding'), Mapping) for row in rows) else []
+
+    def _active_page_template(self, active_ids):
+        return self._reviewed_page_template(self._active_page_items(active_ids))
+
     def _reviewed_page_template(self, items):
         """Read only the scan for this group in the current transaction."""
         import cv2
@@ -255,7 +276,7 @@ class _LiveBatchAdapter:
         if len(paths)!=1 or not isinstance(items[0].get('source_page'),str):
             return None
         source = Path(items[0]['source_page']).resolve()
-        if (source.parent!=folder or not source.name.startswith('page_')
+        if (source.parent!=folder or not re.fullmatch(r'page_\d+\.png',source.name)
                 or source.suffix!='.png' or not source.is_file()):
             return None
         try:
@@ -264,23 +285,68 @@ class _LiveBatchAdapter:
         except (OSError, cv2.error):
             return None
 
+    def _nearby_page_offset(self, source_page, live):
+        """A neighboring scan may locate the viewport, never a control to tap."""
+        from core.skill_scroll import reviewed_list_displacement
+        if not isinstance(source_page,str) or live is None:
+            return None
+        source = Path(source_page).resolve()
+        match = re.fullmatch(r'page_(\d+)\.png',source.name)
+        if (not match or source.parent != self.screenshot_dir.resolve().parents[1]/'prepare'/'capture'
+                or not source.is_file()):
+            return None
+        index = int(match[1])
+        for radius in range(1,7):
+            offsets = []
+            for near in (index-radius,index+radius):
+                if near < 0:
+                    continue
+                path = source.with_name(f'page_{near:02d}.png')
+                template = self._reviewed_page_template([{'source_page':str(path)}])
+                local = reviewed_list_displacement(template,live)
+                if local is None:
+                    continue
+                start,end = sorted((index,near))
+                shifts = self._reverse_shifts
+                step = sum(shifts[start:end]) if shifts and end <= len(shifts) else 274*radius
+                offsets.append(round(local + (step if near < index else -step)))
+            if offsets:
+                return offsets[0] if max(offsets)-min(offsets) <= 35 else None
+        return None
+
+    def _measured_nudge_against(self, template, live, items):
+        from core.skill_scroll import reviewed_list_displacement
+        dy = reviewed_list_displacement(template, live)
+        if dy is None and template is not None and items:
+            return self._nearby_page_offset(items[0].get('source_page'), live)
+        return dy
+
     def reviewed_row_nudge(self, *, items):
         """Use the failed reverse read only for movement, never as tap evidence."""
-        from core.skill_scroll import reviewed_list_displacement, MAX_SKILL_NUDGE_PX
+        from core.skill_scroll import MAX_SKILL_NUDGE_PX
         if self._reverse_shifts is None or self._reverse_anchor_image is None:
             return None
-        dy = reviewed_list_displacement(self._reviewed_page_template(items), self._reverse_anchor_image)
+        template = self._reviewed_page_template(items)
+        if template is None:
+            items = self._active_page_items([item.get('action_id') for item in items])
+            template = self._reviewed_page_template(items)
+        dy = self._measured_nudge_against(template, self._reverse_anchor_image, items)
         if dy is None or abs(dy) <= 19:
             return None
         return dy < 0, min(MAX_SKILL_NUDGE_PX, max(12, round(abs(dy) / self._reverse_gain)))
 
     def align_reviewed_page(self, *, items, expected_points):
         """Restore forward alignment. The driver still verifies every live row and Pt."""
-        from core.skill_scroll import reviewed_list_displacement, MAX_SKILL_NUDGE_PX
+        from core.skill_scroll import MAX_SKILL_NUDGE_PX
         if (not items or self._reverse_shifts is not None or
                 not callable(getattr(self.adb,'swipe_skill_nudge',None))):
             return 0
-        template = self._reviewed_page_template(items)
+        active_ids = [item.get('action_id') for item in items]
+        template = self._active_page_template(active_ids)
+        if template is not None:
+            items = self._active_page_items(active_ids)
+        else:
+            template = self._reviewed_page_template(items)
         if template is None:
             return 0
         # Let inertia settle. Only a motion observed *before* a plus tap may
@@ -288,11 +354,11 @@ class _LiveBatchAdapter:
         time.sleep(.22)
         corrected = 0
         previous = None
-        for _ in range(4):
+        for _ in range(8):
             path,image = self._capture_raw_frame()
             self._reverse_pending_frame = (path,image)
-            dy = reviewed_list_displacement(template,image)
-            if dy is None or abs(dy)<=19 or corrected>=3:
+            dy = self._measured_nudge_against(template,image,items)
+            if dy is None or abs(dy)<=19 or corrected>=7:
                 break
             if previous is not None and abs(dy)>=abs(previous)-6:
                 break
@@ -340,7 +406,7 @@ class _LiveBatchAdapter:
             self.adb.swipe_skill_nudge(reverse=delta_y < 0, travel_px=travel_px)
         else:
             start_y, end_y = (900, 860) if delta_y > 0 else (860, 900)
-            self.adb.swipe(360, start_y, 360, end_y, duration_ms=250, scaled=False)
+            self.adb.swipe(360, start_y, 360, end_y, duration_ms=600, scaled=False)
         self.alignment_swipe_count += 1
         time.sleep(0.8)
         state = self._capture_page_once(active_item_ids)
@@ -373,7 +439,7 @@ class _LiveBatchAdapter:
         if overlap_reveal and callable(getattr(self.adb, 'swipe_skill_nudge', None)):
             moved = self.adb.swipe_skill_nudge(reverse=False, travel_px=140)
         else:
-            moved = self.adb.swipe(360, 860, 360, 720, duration_ms=250, scaled=False)
+            moved = self.adb.swipe(360, 860, 360, 720, duration_ms=600, scaled=False)
         if overlap_reveal and moved is not True:
             raise ValueError('skill_nudge_swipe_failed')
         self.alignment_swipe_count += 1
@@ -383,7 +449,7 @@ class _LiveBatchAdapter:
         state = self._capture_page_once(active_item_ids)
         if retry_partial_evidence is not None and self.alignment_swipe_count == 1 and (_reveal_bottom_partial_evidence(state, active_item_ids) == retry_partial_evidence):
             self._invalidate_reverse_frame(lost_alignment=True)
-            self.adb.swipe(360, 860, 360, 720, duration_ms=250, scaled=False)
+            self.adb.swipe(360, 860, 360, 720, duration_ms=600, scaled=False)
             self.alignment_swipe_count += 1
             time.sleep(0.8)
             state = self._capture_page_once(active_item_ids)
@@ -711,13 +777,13 @@ class _LiveBatchAdapter:
         self._invalidate_reverse_frame(lost_alignment=True)
         if callable(getattr(self.adb, 'swipe_skill_nudge', None)):
             ok = self.adb.swipe_skill_nudge(reverse=reverse, travel_px=travel_px)
-        elif reverse:
-            ok = self.adb.swipe(360, 520, 360, 520 + travel_px, duration_ms=220, scaled=False)
         else:
-            ok = self.adb.swipe(360, 940, 360, 940 - travel_px, duration_ms=220, scaled=False)
+            start = 560 if reverse else 900
+            end = start + travel_px if reverse else start - travel_px
+            ok = self.adb.swipe(360, start, 360, end, duration_ms=max(600, travel_px*6), scaled=False)
         if not ok:
             raise ValueError('skill_nudge_swipe_failed')
-        time.sleep(0.28)
+        time.sleep(0.45)
         return True
 
     def reveal_bottom_after_rewind(self) -> bool:

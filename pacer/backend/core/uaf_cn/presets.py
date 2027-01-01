@@ -1,9 +1,42 @@
 """Read the six actual cards on the game deck page and lock them for one run."""
+import re
+
+import cv2
+import numpy as np
+
 from ..career_runtime.screen import Hold,bright_green
 from ..career_runtime.support import deck_page
 from ..auto_trainer import larc_deck_inspect as inspection
 
 _BLOCK = '是否|确定|确认|取消|支付|消耗|充值|购买|登录|密码|验证码|重试|删除数据|账号转移'
+
+
+def _formation_region(p):
+    """Align only the read-only card parser. Tap coordinates stay on the original frame."""
+    tokens = p.info.get('tokens', ())
+    anchor = p.point('^(协助卡|支援卡)$', 530, 881, 24, 198)
+    if not anchor or p.im.shape[:2] != (1280,720):
+        return p.im, tokens
+    # The inherited parents section changes height. Use the green section
+    # bar at the label, excluding the text and the effects button.
+    top = anchor[1]-28
+    band = cv2.cvtColor(p.im[top:top+57,115:520],cv2.COLOR_BGR2HSV)
+    green = cv2.inRange(band,(30,105,115),(65,255,255))
+    rows = np.flatnonzero(np.count_nonzero(green,axis=1) >= 352)
+    if not (17 <= len(rows) <= 32 and rows[0] <= 28 <= rows[-1]
+            and rows[-1]-rows[0]+1 == len(rows)):
+        return p.im, tokens
+    # The shared parser expects the row of portraits 40 px below the bar.
+    dy = top + int(rows[0]) + 40 - inspection._ART_Y0
+    if abs(dy) <= 2:
+        return p.im, tokens
+    aligned = np.zeros_like(p.im)
+    aligned[max(0,-dy):min(1280,1280-dy)] = p.im[max(0,dy):min(1280,1280+dy)]
+    shifted = []
+    for token in tokens:
+        x,y,r,b = token['bbox']
+        shifted.append(dict(token,bbox=[x,y-dy,r,b-dy]))
+    return aligned, shifted
 
 
 def confirmed_team(rows,plan,catalog):
@@ -37,6 +70,34 @@ def confirmed_team(rows,plan,catalog):
 
 
 class ExistingDeck:
+    def resume_open_formation(self, p):
+        """An already open in-career formation is not the new-run deck picker."""
+        st = self.state
+        if (not p.has('^编成信息$',0,122) or not p.has('^(协助卡|支援卡)$',530,881)
+                or not p.has('^关闭$',1100,1250,195,525)
+                or not p.has(r'U\.?A\.?F|运动员闪耀时刻',96,205)
+                or p.has(_BLOCK+'|开始养成|选择剧本|预约赛事')
+                or any(st.get(k) for k in ('entry_pending','refill_flow','race','pending',
+                                            'conversion','mid_pending','finishing','done','outing_requested'))):
+            return False
+        if not st.get('entered'):
+            name=self.plan.get('name')
+            if (st.get('turn') != 0 or st.get('actions') or not name
+                    or not p.has('^'+re.escape(name)+'$',245,395,135,641)):
+                return False
+        self._formation_rows = {}
+        self.save(deck_inspection=dict(turn=st['turn'],phase='formation',adopting=not st.get('entered')))
+        return True
+
+    def restore_active_deck(self):
+        """A failed inspection belongs to a visit, not the rest of the career."""
+        if self.state.get('locked_deck'):
+            self.bind_team(self.state['locked_deck'])
+        elif self.state.get('entered') or self.state.get('entry_pending'):
+            self.eyes.matcher = None
+            self.plan = dict(self.plan, deck=[])
+            self.save(observed_only=True, deck_inspected=False)
+
     def bind_team(self,team):
         if not team or len(team)!=6:
             raise Hold('本局卡组没有完整记录')
@@ -44,7 +105,7 @@ class ExistingDeck:
         self.plan=dict(self.plan,deck=team)
 
     def verified_deck_action(self,p):
-        from ..auto_trainer.cut_support_selection import read_deck_cards
+        from ..auto_trainer.support_selection import read_deck_cards
         if not deck_page(p):
             return None
         rows=read_deck_cards(p.im,p.info['tokens'],self.eyes.engine)
@@ -69,16 +130,22 @@ class ExistingDeck:
         point = inspection.home_menu_point(p.im)
         if point is None:
             return False
+        self._formation_rows = {}
         self.save(deck_inspection={'turn': turn, 'phase': 'menu'})
         self.tap('inspect-deck-menu', point, limit=1)
         return True
 
     def _inspect_slots(self, p):
         """Adapt the in-career reader, never the pre-start '开始养成' action."""
-        data = inspection.parse_formation_info(p.im, tokens=p.info.get('tokens'), line_reader=self.eyes.ocr)
+        frame,tokens = _formation_region(p)
+        data = inspection.parse_formation_info(frame, tokens=tokens, line_reader=self.eyes.ocr)
         rows = []
         conflicts = False
         previous = self.state.get('locked_deck') or []
+        # Only reuse a complete observation of this slot from the same open
+        # formation dialog. Never fill in a missing break from the plan/history.
+        seen = getattr(self,'_formation_rows',{}) if self.state['deck_inspection'].get('read_once') else {}
+        inconsistent = False
         for i, slot in enumerate(data['slots']):
             cid = slot.get('card_id')
             cid = int(cid) if str(cid).isdigit() else None
@@ -87,8 +154,21 @@ class ExistingDeck:
             if i < len(previous) and cid and match.get('status') == 'matched':
                 old = previous[i]
                 conflicts |= cid != old['card_id'] or (lb is not None and lb != old['limit_break'])
-            rows.append(dict(slot=slot['slot'], card_id=cid, level=slot.get('level'),
-                             limit_break=lb, match=match))
+            row = dict(slot=slot['slot'], card_id=cid, level=slot.get('level'),
+                       limit_break=lb, match=match)
+            prior = seen.get(i)
+            identified = bool(cid and match.get('status') == 'matched')
+            if slot['slot'] != i:
+                inconsistent = True
+            elif prior and ((identified and cid != prior['card_id'])
+                            or (lb is not None and lb != prior['limit_break'])):
+                inconsistent = True
+            elif identified and type(lb) is int and 0 <= lb <= 4:
+                seen[i] = row
+            rows.append(seen.get(i,row))
+        self._formation_rows = seen
+        if inconsistent:
+            return None, True
         try:
             # The current game's formation, not a new-career deck request, is
             # authoritative. Reject ambiguous IDs, duplicate cards and unknown LB.
@@ -124,10 +204,31 @@ class ExistingDeck:
                 if not team and not visit.get('read_once'):
                     self.save(deck_inspection={**visit, 'read_once': True})
                     return self._wait('等待编成信息显示', 10, .25)
+                if not team:
+                    # In the normal low-storage mode only error shots survive
+                    # the short rolling buffer. Keep the unresolved formation.
+                    frame = self.log.shot(p.im, f'deck-read-failed-{turn:02d}')
+                    missing = [i+1 for i in range(6) if i not in self._formation_rows]
+                    self.log.event('deck-incomplete', turn=turn, missing_slots=missing,
+                                   conflicts=conflicts, frame=frame,
+                                   message='编成信息未核实，按本局可见信息继续')
+                self._formation_rows = {}
                 self.save(deck_inspection={**visit, 'phase':'closing', 'team':team, 'conflicts':conflicts})
                 self.tap('inspect-deck-close', close, limit=1)
                 return self._acted()
         elif self.home_visible(p) and (phase in ('closing','return') or self.idle >= 4):
+            if visit.get('adopting'):
+                # No date was known on entry. The usual takeover handler
+                # will verify the home date before the first decision.
+                team = visit.get('team')
+                if team:
+                    self.save(deck_inspection=None, locked_deck=team, checked_deck=True,
+                              observed_only=False, deck_inspected=True, check_active_deck=False)
+                    self.log.event('deck-inspection',turn=None,verified=True,
+                                   message='已核实当前编成的六张支援卡，返回原局核对日期')
+                else:
+                    self.save(deck_inspection=None)
+                return self._acted()
             hud = self.eyes.hud(p.im, expected=turn)
             if hud.get('turn') is not None and hud['turn'] != turn:
                 raise Hold('查看编成信息后育成日期变化，请核对原局')

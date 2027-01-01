@@ -52,7 +52,7 @@ public sealed partial class UmaPacerView
             "career" when workflow?["ace_cycle_counts"] is JObject=>running ? "正在连养大赛成品马" : "成品马连养阶段",
             "career" when workflow?["ss_sieve_counts"] is JObject=>running ? "正在筛选群星赛" : "群星赛筛选阶段",
             "career"=>running ? "正在育成" : "育成阶段",
-            "cut"=>running ? "正在刷切筛选" : "刷切筛选阶段",
+            "cut"=>running ? "正在历史模式（只读）" : "历史模式（只读）阶段",
             "condition"=>"检查育成条件", "continue_current"=>"继续本局",
             "restart"=>"准备重开", "hold"=>"保留本局", "finish"=>"收尾阶段",
             _=>null
@@ -214,7 +214,7 @@ public sealed partial class UmaPacerView
         ssSieveRuntime.IsVisible=sieveCounts!=null||aceCounts!=null;
         ssSieveRuntime.Text=aceCounts!=null
             ? $"成品连养 · 毕业 {aceCounts["graduated"] ?? 0} · 未达标 {aceCounts["unqualified"] ?? 0} · 中途淘汰 {aceCounts["screened_out"] ?? 0} · 失败 {aceCounts["failed"] ?? 0}"
-            : sieveCounts==null?"":$"SS筛局 · 淘汰 {sieveCounts["screened_out"] ?? 0} · 失败 {sieveCounts["failed"] ?? 0} · 成品 {sieveCounts["completed"] ?? 0}";
+            : sieveCounts==null?"":$"历史规则 · 淘汰 {sieveCounts["screened_out"] ?? 0} · 失败 {sieveCounts["failed"] ?? 0} · 成品 {sieveCounts["completed"] ?? 0}";
         var control=snapshot.Obj("control");
         var workflowState=flowSnapshot.Obj("state");
         workflowRoot = workflowState!=null && control!=null ? flowSnapshot.Str("root") : null;
@@ -343,7 +343,7 @@ public sealed partial class UmaPacerView
                 state=="paused" ? (standaloneCutProfiles ? (IsCut?"继续本轮":"继续当前局") : (IsCut?"继续识别":"继续育成")) :
                 workflowLibrary?.LibraryReady==true ? (pacerCenter?"开始新一轮":"按所选配置开始新一轮") :
                 standaloneCutProfiles ? (IsCut?"开始新一轮":"按当前配置开始") :
-                IsCut ? (selectedBatch?"续跑本批次":"开始刷切") : "开始育成";
+                IsCut ? (selectedBatch?"续跑本批次":"开始历史归档") : "开始育成";
             start.IsEnabled=endpointAllowed(current.Endpoint) && !submitting && !presetBusy && !busy && !pending
                 &&(!(ManualHandoffWaiting||ManualHandoffTerminal)||freshCareer)
                 &&(freshCareer?ready&&!current.DailyRunning:state=="paused" || (ready && !current.DailyRunning && state is "idle" or "stopped"));
@@ -369,7 +369,7 @@ public sealed partial class UmaPacerView
         var activeNode=workflowState.Str("active_node");
         var stage=WorkflowStage(flowSnapshot,activeNode,active,state=="running");
         career.IsVisible=!pacerCenter || stage!=null;
-        career.Text=stage ?? (IsCut ? "刷切 · 凯旋门" : runRoot == null ? "等待读取当前育成" : "当前局 · 凯旋门");
+        career.Text=stage ?? (IsCut ? "历史归档 · 凯旋门" : runRoot == null ? "等待读取当前育成" : "当前局 · 凯旋门");
         var before=record.Obj("last_turn").Obj("before");
         date.Text=$"已推进 {record?["actions_completed"] ?? "—"} 步 · 当前回合 {runtime?["turn"] ?? record?["next_turn"] ?? "—"} · {Period(before?["period"])}";
         var currentStats=before.Obj("current_stats");
@@ -415,7 +415,7 @@ public sealed partial class UmaPacerView
         hint.Text=bridge.CloseError ?? commandError ?? (busy || pending || current.DailyRunning && !active ? "同设备仍有日活或未完成记录，已阻止新启动。" :
             IsCut ? state=="pause_requested" ? "等显示“已暂停”后再查看游戏；继续时会重新识别当前页面。" :
                 selectedBatch && !canResume ? (freshSelectedBatch ? (string?)cut?["resume_reason"] : selected?.ResumeReason) ?? "这份记录不能续跑；已保留游戏现场。" :
-                cutDiscardFound.IsChecked==true ? "耐久测试已开启：有切通知受理后弃养继续；手动停止仍保留当前局。" :
+                cutDiscardFound.IsChecked==true ? "耐久测试已开启：有切通知受理后停止继续；手动停止仍保留当前局。" :
                 "平时不保留截图；异常停机保留现场供复盘。有切或手动停止均保留当前局。" : "已有育成就继续；无育成按配置开局。暂停与停止由后台确认。");
         var originalAction=action.Text;
         var contextStep=StopReportField(currentStopContext,"step",120);

@@ -398,7 +398,7 @@ def wait_for_native_capture(
 
 
 def _normalized_capture_size(scenario,transport):
-    from core.cut_portable_runtime import generic_adb_capture
+    from core.portable_runtime import generic_adb_capture
     # The L'Arc readers already consume native 720p on the MuMu fast path.
     # Reuse it in the standalone ADB path instead of enlarging then shrinking.
     return (720,1280) if transport in {'mumu-ipc','adb-png'} or scenario=='larc' and generic_adb_capture() else (1440,2560)

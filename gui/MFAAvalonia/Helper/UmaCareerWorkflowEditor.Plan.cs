@@ -102,14 +102,14 @@ public sealed partial class UmaCareerWorkflowEditor
     {
         var sieve=(JObject)node["ss_sieve"]!;
         var body=new StackPanel{Name="CareerWorkflowPlanSsSieve_"+(string?)node["id"],Spacing=7};
-        body.Children.Add(new TextBlock{Text="SS筛局循环",FontWeight=FontWeight.SemiBold});
+        body.Children.Add(new TextBlock{Text="历史模式（已停用·只读）",FontWeight=FontWeight.SemiBold});
         body.Children.Add(Note((bool?)sieve["pre_debut"]==true?"出道前：至少完成一次五人SS。":"出道前：跳过检查。"));
         body.Children.Add(Note("初级年末：至少完成 "+sieve["year1_min"]+" 次五人SS。"+
             ((bool?)sieve["allow_ready_five"]==true?"恰少一次且已满员也通过。":"")));
         var limits=CutSettings(node);
         body.Children.Add(Note(BudgetText(limits,"max_attempts","本批最多","局")+"；"+
             BudgetText(limits,"max_tp_items","TP 药上限","瓶")+"；"+BudgetText(limits,"max_carrots","萝卜上限","")));
-        body.Children.Add(Note("判定不明继续原局。未达标在原限额内弃养重开，首个正常结算、达到限额或实际失败后结束。"));
+        body.Children.Add(Note("此历史模式已下线，仅支持只读查看旧档。"));
         if(planMode&&planOpenEquipment!=null)body.Children.Add(LaneButton("CareerWorkflowPlanEditSsSieve","打开常用设置",()=>planOpenEquipment()));
         return body;
     }

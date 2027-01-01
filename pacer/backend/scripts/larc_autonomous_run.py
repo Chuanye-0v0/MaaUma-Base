@@ -560,45 +560,8 @@ def _run(args):
 
 
 def _training_failure_restart(ctx, provider, turn, summary, save_summary):
-    binding_path = ctx.root / 'session/ace_cycle_binding.json'
-    binding_cfg = _read(binding_path) if binding_path.is_file() else None
-    tf_cfg = binding_cfg.get('training_failure_restart') if isinstance(binding_cfg, dict) else None
-    if (isinstance(binding_cfg, dict)
-            and binding_cfg.get('run_session_id') == ctx.run_id
-            and isinstance(tf_cfg, dict)
-            and tf_cfg.get('enabled') is True):
-        from core.auto_trainer.cut_training_failure import completed_training_failure, training_failure_should_restart
-        observed_tf = None
-        for nav in reversed(summary.get('route_reports', [])):
-            nav_path = nav.get('path') if isinstance(nav, dict) else None
-            if nav_path and Path(nav_path).is_file():
-                cand_tf = completed_training_failure(_read(nav_path), ctx.run_id)
-                if cand_tf is not None:
-                    observed_tf = cand_tf
-                    break
-        current_period = provider.get('larc_period', {}).get('value')
-        if observed_tf is not None and training_failure_should_restart(
-            observed_tf,
-            ignore_wisdom=bool(tf_cfg.get('ignore_wisdom', True)),
-            stop_at_senior_expedition=bool(tf_cfg.get('stop_at_senior_expedition', True)),
-            period=current_period,
-        ):
-            _atomic_write_json(ctx.root / 'session/ace_training_failure.json', {
-                'schema_version': 'larc.ace_training_failure.v1',
-                'run_id': ctx.run_id,
-                'endpoint': ctx.progress.get('device'),
-                'turn': turn,
-                'period': current_period,
-                'failure': observed_tf,
-            })
-            summary.update(
-                status='training_failure_restart',
-                stop_reason='training_failure_restart',
-                training_failure_event=observed_tf,
-            )
-            reason = 'training_failure_restart'
-            save_summary()
-            return reason
+    """Training-failure auto-restart is retired in public builds."""
+    return None
 
 
 def _classic_arc_loss_restart(ctx, provider, turn, summary, save_summary):

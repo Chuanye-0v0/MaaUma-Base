@@ -73,7 +73,7 @@ def clear_activation_receipt(root):
 
 
 def distribution_info(root, *, activation_receipt=None):
-    from desktop.cut_package_profile import is_community
+    from desktop.package_profile import is_community
     if is_community(root):
         return dict(trace_id=None, distribution_source='community', distribution_receipt=None,
                     initial_package_receipt=None, distribution_verification='not_applicable')

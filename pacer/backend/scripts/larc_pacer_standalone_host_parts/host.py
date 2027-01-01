@@ -46,6 +46,8 @@ class StandaloneHost(PacerHost):
         if mode=='career' and self._career_presets is not None:
             active=self.run_root if state in ACTIVE else self._successful_career
             return self._career_presets.current_record(active_root=active)
+        if self._panel_presets is None:
+            return None
         active=self.run_root if state in ACTIVE and self.mode=='cut' else self._successful_batch
         record=self._panel_presets.current_record(active_root=active)
         return dict(record, can_continue_as_career=False) if record else record
@@ -117,9 +119,9 @@ class StandaloneHost(PacerHost):
                 idle_mode=result.get('mode')
                 idle_root=Path(current['path']).resolve(strict=True)
                 if idle_mode=='cut':
-                    from scripts.larc_umaa_cut import checked_batch,cut_snapshot
-                    b_path,b_data,b_cfg=checked_batch(idle_root,root=self.root,endpoint=endpoint)
-                    cand=cut_snapshot(b_path,b_data,b_cfg).get('current_attempt_root')
+                    from core.panel_history import read_legacy_archive, legacy_archive_snapshot
+                    b_path,b_data,b_cfg=read_legacy_archive(idle_root,root=self.root,endpoint=endpoint)
+                    cand=legacy_archive_snapshot(b_path,b_data,b_cfg).get('current_attempt_root')
                     idle_root=Path(cand).resolve(strict=True) if cand else None
                 if (idle_root is not None and idle_root.is_relative_to((self.root/'runs').resolve())
                         and (result.get('realtime_luck') or {}).get('run_id')!=idle_root.name):
@@ -262,7 +264,7 @@ class StandaloneHost(PacerHost):
         if request.get('action') not in {'list','snapshot','start','resume','resume_manual_handoff','end_manual_handoff_task','update_manual_handoff_plan','pause','stop','close','continuation_schema','decision_preferences_schema','validate_decision_preferences','preview_decision_preferences'}:
             raise ValueError('当前不支持此操作。')
         if action in {'list','snapshot'}:
-            from scripts.larc_umaa_cut import panel_history_read
+            from core.panel_history import panel_history_read
             with panel_history_read():
                 result = super().dispatch(request)
                 if action == 'list':
@@ -270,8 +272,10 @@ class StandaloneHost(PacerHost):
                     result['pacer_center'] = self._center_enabled
                     if mode == 'career':
                         result['career_presets'] = self._career_presets.payload(active_root=self._successful_career)
-                    else:
+                    elif self._panel_presets is not None:
                         result['cut_presets'] = self._panel_presets.payload(active_root=self._successful_batch)
+                    else:
+                        result['cut_presets'] = {'selected_id': 1, 'slots': [], 'read_only': True}
                 return result
         replayed=request.get('request_id') in self.responses
         result=super().dispatch(request)

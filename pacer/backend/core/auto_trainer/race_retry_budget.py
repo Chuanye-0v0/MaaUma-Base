@@ -73,7 +73,7 @@ def save_goal_option(run_root, value):
     config = normalize(value)
     if config is None:
         return
-    from core.auto_trainer.cut_farming import atomic_json
+    from core.auto_trainer.atomic_io import atomic_json
     path = Path(run_root) / 'goal.json'
     goal = json.loads(_io(path).read_text(encoding='utf-8-sig'))
     goal['race_retry'] = config

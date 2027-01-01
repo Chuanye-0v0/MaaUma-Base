@@ -71,7 +71,7 @@ def test_transport_failure_wins_over_native_frames_until_adb_recovers():
 
 
 def test_manual_probe_distinguishes_connect_failure_from_frame_or_size_error():
-    from scripts.larc_cut_standalone_host_parts.diagnostics import capture_probe
+    from scripts.larc_pacer_standalone_host_parts.diagnostics import capture_probe
     config = {"adb_port": 16416, "adb_path": "unused"}
     with patch("core.adb.ADB") as mock, patch("core.portable_capture.reset_capture_probe"), \
             patch("core.portable_adb_capture.reset_adb_frame_probe"):
@@ -90,7 +90,7 @@ def test_manual_probe_distinguishes_connect_failure_from_frame_or_size_error():
 @pytest.mark.parametrize("mode", ["cut", "career"])
 def test_live_snapshot_carries_frame_before_first_completed_turn(tmp_path, mode):
     from core.adb import ADB
-    from core.auto_trainer.cut_runtime_license import LicensedRunControl
+    from core.auto_trainer.pacer_runtime_license import LicensedRunControl
     from core.auto_trainer.dashboard_control import DashboardControlService
     from core.auto_trainer.runtime_control import bind
     from scripts.larc_umaa_host import PacerHost

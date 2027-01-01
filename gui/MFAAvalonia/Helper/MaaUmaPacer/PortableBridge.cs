@@ -143,7 +143,7 @@ public sealed class UmaPacerBridge : IUmaPacerBridge
         if (closing || closed) throw new InvalidOperationException("面板正在关闭。");
         var root = rootDirectory;
         var python = Path.Combine(root,"runtime","python.exe");
-        var host = Path.Combine(root,"backend","scripts","larc_cut_standalone_host.py");
+        var host = Path.Combine(root,"backend","scripts","larc_pacer_standalone_host.py");
         if(launchOverride==null && (!File.Exists(python) || !File.Exists(host)))
             throw new InvalidOperationException("便携包缺少运行环境或育成后台，请完整解压。");
         var info = launchOverride?.Invoke() ?? new ProcessStartInfo(python);

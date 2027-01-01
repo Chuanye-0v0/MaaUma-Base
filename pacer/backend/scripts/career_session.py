@@ -225,7 +225,7 @@ def main(argv=None):
         from core.career_runtime.device import Log,Device
         from core.career_runtime.timing import profile
         from core.career_runtime.screen import Hold,Halt
-        from core.cut_portable_lease import hold
+        from core.portable_lease import hold
         import cv2
         cv2.setNumThreads(1)
         scenario=import_module(mod)

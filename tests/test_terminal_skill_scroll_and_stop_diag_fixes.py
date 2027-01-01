@@ -171,7 +171,7 @@ class TestTerminalSkillScrollAndStopDiagFixes(unittest.TestCase):
                 sys.modules.pop(mod_name, None)
         sys.path.insert(0, str(PACER_BACKEND))
         try:
-            from core.auto_trainer import cut_stop_diagnostic as csd
+            from core.auto_trainer import stop_diagnostic as csd
 
             with tempfile.TemporaryDirectory() as tmp:
                 run = Path(tmp) / "larc_panel_test_1b1a"
@@ -237,7 +237,7 @@ class TestTerminalSkillScrollAndStopDiagFixes(unittest.TestCase):
                 }
 
                 with (
-                    mock.patch("core.cut_portable_runtime.screenshot_output_allowed", return_value=True),
+                    mock.patch("core.portable_runtime.screenshot_output_allowed", return_value=True),
                     mock.patch("core.auto_trainer.run_support_profile.evidence", return_value={"status": "none"}),
                 ):
                     meta = csd.save_ordinary_stop_diagnostic(

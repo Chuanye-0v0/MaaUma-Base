@@ -95,7 +95,7 @@ def test_monitor_uses_bound_pause_rules_in_each_career(tmp_path, enabled):
 def cold_host(root):
     from core.career_panel_presets import CareerPanelPresets
     from core.cut_panel_presets import CutPanelPresets
-    from scripts.larc_cut_standalone_host_parts.host import StandaloneHost
+    from scripts.larc_pacer_standalone_host_parts.host import StandaloneHost
     no_inputs = Mock(side_effect=AssertionError("device access"))
     service = SimpleNamespace(snapshot=Mock(return_value=dict(
         state="running", state_version=1, tap_in_flight=False, run_id="fake")), submit=Mock())

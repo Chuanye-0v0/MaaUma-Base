@@ -14,21 +14,21 @@ from _backend_isolation import backend_imports
 def opening(monkeypatch):
     with backend_imports(Path(__file__).resolve().parents[1] / 'pacer/backend',
                          ('core', 'desktop', 'scripts', 'config', 'bridges')):
-        from core.auto_trainer import cut_restart_route as route
-        from core.auto_trainer.cut_farming import CutFarmingConfig
+        from core.auto_trainer import ordinary_career_start as route
+        from core.auto_trainer.ordinary_career_start import OrdinaryStartConfig
         from core.career_runtime import modals
         from scripts.larc_ordinary_start import start_preselected_ordinary_career
 
         monkeypatch.setattr(route, 'button_boxes', lambda image: [(40, 1020, 120, 80)])
         monkeypatch.setattr(route, 'global_home_portal_point', lambda image: None)
-        yield SimpleNamespace(route=route, config=CutFarmingConfig('103102'), modals=modals,
+        yield SimpleNamespace(route=route, config=OrdinaryStartConfig('103102', '艾尼风神'), modals=modals,
                               start=start_preselected_ordinary_career)
 
 
 @pytest.mark.parametrize('scale', [1, 2])
 def test_verified_guide_precedes_pick_and_outfit_backtrack(opening, tmp_path, monkeypatch, scale):
     from bridges.skills.backend.core import passive_tutorial
-    from core.auto_trainer import cut_condition_probe
+    from core.auto_trainer import ability_ocr_probe as cut_condition_probe
 
     im = np.full((1280, 720, 3), 165, np.uint8)
     cv2.circle(im, (360, 1156), 5, (24, 222, 156), -1)
@@ -62,13 +62,13 @@ def test_verified_guide_precedes_pick_and_outfit_backtrack(opening, tmp_path, mo
     # A weak confirmation label still blocks the guide. It cannot authorize
     # a normal setup action, whose original threshold is .90.
     rows[:] = [rows[-1], ([(184, 800), (280, 836)], '确认', .75)]
-    blocked = opening.route.analyze_restart_frame(path, config=opening.config, phase='setup', reader=reader)
+    blocked = opening.route.analyze_ordinary_start_frame(path, config=opening.config, phase='setup', reader=reader)
     assert blocked['state'] == 'unknown' and blocked['ocr_text'] == ''
     assert blocked['reason'] == 'tutorial_footer_unreadable' and 'center' not in blocked
 
 
 @pytest.mark.parametrize('phase, flags, text', [
-    ('setup', {}, '购买商品'), ('setup', {'abandon_pending': True}, ''),
+    ('setup', {}, '购买商品'),
     ('starting', {}, ''), ('opening', {}, ''), ('refill', {}, ''), ('refill_return', {}, ''),
     ('setup', {'support_start_verified': True}, ''), ('setup', {'ordinary_start_verified': True}, ''),
 ])
@@ -79,12 +79,11 @@ def test_guide_is_not_used_for_pending_or_sensitive_inputs(opening, tmp_path, mo
     detect = Mock(side_effect=AssertionError('out of scope'))
     monkeypatch.setattr(opening.modals, 'passive_guide', detect)
     monkeypatch.setattr(route, 'analyze_tp_refill', lambda *a, **kw: None)
-    monkeypatch.setattr(route, '_foreground', lambda *a, **kw: None)
     rows = [([(240, 880), (400, 915)], text, .99)] if text else []
-    seen = route.analyze_restart_frame(path, config=opening.config, phase=phase, reader=lambda _: rows, **flags)
+    seen = route.analyze_ordinary_start_frame(path, config=opening.config, phase=phase, reader=lambda _: rows, **flags)
     assert seen['state'] == 'unknown'
     if text:
-        assert seen['reason'] == 'resource_action_outside_cut_scope'
+        assert seen['reason'] == 'resource_action_outside_setup_scope'
     detect.assert_not_called()
 
 
@@ -108,7 +107,7 @@ def _run(opening, tmp_path, monkeypatch, pages, *, sent=True):
             guide = dict(page_index=page, page_count=3, content_key=f'page:{page}')
             return dict(state='dismiss_passive_tutorial', center=[360, 1200], guide=guide, next_phase='setup')
         if page == 'unknown':
-            return dict(state='unknown', reason='restart_page_unrecognized')
+            return dict(state='unknown', reason='ordinary_start_page_unrecognized')
         if page == 'done':
             return dict(state='existing_career_handoff')
         return dict(state=page, center=[360, 1080], next_phase='setup')
@@ -116,7 +115,7 @@ def _run(opening, tmp_path, monkeypatch, pages, *, sent=True):
     frames.screenshot.side_effect = screenshot
     monkeypatch.setattr(route, 'ExecutionFrames', lambda _: frames)
     monkeypatch.setattr(route, 'target_from_profile', lambda _: None)
-    restart = route.CutRestartRoute(session, adb_factory=lambda _: None, perceptor=read,
+    restart = route.OrdinaryStartRoute(session, adb_factory=lambda _: None, perceptor=read,
                                     sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
                                     clock=lambda: clock[0], on_submitted=lambda obs: submitted.append(obs['state']))
     result = restart(SimpleNamespace(), tmp_path / 'pages', start_phase='setup')
@@ -136,7 +135,7 @@ def test_reobserve_without_replaying_inheritance_or_resetting_ledger(opening, tm
     ([1, 'unknown', 'done'], True, 'existing_career_handoff'),
     ([1, 3], True, 'passive_tutorial_progress_unverified'),
     ([1] * 30, True, 'passive_tutorial_progress_unverified'),
-    ([1], False, 'restart_input_unconfirmed'),
+    ([1], False, 'ordinary_start_input_unconfirmed'),
 ])
 def test_guide_never_retries_uncertain_input(opening, tmp_path, monkeypatch, pages, sent, reason):
     result, taps, ledger, submitted = _run(opening, tmp_path, monkeypatch, pages, sent=sent)

@@ -305,7 +305,7 @@ def test_host_starts_and_serves_snapshot_after_optional_failures(tmp_path, monke
         base_snapshot = {"mode": "cut", "record": {}, "control": {"state": "idle"}}
         monkeypatch.setattr(larc_umaa_host.PacerHost, "snapshot", Mock(return_value=base_snapshot))
         monkeypatch.setattr(larc_ai_status, "for_host", Mock(side_effect=ValueError))
-        caplog.set_level("DEBUG", logger="scripts.larc_cut_standalone_host_parts.host")
+        caplog.set_level("DEBUG", logger="scripts.larc_pacer_standalone_host_parts.host")
         host = larc_cut_standalone_host.make_host({"adb_path": "", "adb_port": 16384})
         assert str(inspect.signature(type(host))) == "(*args, **kwargs)"
         snapshot = host.snapshot("127.0.0.1:16384")

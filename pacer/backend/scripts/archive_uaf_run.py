@@ -13,7 +13,7 @@ if __package__ in (None, ''):
 from scripts.career_session import BACKEND, PACER, SCENARIOS, run_path, target
 from core.career_runtime.device import _owner_path
 from core.career_runtime.series import PortraitSeries, unfinished
-from core.cut_portable_lease import _lock, hold
+from core.portable_lease import _lock, hold
 
 
 def archive_pending(runs, serial, name, round_number, expected_key):

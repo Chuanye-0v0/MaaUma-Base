@@ -257,14 +257,14 @@ def _require_standalone_updater(root):
 
 def service_auth(root, url, product=None):
     _require_standalone_updater(root)
-    from desktop import cut_support_client as service
+    from desktop import pacer_support_client as service
     config=service.config(root)
     base=config['base_url']
     try:service.api_path(root,url)
     except service.SupportError:raise UpdateError('service_origin_mismatch') from None
     # Import lazily: the support client also uses the shared safe path/network
     # helpers in this module. Only private feeds require Windows identity.
-    from desktop.cut_support_client import credentials,SupportError
+    from desktop.pacer_support_client import credentials,SupportError
     from desktop.device_identity import signed_headers,DeviceIdentityError
     try:
         auth=credentials(root,{'base_url':base},product=product or 'uma-cut')

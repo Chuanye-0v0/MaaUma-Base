@@ -105,9 +105,9 @@ def remaining(owner, index):
 
 
 def recognize(frame, reader, left, flow):
-    from ..auto_trainer.cut_tp_refill import _foreground, _medicine_titles, analyze_tp_controls
-    from ..auto_trainer.cut_restart_route import button_boxes, visible_control
-    from ..auto_trainer.cut_condition_probe import ocr_tokens
+    from ..auto_trainer.tp_refill import _foreground, _medicine_titles, analyze_tp_controls
+    from ..auto_trainer.setup_ui_controls import button_boxes, visible_control
+    from ..auto_trainer.ability_ocr_probe import ocr_tokens
     foreground = _foreground(frame, reader)
     if not foreground:
         tokens = ocr_tokens(frame, reader)
@@ -152,7 +152,7 @@ def may_refill(career):
     if (not getattr(career, 'allow_start', False) or state.get('entered')
             or not state.get('checked_deck') or not any(getattr(career, 'tp_left', {}).values())):
         return False
-    from ..auto_trainer.cut_tp_refill import refill_entry_allowed
+    from ..auto_trainer.tp_refill import refill_entry_allowed
     pending = state.get('entry_pending')
     price = state.get('spent_tp')
     # review-deck has already verified the support team. A shortage here

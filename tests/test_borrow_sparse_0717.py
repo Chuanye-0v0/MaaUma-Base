@@ -147,8 +147,8 @@ def test_restart_identical_empty_after_cooldown_keeps_one_budget(tmp_path, monke
 
     monkeypatch.setenv("UMA_PUBLIC_ENDPOINT", "127.0.0.1:65535")
     with backend_imports(Path(__file__).resolve().parents[1] / "pacer/backend"):
-        from core.auto_trainer import cut_restart_route as route
-        from core.auto_trainer import cut_support_selection as selection
+        from core.auto_trainer import ordinary_career_start as route
+        from core.auto_trainer import support_selection as selection
         from core.autonomous_training import plant_support
 
         cache = dict(verified=True, signature=json.dumps(OPTIONS, sort_keys=True))
@@ -181,7 +181,7 @@ def test_restart_identical_empty_after_cooldown_keeps_one_budget(tmp_path, monke
                 patch.object(route, "target_from_profile", return_value=None), \
                 patch.object(route, "input_guard", return_value=nullcontext()), \
                 patch.object(selection, "SupportPreparation", return_value=prep):
-            restart = route.CutRestartRoute(session, adb_factory=lambda _: None,
+            restart = route.OrdinaryStartRoute(session, adb_factory=lambda _: None,
                                             perceptor=perceptor, clock=lambda: clock[0], sleep=sleep)
             result = restart(SimpleNamespace(), tmp_path / "setup", start_phase="setup")
         assert result["reason"] == "requested_borrow_card_not_found"

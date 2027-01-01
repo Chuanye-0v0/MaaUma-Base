@@ -48,17 +48,21 @@ def _opening_already_submitted(ctx, owner):
     path = Path(preparation).resolve()
     if not path.is_relative_to(ctx.root.resolve()):
         raise ValueError('ordinary_opening_path_outside_run')
-    ledger = path/'cut_farming.json'
-    if not ledger.is_file():
-        return False  # No route/input was created; navigation can resume.
-    data = json.loads(ledger.read_text(encoding='utf-8'))
-    return bool(data.get('ordinary_start_submitted') or data.get('tp_items_reserved')
-        or data.get('carrots_reserved') or (data.get('pending_action') or {}).get('state') in CONSUMING_INPUTS)
+    for name in ('ordinary_start.json', 'cut_farming.json'):
+        ledger = path / name
+        if not ledger.is_file():
+            continue
+        data = json.loads(ledger.read_text(encoding='utf-8'))
+        if (data.get('ordinary_start_submitted') or data.get('tp_items_reserved')
+                or data.get('carrots_reserved')
+                or (data.get('pending_action') or {}).get('state') in CONSUMING_INPUTS):
+            return True
+    return False  # No consuming input was recorded in either ledger; navigation can resume.
 
 
 def _return_from_outside(ctx, image, output):
     """Offer a fresh opening's unowned frame to the shared non-consuming route."""
-    from core.auto_trainer.cut_condition_probe import _default_ocr_reader
+    from core.auto_trainer.ability_ocr_probe import _default_ocr_reader
     from core.auto_trainer.runtime_control import controlled_sleep, current
     from core.career_runtime.home_entry import return_to_home
     from core.current_profile.observer import read_tokens

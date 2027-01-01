@@ -429,6 +429,32 @@ def _fan_course_facts():
     return frozenset(rows)
 
 
+_HOLDING_YEAR_TOKEN = r'(?:初级|新手|经典|高级|资深)级?'
+_HOLDING_DATE_RE = re.compile(
+    rf'(?:举办\s*)?({_HOLDING_YEAR_TOKEN}(?:[·・/、,，\s]+{_HOLDING_YEAR_TOKEN})*)\s*0?(\d{{1,2}})月'
+)
+
+
+def _holding_date_clauses(details):
+    return [(years, int(month)) for years, month in _HOLDING_DATE_RE.findall(details or '')]
+
+
+def _holding_date_matches(details, turn):
+    clauses = _holding_date_clauses(details)
+    if len(clauses) != 1:
+        return False
+    years, month = clauses[0]
+    if month != turn % 24 // 2 + 1:
+        return False
+    year_pat = (r'(?:初级|新手)级?', r'经典级?', r'(?:高级|资深)级?')[turn // 24]
+    return re.search(year_pat, years) is not None
+
+
+def _holding_date_conflict(details, turn):
+    clauses = _holding_date_clauses(details)
+    return bool(clauses) and not _holding_date_matches(details, turn)
+
+
 def _reread_fan_plaque(eyes, p, race, details):
     """A one-glyph disagreement can request two exact reads, never authorize entry."""
     card, turn = race['fan_card'], race['turn']
@@ -443,49 +469,106 @@ def _reread_fan_plaque(eyes, p, race, details):
     grade = 'OP' if card.get('open_grade') and card.get('grade') == 'other' else card.get('grade')
     badges = {'OP' if s in ('OP', '公开赛') else _badge_grade(s)
               for s, x, y in p.labels if 340 <= y <= 494 and x < 151}
-    year = ('初级|新手', '经典', '高级|资深')[turn//24]
-    if badges - {None} != {grade} or not re.search(rf'(?:{year})级?0?{turn%24//2+1}月', details):
+    if badges - {None} != {grade} or not _holding_date_matches(details, turn):
         return False
     tokens = [token for token in p.info.get('tokens', ()) if token['confidence'] >= .56
-              and 460 <= (token['bbox'][1]+token['bbox'][3])/2 < 612]
-    if len(tokens) != 1:
-        return False
-    text = _race_title(tokens[0]['text'])
-    x, y, right, bottom = tokens[0]['bbox']
-    if (len(text) != len(title) or sum(a != b for a,b in zip(text, title)) != 1
-            or abs((x+right)/2 - 360) > 65 or x < 15 or right > 705):
-        return False
-    facts = _fan_course_facts()
-    key = turn, title, grade, card['surface'], card['meters']
-    candidates = {row[5:] for row in facts if row[:5] == key}
-    if len(candidates) != 1 or any(row[1] == text for row in facts):
-        return False
-    venue, _ = candidates.pop()
-    if f"{venue}{card['surface']}{card['meters']}米" not in details:
-        return False
-    boxes = [(x-dx, y-dy, right+dx, bottom+dy) for dx,dy in ((10,6), (14,7))]
-    try:
-        readings = eyes.read(p.im, boxes, .90)
-    except (cv2.error, OSError, ValueError):
-        return False
-    if len(readings) != 2:
-        return False
-    first, second = map(_race_title, readings)
-    if first == second:
-        return first == title
-    # Ornamental strokes can change a glyph as the crop moves. Only a
-    # split pair with one exact hit warrants a second pass on this frame.
-    if title not in (first, second):
-        return False
-    other = second if first == title else first
-    if (not one_glyph_noise(title, other) or not one_glyph_noise(title, text)
-            or any(row[1] == other for row in facts)):
-        return False
-    # Shift the wider crop one pixel each way. Both fresh reads must
-    # agree on the expected name, independently of the first pair.
-    shifted = [(x-14, y-6, right+14, bottom+8), (x-14, y-8, right+14, bottom+6)]
-    verified = read_pair(eyes, p.im, shifted, .90)
-    return bool(verified and _race_title(verified) == title)
+              and 430 <= (token['bbox'][1]+token['bbox'][3])/2 < 625
+              and token['bbox'][0] >= 15 and token['bbox'][2] <= 705
+              and not ((token['bbox'][0]+token['bbox'][2])/2 < 151
+                       and (token['bbox'][1]+token['bbox'][3])/2 <= 494)]
+    if len(tokens) == 1:
+        token = tokens[0]
+        x, y, right, bottom = token['bbox']
+        if not (460 <= (y+bottom)/2 < 612):
+            return False
+        text = _race_title(token['text'])
+        if (len(text) != len(title) or sum(a != b for a,b in zip(text, title)) != 1
+                or abs((x+right)/2 - 360) > 65 or x < 15 or right > 705):
+            return False
+        facts = _fan_course_facts()
+        key = turn, title, grade, card['surface'], card['meters']
+        candidates = {row[5:] for row in facts if row[:5] == key}
+        if len(candidates) != 1 or any(row[1] == text for row in facts):
+            return False
+        venue, _ = candidates.pop()
+        if f"{venue}{card['surface']}{card['meters']}米" not in details:
+            return False
+        boxes = [(x-dx, y-dy, right+dx, bottom+dy) for dx,dy in ((10,6), (14,7))]
+        try:
+            readings = eyes.read(p.im, boxes, .90)
+        except (cv2.error, OSError, ValueError):
+            return False
+        if len(readings) != 2:
+            return False
+        first, second = map(_race_title, readings)
+        if first == second:
+            return first == title
+        # Ornamental strokes can change a glyph as the crop moves. Only a
+        # split pair with one exact hit warrants a second pass on this frame.
+        if title not in (first, second):
+            return False
+        other = second if first == title else first
+        if (not one_glyph_noise(title, other) or not one_glyph_noise(title, text)
+                or any(row[1] == other for row in facts)):
+            return False
+        # Shift the wider crop one pixel each way. Both fresh reads must
+        # agree on the expected name, independently of the first pair.
+        shifted = [(x-14, y-6, right+14, bottom+8), (x-14, y-8, right+14, bottom+6)]
+        verified = read_pair(eyes, p.im, shifted, .90)
+        return bool(verified and _race_title(verified) == title)
+    if len(tokens) == 2:
+        ordered = sorted(tokens, key=lambda t: (t['bbox'][1]+t['bbox'][3])/2)
+        cys = [(t['bbox'][1]+t['bbox'][3])/2 for t in ordered]
+        cxs = [(t['bbox'][0]+t['bbox'][2])/2 for t in ordered]
+        if cys[1] - cys[0] < 20 or any(abs(cx - 360) > 95 for cx in cxs):
+            return False
+        parts = tuple(_race_title(t['text']) for t in ordered)
+        if not all(parts):
+            return False
+        text = parts[0] + parts[1]
+        if (len(text) != len(title) or sum(a != b for a, b in zip(text, title)) != 1
+                or not one_glyph_noise(title, text)):
+            return False
+        facts = _fan_course_facts()
+        key = turn, title, grade, card['surface'], card['meters']
+        candidates = {row[5:] for row in facts if row[:5] == key}
+        if len(candidates) != 1 or any(row[1] == text for row in facts):
+            return False
+        venue, _ = candidates.pop()
+        if f"{venue}{card['surface']}{card['meters']}米" not in details:
+            return False
+        split = len(parts[0])
+        expected = (title[:split], title[split:])
+        diffs = [i for i in (0, 1) if parts[i] != expected[i]]
+        if len(diffs) != 1:
+            return False
+        idx = diffs[0]
+        target = expected[idx]
+        if len(target) < 2:
+            return False
+        x, y, right, bottom = ordered[idx]['bbox']
+        boxes = [(x-dx, y-dy, right+dx, bottom+dy) for dx, dy in ((10, 6), (14, 7))]
+        try:
+            readings = eyes.read(p.im, boxes, .90)
+        except (cv2.error, OSError, ValueError):
+            return False
+        if len(readings) != 2:
+            return False
+        first, second = map(_race_title, readings)
+        if first == second:
+            return first in (target, title)
+        if target not in (first, second):
+            return False
+        other = second if first == target else first
+        combined_other = (other + parts[1]) if idx == 0 else (parts[0] + other)
+        if (not one_glyph_noise(title, combined_other)
+                or not one_glyph_noise(title, text)
+                or any(row[1] == combined_other for row in facts)):
+            return False
+        shifted = [(x-14, y-6, right+14, bottom+8), (x-14, y-8, right+14, bottom+6)]
+        verified = read_pair(eyes, p.im, shifted, .90)
+        return bool(verified and _race_title(verified) == target)
+    return False
 
 
 def _single_heading_slip(title, heading):
@@ -1197,7 +1280,8 @@ class Races(RaceControls):
             return False
         if race.get('fan_card'):
             card=race['fan_card']
-            details=''.join(t for t,x,y in p.labels if 635<=y<=740 and x<500)
+            details=''.join(t for _,_,t in sorted(
+                (y//18,x,s) for s,x,y in p.labels if 635<=y<=745 and 40<=x<=670))
             distances={int(n) for n in re.findall(r'([0-9]{3,4})米',details)}
             if _course_bound(card) and (_race_title(race['name']) != _race_title(card['name'])
                     or not distances or card['surface'] not in details):
@@ -1205,12 +1289,32 @@ class Races(RaceControls):
             if (distances and distances!={card['meters']}) or any(
                     s in details and s!=card['surface'] for s in ('泥地','草地')):
                 return False
+            if _holding_date_conflict(details, race['turn']) or parse_turn(details) not in (None, race['turn']):
+                return False
+            grade = 'OP' if card.get('open_grade') and card.get('grade') == 'other' else card.get('grade')
+            badges = {'OP' if s in ('OP', '公开赛') else _badge_grade(s)
+                      for s, x, y in p.labels if 340 <= y <= 494 and x < 151} - {None}
+            if badges and grade and badges != {grade}:
+                return False
+            facts = _fan_course_facts()
             target = _race_title(card['name'])
+            key = race['turn'], target, grade, card['surface'], card['meters']
+            candidates = {row[5:] for row in facts if row[:5] == key}
+            if len(candidates) == 1:
+                expected_venue, _ = next(iter(candidates))
+                known_venues = {row[5] for row in facts}
+                matched_venues = {v for v in known_venues if v in details}
+                if matched_venues and expected_venue not in matched_venues:
+                    return False
             return (super().confirmed_race_title(p,race)
                     or p.has('^'+re.escape(card['name'])+'$',320,670,70,660)
                     or bool(target and target in _joined_plaque_text(p.labels,320,671,70,660))
                     or (not self.state.get('pending') and
                         _reread_fan_plaque(getattr(self, 'eyes', None), p, race, details)))
+        modal_details=''.join(t for _,_,t in sorted(
+            (y//18,x,s) for s,x,y in p.labels if 635<=y<=745 and 40<=x<=670))
+        if _holding_date_conflict(modal_details, race['turn']) or parse_turn(modal_details) not in (None, race['turn']):
+            return False
         row = self._planned_race_row(race['name'])
         exact = super().confirmed_race_title(p,race)
         if not row:
@@ -1230,6 +1334,12 @@ class Races(RaceControls):
         surfaces = {s for s in ('泥地', '草地') if s in course}
         if surfaces and surfaces != {row['surface_zh']}:
             return False
+        if surfaces and distances and not matched_venues:
+            from .plan import race_map
+            venues = {'大井' if item['venue_zh']=='oi' else item['venue_zh']
+                      for _,item in race_map().values()}
+            if any(v in course for v in venues):
+                return False
         badges = {label for label,x,y in p.labels if 340 <= y <= 494 and x < 151}
         grades = {_badge_grade(label) for label in badges} - {None}
         if grades and grades != {row['grade']}:
@@ -1246,12 +1356,6 @@ class Races(RaceControls):
             return True
         if _race_date_mismatch(p,race['turn']):
             return False
-        if surfaces and distances and not matched_venues:
-            from .plan import race_map
-            venues = {'大井' if item['venue_zh']=='oi' else item['venue_zh']
-                      for _,item in race_map().values()}
-            if any(v in course for v in venues):
-                return False
         course_ok = bool(matched_venues and distances and surfaces)
         grade_ok = bool(grades or (row['grade']=='G1' and _blue_grade_badge(p.im)))
         if _calendar_plaque(p,row,230,677,360,corroborated=course_ok and grade_ok):

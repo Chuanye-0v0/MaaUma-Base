@@ -192,3 +192,180 @@ def test_another_known_title_cannot_trigger_extra_crops(case):
     case.c.eyes.read.side_effect = [[TITLE, '董菜锦标赛'], [TITLE, TITLE]]
     assert not case.c.confirmed_race_title(dialog(title='堇莱锦标赛'), case.race)
     case.c.eyes.read.assert_called_once()
+
+
+def _south_dialog(first='英里冠军', second='南部杯', course='盛冈泥地1600米(英里)逆',
+                  date='举办经典级·高级10月', date_x=535, grade='GI', extra=()):
+    def token(s, x, y, w=15, h=9, conf=.99):
+        return dict(text=s, bbox=[x-w, y-h, x+w, y+h], confidence=conf)
+    rows = [
+        token('参赛确认', 360, 329),
+        token(grade, 70, 392),
+        dict(text=first, bbox=[240, 466, 488, 526], confidence=.91),
+        dict(text=second, bbox=[265, 534, 525, 606], confidence=.86),
+        token(course, 188, 686),
+        token(date, date_x, 726, w=95),
+        token('要参加比赛吗？', 357, 845),
+        token('取消', 201, 919),
+        token('参赛', 518, 919),
+    ]
+    rows.extend(token(*item) for item in extra)
+    image = np.zeros((1280, 720, 3), np.uint8)
+    image[880:957, 376:660] = (47, 207, 69)
+    return Page(image, dict(tokens=rows))
+
+
+def _south_race(turn, mode):
+    name = '英里冠军南部杯'
+    race = dict(name=name, turn=turn, phase='ready', goal=False)
+    if mode in ('supplemental', 'pt'):
+        race['fan_card'] = dict(name=name, suitable=True, grade='G1', open_grade=False,
+                                surface='泥地', meters=1600)
+        if mode == 'pt':
+            race['pt_extra'] = True
+    return race
+
+
+@pytest.mark.parametrize('turn', [42, 66])
+@pytest.mark.parametrize('mode', ['planned', 'supplemental', 'pt'])
+def test_south_two_line_exact_title_passes_all_modes(case, turn, mode):
+    c = case.c
+    c.state['turn'] = turn
+    race = _south_race(turn, mode)
+    c.state['race'] = race
+    p = _south_dialog(first='英里冠军', second='南部杯', date='举办经典级·高级10月')
+    assert c.race_screen(p)
+    c.eyes.read.assert_not_called()
+    c.mark_action.assert_called_once_with(turn, 'race:英里冠军南部杯')
+    c.tap.assert_called_once_with('confirm-race', (518, 919), limit=1)
+    with pytest.raises(Hold, match='不重复确认'):
+        c.race_screen(p)
+    c.tap.assert_called_once()
+
+
+@pytest.mark.parametrize('turn', [42, 66])
+@pytest.mark.parametrize('mode', ['supplemental', 'pt'])
+@pytest.mark.parametrize('first,second,expected_line,box,misread', [
+    ('英里冠军', '南都杯', '南部杯', (265, 534, 525, 606), '南都杯'),
+    ('英里冠车', '南部杯', '英里冠军', (240, 466, 488, 526), '英里冠车'),
+])
+def test_south_two_line_one_glyph_slip_rereads_noisy_line_only(
+        case, turn, mode, first, second, expected_line, box, misread):
+    c = case.c
+    c.state['turn'] = turn
+    race = _south_race(turn, mode)
+    c.state['race'] = race
+    x, y, r, b = box
+    c.eyes.read.side_effect = [[misread, expected_line], [expected_line, expected_line]]
+    p = _south_dialog(first=first, second=second, date='举办经典级·高级10月', date_x=535)
+    assert c.race_screen(p)
+    assert c.eyes.read.call_count == 2
+    assert c.eyes.read.call_args_list[0].args[1] == [
+        (x-10, y-6, r+10, b+6), (x-14, y-7, r+14, b+7)]
+    assert c.eyes.read.call_args_list[1].args[1] == [
+        (x-14, y-6, r+14, b+8), (x-14, y-8, r+14, b+6)]
+    c.mark_action.assert_called_once_with(turn, 'race:英里冠军南部杯')
+    c.tap.assert_called_once_with('confirm-race', (518, 919), limit=1)
+    with pytest.raises(Hold, match='不重复确认'):
+        c.race_screen(p)
+    assert c.eyes.read.call_count == 2
+    c.tap.assert_called_once()
+
+
+@pytest.mark.parametrize('turn,kwargs', [
+    (42, dict(date='举办高级10月')),
+    (66, dict(date='举办经典级10月')),
+    (18, dict(date='举办经典级·高级10月')),
+    (66, dict(date='举办经典级·高级11月')),
+    (66, dict(date='举办经典级·高级10月举办高级11月')),
+    (66, dict(course='东京草地1600米(英里)逆')),
+    (66, dict(course='盛冈草地1600米(英里)逆')),
+    (66, dict(course='盛冈泥地1800米(中距离)逆')),
+    (66, dict(course='大井泥地1600米(英里)逆')),
+    (66, dict(grade='GII')),
+    (66, dict(first='英里冠军', second='杯')),
+    (66, dict(first='英里冠车', second='南都杯')),
+    (66, dict(first='英里冠军', second='')),
+    (66, dict(extra=[('使用闹钟', 230, 740)])),
+    (66, dict(extra=[('别的比赛', 360, 445)])),
+])
+def test_south_two_line_counterexamples_rejected(case, turn, kwargs):
+    c = case.c
+    c.state['turn'] = turn
+    race = _south_race(turn, 'supplemental')
+    c.state['race'] = race
+    params = dict(first='英里冠军', second='南都杯')
+    params.update(kwargs)
+    assert not c.confirmed_race_title(_south_dialog(**params), race)
+    c.eyes.read.assert_not_called()
+    c.tap.assert_not_called()
+
+
+@pytest.mark.parametrize('mode', ['planned', 'supplemental', 'pt'])
+@pytest.mark.parametrize('turn,bad_date', [(42, '举办高级10月'), (66, '举办经典级10月'), (66, '举办经典级·高级11月')])
+def test_south_holding_date_conflict_rejected_in_all_modes(case, mode, turn, bad_date):
+    c = case.c
+    c.state['turn'] = turn
+    race = _south_race(turn, mode)
+    c.state['race'] = race
+    assert not c.confirmed_race_title(_south_dialog(first='英里冠军', second='南部杯', date=bad_date), race)
+    c.eyes.read.assert_not_called()
+    c.tap.assert_not_called()
+
+
+@pytest.mark.parametrize('change', [
+    dict(course_bound=True), dict(suitable=False),
+])
+def test_south_ambiguous_or_unsuitable_card_rejected(case, change):
+    c = case.c
+    c.state['turn'] = 66
+    race = _south_race(66, 'supplemental')
+    race['fan_card'].update(change)
+    c.state['race'] = race
+    assert not c.confirmed_race_title(_south_dialog(first='英里冠军', second='南都杯'), race)
+    c.eyes.read.assert_not_called()
+
+
+@pytest.mark.parametrize('state_patch,race_patch', [
+    (dict(pending={'turn': 66, 'action': 'race:英里冠军南部杯'}), {}),
+    ({}, dict(phase='submitted')),
+    ({}, dict(phase='menu')),
+    ({}, dict(retry_phase='confirm')),
+])
+def test_south_residual_modal_or_existing_receipt_rejected(case, state_patch, race_patch):
+    c = case.c
+    c.state['turn'] = 66
+    c.state.update(state_patch)
+    race = _south_race(66, 'supplemental')
+    race.update(race_patch)
+    c.state['race'] = race
+    assert not c.confirmed_race_title(_south_dialog(first='英里冠军', second='南都杯'), race)
+    c.eyes.read.assert_not_called()
+
+
+def test_holding_date_accepts_without_prefix(case):
+    c = case.c
+    p = dialog(date='经典级2月')
+    assert c.race_screen(p)
+    assert c.eyes.read.call_count == 1
+    c.tap.assert_called_once_with('confirm-race', (518, 919), limit=1)
+
+
+@pytest.mark.parametrize('mode', ['planned', 'supplemental', 'pt'])
+@pytest.mark.parametrize('turn,rid', [
+    (42, 'race.1110.classic.10.first'),
+    (66, 'race.1110.senior.10.first'),
+])
+@pytest.mark.parametrize('kwargs', [
+    dict(course='大井泥地1600米(英里)逆'),
+    dict(grade='GII'),
+])
+def test_south_real_schedule_conflicts_rejected_even_with_exact_title(case, mode, turn, rid, kwargs):
+    c = case.c
+    c.state['turn'] = turn
+    c.plan['schedule'] = {str(turn): f'race:{rid}'}
+    race = _south_race(turn, mode)
+    c.state['race'] = race
+    assert not c.confirmed_race_title(_south_dialog(first='英里冠军', second='南部杯', **kwargs), race)
+    c.eyes.read.assert_not_called()
+    c.tap.assert_not_called()

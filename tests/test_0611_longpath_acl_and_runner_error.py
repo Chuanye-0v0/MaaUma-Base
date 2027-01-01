@@ -79,7 +79,7 @@ class Test0611LongPathAclAndRunnerError(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_unicode_and_ascii_long_path_opencv_roundtrip(self) -> None:
-        from core.cut_portable_runtime import enable_unicode_image_paths
+        from core.portable_runtime import enable_unicode_image_paths
         from core.frame_io import io_path
 
         enable_unicode_image_paths(force=True)
@@ -216,7 +216,7 @@ class Test0611LongPathAclAndRunnerError(unittest.TestCase):
         self.assertTrue(sidecar["is_valid"], sidecar)
 
     def test_cut_portable_lease_acl_fallback_and_clear_error(self) -> None:
-        from core import cut_portable_lease, cut_portable_runtime
+        from core import portable_lease as cut_portable_lease, portable_runtime as cut_portable_runtime
 
         app_dir = self.tmp / "app"
         pacer_backend = app_dir / "pacer/backend"
@@ -235,7 +235,7 @@ class Test0611LongPathAclAndRunnerError(unittest.TestCase):
             orig_mkdir = Path.mkdir
 
             def deny_blocked_local(self_path, *args, **kwargs):
-                if str(blocked_local) in str(self_path):
+                if str(blocked_local).casefold() in str(self_path).casefold():
                     raise PermissionError(13, "Access is denied", str(self_path))
                 return orig_mkdir(self_path, *args, **kwargs)
 
@@ -264,16 +264,14 @@ class Test0611LongPathAclAndRunnerError(unittest.TestCase):
                     os.environ[k] = v
 
     def test_runner_error_persisted_and_surfaced_in_stop_context(self) -> None:
-        from core.auto_trainer.cut_farming import CutFarmingConfig
         from desktop import pacer_stop_context
         from scripts.larc_panel_runner import create_larc_control_service, submit_button
-        from scripts.larc_umaa_cut import create_cut_control_service
 
         cfg_mod = types.ModuleType("config")
         cfg_set = types.ModuleType("config.settings")
         cfg_set.ADB_HOST = "127.0.0.1"
-        cfg_set.ADB_ENDPOINT = "127.0.0.1:16384"
-        cfg_set.ADB_PORT = 16384
+        cfg_set.ADB_ENDPOINT = "127.0.0.1:16416"
+        cfg_set.ADB_PORT = 16416
         cfg_set.ADB_PATH = ""
         cfg_set.SWIPE_DELAY = 0.2
         cfg_set.TAP_DELAY = 0.2
@@ -284,9 +282,6 @@ class Test0611LongPathAclAndRunnerError(unittest.TestCase):
         pacer_root = self.tmp / "pacer/backend"
         (umaa_root / "runs").mkdir(parents=True, exist_ok=True)
         (pacer_root / "runs").mkdir(parents=True, exist_ok=True)
-        batch_root = pacer_root / "runs/cut_pacer_261126022501_ab12"
-        batch_root.mkdir(parents=True, exist_ok=True)
-        ctrl_dir = pacer_root / "runs/umaa-panel-control/16384"
 
         class _NoopLease:
             @staticmethod
@@ -294,64 +289,12 @@ class Test0611LongPathAclAndRunnerError(unittest.TestCase):
                 from contextlib import nullcontext
                 return nullcontext()
 
-        def failing_cut_controller(*args, **kwargs):
-            raise PermissionError(13, r"Access denied C:\Users\feiyu\secret token=demo_secret_value_123")
-
-        cut_cfg_obj = CutFarmingConfig(character_id="101001", device_port=16384, validation_mode=True, validation_character_name="大树快车")
-        cut_cfg = cut_cfg_obj.public_dict()
-        batch_data = {"schema_version": "uma.cut_farming_session.v1", "config": cut_cfg, "attempts": []}
-        (batch_root / "cut_farming.json").write_text(
-            json.dumps(batch_data),
-            encoding="utf-8",
-        )
-
-        with patch("scripts.larc_umaa_cut.checked_batch", return_value=(batch_root, batch_data, cut_cfg_obj)):
-            svc = create_cut_control_service(
-                ctrl_dir,
-                {"current": {"batch_root": str(batch_root), "config": cut_cfg}},
-                umaa_root=umaa_root,
-                lease=_NoopLease(),
-                controller_factory=failing_cut_controller,
-            )
-            submit_button(svc, "start", request_id="req-cut-err-1", profile_id="current")
-            for _ in range(100):
-                if svc.snapshot()["state"] == "stopped":
-                    break
-                time.sleep(0.02)
-            snap = svc.snapshot()
-        self.assertEqual(snap["last_result"]["reason"], "runner_error")
-        err_file = batch_root / "runner_error.json"
-        self.assertTrue(err_file.is_file())
-        err_data = json.loads(err_file.read_text(encoding="utf-8"))
-        self.assertEqual(err_data["error_type"], "PermissionError")
-        self.assertGreater(err_data["line"], 0)
-        self.assertNotIn("feiyu", err_data["error_message"])
-        self.assertNotIn("demo_secret_value_123", err_data["error_message"])
-        self.assertIn("<USER_HOME>", err_data["error_message"])
-        self.assertIn("token=<REDACTED>", err_data["error_message"])
-
-        outer = {
-            "mode": "cut",
-            "endpoint": "127.0.0.1:16384",
-            "run_root": str(batch_root),
-            "control": snap,
-            "cut": {},
-            "record": {},
-        }
-        pacer_stop_context.annotate(outer, pacer_root)
-        ctx = outer["current_stop_context"]
-        self.assertEqual(ctx["reason"], "runner_error")
-        self.assertIn("runner_error", ctx)
-        self.assertEqual(ctx["runner_error"]["error_type"], "PermissionError")
-        self.assertIn("PermissionError", ctx["message"])
-
-        # Career runner_error path
         run_root2 = pacer_root / "runs/larc_panel_261126022502_cd34"
         run_root2.mkdir(parents=True, exist_ok=True)
         ctrl_dir2 = pacer_root / "runs/umaa-panel-control/16416"
 
         def failing_run(args):
-            raise RuntimeError("career_boom_for_test")
+            raise PermissionError(13, r"Access denied C:\Users\feiyu\secret token=demo_secret_value_123")
 
         with patch.dict(sys.modules, {"config": cfg_mod, "config.settings": cfg_set}):
             svc2 = create_larc_control_service(
@@ -366,8 +309,32 @@ class Test0611LongPathAclAndRunnerError(unittest.TestCase):
                 if svc2.snapshot()["state"] == "stopped":
                     break
                 time.sleep(0.02)
-        self.assertTrue((run_root2 / "runner_error.json").is_file())
+            snap = svc2.snapshot()
+        self.assertEqual(snap["last_result"]["reason"], "runner_error")
+        err_file = run_root2 / "runner_error.json"
+        self.assertTrue(err_file.is_file())
         self.assertTrue((ctrl_dir2 / "last_runner_error.json").is_file())
+        err_data = json.loads(err_file.read_text(encoding="utf-8"))
+        self.assertEqual(err_data["error_type"], "PermissionError")
+        self.assertGreater(err_data["line"], 0)
+        self.assertNotIn("feiyu", err_data["error_message"])
+        self.assertNotIn("demo_secret_value_123", err_data["error_message"])
+        self.assertIn("<USER_HOME>", err_data["error_message"])
+        self.assertIn("token=<REDACTED>", err_data["error_message"])
+
+        outer = {
+            "mode": "career",
+            "endpoint": "127.0.0.1:16416",
+            "run_root": str(run_root2),
+            "control": snap,
+            "record": {},
+        }
+        pacer_stop_context.annotate(outer, pacer_root)
+        ctx = outer["current_stop_context"]
+        self.assertEqual(ctx["reason"], "runner_error")
+        self.assertIn("runner_error", ctx)
+        self.assertEqual(ctx["runner_error"]["error_type"], "PermissionError")
+        self.assertIn("PermissionError", ctx["message"])
 
     def test_compact_and_legacy_run_id_compatibility(self) -> None:
         from core.auto_trainer import career_review_export, pacer_run_retention

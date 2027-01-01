@@ -116,7 +116,7 @@ class Test063Fixes(unittest.TestCase):
 
     def test_fix2_event_knowledge_packaged_paths_without_cache(self) -> None:
         from core import event_knowledge_lookup as ekl
-        from core.auto_trainer import cut_farming
+        from core.event_knowledge_lookup import PERSONAL_PATH
 
         with TemporaryDirectory() as td:
             tmp = Path(td)
@@ -211,7 +211,7 @@ class Test063Fixes(unittest.TestCase):
                 self.assertEqual(t_only["status"], "title_only")
                 self.assertEqual(t_only["candidate_story_ids"], ["830173001"])
 
-        self.assertEqual(cut_farming.EVENT_CACHE, str(ekl.PERSONAL_PATH))
+        self.assertEqual(str(PERSONAL_PATH), str(ekl.PERSONAL_PATH))
 
     def test_fix4_support_aliases_for_30173(self) -> None:
         from core.auto_trainer import larc_event_library as lel

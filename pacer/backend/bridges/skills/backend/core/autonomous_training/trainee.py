@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 REQUIRED_TRAINEE = '樱花进王'
 ASSET_DIR = Path(__file__).with_name('assets')
+OUTFIT_OCR_THRESHOLD = .90
 PORTRAIT_FAST_THRESHOLD = .58
 PORTRAIT_FAST_MARGIN = .15
 PORTRAIT_FAST_TOP_K = 2
@@ -121,7 +122,7 @@ def read_outfit_text(image, read_line):
         return None
     crop = cv2.resize(strip[:, start:end], None, fx=3, fy=3)
     text, confidence = read_line(crop)
-    if str(text).strip() and float(confidence) >= 0.9:
+    if str(text).strip() and float(confidence) >= OUTFIT_OCR_THRESHOLD:
         return dict(text=text, confidence=float(confidence), bbox=[x0 + start, y0, x0 + end, y1],
                     source='selected_outfit_text')
     return None
@@ -137,7 +138,7 @@ def with_outfit_title(image, tokens, read_line, *, read_strip=None):
         return tokens
     for token in tokens:
         x, y, _, bottom = token['bbox']
-        if (token.get('confidence', 1.) >= 0.9 and 0 <= x < 400 and 375 <= y < 416
+        if (token.get('confidence', 1.) >= OUTFIT_OCR_THRESHOLD and 0 <= x < 400 and 375 <= y < 416
                 and (bottom <= 420 or token['text'].startswith(('[', '［', '【')))):
             return tokens
 
@@ -156,7 +157,7 @@ def with_outfit_title(image, tokens, read_line, *, read_strip=None):
 
     # Continuous training previously read the whole title band without detection.
     text, confidence = read_line(cv2.resize(image[387:417, 35:325], None, fx=3, fy=3))
-    if str(text).strip() and float(confidence) >= 0.9:
+    if str(text).strip() and float(confidence) >= OUTFIT_OCR_THRESHOLD:
         return [dict(text=text, confidence=float(confidence), bbox=[35, 387, 325, 417],
                      source='selected_outfit_title'), *tokens]
     return tokens
@@ -188,12 +189,23 @@ def variant_observation(image, tokens, key):
     key = identity['card_id']
     record = VARIANTS[key]
     normalize = lambda value: re.sub('[^\\w\\u4e00-\\u9fff]', '', value).replace('菈', '拉').replace('茉', '莫').replace('奴', '娜').lower()
-    header = ''.join((normalize(t['text']) for t in tokens if t.get('confidence', 0) >= 0.75 and 0 <= t['bbox'][0] < 400 and (375 <= t['bbox'][1] < 450)))
+    # Weaker reads still help detect a stable frame. Both exact and fuzzy
+    # identity checks require the same OCR confidence as a title reread.
+    parts = [(normalize(t['text']), t['confidence']) for t in tokens
+             if t.get('confidence', 0) >= 0.75 and 0 <= t['bbox'][0] < 400 and 375 <= t['bbox'][1] < 450]
+    header = ''.join(text for text, _ in parts)
+    trusted_header = ''.join(text for text, score in parts if score >= OUTFIT_OCR_THRESHOLD)
     names = [record['name'], *record.get('aliases', [])]
     outfit = normalize(record['outfit'])
     outfits = [outfit, *[normalize(value) for value in record.get('outfit_aliases', [])]]
-    name_matched = any((normalize(name) in header for name in names))
-    matched = name_matched and any((value and value in header for value in outfits))
+    # A title can contain a name alias (105201). Mask every copy of the
+    # title, keeping a separate name even when OCR merged both lines.
+    observed_titles = [value for value in outfits if value and value in trusted_header]
+    name_text = trusted_header
+    for value in observed_titles:
+        name_text = name_text.replace(value, ' ')
+    name_matched = any(normalize(name) in name_text for name in names)
+    matched = name_matched and bool(observed_titles)
     if name_matched and (not matched):
         path = ASSET_DIR / f'{key}_outfit_title.png'
         if path.exists():
@@ -202,8 +214,8 @@ def variant_observation(image, tokens, key):
                 score = cv2.minMaxLoc(cv2.matchTemplate(image[385:420, 30:330], title, cv2.TM_CCOEFF_NORMED))[1]
                 matched = score >= 0.94
     if name_matched and (not matched):
-        name = next((normalize(n) for n in sorted(names, key=len, reverse=True) if normalize(n) and header.endswith(normalize(n))), '')
-        observed_outfit = header[:-len(name)] if name else ''
+        name = next((normalize(n) for n in sorted(names, key=len, reverse=True) if normalize(n) and trusted_header.endswith(normalize(n))), '')
+        observed_outfit = trusted_header[:-len(name)] if name else ''
         if len(observed_outfit) >= 4 and len(outfit) >= 4:
             scores = sorted(((SequenceMatcher(None, observed_outfit, normalize(r['outfit'])).ratio(), k) for k, r in VARIANTS.items() if r['character_id'] == record['character_id']))
             best, selected = scores[-1]

@@ -4,12 +4,12 @@ from datetime import datetime
 import json
 from pathlib import Path
 
-from core.auto_trainer.cut_farming import atomic_json
-from core.cut_panel_presets import editable_slot, prepare_slot_save, slot_id, slot_payload, unavailable_revision
+from core.auto_trainer.atomic_io import atomic_json
+from core.panel_slot_utils import editable_slot, prepare_slot_save, slot_id, slot_payload, unavailable_revision
 from scripts.larc_panel_setup import (DEFAULT_TARGETS,parse_targets,parse_strategy_options,
     parse_mei_breaks,parse_early_skill_allowlist,parse_arc_skill_policy)
 from scripts.larc_ordinary_setup import parse_ordinary_setup
-from scripts.larc_umaa_cut import panel_record_list
+from core.panel_history import panel_record_list
 
 SCHEMA='uma.career_panel_presets.v1'
 RUN_SCHEMA='uma.pacer_center_run.v1'
@@ -64,7 +64,7 @@ def sanitize_settings(value,root=None,*,new_configuration=False,allow_continuati
     if 'support_profile' in value:
         from core.auto_trainer.run_support_profile import normalize_declaration
         result['support_profile']=normalize_declaration(value['support_profile'])
-        from core.auto_trainer.cut_support_selection import owned_plan
+        from core.auto_trainer.support_selection import owned_plan
         owned_plan(result['support_profile'], result['setup'])
     if 'arc_policy' in value:result['arc_policy']=parse_arc_skill_policy(value['arc_policy'])
     if 'factor_plan' in value:
@@ -152,13 +152,11 @@ def save_new_run(path,endpoint,options,connection):
 
 
 def checked_cut_origin(path,origin,*,root,endpoint,review_only=False):
-    """A handoff remains tied to the original preserved cut attempt."""
-    from scripts.larc_umaa_cut import checked_batch
+    """Read-only verification for historical archived handoff records."""
+    from core.panel_history import read_legacy_archive
     if not isinstance(origin,dict) or origin.get('status_at_handoff') not in {'found','handoff'}:
         raise ValueError('续养来源记录不正确。')
     if review_only:
-        # A historical review is bound to its recorded device, not today's
-        # portable connection or executable support-card setup.
         batch=Path(origin.get('batch_root')).resolve(strict=True);runs=Path(root).resolve()/'runs'
         if batch==runs or not batch.is_relative_to(runs):raise ValueError('续养来源不在本程序记录目录。')
         data=_read(batch/'cut_farming.json');config=data.get('config') or {}
@@ -166,7 +164,7 @@ def checked_cut_origin(path,origin,*,root,endpoint,review_only=False):
                 or type(config.get('device_port')) is not int
                 or endpoint!=f"127.0.0.1:{config['device_port']}"):
             raise ValueError('续养来源与记录设备不一致。')
-    else:batch,data,config=checked_batch(origin.get('batch_root'),root=root,endpoint=endpoint)
+    else:batch,data,config=read_legacy_archive(origin.get('batch_root'),root=root,endpoint=endpoint)
     attempt=(data.get('attempts') or [{}])[-1]
     found=(origin['status_at_handoff']=='found' and data.get('status')=='found' and attempt.get('status')=='found')
     handed=(origin['status_at_handoff']=='handoff' and data.get('status')=='handoff'
@@ -181,37 +179,14 @@ def checked_cut_origin(path,origin,*,root,endpoint,review_only=False):
 
 
 def handoff_candidate(root,endpoint,*,batch_root=None):
-    """Only the latest confirmed, fully stopped cut may be explicitly handed off."""
-    from scripts.larc_umaa_cut import batch_records
-    from core.auto_trainer.larc_continuation import feature_available
-    if not feature_available(root):raise ValueError('当前版本缺少首次远征前的续养交接功能。')
-    rows=batch_records(root,endpoint)
-    if not rows:raise ValueError('没有可继续养成的刷切记录。')
-    latest=Path(rows[0]['path']).resolve()
-    if batch_root is not None and Path(batch_root).resolve()!=latest:raise ValueError('仅能继续当前最新保留局。')
-    data=_read(latest/'cut_farming.json');attempt=(data.get('attempts') or [{}])[-1]
-    path=Path(attempt.get('run_root','')).resolve(strict=True)
-    origin={'batch_root':str(latest),'attempt_id':path.name,'status_at_handoff':data.get('status')}
-    batch,data,config,attempt=checked_cut_origin(path,origin,root=root,endpoint=endpoint)
-    progress=_read(path/'progress.json');probe=attempt.get('last_probe') or {}
-    if (progress.get('run_session_id')!=path.name or progress.get('device')!=endpoint
-            or origin['status_at_handoff']=='found' and (probe.get('state')!='present' or probe.get('returned') is not True)
-            or data.get('stop',{}).get('run_id')!=path.name
-            or not data.get('stopped_at_unix_ms') or not attempt.get('stopped_at_unix_ms')):
-        raise ValueError('本局尚未确认找到切并完成停止，不能交接。')
-    if (path/RUN_MARKER).exists():raise ValueError('本局已转入普通育成，请从普通育成继续。')
-    if ((path/'session/larc_autonomous_pending.json').exists()
-            or _read(path/'session/larc_continuation_state.json').get('pending')):
-        raise ValueError('本局还有待确认步骤，请先处理原任务。')
-    settlement=_read(path/'session/larc_terminal_settlement.json')
-    if settlement.get('status')=='complete' or settlement.get('phase')=='complete':
-        raise ValueError('这局已正常结算，不能重新交接。')
-    return path,origin,config,attempt
+    """Legacy cut-to-career handoff is retired in public builds."""
+    from core.career_execution_guard import reject_unsupported
+    reject_unsupported()
 
 
 def save_cut_handoff(path,endpoint,origin,config,attempt,options,*,root,workflow_internal=False):
     """Explicit task handoff; retain custom goals/AI and transition default SS horizon."""
-    from core.auto_trainer.cut_farming import expected_character_name
+    from core.auto_trainer.career_character_identity import expected_character_name
     from core.auto_trainer.larc_ai_options import load_options
     from core.auto_trainer.larc_continuation import defaults
     from scripts.larc_continuation_runtime import save_options
@@ -319,9 +294,9 @@ def record_for_path(value,*,root,endpoint,include_settings=True,review_only=Fals
 def records(root,endpoint):
     rows=[]
     paths=set((Path(root)/'runs').glob('larc_panel_*'))
-    from scripts.larc_umaa_cut import batch_records
-    for batch in batch_records(root,endpoint):
-        attempt=batch['cut'].get('current_attempt_root')
+    from core.panel_history import legacy_archive_records
+    for batch in legacy_archive_records(root,endpoint):
+        attempt=(batch.get('legacy_archive') or {}).get('current_attempt_root')
         if attempt:paths.add(Path(attempt))
     for path in paths:
         try:rows.append(record_for_path(path,root=root,endpoint=endpoint))
@@ -330,29 +305,20 @@ def records(root,endpoint):
 
 
 class CareerPanelPresets:
-    def __init__(self,root,endpoint,cut_presets):
+    def __init__(self,root,endpoint,cut_presets=None):
         self.root=Path(root).resolve();self.endpoint=endpoint;self.cut_presets=cut_presets
         self.path=self.root/'runs/standalone-panel/career-settings.json'
         self.preferences_path=self.path.with_name('decision-preferences.json')
         self.ai_options_path=self.path.with_name('ai-options.json')
 
     def _seed(self):
-        from core.auto_trainer.cut_farming import CutFarmingConfig,expected_character_name
-        old=self.cut_presets.payload();slots={}
-        for row in old['slots']:
-            saved=row['settings'];cut=saved.get('cut') or {}
-            setup={key:cut.get(key) for key in ('support_deck','borrow_card_id','borrow_min_level','borrow_min_break','parent_selection') if key in cut}
-            try:
-                config=CutFarmingConfig(cut.get('character_id','101001'),validation_mode=cut.get('validation_mode',False),
-                    validation_character_name=cut.get('validation_character_name'))
-                setup.update(character_id=config.character_id,character_name=expected_character_name(config))
-            except (ValueError,KeyError,AttributeError):setup.update(character_id='current',character_name='')
-            settings=sanitize_settings({'strategy':saved.get('strategy','baseline'),'setup':setup,
-                **{key:cut[key] for key in ('decision_preferences','ai_options') if key in cut}},self.root)
-            from core.auto_trainer.larc_policy import normalize_larc_policy
+        from core.auto_trainer.larc_policy import normalize_larc_policy
+        slots={}
+        for idx in (1, 2, 3):
+            settings=sanitize_settings({'strategy':'baseline','setup':{'character_id':'current','character_name':''}},self.root)
             settings['larc_policy']=normalize_larc_policy(None,'career')
-            slots[str(row['id'])]={'settings':settings,'saved':False,'decision_preferences_saved':False}
-        return {'schema_version':SCHEMA,'selected_id':old['selected_id'],'slots':slots}
+            slots[str(idx)]={'settings':settings,'saved':False,'decision_preferences_saved':False}
+        return {'schema_version':SCHEMA,'selected_id':1,'slots':slots}
 
     def _read(self):
         if not self.path.is_file():return self._seed()

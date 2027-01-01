@@ -38,7 +38,7 @@ def _ensure_paths() -> None:
 
 _ensure_paths()
 
-from core.auto_trainer.cut_farming import atomic_json  # noqa: E402
+from core.auto_trainer.atomic_io import atomic_json  # noqa: E402
 from core.career_panel_presets import RUN_MARKER, RUN_SCHEMA  # noqa: E402
 from core.career_workflow import templates  # noqa: E402
 from scripts import career_workflow_host  # noqa: E402
@@ -141,7 +141,8 @@ class WorkflowResumeStatusTests(unittest.TestCase):
             host = types.SimpleNamespace(root=root, endpoint=None, _connection_endpoint=ENDPOINT)
             snap = career_workflow_host.snapshot(host)
             self.assertEqual(Path(snap["root"]), batch)
-            self.assertTrue(snap["can_resume"])
+            self.assertIs(snap["can_resume"], False)
+            self.assertTrue(snap["resume_reason"])
             self.assertIn("ace_cycle_counts", snap)
             host._connection_endpoint = "127.0.0.1:16416"
             self.assertIsNone(career_workflow_host.snapshot(host))
@@ -187,8 +188,8 @@ class WorkflowResumeStatusTests(unittest.TestCase):
             snap = career_workflow_host.snapshot(host)
 
             self.assertIsNotNone(snap)
-            self.assertIs(snap["can_resume"], True, msg=f"resume_reason={snap.get('resume_reason')!r}")
-            self.assertIsNone(snap["resume_reason"])
+            self.assertIs(snap["can_resume"], False)
+            self.assertEqual(snap["resume_reason"], "该方案或记录当前无法启动或续跑。请选择常规育成或历战种马。")
             self.assertEqual(hashlib.sha256(cut_path.read_bytes()).hexdigest(), before_hash)
 
     def test_ordinary_career_completed_reports_not_resumable(self) -> None:

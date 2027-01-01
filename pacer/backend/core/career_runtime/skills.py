@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import time
 
-from .screen import Hold, Page
+from .screen import Hold, Page, read_pair
 
 
 def terminal_identity(eyes, p, name):
@@ -18,7 +18,15 @@ def terminal_identity(eyes, p, name):
     values=eyes.read(p.im,crops,.77)
     grades={}
     for i,style in enumerate(('领跑','跟前','居中','后追')):
-        full=re.fullmatch(style+r'(SS|[SABCDEFG])',values[i])
+        line=values[i]
+        if not line:
+            # A clipped style + rank can fall just below the OCR threshold.
+            # Keep both the full label and the independent grade check.
+            x,y,r,b=boxes[i]
+            line=read_pair(eyes,p.im,[(x-2,y-3,r+2,b+3),(x-3,y-3,r+3,b+3)],.90)
+            if not line:
+                return None
+        full=re.fullmatch(style+r'(SS|[SABCDEFG])',line)
         if not full:
             return None
         grade=values[i+4]
@@ -259,6 +267,8 @@ class TerminalSkills:
                 raise Hold('已撤销勾选且 Pt 未扣。点「继续原局」或「继续本轮」可核对余额并重扫一次')
             if report.get('unconfirmed_recoveries'):
                 raise Hold('重扫后仍未确认技能行，请人工核对，不再重扫')
+            if getattr(self,'retry_unconfirmed',False) and not resume_from_skills and not identity:
+                raise Hold('养成结束页的角色或跑法适性未读全，无法核对原局，未重新购技')
             raise Hold('技能行定位未通过，无法核实本批撤销与余额，请人工核对，不会重买')
         if report.get('degraded_reason') or (report.get('diagnostics') and not _previous_pt_reading_only(report)):
             raise Hold('技能结算出现不一致，留在当前页面核对，不自动作废点数')

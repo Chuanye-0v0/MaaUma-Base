@@ -532,7 +532,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                 extra.Children.Add(Check(settings,"restart_after_character_cut_miss","专属小切事件确认未获得后重开",prefix));
                 extra.Children.Add(Check(settings,"restart_after_training_failure","明确训练失败后重开",prefix));
                 extra.Children.Add(Text(settings,"fallback_interval_turns","每几回合补查",prefix));
-                screenSetup.Children.Add(SettingsExpander(prefix+"CutAdvanced","刷切判定与重开偏好",extra,expanded:true,gutter:true));
+                screenSetup.Children.Add(SettingsExpander(prefix+"CutAdvanced","历史配置（只读）",extra,expanded:true,gutter:true));
                 cycleStack.Children.Add(SettingsCard(prefix+"CutScreenRequirements",screenSetup));
             }
             if(kind=="career")cycleStack.Children.Add(ManualHandoff(options,prefix));
@@ -542,7 +542,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                 var careerOpts=ReadObject(ReadObject(policies,careerPid),"career_options");
                 cycleStack.Children.Add(ManualHandoff(careerOpts,prefix));
             }
-            else cycleStack.Children.Add(CommonGroup(prefix+"ManualHandoff","人工交接",()=>"出切即停机保留",Note("此模式为刷切保留（出切即停机），无需设置后期人工交接。")));
+            else cycleStack.Children.Add(CommonGroup(prefix+"ManualHandoff","人工交接",()=>"历史记录（只读）",Note("历史模式已停用，仅支持只读查看。")));
             // Cut-only plans have no race tab. In two-step plans this is the
             // screening step's budget, separate from the career calendar.
             if(kind=="cut")cycleStack.Children.Add(RaceRetry(options,settings,kind,prefix));
@@ -592,7 +592,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
             if(singleCustomRacesNode||section=="mid_skills")
                 Children.Add(new Border{Name=prefix+"Options",Child=body});
             else
-                Children.Add(SettingsExpander(prefix+"Options",(kind=="cut"?"前期刷切配置":"自动育成配置")+" · "+id,body,true));
+                Children.Add(SettingsExpander(prefix+"Options",(kind=="cut"?"历史配置（只读）":"自动育成配置")+" · "+id,body,true));
             return;
         }
         body.Name=prefix+"CommonSettings";
@@ -614,7 +614,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
             var careerOpts=ReadObject(ReadObject(policies,careerPid),"career_options");
             strategy.Children.Add(ManualHandoff(careerOpts,prefix));
         }
-        else strategy.Children.Add(CommonGroup(prefix+"ManualHandoff","人工交接",()=>"出切即停机保留",Note("此模式为刷切保留（出切即停机），无需设置后期人工交接。")));
+        else strategy.Children.Add(CommonGroup(prefix+"ManualHandoff","人工交接",()=>"历史记录（只读）",Note("历史模式已停用，仅支持只读查看。")));
         strategy.Children.Add(RaceScheduleLink(options,kind,prefix));
         strategy.Children.Add(SkillLearningLink(options,kind,prefix));
         var equipmentStart=dirtyFieldDots.Count;
@@ -646,7 +646,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
             advanced.Children.Add(Check(settings,"setup_confirmed","确认后续重开使用本配置的角色和配卡",prefix));
             var extra=new StackPanel{Spacing=10};extra.Children.Add(Check(settings,"restart_after_character_cut_miss","专属小切事件确认未获得后重开",prefix));extra.Children.Add(Check(settings,"restart_after_training_failure","明确训练失败后重开",prefix));
             extra.Children.Add(Text(settings,"fallback_interval_turns","每几回合补查",prefix));
-            advanced.Children.Add(SettingsExpander(prefix+"CutAdvanced","刷切判定与重开偏好",extra,gutter:true));
+            advanced.Children.Add(SettingsExpander(prefix+"CutAdvanced","历史配置（只读）",extra,gutter:true));
         }
         equipment.Children.Add(Section(prefix+"AdvancedRunSettings","更多运行参数",advanced,gutter:true));
         var equipmentFieldsDirty=DirtyCountSince(equipmentStart);

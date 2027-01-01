@@ -9,9 +9,9 @@ import uuid
 import cv2
 import numpy as np
 
-from core.auto_trainer.cut_farming import atomic_json
-from core.cut_portable_runtime import portable_root,device_ports,screenshot_output_allowed
-from core.auto_trainer.cut_training_freeze_recovery import PACKAGE
+from core.auto_trainer.atomic_io import atomic_json
+from core.portable_runtime import portable_root,device_ports,screenshot_output_allowed
+from core.auto_trainer.training_freeze_recovery import PACKAGE
 from core.auto_trainer.frame_safety import FrameSafetyAnalyzer
 from core.auto_trainer.larc_calendar import LAST_TRAINING_DAY,period_at,period_ordinal
 from core.auto_trainer.main_menu_state_provider import provide_main_menu_state

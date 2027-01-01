@@ -42,7 +42,7 @@ def _ensure_pacer_backend_path() -> None:
 
 _ensure_pacer_backend_path()
 
-from core.auto_trainer import cut_farming, cut_restart_route, larc_adaptation, larc_manual_handoff, larc_ss_information_probe, race_clock_retry
+from core.auto_trainer import atomic_io as cut_farming, ordinary_career_start as cut_restart_route, larc_adaptation, larc_manual_handoff, larc_ss_information_probe, race_clock_retry
 from core.auto_trainer.safe_advance import SafeAdvancePlanner
 from scripts import career_sieve_cycle, career_workflow_runtime, larc_ordinary_start, larc_same_account_reconnect, larc_umaa_host, ug_parent_one_turn_pipeline
 
@@ -241,8 +241,8 @@ class OvernightCycleSixFixesTests(unittest.TestCase):
             ]
             with (
                 patch.object(SafeAdvancePlanner, "_continue_training_modal_button", return_value=(500, 900)),
-                patch("core.auto_trainer.cut_condition_probe._default_ocr_reader") as mock_reader,
-                patch("core.auto_trainer.cut_condition_probe.ocr_tokens", return_value=tp_tokens),
+                patch("core.auto_trainer.ability_ocr_probe._default_ocr_reader") as mock_reader,
+                patch("core.auto_trainer.ability_ocr_probe.ocr_tokens", return_value=tp_tokens),
                 patch.object(
                     larc_ordinary_start,
                     "analyze_restart_frame",
@@ -262,8 +262,8 @@ class OvernightCycleSixFixesTests(unittest.TestCase):
             ]
             with (
                 patch.object(SafeAdvancePlanner, "_continue_training_modal_button", return_value=(520, 900)),
-                patch("core.auto_trainer.cut_condition_probe._default_ocr_reader") as mock_reader,
-                patch("core.auto_trainer.cut_condition_probe.ocr_tokens", return_value=cont_tokens),
+                patch("core.auto_trainer.ability_ocr_probe._default_ocr_reader") as mock_reader,
+                patch("core.auto_trainer.ability_ocr_probe.ocr_tokens", return_value=cont_tokens),
                 patch.object(
                     larc_ordinary_start,
                     "analyze_restart_frame",
@@ -445,7 +445,7 @@ class OvernightCycleSixFixesTests(unittest.TestCase):
                     patch.object(cut_restart_route.SafeAdvancePlanner, "_looks_like_white_loading_tips", return_value=False),
                     patch.object(cut_restart_route.SafeAdvancePlanner, "_received_login_reward_skip_point", return_value=skip_pt),
                 ):
-                    return cut_restart_route.analyze_restart_frame(
+                    return cut_restart_route.analyze_ordinary_start_frame(
                         frame_path, config=dummy_cfg, phase="setup", check_start_tp=False
                     )
 
@@ -560,7 +560,7 @@ class OvernightCycleSixFixesTests(unittest.TestCase):
                         patch.object(cut_restart_route, "ocr_tokens", return_value=tokens),
                         patch.object(cut_restart_route, "button_boxes", return_value=[]),
                     ):
-                        observed = cut_restart_route.analyze_restart_frame(path, config=cfg, phase="setup", check_start_tp=False)
+                        observed = cut_restart_route.analyze_ordinary_start_frame(path, config=cfg, phase="setup", check_start_tp=False)
                     self.assertEqual(observed["state"], "dismiss_home_popup")
                     self.assertEqual(observed["popup_kind"], "login_reward_skip")
                     self.assertEqual(observed["center"], list(skip))

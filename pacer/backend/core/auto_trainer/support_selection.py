@@ -18,7 +18,7 @@ def _leaf(name, path):
 @lru_cache(maxsize=1)
 def support_api():
     root = Path(__file__).resolve().parents[2]
-    from core.cut_portable_runtime import portable_root
+    from core.portable_runtime import portable_root
     d1=portable_root()
     if d1 is None:
         driver = json.loads((root / 'config/larc_skill_driver.json').read_text(encoding='utf-8-sig'))
@@ -200,7 +200,7 @@ class SupportPreparation:
             return None
         observed = {'page': page, 'actions': {}, 'support_full': False}
         if self.ocr is None:
-            from core.auto_trainer.cut_condition_probe import _default_ocr_reader
+            from core.auto_trainer.ability_ocr_probe import _default_ocr_reader
             ocr = _default_ocr_reader()._get_engine()
         else:
             ocr = self.ocr
@@ -208,7 +208,7 @@ class SupportPreparation:
         if observed['page'] == 'support_deck':
             if not self.owned and any(word in text for word in ('请选择协助卡','请选择辅助卡','请选择支援卡','自有卡未编成','未编成协助卡')):
                 return {'state':'unknown','reason':'support_self_cards_missing'}
-            from core.auto_trainer.cut_setup_observation import support_slot_observation
+            from core.auto_trainer.setup_observation import support_slot_observation
             slots=support_slot_observation(image,tokens)
             observed['support_slots']=slots
             observed['owned_support_full']=slots['owned_full']

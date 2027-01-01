@@ -21,7 +21,7 @@ if os.environ.get("UMA_CUT_PORTABLE_ROOT"):
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         module.enable_unicode_image_paths()
     else:
-        from core.cut_portable_runtime import enable_unicode_image_paths
+        from core.portable_runtime import enable_unicode_image_paths
         enable_unicode_image_paths()
 '''
 

@@ -4,7 +4,7 @@ import re
 import cv2
 import numpy as np
 
-from core.auto_trainer.cut_condition_probe import ocr_tokens
+from core.auto_trainer.ability_ocr_probe import ocr_tokens
 
 
 TITLES={'回复训练值','恢复训练值','回复TP','恢复TP'}
@@ -186,7 +186,7 @@ def _use_enabled(image,center,boxes):
 
 
 def _minimum_is_set(image,tokens,boxes):
-    from core.auto_trainer.cut_restart_route import visible_control
+    from core.auto_trainer.setup_ui_controls import visible_control
     center=visible_control(tokens,boxes,{'最小'})
     if center is None:return False
     containing=[b for b in boxes if b[0]<=center[0]<b[0]+b[2] and b[1]<=center[1]<b[1]+b[3]]
@@ -215,7 +215,7 @@ def tp_resource_shortage(tokens,boxes,*,selected_resource_kind):
     carrots=any(term in text for term in ('宝石不足','萝卜不足','胡萝卜不足','所持宝石不足','所持萝卜不足'))
     kind='carrots' if carrots else 'tp_items' if medicine else None
     if kind is None or selected_resource_kind not in (None,kind):return None
-    from core.auto_trainer.cut_restart_route import visible_control
+    from core.auto_trainer.setup_ui_controls import visible_control
     center=visible_control(tokens,boxes,{'取消','关闭','返回'})
     if center is None and not any(term in text for term in ('购买','商城','充值','支付')):
         center=visible_control(tokens,boxes,{'确定','确认','OK'})
@@ -238,7 +238,7 @@ def analyze_tp_controls(image,*,foreground,remaining,selected_resource_kind=None
                         medicine_enabled=True,carrots_enabled=True,refill_selection=None,unavailable_resources=(),boxes=None):
     tokens=foreground['tokens'];result={'state':'unknown','reason':foreground.get('reason','refill_page_unrecognized')}
     if not tokens:return result
-    from core.auto_trainer.cut_restart_route import button_boxes,visible_control
+    from core.auto_trainer.setup_ui_controls import button_boxes, visible_control
     x0,y0,x1,y1=foreground['bbox']
     boxes=[b for b in (button_boxes(image) if boxes is None else boxes)
         if x0<=b[0] and y0<=b[1] and b[0]+b[2]<=x1 and b[1]+b[3]<=y1]

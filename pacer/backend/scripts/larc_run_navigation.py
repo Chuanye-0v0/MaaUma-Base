@@ -43,7 +43,7 @@ def _observe_events(hooks, ctx, report, path, summary, *, post_action):
 
 
 def _make_transition_probe(hooks, ctx):
-    from core.cut_portable_runtime import portable_root, device_ports
+    from core.portable_runtime import portable_root, device_ports
     from scripts.larc_transition_probe import CareerTransitionProbe
     if portable_root() is not None:
         if ctx.port not in device_ports():

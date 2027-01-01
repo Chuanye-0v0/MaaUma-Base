@@ -225,7 +225,7 @@ RUNTIME_CONTRACTS = {
         ),
         "78be2165991bbc6a3e41962c52f1e067a339178d64a77df98c64c93b987f9c65",
     ),
-    "core.auto_trainer.cut_stop_diagnostic": (
+    "core.auto_trainer.stop_diagnostic": (
         (
             "FOLDER MAX_IMAGE_BYTES MAX_RECENT_AGE_SECONDS Path base64 cv2 datetime hashlib json math np re subprocess time "
             "timezone "

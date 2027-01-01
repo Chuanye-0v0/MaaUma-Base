@@ -76,7 +76,7 @@ def _summary(value):
 
 
 def dispatch(root,value):
-    from desktop.cut_support_client import request,result,SupportError
+    from desktop.pacer_support_client import request,result,SupportError
     action=value.get('action')
     try:
         if action=='scoring_list':

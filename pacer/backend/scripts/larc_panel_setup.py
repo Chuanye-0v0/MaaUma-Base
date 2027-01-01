@@ -263,7 +263,7 @@ def update_goal(run_root, targets, *, strategy=None, failure_limit=None, early_s
 
 
 def create_panel_run(*, device_port, targets, runs_dir=None, strategy="baseline", failure_limit=25, mei_breaks=None, with_ramonu=False, early_skill_allowlist=None, arc_policy=None, strategy_refinement=True, training_balance_v2=None, larc_policy=None, task_mode="career", mid_skill_learning=None,support_profile=None,race_retry=None,running_style=None,race_running_styles=None,custom_races=None):
-    from core.cut_portable_runtime import device_ports
+    from core.portable_runtime import device_ports
     if device_port not in device_ports():
         raise ValueError("请选择面板中的 MuMu 设备。")
     if type(strategy_refinement) is not bool:

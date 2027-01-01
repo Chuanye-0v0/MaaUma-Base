@@ -19,7 +19,7 @@ def parser(request):
         if request.param == "backend":
             from core import tp_refill_perception as tp
         else:
-            from core.auto_trainer import cut_tp_refill as tp
+            from core.auto_trainer import tp_refill as tp
         yield tp
 
 
@@ -90,7 +90,7 @@ def test_existing_budget_and_no_repeat(parser):
 
 def test_full_page_fallback_and_scaled_coordinates(tmp_path):
     with backend_imports(ROOT / "pacer/backend"):
-        from core.auto_trainer import cut_restart_route as route
+        from core.auto_trainer import ordinary_career_start as route
         image, foreground, boxes = menu()
         path = tmp_path / "tp.png"
         cv2.imencode(".png", cv2.resize(image, (1440, 2560)))[1].tofile(str(path))
@@ -100,5 +100,5 @@ def test_full_page_fallback_and_scaled_coordinates(tmp_path):
               patch.object(route, "button_boxes", return_value=boxes),
               patch.object(route, "connecting_overlay_visible", return_value=False),
               patch.object(route, "career_comic_loading_visible", return_value=False)):
-            result = route.analyze_restart_frame(path, config=config, phase="refill", support_start_verified=True)
+            result = route.analyze_ordinary_start_frame(path, config=config, phase="refill", support_start_verified=True)
         assert result["state"] == "choose_tp_item" and result["center"] == [1220, 642]

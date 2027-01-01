@@ -9,13 +9,13 @@ import os
 import cv2
 import numpy as np
 
-from core.auto_trainer.cut_farming import atomic_json
+from core.auto_trainer.atomic_io import atomic_json
 from core.auto_trainer.main_menu_state_provider import provide_main_menu_state
 from scripts.larc_continuation_collect import read, bond_facts_from_pages
 
 
 def supporter_points(image, *, reader=None):
-    from core.auto_trainer.cut_condition_probe import ocr_tokens
+    from core.auto_trainer.ability_ocr_probe import ocr_tokens
     small = cv2.resize(image, (720, 1280))
     tokens = ocr_tokens(small[:600, :260], reader)
     labels = [t for t in tokens if re.sub(r'\s+', '', t['text']) in {'协助者积分', '協助者積分'}]
@@ -284,7 +284,7 @@ def read_surface_aptitudes(image, tokens, *, rank_reader=None):
 
 
 def inspect_aptitudes(ctx, output, *, frames=None, token_reader=None, sleeper=time.sleep, required_keys=None):
-    from core.auto_trainer.cut_condition_probe import locate_ability_button, ocr_tokens
+    from core.auto_trainer.ability_ocr_probe import locate_ability_button, ocr_tokens
     from core.execution_frames import ExecutionFrames
     from core.native_capture_adb import adb_for_capture
     frames = frames or ExecutionFrames(adb_for_capture(ctx.port))

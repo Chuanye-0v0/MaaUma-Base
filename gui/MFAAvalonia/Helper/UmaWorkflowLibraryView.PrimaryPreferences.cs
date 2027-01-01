@@ -54,7 +54,7 @@ public sealed partial class UmaWorkflowLibraryView
         }
         if (templateId is "cut_preserve" or "cut_then_career" || templateId.StartsWith("cut", StringComparison.OrdinalIgnoreCase))
             return "cut";
-        if (selectedModeName?.Contains("刷切", StringComparison.Ordinal) == true)
+        if (selectedModeName?.Contains("历史模式", StringComparison.Ordinal) == true)
             return "cut";
         return "career";
     }

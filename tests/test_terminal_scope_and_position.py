@@ -36,6 +36,29 @@ def test_tight_grade_crops_are_not_a_vote_against_existing_readings(session):
     assert call(['C','C']) is None
 
 
+@pytest.mark.parametrize('row,wide,icon,ok', [
+    ('', ['后追B','后追B'], 'B', True),
+    ('', ['后追B','后追C'], 'B', False),
+    ('', ['后追B',''], 'B', False),
+    ('', ['后追B','后追B'], 'E', False),
+    ('', ['居中B','居中B'], 'B', False),
+    ('后追C', [], 'B', False),
+    ('先行B', [], 'B', False),
+    ('后追B', [], 'B', True),
+])
+def test_terminal_identity_rechecks_only_an_unreadable_line(session, row, wide, icon, ok):
+    from core.career_runtime.skills import terminal_identity
+    from unittest.mock import Mock
+    page = SimpleNamespace(im=np.zeros((1280,720,3),np.uint8),has=lambda *_:True)
+    first = ['领跑G','跟前C','居中A',row,'G','C','A',icon]
+    eyes = SimpleNamespace(read=Mock(side_effect=[first,wide]))
+    assert terminal_identity(eyes,page,'菱奇宝') == (IDENTITY if ok else None)
+    assert eyes.read.call_count == (2 if not row else 1)
+    if not row:
+        _, boxes, threshold = eyes.read.call_args.args
+        assert len(boxes)==2 and boxes[0]!=boxes[1] and threshold>=.90
+
+
 def test_pre_input_identity_retry_must_match_every_capture(session,tmp_path):
     root=tmp_path/'learn'
     folder=root/'skills/batch_001'

@@ -309,7 +309,7 @@ public static class PacerPurity
         {
             var stepId = (string?)node["id"] ?? "";
             var kind = (string)node["kind"]!;
-            var label = (string?)node["label"] ?? (kind == "cut" ? "前期刷切" : "养完育成");
+            var label = (string?)node["label"] ?? (kind == "cut" ? "历史记录" : "养完育成");
             var policyId = (string?)node["policy"] ?? "default";
             var policy = policies?[policyId] as JObject;
             var options = ResolveOptionsNode(policy, kind);

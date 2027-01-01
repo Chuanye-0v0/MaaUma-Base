@@ -121,11 +121,11 @@ def test_refill_needs_actual_entry(tp):
 
 @pytest.mark.parametrize('enabled', [True, False])
 def test_drink_button_not_tiny_count_controls_fallback(tp,monkeypatch,enabled):
-    from core.auto_trainer import cut_tp_refill as reader, cut_restart_route as route
+    from core.auto_trainer import tp_refill as reader, setup_ui_controls as controls
     from test_tp_refill_rows import menu
     image, foreground, boxes = menu(stock=False)
     monkeypatch.setattr(reader, '_foreground', lambda *_:foreground)
-    monkeypatch.setattr(route, 'button_boxes', lambda _:boxes)
+    monkeypatch.setattr(controls, 'button_boxes', lambda _:boxes)
     monkeypatch.setattr(reader, '_use_enabled', lambda _,center,boxes: enabled or center[1] < 250)
     answer=tp.recognize(image,None,tp.freeze(PREF),{})
     assert answer['state']==('choose_tp_item' if enabled else 'choose_tp_carrots')
@@ -262,8 +262,8 @@ def _make_page_with_labels(entries):
 @pytest.mark.parametrize('shortage', ['1', '15', '30'])
 def test_split_cn_tp_shortage_modal_budgeted_and_disabled(tp, monkeypatch, shortage):
     from core.career_runtime.portrait import PortraitCareer
-    from core.auto_trainer import cut_tp_refill as reader, cut_restart_route as route
-    from core.auto_trainer import cut_condition_probe as probe
+    from core.auto_trainer import tp_refill as reader, setup_ui_controls as controls
+    from core.auto_trainer import ability_ocr_probe as probe
     entries = [
         ('确认', 320, 400, 390),
         ('养成所需', 180, 310, 560),
@@ -289,8 +289,8 @@ def test_split_cn_tp_shortage_modal_budgeted_and_disabled(tp, monkeypatch, short
     assert tp.is_tp_prompt(checked)
     monkeypatch.setattr(reader, '_foreground', lambda *_: None)
     monkeypatch.setattr(probe, 'ocr_tokens', lambda *_: page_obj.info['tokens'])
-    monkeypatch.setattr(route, 'button_boxes', lambda _: [(430, 790, 180, 60)])
-    monkeypatch.setattr(route, 'visible_control', lambda *_: (520, 820))
+    monkeypatch.setattr(controls, 'button_boxes', lambda _: [(430, 790, 180, 60)])
+    monkeypatch.setattr(controls, 'visible_control', lambda *_: (520, 820))
     recognized = tp.recognize(None, None, c.tp_left, {})
     assert recognized == {'state': 'open_tp_refill', 'center': (520, 820)}
 

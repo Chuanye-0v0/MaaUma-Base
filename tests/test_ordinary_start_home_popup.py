@@ -1,7 +1,8 @@
-"""Regression tests for home/setup popup dismissal in cut_restart_route."""
+"""Regression tests for home/setup popup dismissal in ordinary_career_start."""
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -9,7 +10,11 @@ import cv2
 import numpy as np
 import pytest
 
-from core.auto_trainer import cut_restart_route as route
+_PACER_BACKEND = Path(__file__).resolve().parents[1] / "pacer/backend"
+if str(_PACER_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_PACER_BACKEND))
+
+from core.auto_trainer import ordinary_career_start as route
 
 
 def _tok(text: str, bbox: list[int], confidence: float = 0.99) -> dict:
@@ -29,9 +34,9 @@ def dummy_config() -> SimpleNamespace:
     return SimpleNamespace(
         max_tp_items=5,
         max_carrots=0,
-        discard_found_for_validation=False,
-        trainee_variant_id="103102",
+        character_id="103102",
         character_name="艾尼斯风神",
+        validation_character_name="艾尼斯风神",
     )
 
 
@@ -39,13 +44,14 @@ def _run(frame_path: Path, dummy_config: SimpleNamespace, tokens: list[dict], bo
     with (
         patch.object(route, "connecting_overlay_visible", return_value=False),
         patch.object(route, "career_comic_loading_visible", return_value=False),
+        patch.object(route, "setup_ocr", return_value=(tokens, tokens)),
         patch.object(route, "ocr_tokens", return_value=tokens),
         patch.object(route, "button_boxes", return_value=boxes),
-        patch.object(route, "_home_hud_verified", return_value=True),
+        patch.object(route, "home_hud_verified", return_value=True),
         patch.object(route, "global_home_portal_point", return_value=None),
         patch.object(route.SafeAdvancePlanner, "_looks_like_white_loading_tips", return_value=False),
     ):
-        return route.analyze_restart_frame(frame_path, config=dummy_config, phase=phase, check_start_tp=False)
+        return route.analyze_ordinary_start_frame(frame_path, config=dummy_config, phase=phase, check_start_tp=False)
 
 
 def test_real_activity_confirm_modal_dismissed(synthetic_frame: Path, dummy_config: SimpleNamespace):
@@ -125,7 +131,7 @@ def test_enhance_page_with_floating_badge_not_misclassified_as_popup(synthetic_f
     boxes = [(40, 1020, 120, 80)]
     res = _run(synthetic_frame, dummy_config, tokens, boxes)
     assert res["state"] == "unknown"
-    assert res["reason"] == "restart_page_unrecognized"
+    assert res["reason"] == "ordinary_start_page_unrecognized"
 
 
 def test_real_notice_modal_dismissed(synthetic_frame: Path, dummy_config: SimpleNamespace):

@@ -6,7 +6,7 @@ import re
 import time
 import unicodedata
 
-from core.auto_trainer.cut_farming import atomic_json
+from core.auto_trainer.atomic_io import atomic_json
 
 SCHEMA_VERSION = "larc.classic_arc_result.v1"
 CLASSIC_ARC_RESULT_PATH = "session/larc_classic_arc_result.json"

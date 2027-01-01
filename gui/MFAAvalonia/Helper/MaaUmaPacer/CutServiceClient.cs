@@ -25,12 +25,12 @@ internal sealed class CutServiceClient(string root,string? pythonOverride=null,
 {
     private readonly SemaphoreSlim gate=new(1,1);
 
-    public Task<JObject> Request(JObject request)=>Run("cut_support_client.py",null,request);
+    public Task<JObject> Request(JObject request)=>Run("pacer_support_client.py",null,request);
     public Task<JObject> Feedback(JObject request,Action<JObject>? progress=null,CancellationToken cancellationToken=default)
     {
         var action=(string?)request["action"];
         var script=action switch {
-            "submit_feedback"=>"cut_support_client.py",
+            "submit_feedback"=>"pacer_support_client.py",
             "submit_runtime_stop_report"=>"submit_runtime_stop_report.py",
             "submit_career_review"=>"submit_career_review.py",
             _=>throw new InvalidOperationException("不支持此上传操作。")

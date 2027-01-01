@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import re
-from core.auto_trainer.ace_graduation import normalize_ace_cycle
+from core.career_workflow import normalize_ace_cycle
 from core.career_execution_guard import PUBLIC_PURPOSES as CAREER_PURPOSES
 from core.shared_skill_list import cut_mid_key
 from core.career_workflow import (

@@ -53,7 +53,7 @@ public sealed partial class UmaContinuationOptions
         }
 
         public void SetMode(bool allowRestart, bool aceCycle) =>
-            editor.SetMode(allowRestart, aceCycle ? "放弃本局并重开下一把" : "结束本局后回刷切");
+            editor.SetMode(allowRestart, aceCycle ? "已停用（仅保留暂停）" : "已停用（仅保留暂停）");
 
         public JObject Read(bool validate)
         {
@@ -76,7 +76,7 @@ public sealed partial class UmaContinuationOptions
         private readonly TextBox minimum = Input("1", "最低达标项数");
         private readonly StackPanel conditionPanel = new() { Spacing = 8 };
         private readonly List<ConditionRow> rows = new();
-        private readonly ComboBox onFail = Choice(PauseLabel, "结束本局后回刷切");
+        private readonly ComboBox onFail = Choice(PauseLabel, "已停用（仅保留暂停）");
         private bool allowRestartFlag = true;
         private readonly Control combineRow, minimumRow;
         private readonly Control? failureRow;

@@ -166,7 +166,10 @@ public sealed partial class UmaPacerView
             var presets = response[otherMode + "_presets"] as JObject;
             var selectedId = (int?)presets?["selected_id"] ?? presetId;
             other = (presets?["slots"] as JArray)?.OfType<JObject>().FirstOrDefault(row => (int?)row["id"] == selectedId)?["settings"] as JObject;
-            if(other == null)throw new InvalidOperationException("另一模式的运行配置尚未读取，工作流未覆盖原设置。请先在运行总览读取配置后重试。");
+            if(other == null) {
+                if(otherMode == "cut") other = new JObject();
+                else throw new InvalidOperationException("另一模式的运行配置尚未读取，工作流未覆盖原设置。请先在运行总览读取配置后重试。");
+            }
         }
         return new JObject { ["default"] = new JObject { ["career_options"] = IsCut ? other.DeepClone() : current, ["cut_options"] = IsCut ? current : other.DeepClone() } };
     }

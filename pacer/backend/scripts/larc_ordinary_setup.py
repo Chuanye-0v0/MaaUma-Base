@@ -103,7 +103,7 @@ def save_ordinary_setup(root, progress, setup):
 
 def save_opening_support_observation(ctx, setup, observation):
     """Reuse U2's support facts, not its minimum filters or old-deck facts."""
-    from core.auto_trainer.cut_support_selection import actual_borrow_profile, actual_deck_profile
+    from core.auto_trainer.support_selection import actual_borrow_profile, actual_deck_profile
     from core.auto_trainer.run_support_profile import load_profile, save_profile, merge_observation, SCHEMA
     if not observation:
         return

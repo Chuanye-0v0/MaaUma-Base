@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from core.auto_trainer.ace_graduation import normalize_ace_cycle
+from core.career_workflow import normalize_ace_cycle
 from core.career_execution_guard import require_document, require_mode
 from core.career_workflow import (
     ACE_CYCLE_MODE,

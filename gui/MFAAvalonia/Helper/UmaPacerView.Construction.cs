@@ -33,7 +33,7 @@ public sealed partial class UmaPacerView
         this.pacerCenter=pacerCenter;
         this.standaloneCutProfiles=standaloneCutProfiles && (fixedMode=="cut" || pacerCenter);
         midSkillLearning.SetPresetSaveAvailable(this.standaloneCutProfiles);
-        if(pacerCenter)mode.ItemsSource=new[]{"自动育成","刷切筛选"};
+        if(pacerCenter)mode.ItemsSource=new[]{"自动育成","历史模式（只读）"};
         mode.SelectedIndex = fixedMode == "cut" ? 1 : 0;
         displayedModeIndex=mode.SelectedIndex;
         mode.IsEnabled = fixedMode == null;
@@ -79,7 +79,7 @@ public sealed partial class UmaPacerView
             Grid.SetRow(top,1); root.Children.Add(top);
         }
 
-        configuration.Children.Add(Label(pacerCenter ? "下次开始使用的配置" : this.standaloneCutProfiles ? "刷切配置" : "运行配置", 18));
+        configuration.Children.Add(Label(pacerCenter ? "下次开始使用的配置" : this.standaloneCutProfiles ? "历史配置" : "运行配置", 18));
         if(this.standaloneCutProfiles) {
             configuration.IsEnabled=false;
             presetRow.Children.Add(presetSlots);Grid.SetColumn(savePreset,1);presetRow.Children.Add(savePreset);
@@ -157,7 +157,7 @@ public sealed partial class UmaPacerView
             if(CutCharacter is { Manual:false } selected)cutName.Text=selected.CharacterName;
             cutDiscardFound.IsEnabled=CutCharacter?.CutPreset!=true;
             if(CutCharacter?.CutPreset==true)cutDiscardFound.IsChecked=false;
-            cutCharacterHint.Text=CutCharacter?.CutPreset==true ? "使用本角色的刷切事件预设。" : "使用通用状态检查进行流程验证。";
+            cutCharacterHint.Text=CutCharacter?.CutPreset==true ? "历史配置（只读）" : "使用通用状态检查进行流程验证。";
             if(this.standaloneCutProfiles)cutCharacterHint.Text+=" 请与游戏当前角色保持一致。";
         }
         cutCharacter.SelectionChanged += (_,_) => CharacterChanged();
@@ -181,15 +181,13 @@ public sealed partial class UmaPacerView
         cutOptions.Children.Add(resources);
         cutOptions.Children.Add(Label("优先能量饮料30；药用完后才用允许的萝卜。0 表示不使用，不充值。",12));
         cutOptions.Children.Add(cutConfirmed);
-        cutOptions.Children.Add(Label(this.standaloneCutProfiles ? "当前局计入本轮第1次；初级12月下无切则重开，确认有切立即保留并停止。" : "首局由你配好；初级12月下无切则弃养重开，确认有切立即保留并停止。",12));
+        cutOptions.Children.Add(Label(this.standaloneCutProfiles ? "当前局计入本轮第1次；初级12月下无切则重开，确认有切立即保留并停止。" : "首局由你配好；初级12月下无切则停止重开，确认有切立即保留并停止。",12));
         var cutAdvanced=new StackPanel { Spacing=9, Margin=new Thickness(0,10,0,0) };
-        cutAdvanced.Children.Add(Field("查切方式",cutCheckMode));
-        cutAdvanced.Children.Add(Field("每几回合补查（0 关闭周期补查）",cutInterval));
-        cutOptions.Children.Add(cutCharacterMiss);
-        cutOptions.Children.Add(new TextBlock {Text="仅在已确认走完当前服装的专属小切事件后检查；有切保留，未知结果不弃养。通用切不触发提前重开。",TextWrapping=TextWrapping.Wrap});
-        cutOptions.Children.Add(cutTrainingFailure);
-        cutOptions.Children.Add(Label("出现明确训练失败事件时，处理选项后重开；计入本轮次数，沿用补给额度。",12));
-        cutAdvanced.Children.Add(cutDebutRetry); cutAdvanced.Children.Add(cutRetain); cutAdvanced.Children.Add(cutDiscardFound);
+        var cutCheckRow=Field("检查方式",cutCheckMode); cutCheckRow.IsVisible=false; cutAdvanced.Children.Add(cutCheckRow);
+        var cutIntervalRow=Field("每几回合补查（0 关闭周期补查）",cutInterval); cutIntervalRow.IsVisible=false; cutAdvanced.Children.Add(cutIntervalRow);
+        cutCharacterMiss.IsVisible=false; cutOptions.Children.Add(cutCharacterMiss);
+        cutTrainingFailure.IsVisible=false; cutOptions.Children.Add(cutTrainingFailure);
+        cutDebutRetry.IsVisible=false; cutAdvanced.Children.Add(cutDebutRetry); cutAdvanced.Children.Add(cutRetain); cutDiscardFound.IsVisible=false; cutAdvanced.Children.Add(cutDiscardFound);
         cutDiscardFound.IsCheckedChanged+=(_,_)=>ApplyModePresentation();
         if(pacerCenter) {
             var notifications=new Button {Content="前往系统设置 · 消息推送"};
@@ -211,7 +209,7 @@ public sealed partial class UmaPacerView
             };
         } else cutAdvanced.Children.Add(PathField("PushPlus 令牌文件（可选）",cutTokenFile,false));
         if(!this.standaloneCutProfiles)cutAdvanced.Children.Add(PathField("复用目标和配卡资料（可选）",cutTemplate,true));
-        cutOptions.Children.Add(new Expander { Header="查切、通知与记录设置", Content=cutAdvanced });
+        cutOptions.Children.Add(new Expander { Header="通知与记录设置", Content=cutAdvanced });
         aiStatus.RequestAsync=request=>bridge.Request(request);
         aiSection=new Expander {Name="PacerAiSection",Header="AI 决策 · 测试版",
             Content=new StackPanel {Spacing=16,Children={aiOptions,aiStatus}},IsVisible=false};
@@ -417,7 +415,7 @@ public sealed partial class UmaPacerView
         midSkillLearning.SaveRequested=async()=> {
             await SavePreset();
             midSkillLearning.SetSavedMessage(commandError==null
-                ? $"{(IsCut?"刷切筛选":"自动育成")} · 配置{presetId}已保存，下次开始生效；续跑沿用原局配置。"
+                ? $"{(IsCut?"历史模式（只读）":"自动育成")} · 配置{presetId}已保存，下次开始生效；续跑沿用原局配置。"
                 : "保存未完成："+commandError);
         };
         midSkillLearning.Changed+=()=> {

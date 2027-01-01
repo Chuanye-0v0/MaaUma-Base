@@ -51,12 +51,7 @@ def execute_pipeline(career, turn_state):
         career_main = current_marker(ctx, turn)
         if career_main is not None:
             turn_args._larc_career_joint_main = career_main
-        sieve_capture = {}
-        if sieve_ready_evidence is not None:
-            sieve_capture['larc_ss_sieve_pre_action'] = lambda capture: hooks._ss_sieve_from_capture(
-                ctx, turn_args, capture, turn_state.sieve_config, sieve_ready_evidence, summary)
         turn_state.report, turn_state.code = hooks.run_pipeline(turn_args, training_parser=career.parser,
-            **sieve_capture,
             **({"larc_fan_plan": fan_ss_plan} if fan_ss_plan is not None else {}),
             **({"larc_friend_outing": outing} if outing is not None else {}),
             **({"larc_supporter_goal": supporter_goal} if supporter_goal is not None else {}),

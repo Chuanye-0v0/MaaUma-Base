@@ -22,7 +22,7 @@ def _load_session():
 
 
 @pytest.mark.parametrize("case", ["verified","wrong_pt","purchase","ledger","retry","wrong_page","confirmation"])
-def test_reverse_row_missing_after_selection_has_one_verified_forward_path(tmp_path,case):
+def test_reverse_row_missing_after_selection_has_one_verified_forward_path(tmp_path,case,monkeypatch):
     from unittest.mock import Mock, patch
     from _backend_isolation import backend_imports
     with backend_imports(PACER), patch("time.sleep"):
@@ -40,19 +40,21 @@ def test_reverse_row_missing_after_selection_has_one_verified_forward_path(tmp_p
         fail=dict(schema_version="uma.autonomous_skill_purchase_preflight.v1", tap_count=2,
                   stop_reason="planned_row_identity_mismatch:cn:开始行动", confirmation_opened=case=="confirmation",
                   purchase_may_have_occurred=case=="purchase", selection_ledger_path="path" if case=="ledger" else None)
+        selected=dict(confirmation_opened=True,stop_reason="confirmation_opened")
         api=NS(prepare=Mock(return_value=prepared),apply_race_preference=lambda *_:prepared,
                validate=lambda *_:(True,None),canonical_plan_sha256=lambda *_:"forward",token="offline",
-               select=Mock(side_effect=[fail,dict(confirmation_opened=True,stop_reason="confirmation_opened")]),
-               complete=Mock(return_value=dict(ok=True,remaining_skill_points=2911)))
+               select=Mock(side_effect=[fail,selected]),complete=Mock())
         empty=dict(page="other" if case=="wrong_page" else "skills",endpoint="offline",actions={},
                    skill_cart_disabled=True,current_skill_points=3630 if case=="wrong_pt" else 3631)
         staged=dict(empty,page="skills",current_skill_points=3046,skill_cart_disabled=False,
                     actions=dict(reset_skill_selection=dict(point=[92,870])))
-        dev=Mock()
+        batch=tmp_path/"learn/s/batch_001"
+        tx=batch/"transaction"
+        dev=Mock(skill_run_root=tmp_path/"learn",output_dir=batch/"capture")
         dev.capture.side_effect=[staged]+[empty]*5
         report={}
         def invoke():
-            return worker._learn_race_skills(api,dev,tmp_path,dict(turn_id="t",policy={"max_purchase_count":24},
+            return worker._learn_race_skills(api,dev,tx,dict(turn_id="t",policy={"max_purchase_count":24},
                 external_skill_db_path="unused"),None,3631,expected_endpoint="offline",report_sink=report,
                 allow_cart_retry=case!="retry")
         if case!="verified":
@@ -62,13 +64,72 @@ def test_reverse_row_missing_after_selection_has_one_verified_forward_path(tmp_p
             if case in ("purchase","ledger","confirmation"):
                 assert not dev.command.called
             return
-        assert invoke()["ok"] and api.complete.call_count==1 and api.select.call_count==2
-        assert api.complete.call_args.args[2]==tmp_path/"selection_forward_after_reset_run"
+        # Run the installed bridge's real scope gate. Intercept only the downstream verification and input.
+        monkeypatch.setenv("UMA_PUBLIC_ENDPOINT","127.0.0.1:65535")
+        with backend_imports(PACER/"bridges/skills/backend"):
+            from core.autonomous_training import harvest_skills as harvest
+        root=tx/"selection_forward_after_reset_run"
+        (root/"live_capture").mkdir(parents=True)
+        selected.update(selection_ledger_path=store(root/"selection_ledger.json",{}),
+                        selection_ledger_frame_path=store(root/"live_capture/batch_001.png",{}))
+        store(root/"selection_checkpoint.json",{})
+        (tx/"confirmation").mkdir()
+        store(tx/"confirmation/final_confirmation_report.json",{})
+        api.complete=Mock(wraps=harvest.complete_harvest_selection)
+        with patch.object(harvest,"_issue_final_confirmation",return_value=dict(
+                child_plan_path=str(root/"issued/child.json"),confirmation_inputs={})) as issue, \
+             patch.object(harvest,"confirm_final_skill_learning",return_value=dict(
+                stop_reason="final_confirmation_probe_complete",final_confirmation_performed=True)) as confirm, \
+             patch.object(harvest,"close_and_return_harvest_selection",return_value=dict(
+                ok=True,remaining_skill_points=2911)) as close:
+            assert invoke()["ok"] and api.complete.call_count==1 and api.select.call_count==2
+            assert issue.call_count==confirm.call_count==close.call_count==1
+            assert issue.call_args.kwargs["project_root"]==confirm.call_args.kwargs["project_root"]==root
+            assert dev.command.call_count==1
+        assert api.complete.call_args.args[2]==root
         first,second=api.select.call_args_list
         assert first.kwargs["session_id"]!=second.kwargs["session_id"]
         forward=json.loads(Path(second.kwargs["plan_path"]).read_bytes())
         assert forward["selected_action_ids"]==ids and "reverse_scroll_shifts" not in forward
         assert report["selection_cart_resets"][0]["ok"]
+
+
+@pytest.mark.parametrize("backend",[BACKEND,PACER/"bridges/skills/backend"])
+def test_reset_forward_selection_scope_stays_in_current_batch(tmp_path,monkeypatch,backend):
+    from unittest.mock import Mock, patch
+    from _backend_isolation import backend_imports
+    monkeypatch.setenv("UMA_PUBLIC_ENDPOINT","127.0.0.1:65535")
+    with backend_imports(backend):
+        from core.autonomous_training import harvest_skills as harvest
+        run=tmp_path/"learn"
+        tx=run/"s/batch_002/transaction"
+        stale=run/"s/batch_001/transaction"
+        root=tx/"selection_forward_after_reset_run"
+        dev=Mock(skill_run_root=run,output_dir=tx.parent/"capture")
+        def selection(folder):
+            (folder/"live_capture").mkdir(parents=True,exist_ok=True)
+            for name in ("selection_checkpoint.json","selection_ledger.json","live_capture/batch_001.png"):
+                (folder/name).touch()
+            return dict(confirmation_opened=True,stop_reason="confirmation_opened",
+                        selection_ledger_path=str(folder/"selection_ledger.json"),
+                        selection_ledger_frame_path=str(folder/"live_capture/batch_001.png"))
+        current=selection(root)
+        old=selection(stale/root.name)
+        with patch.object(harvest,"_issue_final_confirmation",return_value={"stop_reason":"selection_artifacts_invalid"}) as issue, \
+             patch.object(harvest,"confirm_final_skill_learning") as confirm:
+            def invoke(batch,folder,receipt):
+                return harvest.complete_harvest_selection(dev,batch,folder,receipt,{"ok":False},90,3,None,"offline")
+            for batch,folder,receipt in [
+                    (tx,tx/(root.name+"_old"),selection(tx/(root.name+"_old"))),
+                    (tx,stale/root.name,old),(stale,stale/root.name,old),(tx,root,old),
+                    (tx,root,dict(current,selection_ledger_frame_path=old["selection_ledger_frame_path"])),
+                    (tx,root,dict(current,confirmation_opened=False))]:
+                assert invoke(batch,folder,receipt)["reason"]=="selection_outside_skill_batch"
+            issue.assert_not_called()
+            assert invoke(tx,root,current)["reason"]=="selection_artifacts_invalid"
+            issue.assert_called_once()
+            confirm.assert_not_called()
+            dev.command.assert_not_called()
 
 
 @pytest.mark.parametrize("size",[9,12])

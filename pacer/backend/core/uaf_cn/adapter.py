@@ -7,7 +7,7 @@ from ..career_batch import normalize
 
 
 def _owned(plan):
-    from ..auto_trainer.cut_support_selection import owned_plan
+    from ..auto_trainer.support_selection import owned_plan
     declared=dict(apply_owned_cards=True,source={'kind':'user_declared'},
                   cards=[dict(slot=i,card_id=n) for i,n in enumerate(plan['owned_ids'])])
     return owned_plan(declared,dict(plan,character_id=plan['uma_id']))

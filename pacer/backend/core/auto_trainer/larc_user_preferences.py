@@ -10,7 +10,7 @@ DEFAULTS={'numeric':1.,'bond':1.,'charge':1.,'gold_ship_bonus':0.,'mei_bonus':0.
 HEADS={'gold_ship':('gold_ship_bonus','黄金船'),'satake_mei':('mei_bonus','黄帽')}
 
 def feature_available(root=None):
-    from desktop.cut_package_profile import profile
+    from desktop.package_profile import profile
     return profile(root).get('decision_preferences') is True
 
 @lru_cache(maxsize=1)
@@ -133,7 +133,7 @@ def panel_preferences_saved(path, index, preferences, *, embedded=False):
 def save_panel_preferences(path, index, value, preferences, *, factory=False):
     from copy import deepcopy
     from pathlib import Path
-    from core.auto_trainer.cut_farming import atomic_json
+    from core.auto_trainer.atomic_io import atomic_json
     index = str(index)
     origins = _panel_preference_origins(path)
     before = deepcopy(origins)

@@ -183,7 +183,7 @@ def _build_career_review(hooks, run_root, *, package_root=None):
     from core.auto_trainer.candidate_failure_archive import review_candidate_failures
     failures,_=review_candidate_failures(run)
     if failures['records']:result['candidate_failure_evidence']=hooks._clean(failures)
-    from desktop.cut_package_profile import continuation_enabled
+    from desktop.package_profile import continuation_enabled
     if continuation_enabled(package_root):
         from core.auto_trainer.larc_career_assessment import assess_career_review
         result['continuation_assessment']=assess_career_review(result)
@@ -203,7 +203,7 @@ def _export_career_review(hooks, root, identifier):
     package_root=root.parent if root.name.casefold()=='backend' else root
     review=hooks.build_career_review(run,package_root=package_root)
     review['export_distribution']=export_distribution(package_root)
-    from desktop.cut_package_profile import continuation_enabled
+    from desktop.package_profile import continuation_enabled
     report_html=None
     if continuation_enabled(package_root):
         from core.auto_trainer.larc_career_assessment import assess_career_review

@@ -104,6 +104,55 @@ def test_proven_stage_and_batch_without_copying_worker_error(api, tmp_path):
     assert not api.build_opener.called
 
 
+@pytest.mark.parametrize('stage,code', [
+    ('race_skill_learning_failed', 'selection_outside_skill_batch'),
+    ('race_skill_learning_failed', 'final_confirmation_not_verified'),
+    ('race_skill_confirmation_not_opened', 'planned_row_identity_mismatch'),
+    ('race_skill_prepare_failed', 'skill_scroll_overlap_not_verified'),
+    ('unconfirmed_cart_reset_failed', 'reset_unverified'),
+])
+def test_generic_terminal_stop_exposes_only_the_current_worker_codes(api, tmp_path, stage, code):
+    reason = ('terminal_skill_stopped:ValueError:terminal_skill_worker_failed:ValueError:'
+              f'{stage}:{code}:cn:{SECRET}:/home/private')
+    folder, req = prepare(tmp_path, dict(kind='skill-session'), dict(kind='skill-batch', batch='batch_001'),
+                          dict(kind='skill-block', reason=reason), dict(kind='timing'),
+                          message='共用学技暂未完成，已保留现场和购买回执')
+    write(folder/'state.json', dict(turn=77, strategy_id=ACE))
+    draft = api.dispatch(tmp_path, req)
+    text = draft['preview_text']
+    assert f'失败码={code} · 阶段={stage} · 批次=batch_001' in text
+    assert '第 78/78 回合' in text and '战马 N1' in text
+    assert all(v not in text for v in (SECRET, '/home', 'ValueError', '已撤销', '未扣点', '目标技能='))
+    assert not api.build_opener.called
+    sent = []
+    def receive(request, timeout):
+        sent.append(json.loads(request.data))
+        return io.BytesIO(json.dumps(dict(ok=True, feedback_id=ACK, status='open')).encode())
+    api.build_opener.side_effect = None
+    api.build_opener.return_value = SimpleNamespace(open=receive)
+    api.dispatch(tmp_path, dict(action='submit', report_id=draft['report_id'], preview_sha256=draft['preview_sha256']))
+    assert len(sent) == 1 and sent[0]['actual'] in text and code in sent[0]['actual']
+    assert SECRET not in json.dumps(sent) and 'attachment' not in sent[0]
+
+
+@pytest.mark.parametrize('tail', [
+    dict(kind='run'), dict(kind='pause'), dict(kind='skill-batch', batch='batch_002'),
+    dict(kind='input', purpose='event-effects'),
+    dict(kind='skill-block', reason=['selection_outside_skill_batch']),
+    dict(kind='skill-block', reason='terminal_skill_stopped:ValueError:terminal_skill_worker_failed:'
+         'ValueError:race_skill_learning_failed:selection_outside_skill_batch_private'),
+])
+def test_no_earlier_or_malformed_worker_reason_in_generic_stop(api, tmp_path, tail):
+    earlier = ('terminal_skill_stopped:ValueError:terminal_skill_worker_failed:ValueError:'
+               'race_skill_learning_failed:selection_outside_skill_batch')
+    _, req = prepare(tmp_path, dict(kind='skill-batch', batch='batch_001'),
+                     dict(kind='skill-block', reason=earlier), tail,
+                     message='共用学技暂未完成，已保留现场和购买回执')
+    text = api.dispatch(tmp_path, req)['preview_text']
+    assert '学技诊断' not in text and 'selection_outside_skill_batch' not in text
+    assert not api.build_opener.called
+
+
 @pytest.mark.parametrize('state,stage', [
     (dict(race=dict(turn=56, phase='ready', name=SECRET)), '参赛确认'),
     (dict(race=dict(turn=55, phase='ready', name=SECRET)), None),

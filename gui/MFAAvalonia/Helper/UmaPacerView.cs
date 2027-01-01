@@ -49,7 +49,7 @@ public sealed partial class UmaPacerView : UserControl
     private bool presetBusy;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly ComboBox records = new() { Name="PacerRecords", HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly ComboBox mode = new() { Name="PacerMode", ItemsSource=new[] { "普通育成", "刷切 · 才能出众" }, SelectedIndex=0 };
+    private readonly ComboBox mode = new() { Name="PacerMode", ItemsSource=new[] { "普通育成", "历史归档 · 才能出众" }, SelectedIndex=0 };
     private readonly TextBlock recordLabel = Label("当前局记录",12);
     private readonly TextBlock recordNote = Label("记录只建立本地档案；点击开始时根据现场继续育成或按配置开局。",12);
     private readonly TextBlock subtitle = Label("接管当前育成 / 按配置开局 · 凯旋门",12);
@@ -91,9 +91,9 @@ public sealed partial class UmaPacerView : UserControl
     private readonly TextBox cutInterval = new() { Text="4" };
     private readonly CheckBox cutDebutRetry = new() { Content="出道失利用已有闹钟重赛", IsChecked=true };
     private readonly CheckBox cutCharacterMiss = new() { Name="PacerCutCharacterMiss", Content=new TextBlock {Text="角色专属小切事件后，查无切则重开",TextWrapping=TextWrapping.Wrap}, IsChecked=false };
-    private readonly CheckBox cutTrainingFailure = new() { Name="PacerCutTrainingFailure", Content="训练失败后弃养重开", IsChecked=false };
+    private readonly CheckBox cutTrainingFailure = new() { Name="PacerCutTrainingFailure", Content="训练失败后停止重开", IsChecked=false };
     private readonly CheckBox cutRetain = new() { Content="详细过程记录（时限见组件维护说明）", IsChecked=false };
-    private readonly CheckBox cutDiscardFound = new() { Name="PacerCutDiscardFound", Content="耐久测试：有切通知后弃养并继续（仅流程验证）", IsChecked=false };
+    private readonly CheckBox cutDiscardFound = new() { Name="PacerCutDiscardFound", Content="耐久测试：有切通知后停止并继续（仅流程验证）", IsChecked=false };
     private readonly TextBox cutTokenFile = new() { Watermark="可留空；选择已保存的 PushPlus 令牌文件" };
     private readonly TextBox cutPushToken = new() {Name="PacerPushToken",PasswordChar='●',Watermark="直接粘贴 PushPlus token；保存后隐藏"};
     private readonly TextBlock pushStatus = new() {Name="PacerPushStatus",Text="推送设置加载中……",TextWrapping=TextWrapping.Wrap,FontSize=12};
@@ -111,7 +111,7 @@ public sealed partial class UmaPacerView : UserControl
         "不限突破", "至少 1 破", "至少 2 破", "至少 3 破", "满破（4 破）" }, SelectedIndex=0 };
     private readonly CheckBox cutConfirmed = new() { Name="PacerCutSetupConfirmed", Content="已配好角色、卡组和种马，当前在该局第一回合" };
     private readonly StackPanel cutRuntime = new() { Spacing=7, IsVisible=false };
-    private readonly TextBlock cutProgress = Label("刷切尚未开始",18);
+    private readonly TextBlock cutProgress = Label("历史归档尚未开始",18);
     private readonly TextBlock cutTiming = Label("已完成局平均耗时 —",12);
     private readonly TextBlock cutCheck = Label("查切结果：待检查",12);
     private readonly TextBlock cutResources = Label("TP 药 0 · 萝卜 0",12);
@@ -231,7 +231,7 @@ public sealed partial class UmaPacerView : UserControl
         ["loading"]="等待游戏画面加载", ["enter_race_from_race_day"]="从比赛日进入赛事",
         ["go_to_race_from_detail"]="进入本场比赛", ["confirm_race_entry"]="确认参赛",
         ["view_race_result"]="查看比赛结果", ["race_result_continue"]="继续比赛结算",
-        ["cut_attempt_start"]="开始本局刷切", ["cut_before_turn"]="检查下一回合的续养条件",
+        ["cut_attempt_start"]="开始本局历史归档", ["cut_before_turn"]="检查下一回合的续养条件",
         ["cut_restart"]="结束上一局并准备重新开局", ["cut_safe_boundary"]="等待当前操作结束",
         ["cut_license_start"]="准备运行", ["skills_start"]="准备读取技能列表",
         ["skills_capture"]="识别技能列表", ["run_once"]="分析本回合并选择行动",
@@ -274,7 +274,7 @@ public sealed partial class UmaPacerView : UserControl
         ["event_route_preflight"]="事件选项操作前检查未通过",
         ["transition_contract_missing"]="页面切换状态尚未确认",
         ["terminal_rating_without_finish_receipt"]="已到结算评分页，但结算完成尚未确认",
-        ["cut_cutoff_absent"]="已到刷切截止点，未发现才能出众",
+        ["cut_cutoff_absent"]="已到历史归档截止点，未发现才能出众",
         ["cut_character_event_absent"]="角色事件后无切，按批次规则处理重开",
         ["cut_found"]="已确认才能出众，当前局已保留",
         ["cut_condition_found"]="已确认才能出众，当前局已保留",
@@ -412,7 +412,7 @@ public sealed partial class UmaPacerView : UserControl
                 if(submitting || context().Endpoint!=endpoint || Mode!=requestedMode)return;
                 var listedSnapshot=result.RequireObj("snapshot");
                 var defaults=result["defaults"] as JObject ?? new();
-                var choices = new List<Choice> { new("", IsCut ? "新建刷切批次（接管首局）" : "新建当前局记录（不是开新局）", defaults) };
+                var choices = new List<Choice> { new("", IsCut ? "新建历史记录（接管首局）" : "新建当前局记录（不是开新局）", defaults) };
                 if(!standaloneCutProfiles && result.Arr("records") is JArray rows)
                     foreach(var row in rows.OfType<JObject>())
                         if(row.Str("path") is string path && row.Str("label") is string label && row.Obj("settings") is JObject settings)

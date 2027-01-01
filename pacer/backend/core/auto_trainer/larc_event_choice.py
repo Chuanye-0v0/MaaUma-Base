@@ -459,9 +459,6 @@ def _select_event_option(image, text, context, goal):
         if recovered_title_used and manual.get('status') == 'selected':
             manual['recovered_title'] = recovered_title_used
         return manual
-    from core.auto_trainer.cut_training_failure import training_failure_choice
-    failure=training_failure_choice(text,count,context)
-    if failure is not None:return failure
     tutorial = _tutorial_selection(image, text, count)
     if tutorial is not None:
         return tutorial

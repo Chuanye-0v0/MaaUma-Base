@@ -44,7 +44,7 @@ def build_argv(folder, limit, *, device_port=None, retain_training=None, career_
     progress = json.loads((root / "progress.json").read_text(encoding="utf-8-sig"))
     if progress.get("run_session_id") != root.name:
         raise ValueError("所选目录与局号不一致，请选择本局的记录目录。")
-    from core.cut_portable_runtime import device_ports
+    from core.portable_runtime import device_ports
     ports = {f"127.0.0.1:{port}": port for port in device_ports()}
     port = ports.get(progress.get("device"))
     if port is None or device_port is not None and port != device_port:

@@ -117,7 +117,7 @@ def test_wait_for_refresh_only_at_bottom(bottom, count, ready, expected, waits, 
 
 
 def test_filter_cache_does_not_reset_budget(pacer_imports):
-    from core.auto_trainer.cut_support_selection import SupportPreparation
+    from core.auto_trainer.support_selection import SupportPreparation
     from core.autonomous_training import plant_support
 
     opts = dict(support_deck=1, borrow_card_id=30114, borrow_min_level=50, borrow_min_break=4)

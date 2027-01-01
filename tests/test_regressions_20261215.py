@@ -52,7 +52,7 @@ def test_item5_ordinary_trainee_selection_devnull_and_outfit_strip(tmp_path, mon
     # Note: analyze checks `self.observer == self.observe`; rebind selector.observer cleanly:
     selector.observer = selector.observe
 
-    import core.auto_trainer.cut_condition_probe as probe
+    import core.auto_trainer.ability_ocr_probe as probe
     monkeypatch.setattr(
         probe,
         'ocr_tokens',

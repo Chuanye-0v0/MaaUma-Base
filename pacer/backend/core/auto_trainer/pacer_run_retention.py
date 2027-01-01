@@ -347,7 +347,7 @@ def _excluded(run, excludes):
 
 class _RuntimeOwner:
     def __init__(self,workspace,value):
-        from core.cut_portable_lease import current_native_lease
+        from core.portable_lease import current_native_lease
         self.workspace=workspace
         self.endpoint=value.get('endpoint')
         if not _endpoint(self.endpoint):raise ValueError('runtime_endpoint_invalid')

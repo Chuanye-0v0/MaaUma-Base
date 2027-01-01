@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
@@ -11,7 +12,8 @@ public static class AppPaths
     private static string _logsDirectory = string.Empty;
     private static string _tempDirectory = string.Empty;
 
-    public static string InstallRoot => AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    // Keep a volume root fully qualified (D:\ is absolute, D: is drive-relative).
+    public static string InstallRoot => Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory));
     public static string DataRoot { get; private set; } = InstallRoot;
     public static string ConfigDirectory => string.IsNullOrWhiteSpace(_configDirectory)
         ? Path.Combine(InstallRoot, "config")
@@ -117,9 +119,7 @@ public static class AppPaths
             LoggerHelper.Info($"是否使用本地配置目录：{IsUsingLocalConfigDirectory}");
             LoggerHelper.Info($"日志目录：{LogsDirectory}");
 
-            var backupCount = Directory.Exists(DataRoot)
-                ? Directory.EnumerateFiles(DataRoot, "*.backupMFA", SearchOption.AllDirectories).Count()
-                : 0;
+            var backupCount = EnumerateBackupFiles(DataRoot, SearchOption.AllDirectories).Count();
             var tempDirExists = Directory.Exists(TempDirectory);
             LoggerHelper.Info($"备份文件数量：{backupCount}");
             LoggerHelper.Info($"临时目录是否存在：{tempDirExists}");
@@ -130,14 +130,19 @@ public static class AppPaths
         }
     }
 
+    internal static IEnumerable<string> EnumerateBackupFiles(string root, SearchOption scope)
+    {
+        // A drive or share root is not an application-owned backup directory.
+        if (Path.GetDirectoryName(root) is null || !Directory.Exists(root))
+            return [];
+        return Directory.EnumerateFiles(root, "*.backupMFA", scope);
+    }
+
     public static void CleanupObsoleteExecutableBackups(Action<string>? logInfo = null, Action<string>? logWarning = null)
     {
         try
         {
-            if (!Directory.Exists(InstallRoot))
-                return;
-
-            foreach (var backupFile in Directory.EnumerateFiles(InstallRoot, "*.backupMFA", SearchOption.TopDirectoryOnly))
+            foreach (var backupFile in EnumerateBackupFiles(InstallRoot, SearchOption.TopDirectoryOnly))
             {
                 try
                 {

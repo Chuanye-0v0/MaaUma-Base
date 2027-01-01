@@ -24,7 +24,7 @@ def finish(hooks, args, ctx, output, summary, save_summary, stop_frames):
             'segment_id':output.name,'reason':summary.get('stop_reason'),
             'stop_recorded_at':hooks.datetime.now(hooks.timezone.utc).isoformat()}
         try:
-            from core.auto_trainer.cut_stop_diagnostic import save_ordinary_stop_diagnostic
+            from core.auto_trainer.stop_diagnostic import save_ordinary_stop_diagnostic
             from core.auto_trainer.recognition_failure_archive import archive_abnormal_stop
             summary['stop_diagnostic']=save_ordinary_stop_diagnostic(ctx.root,ctx.port,summary,
                 last_game_frame=stopped_frame or getattr(ctx,'last_game_frame',None),

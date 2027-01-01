@@ -24,7 +24,7 @@ public partial class RootView
     {
         if (AppRuntime.IsNewInstance)
         {
-            foreach (var rfile in Directory.EnumerateFiles(AppPaths.DataRoot, "*.backupMFA", SearchOption.AllDirectories))
+            foreach (var rfile in AppPaths.EnumerateBackupFiles(AppPaths.DataRoot, SearchOption.AllDirectories))
             {
                 try
                 {
