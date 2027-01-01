@@ -260,4 +260,3 @@ def test_proactive_quota_race_log_event_no_duplicate_kind():
         log = Log(Path(td))
         log.event('proactive-quota-race', turn=19, quota_kind='fan', urgency='weak_turn', slack=2, eligible_left=3, race='弥生奖', message='ok')
         assert (Path(td) / 'trace.jsonl').is_file()
-

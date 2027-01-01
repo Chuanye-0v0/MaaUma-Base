@@ -16,6 +16,10 @@ class Halt(Hold):
     pass
 
 
+class ConnectionUnavailable(Hold):
+    """The selected endpoint is unavailable during a connection probe."""
+
+
 class WaitRefresh(Exception):
     def __init__(self, message, *, rotation_state=None):
         super().__init__(message)

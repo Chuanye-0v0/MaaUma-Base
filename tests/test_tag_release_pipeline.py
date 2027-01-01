@@ -32,6 +32,24 @@ def _make_png(width: int = 16, height: int = 16, pad_bytes: int = 0) -> bytes:
 
 
 class TagReleasePipelineTests(unittest.TestCase):
+    def test_release_metadata_lists_one_current_n1_and_preserves_frozen_files(self):
+        import build
+        meta = build.uaf_release_metadata()
+        key = 'uaf.n1l.reserve'
+        self.assertEqual(meta['uaf_strategy_options']['regular'].count(key), 1)
+        self.assertNotIn(key, meta['uaf_strategy_options']['parent'])
+        self.assertEqual(meta['uaf_strategy_ids']['regular'], 'uaf.r3.reserve')
+        root = ROOT / 'pacer/backend/core'
+        current = root / 'uaf_n1l_ace'
+        self.assertIn(repr(meta['uaf_strategy_versions'][key]),
+                      (current / 'identity.py').read_text(encoding='utf-8'))
+        manifest = set(json.loads((ROOT / 'SOURCE-CONTENTS.json').read_bytes())['files'])
+        for folder in (current, root / 'uaf_frozen/r2/uaf_n1l_ace'):
+            self.assertTrue((folder / 'identity.py').is_file())
+            for f in folder.iterdir():
+                if f.suffix in ('.json', '.py'):
+                    self.assertIn(f.relative_to(ROOT).as_posix(), manifest)
+
     def test_local_ocr_replay_logs_do_not_enter_source_archives(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

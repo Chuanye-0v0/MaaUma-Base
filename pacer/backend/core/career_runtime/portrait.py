@@ -21,7 +21,7 @@ from .support import advance_support, prepare_support, SupportRequest
 
 BLOCK = re.compile(r'确认支付|购买确认|购买宝石|确定购买|是否购买|购买通行证|确认充值|立即充值|前往充值|宝石充值|请充值|确认放弃|删除确认|'
                    r'转移账号|[帐账]号.*(别处|其他设备|异地)|密码登录|登录过期|重新登录|'
-                   r'确认出售|回复训练值|使用道具确认|训练值不足|借用确认')
+                   r'确认出售|回复训练值|使用道具确认|训练值不足|借用确认|确认借用')
 
 
 def _friend_borrow_authorized(plan, state):
@@ -31,14 +31,24 @@ def _friend_borrow_authorized(plan, state):
     rotation = plan.get('parent_rotation')
     if isinstance(rotation, dict):
         rot_state = (state or {}).get('parent_rotation_state') or {}
-        if (rot_state.get('active_role') != 'fallback'
+        return (rot_state.get('active_role') not in ('fallback','paused','waiting_refresh')
                 and not (isinstance(state, dict) and state.get('active_parent_selection'))
-                and (((rotation.get('primary') or {}).get('right') or {}).get('source') == 'friend')):
-            return True
+                and (((rotation.get('primary') or {}).get('right') or {}).get('source') == 'friend'))
     selection = plan.get('parent_selection')
     if isinstance(selection, dict) and (selection.get('right') or {}).get('source') == 'friend':
         return True
     return False
+
+
+def friend_borrow_dialog(p, plan, state):
+    """The normal friend rental can quote in-game coins. No other payment is implied."""
+    if not _friend_borrow_authorized(plan, state) or not p.has('借用确认|确认借用', 200, 560):
+        return False
+    if p.has('宝石|购买|充值|商城|商店|萝卜|使用道具|回复训练值|删除|放弃|人民币|付费|余额不足|金币不足'):
+        return False
+    # The OCR engine can split the number and the currency across tokens.
+    text = p.text.replace('|','')
+    return '支付' not in re.sub(r'支付(?:[0-9][0-9,]*[个枚]?金币|金币[×X:]?[0-9][0-9,]*)', '', text)
 
 
 _UNSAFE_NETWORK_RE = re.compile(
@@ -206,9 +216,8 @@ class PortraitCareer:
             protected=PROMPT.sub('',protected)
             if self.state.get('refill_flow',{}):
                 protected=protected.replace('使用道具确认','')
-        if ('借用确认' in protected and _friend_borrow_authorized(self.plan, self.state)
-                and not p.has('宝石|购买|支付|充值|商城|商店|使用道具|回复训练值|删除|放弃')):
-            protected = protected.replace('借用确认', '')
+        if ('借用确认' in protected or '确认借用' in protected) and friend_borrow_dialog(p, self.plan, self.state):
+            protected = protected.replace('借用确认', '').replace('确认借用', '').replace('确认支付', '')
         if BLOCK.search(protected):
             if PROMPT.search(p.text) and not BLOCK.search(PROMPT.sub('',p.text)):
                 raise Hold('开局 TP 不足或不允许补给，已暂停，未重复消费')

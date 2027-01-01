@@ -10,7 +10,7 @@ from time import perf_counter
 from ..career_runtime.timing import timed
 from ..uaf.feature_encoder import build_legal_mask
 from . import final_ue
-from .assets import DIGESTS, is_versioned_strategy, load_strategy
+from .assets import DIGESTS, is_versioned_strategy, load_strategy, uses_frozen_n1
 from .projection import Forecast, BASE_CAPS, cumulative_wins
 from .vision import COLORS, CLOCKS, in_summer_camp
 
@@ -176,10 +176,16 @@ def assemble_board(plan, state, hud, tabs, grid):
         board['tournament_color_wins'] = [5*len(wins)]*3
     if turn == final_ue.TURN and final_ue.choice(plan) != final_ue.OFF:
         board['last_bet_info'] = final_ue.prep(plan, state, None)
-    if plan.get('mode') == 'regular':
+    if plan.get('mode') == 'regular' and plan.get('strategy_id') == 'uaf.n1l.reserve':
         prof = plan.get('profile') or {}
         if (prof.get('extra_races') is True
                 and (float(prof.get('pt_weight', 0.0) or 0.0) > 0.0 or prof.get('pt_target') is not None)):
+            # Never convert a first-place reward into an entry threshold.
+            # If a fresh HUD does not supply the count, this is a prefilter only.
+            if not uses_frozen_n1(plan):
+                if type(hud.get('fans')) is int and hud['fans'] >= 0:
+                    board['fans'] = hud['fans']
+                board['pt_fan_basis'] = 'current' if 'fans' in board else 'race_count_proxy'
             offers = _pt_available_races(plan, state, turn, board)
             board['pt_available_races'] = offers
             board['days_since_extra'] = turn - int(state.get('last_pt_extra_race_turn', -10))
@@ -189,6 +195,12 @@ def assemble_board(plan, state, hud, tabs, grid):
 def _pt_available_races(plan, state, turn, board):
     """Filter today's eligible G1/G2/G3 races for optional N1 Pt extra-race quoting."""
     from .plan import race_map
+    # Keep the original host filtering as well as the original scorer for
+    # an in-progress plan. New requests never select this branch.
+    legacy = uses_frozen_n1(plan)
+    if not legacy:
+        from ..uaf_n1l_ace.pt_layer import load_races
+        limits = load_races()
     aptitude = plan.get('aptitude') or ()
     surface_idx = {'turf': 0, 'dirt': 1}
     dist_idx = {'sprint': 2, 'mile': 3, 'medium': 4, 'long': 5}
@@ -223,9 +235,20 @@ def _pt_available_races(plan, state, turn, board):
             d_fit = str(aptitude[di]).upper()
             if s_fit not in ('S', 'A', 'B') or d_fit not in ('S', 'A', 'B'):
                 continue
-        else:
+        elif legacy:
             s_fit, d_fit = 'A', 'A'
-        fan_req = int(row.get('fan_requirement') or 0)
+        else:
+            # An incomplete aptitude table cannot establish eligibility for an elective race.
+            continue
+        if legacy:
+            fan_req = int(row.get('fan_requirement') or 0)
+        else:
+            rule = limits.get(rid)
+            if not rule or rule['turn'] != turn or rule['grade'] != grade:
+                continue
+            fan_req = rule.get('min_fans')
+            if type(fan_req) is not int or fan_req < 0:
+                continue
         if fan_req > 0 and fan_req > est_fans:
             continue
         offers.append({
@@ -245,7 +268,9 @@ class Policy:
         self.assets=Path(assets)
         self.branch=plan['mode']
         self.strategy_id=plan['strategy_id']
-        self.engine,rule,self.digest=load_strategy(self.branch,self.strategy_id)
+        self.frozen_n1=uses_frozen_n1(plan)
+        self.engine,rule,self.digest=load_strategy(self.branch,self.strategy_id,
+                                                   frozen_version=plan.get('strategy_version'))
         self.purpose=rule['purpose']
         self.variant=rule['variant']
         self.local_version=rule.get('version') if is_versioned_strategy(self.strategy_id) else None
@@ -409,6 +434,21 @@ class Policy:
                         support_types=[v['typ'] for v in obs['people']],
                         link_source='cardDB.charaId + scenario_link_chara_ids',
                         consults_before=obs['consults'],vital_before=obs['vital'],skill_pt_before=obs['skill_pt'])
+        if (self.strategy_id == 'uaf.n1l.reserve' and not self.frozen_n1
+                and self.profile.get('extra_races') is True):
+            pm = scores.get('pt_meta') or {}
+            reason = pm.get('race_reason') or pm.get('skipped_reason')
+            if not reason:
+                if not (self.profile.get('pt_weight') or self.profile.get('pt_target')):
+                    reason = 'pt_not_configured'
+                elif board['turn'] >= 72:
+                    reason = 'finale'
+                else:
+                    reason = 'no_quote'
+            detail['pt_extra_audit'] = dict(reason=reason,
+                estimated_fans=board.get('pt_fan_basis')=='race_count_proxy',
+                offers=len(board.get('pt_available_races') or []),
+                eff_w=pm.get('eff_w'))
         if scores.get('pt_meta') is not None:
             detail['pt_meta']=scores['pt_meta']
         if scores.get('race') is not None:

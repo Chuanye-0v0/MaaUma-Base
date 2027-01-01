@@ -1,4 +1,4 @@
-"""Offline regression tests for UAF N1-Lite Ace Pt priority layer (r2) & optional extra races."""
+"""Offline regression tests for UAF N1-Lite Ace Pt priority layer (r4) & optional extra races."""
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -82,8 +82,8 @@ def _free_menu(turn=30, *, hp=60, pt=1200, rainbow=False):
 
 def test_n1_pt_layer_tree_hash_and_zero_weight_parity():
     spec = LOCAL_R6_STRATEGIES["uaf.n1l.reserve"]
-    assert spec["version"] == "UAF-N1-Lite-Ace-Pt-20261231-r2"
-    assert spec["tree_sha256"] == "4b0a32e2a6eef3673be41b44e1259b07f519ec4cf50b12d6797f3d73435e11bf"
+    assert spec["version"] == "UAF-N1-Lite-Ace-Pt-20270101-r4"
+    assert spec["tree_sha256"] == "ae0d1c185a04b6a9fcbd1b86c9e8a09a87b4cdf21f9892dc21bdbe4fee38eadd"
     engine, rule, digest = load_strategy("regular", "uaf.n1l.reserve")
     assert digest == spec["tree_sha256"]
     assert rule["version"] == spec["version"]
@@ -176,3 +176,40 @@ def test_pt_available_races_filters_by_aptitude_and_schedule():
     # Low fans filters out high fan_requirement G1
     low = _pt_available_races(plan, state, 30, {"fans": 100})
     assert not any(r["id"] == "race.1005.classic.04.first" for r in low)
+
+def test_ace_entry_threshold_uses_minimum_not_first_place_reward():
+    pid = "race.1024.junior.12.second"
+    plan = {"mode": "regular", "goals":[11], "schedule":{}, "aptitude":["A"]*6}
+    def eligible(n):
+        return {x["id"] for x in _pt_available_races(plan, {}, 23, {"fans":n})}
+    assert pid not in eligible(999)
+    assert pid in eligible(1000)
+    assert not _pt_available_races({**plan, "aptitude":[]}, {}, 23, {"fans":7000})
+    assert not _pt_available_races(plan, {"uaf_fixed":[23]}, 23, {"fans":7000})
+
+
+def test_pt_first_needs_the_explicit_maximum_and_extra_races():
+    engine, _, _ = load_strategy("regular", "uaf.n1l.reserve")
+    obs = _free_menu(turn=30, hp=95, pt=800)
+    obs.update(race_bonus=35, goals=[11, 73, 75, 77])
+    obs['mask'][50] = False
+    for opt in obs["options"].values():
+        opt['net'] = sum(opt['disc'])
+    offers = _pt_available_races({'aptitude': ['A']*6}, {}, 30, {'fans': 20000})
+    assert offers
+    def decide(w, target, enabled):
+        return engine.decide(dict(obs,pt_weight=w,pt_target=target,extra_races=enabled),
+                             role='ace',risk_limit=28,variant='Reserve',
+                             available_races=offers,days_since_extra=12,allow_extra_races=enabled)
+    assert 'pt_meta' not in decide(0, None, True)
+    for target in (None, 4000):
+        on = decide(2., target, True)
+        off = decide(2., target, False)
+        assert on['pt_meta']['race_mode']=='pt_first' and on['race']
+        assert not off['race'] and off['pt_meta'].get('race_mode')!='pt_first'
+        assert (on['pick'],on['choices'])==(off['pick'],off['choices'])
+    for w in (0.,1.0,1.9):
+        result=decide(w,4000,True)
+        assert result['pt_meta']['pt_target']==4000 and result['pt_meta'].get('race_mode')!='pt_first'
+    obs['options'][0]['rainbow']=2
+    assert not decide(2.,4000,True)['race']

@@ -402,12 +402,19 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                         self.log.wait(0.55)
                         return True
                     if rot['action'] == 'continue':
+                        from ..auto_trainer.parent_rotation import beijing_game_day
                         rot_state = self.state.get('parent_rotation_state') or {}
                         used_borrow = (rot_state.get('active_role') != 'fallback'
                                        and not self.state.get('active_parent_selection'))
+                        day = beijing_game_day()
+                        before = rot.get('remaining')
+                        if before is None and rot_state.get('remaining_game_day') == day:
+                            before = rot_state.get('last_observed_remaining')
                         self.save(parent_borrow_outcome=dict(
                             used_borrow=used_borrow,
-                            observed_remaining_after=rot.get('remaining'),
+                            borrow_day=day,
+                            observed_remaining_before=before,
+                            summary_sig=rot.get('summary_sig') if used_borrow else None,
                         ))
                         self.tap('parents', rot['point'], limit=2)
                         self.log.wait(0.55)

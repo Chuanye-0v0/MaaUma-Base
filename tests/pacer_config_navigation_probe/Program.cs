@@ -679,6 +679,14 @@ var library = (UmaWorkflowLibraryView)typeof(UmaPacerView).GetProperty("Workflow
 var build = UmaWorkflowLibraryModel.CreateBlankBuild("导航测试", new JObject());
 build["purpose_id"]="direct_career";build["scenario_id"]="larc";
 build["recipe"]!["setup"]!["character_id"] = "101001";
+if(args.Contains("--n1-pt")){
+    build["scenario_id"]="uaf";
+    build["recipe"]!["setup"]!["character_id"]="100601";
+    build["recipe"]!["extra_options"]=new JObject{
+        ["uaf_strategy_id"]="uaf.n1l.reserve", ["pt_weight"]=2.0,
+        ["pt_target"]=4000, ["extra_races"]=true
+    };
+}
 var parentBuild=UmaWorkflowLibraryModel.CreateBlankBuild("中距离 · 因子",new JObject());
 parentBuild["purpose_id"]="parent_career";parentBuild["scenario_id"]="larc";
 parentBuild["recipe"]!["setup"]!["character_id"]="100601";
@@ -724,6 +732,67 @@ var scenarioPicker=Find<ComboBox>("WorkflowScenario");
 Check(!Find<Control>("WorkflowLibraryMode").IsEffectivelyVisible && scenarioPicker.ItemCount==2
     && planPicker.SelectedItem?.ToString()?.Contains("常规")==true,"Three selectors with plan type");
 var original=library.ReadLibraryDraft();
+if(args.Contains("--n1-pt"))
+{
+    const string ptPrefix="WorkflowConfig_default_career_";
+    const string configPath="policies.default.career_options.";
+    var calendarDir=Path.Combine(root,"pacer","backend","core","auto_trainer","assets");
+    Directory.CreateDirectory(calendarDir);
+    using(var source=typeof(UmaCustomRaceCalendarEditor).Assembly.GetManifestResourceStream("cn_larc_custom_races_v1.json")!)
+    using(var file=File.Create(Path.Combine(calendarDir,"cn_larc_custom_races_v1.json")))source.CopyTo(file);
+    Click("PacerConfigTabStrategy");
+    var picker=Find<ComboBox>(ptPrefix+"UafStrategyCombo");
+    var section=Find<Border>(ptPrefix+"UafPtLayerSection");
+    var weight=Find<Slider>(ptPrefix+"UafPtWeight");
+    var label=Find<TextBlock>(ptPrefix+"UafPtWeightLabel");
+    var target=Find<TextBox>(ptPrefix+"UafPtTarget");
+    var extra=Find<CheckBox>(ptPrefix+"UafExtraRaces");
+    var titles=picker.Items.Cast<object>().Select(x=>x.ToString()!).ToList();
+    Check(titles.Count(x=>x=="战马 N1")==1 && !titles.Any(x=>x.Contains("r3.2") || x.Contains("r4")),
+        "one public battle N1 option");
+    Check(picker.SelectedItem?.ToString()=="战马 N1" && weight.Value==2 && target.Text=="4000" && extra.IsChecked==true,
+        "old max settings reopen unchanged");
+    Check(section.IsEffectivelyVisible && !section.GetLogicalDescendants().OfType<TextBlock>()
+        .Any(t=>t.Name==ptPrefix+"UafPtRushHint" || t.Text?.Contains("积极加赛")==true),
+        "no extra notice in the N1 settings");
+    Check(JToken.DeepEquals(library.ReadLibraryDraft(),original),"opening strategy page leaves draft unchanged");
+    string Preview(){
+        var data=library.GetType().GetMethod("ReviewPlan",Private)!.Invoke(library,null);
+        var lines=JObject.FromObject(data!)["Plan"]!.OfType<JObject>();
+        return string.Join(" ",lines.Where(x=>(string?)x["Title"]=="Pt 优先度").Select(x=>(string?)x["Value"]));
+    }
+    Check(Preview()=="权重 2.0 · 目标 4000 Pt · 自主加赛","review only shows the selected options");
+    weight.Value=0;Flush();
+    Check(label.Text!.Contains("自动调节") && !label.Text.Contains("原版") &&
+          Preview().Contains("自动调节"),"zero plus target is dynamic");
+    target.Text="";Flush();
+    Check(Preview().Contains("未生效") && label.Text!.Contains("未生效"),"extra races with no Pt settings are inactive");
+    extra.IsChecked=false;Flush();
+    Check(label.Text!.Contains("原版默认") && Preview().Contains("原版默认"),"zero, blank and off is original");
+    weight.Value=2;Flush();
+    Check(Preview()=="权重 2.0","max without elective races shows the weight only");
+    weight.Value=1.9;extra.IsChecked=true;Flush();
+    Check(Preview()=="权重 1.9 · 自主加赛","below maximum uses the same concise preview");
+    weight.Value=2;target.Text="4000";Flush();
+    picker.SelectedIndex=0;Flush();
+    Check(!section.IsVisible && Preview()=="","different strategies do not show N1 controls");
+    picker.SelectedIndex=titles.IndexOf("战马 N1");Flush();
+    var edited=library.ReadSelectedDocument();
+    var cloned=(JObject)build.DeepClone();
+    UmaWorkflowLibraryModel.CaptureV2(cloned,"direct_career",edited);
+    var reopenedPt=UmaWorkflowLibraryModel.CompileV2(JObject.Parse(cloned.ToString()),"direct_career");
+    Check((string?)reopenedPt.SelectToken(configPath+"uaf_strategy_id")=="uaf.n1l.reserve" &&
+          (int?)reopenedPt.SelectToken(configPath+"pt_target")==4000 &&
+          (double?)reopenedPt.SelectToken(configPath+"pt_weight")==2 &&
+          (bool?)reopenedPt.SelectToken(configPath+"extra_races")==true,"switch and save keep the three values");
+    var method=typeof(UmaPacerView).Assembly.GetType("MFAAvalonia.Helper.UafRunOptions",true)!
+        .GetMethod("BuildRequest",BindingFlags.Static|BindingFlags.NonPublic)!;
+    var packet=(JObject)method.Invoke(null,[reopenedPt,"127.0.0.1:65535",false,"离线",root])!;
+    Check((string?)packet["strategy_id"]=="uaf.n1l.reserve" && (double?)packet["pt_weight"]==2 &&
+          (int?)packet["pt_target"]==4000 && (bool?)packet["extra_races"]==true,"N1 launch projection without runtime");
+    window.Close();
+    return;
+}
 if (args.Contains("--tour-0846"))
 {
     const BindingFlags Static = BindingFlags.Static|BindingFlags.NonPublic;

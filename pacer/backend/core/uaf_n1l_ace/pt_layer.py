@@ -9,7 +9,7 @@ Operates strictly on public menu observations and host-verified race offers
 - When ``available_races`` is empty or extra races are disabled, behavior is
   pure free-training reranking + T76 settlement (zero extra races).
 - When host-verified ``available_races`` are supplied and extra races are
-  enabled, weak non-rainbow turns can emit an optional G1/G2/G3 race quote
+  enabled, weak turns (including selected low-value singles) can emit an optional G1/G2/G3 race quote
   scaled smoothly by ``eff_w`` while protecting HP, consecutive-race streaks,
   5-stat floors, and UAF 75/75 tournament gates.
 """
@@ -29,6 +29,13 @@ RACE_COST = 15
 
 # Clean, interpretable default curve parameters (v2: floor-safe, 75/75-safe, optional race quoting).
 DEFAULT_CFG = {
+    # Dedicated 2.0 setting. Other intensities retain the r3.2 race rule.
+    "rush_hp": 35,
+    "rush_delta": 6,
+    "rush_single": 94,
+    "rush_quality": 93,
+    "rush_levels": 26,
+    "rush_convert": 21,
     # --- Free-training reranking (T12..T75) ---
     "start_turn": 12,
     "margin_base": 2.8,
@@ -118,6 +125,19 @@ DEFAULT_CFG = {
     "race_heat_blue_fee": 20.0,
     "race_meet_guard_left": 2,
     "race_prog_guard_y12": 4,
+    # Additional choices apply only to races. They never change a free-menu score.
+    "weak_edge": 5.0,
+    "weak_need": 4.5,
+    "weak_pt": 4.0,
+    "single_from": 1.35,
+    "single_quality": 77.0,
+    "single_mixed": True,
+    "pair_from": 1.35,
+    "pair_hp": 70,
+    "pair_price": 4.,
+    "first_bonus_day": 24,
+    "soft_limit": 14,
+    "high_gap": 0.5,
 }
 
 
@@ -336,6 +356,93 @@ def _settle_now(o: dict, first: int, price: dict[int, float], eff_w: float, cfg:
     return top, ({top: price[first] + best} if top != first else {})
 
 
+def _pt_first_race(o, first, top, allowed, plan, short, left, offers, days_since_extra, c, trace):
+    """At the very top of the slider compare a race directly with visible course quality.
+
+    No present stat, target, growth, grade estimation or projected attribute deficit is
+    charged against an offer. Existing training scores remain the safe fallback.
+    """
+    trace.update(race_mode="pt_first", eligible_count=len(offers or ()))
+    def skip(reason):
+        trace["race_reason"] = reason
+        return None
+    t = o["turn"]
+    if not offers:
+        return skip("no_verified_offer")
+    if not 13 <= t <= 70 or _camp(t) or t in (35, 59):
+        return skip("protected_date")
+    if t in plan or t-1 in plan or o.get("streak", 0) > 0:
+        return skip("recent_or_fixed_race")
+    if type(days_since_extra) is not int or days_since_extra < 2:
+        return skip("cooldown")
+    hp = o["vital"]
+    if o["mood"] < 3 or o.get("bad_skin") or hp < c["rush_hp"]:
+        return skip("health")
+    pair = t+1 in plan
+    if pair and (hp < 70 or t+2 in plan or t in (33, 34, 57, 58)):
+        return skip("next_goal")
+    if (t in (34, 58) and hp < 88) or (t in (33, 57) and hp < 74):
+        return skip("camp_prep")
+    if short and (left < 2 or short >= 2*left):
+        return skip("meet_close")
+    if first not in allowed or top not in allowed:
+        return skip("recovery")
+    item = _pick_best_offer(offers, t)
+    if not item:
+        return skip("aptitude")
+    if any(z["rainbow"] >= 2 for z in allowed.values()):
+        return skip("double_rainbow")
+    def quality(z):
+        return sum(z["gain"]) + .65*z["pt"]
+    # Protect large singles even if the first-ranked training is different.
+    if any(z["rainbow"] and quality(z) >= c["rush_single"] for z in allowed.values()):
+        return skip("strong_rainbow")
+    kind = int(item["grade"][-1])
+    poor = "B" in (item["surface_fit"], item["distance_fit"])
+    cash = (45 if kind == 1 else 35) * (100 + int(o["race_bonus"])) // 100
+    split = len(set(o["training_colors"])) == 3
+    choices = [allowed[i] for i in dict.fromkeys((first, top))]
+    delta = cash - max(z["pt"] for z in choices)
+    level = max(z["net"] for z in choices)
+    single = any(z["rainbow"] for z in choices)
+    # Price the course itself, not the player's distance or remaining stat debt.
+    # This is a preference adjustment, not simulated cash. A compulsory race
+    # tomorrow cannot exploit the non-training bonus immediately.
+    need = c["rush_delta"] + (4 if poor else 0) + (4 if pair else 0)
+    need += 3 if o["last_nontrain"] else 0
+    if not split:
+        need += 3
+    if o["heat"][0]:
+        need += 6
+    if o["heat"][1]:
+        need += 4
+    if single:
+        need += 2
+    peak = max(quality(z) for z in choices)
+    trace.update(three_colors=split, pre_goal_pair=pair, single=single, pt_gain_over_train=delta,
+                 min_pt_gain=need, forfeited_level=level, best_course=round(peak,2))
+    if short and left <= 3:
+        threshold = next(x for x in (23,35,47,59,71) if x>=t)//12*10
+        for z in choices:
+            if any(l < threshold <= l+inc for l,inc in zip(o["levels"][z["color"]],z["disc"])):
+                return skip("meet_fill")
+    if level > c["rush_levels"] or any(z["cost"] and z["net"] > c["rush_convert"] for z in choices):
+        return skip("levels")
+    if peak > c["rush_quality"] + (3 if split else 0):
+        return skip("course_value")
+    if delta < need:
+        return skip("pt_gap")
+    # Give the next-turn buff a small premium only when the next day is free.
+    edge = delta - need + (3 if split and not pair and not o["last_nontrain"] else 0)
+    edge -= .42*max(0., peak-56.) + .60*max(0, level-13)
+    edge += min(3., .40*(min(-z["hp"] for z in choices)-RACE_COST))
+    trace["race_edge"] = round(edge,6)
+    if edge < 0:
+        return skip("opportunity_cost")
+    trace["race_reason"] = "quote"
+    return dict(id=item["id"], turn=t, grade=item["grade"], expected_cash=cash, edge=round(edge,6))
+
+
 def _quote_race(
     o: dict,
     first: int,
@@ -350,109 +457,130 @@ def _quote_race(
     offers: list[dict],
     days_since_extra: int | None,
     c: dict,
+    trace: dict | None = None,
 ) -> dict | None:
     """Evaluate host-verified G1/G2/G3 extra-race opportunity on a weak training turn."""
-    if not offers or eff_w < 0.20:
-        return None
-    t = o["turn"]
-    race_end = min(70, int(round(c["race_end_base"] + c["race_end_slope"] * eff_w)))
-    if t < c["race_start"] or t > race_end or t >= 71 or t < 13 or _camp(t):
-        return None
-    if t - 1 in plan or t + 1 in plan or t in (35, 59):
+    def reject(reason):
+        if trace is not None:
+            trace["race_reason"] = reason
         return None
 
-    cooldown = max(c["race_cooldown_min"], int(round(c["race_cooldown_base"] + c["race_cooldown_slope"] * eff_w)))
-    if type(days_since_extra) is not int or days_since_extra < cooldown or days_since_extra < 2:
-        return None
-    if o.get("streak", 0) > 0:
-        return None
+    if trace is not None:
+        trace["eligible_count"] = len(offers or ())
+    if not offers:
+        return reject("no_verified_offer")
+    if eff_w < .20:
+        return reject("below_race_intensity")
+    t = o["turn"]
+    race_end = min(70, round(c["race_end_base"] + c["race_end_slope"] * eff_w))
+    if t < max(13, c["race_start"]) or t > race_end or _camp(t) or t in (35, 59):
+        return reject("protected_date")
+    if t in plan or t-1 in plan or o.get("streak", 0) > 0:
+        return reject("recent_or_fixed_race")
 
     cap = o["vital"]
-    hp_min = max(c["race_hp_min"], int(round(c["race_hp_base"] + c["race_hp_slope"] * eff_w)))
+    pair = t+1 in plan
+    # Additional room opens after the first tournament. Avoid displacing bond-building training.
+    expand = t >= c["first_bonus_day"] and t not in (33, 34, 57, 58)
+    # Only race *before* a single scheduled day. The next contest gives no training bonus.
+    if pair and (not expand or eff_w < c["pair_from"] or cap < max(70, c["pair_hp"]) or
+                 t+2 in plan or t in (33, 34, 57, 58) or o.get("last_nontrain")):
+        return reject("next_goal")
+    cooldown = max(c["race_cooldown_min"], round(c["race_cooldown_base"] + c["race_cooldown_slope"] * eff_w))
+    if type(days_since_extra) is not int or days_since_extra < max(2, cooldown):
+        return reject("cooldown")
+    hp_min = max(c["race_hp_min"], round(c["race_hp_base"] + c["race_hp_slope"] * eff_w))
     if cap < hp_min or o["mood"] < 4 or o.get("bad_skin"):
-        return None
+        return reject("health")
     if (t in (34, 58) and cap < 88) or (t in (33, 57) and cap < 74):
-        return None
-
-    old = allowed[first]
-    if old["rainbow"] or allowed[top]["rainbow"]:
-        return None
-
-    # Protect UAF tournament meet sweep gates
-    if short and (left < 2 or short >= 2 * left):
-        return None
-    if short and left <= c["race_meet_guard_left"]:
-        return None
+        return reject("camp_prep")
+    if short and (left < 2 or short >= 2 * left or left <= c["race_meet_guard_left"]):
+        return reject("meet_close")
     if t < 60 and short and p0 > c["race_prog_guard_y12"] and eff_w <= 1.25:
-        return None
+        return reject("meet_gap")
     if o["heat"][0] > 0 and eff_w < 1.35:
-        return None
+        return reject("blue_heat")
+    # Compare the present five colors before spending any consultation.
+    colors = o.get("training_colors") or ()
+    split = len(colors)==5 and len(set(colors))==3
+    low = split and not any(o["heat"][:2])
+    single = bool(allowed[first]["rainbow"] or allowed[top]["rainbow"])
+    if single and (not expand or eff_w < c["single_from"] or any(o["heat"][:2]) or pair
+                   or (c["single_mixed"] and not split)):
+        return reject("protected_single")
+    if any(v["rainbow"] >= 2 for v in allowed.values()):
+        return reject("double_rainbow")
+    if any(v["rainbow"] and details(i)[0] + .65*v["pt"] >= c["race_rainbow_limit"]
+           for i,v in allowed.items()):
+        return reject("strong_rainbow")
 
-    item = _pick_best_offer(offers, t)
+    pool = [x for x in offers if eff_w >= c["race_accept_b_from"]
+            or "B" not in (x["surface_fit"], x["distance_fit"])]
+    item = _pick_best_offer(pool, t)
     if not item:
-        return None
+        return reject("aptitude")
     grade_num = int(item["grade"][-1])
     poor = int("B" in (item["surface_fit"], item["distance_fit"]))
-    if poor and eff_w < c["race_accept_b_from"]:
-        return None
-
     rf = 100 + int(o["race_bonus"])
     cash = (45 if grade_num == 1 else 35) * rf // 100
     statcash = (10 if grade_num == 1 else 8) * rf // 100
-
     max_lv = c["race_max_lv_base"] + c["race_max_lv_slope"] * eff_w
     max_need = c["race_max_need_base"] + c["race_max_need_slope"] * eff_w
     max_raw = c["race_max_raw_base"] + c["race_max_raw_slope"] * eff_w
     attr_price = max(c["race_attr_price_min"], c["race_attr_price_base"] + c["race_attr_price_slope"] * eff_w)
     target_price = max(c["race_target_price_min"], c["race_target_price_base"] + c["race_target_price_slope"] * eff_w)
     ticket = c["race_ticket_base"] + c["race_ticket_slope"] * eff_w
+    min_delta = c["race_min_pt_delta"]
+    # The strong slider already lowers the ordinary race ticket. Do not discount a plain course twice.
+    weak_window = low and expand and not pair and not (short and left <= 3) and (single or eff_w < 1.35)
+    if pair:
+        ticket += c["pair_price"]
+    elif weak_window:
+        # This prices the chance to carry the non-training buff, not extra cash.
+        ticket -= c["weak_edge"]
+        max_need += c["weak_need"]
+        min_delta = max(10., min_delta - c["weak_pt"])
 
+    if trace is not None:
+        trace.update(three_colors=split, weak_race_window=weak_window, single=single, pre_goal_pair=pair)
     margins = []
-    for i, v in allowed.items():
-        if v["rainbow"] >= 2:
-            return None
-        if v["rainbow"] or i == first or i == top:
-            am, ne, _, _, ss, fill, lv, _, _, _ = details(i)
-            if v["rainbow"] and am + 0.65 * v["pt"] >= c["race_rainbow_limit"]:
-                return None
-            if i == first or i == top:
-                if (
-                    lv > max_lv
-                    or (fill > 0 and left <= 3)
-                    or ne > max_need
-                    or am > max_raw
-                    or v["pt"] > cash - c["race_min_pt_delta"]
-                    or (v["cost"] and lv > 15)
-                ):
-                    return None
-                alt = (
-                    (cash - v["pt"])
-                    - attr_price * (am - statcash)
-                    - c["race_need_price"] * ne
-                    - c["race_lv_price"] * max(0.0, lv - 10.0)
-                    - target_price * ss
-                    + 0.50 * (-RACE_COST - v["hp"])
-                    + 3.0 * v["cost"]
-                    - poor * 6.5
-                    - (7.0 if o.get("last_nontrain") else 0.0)
-                    - (c["race_early_fee"] if t < 24 else 0.0)
-                    + (c["race_g1_bonus"] if grade_num == 1 else (-c["race_minor_fee"] if eff_w < 1.35 else 0.0))
-                    - (c["race_heat_blue_fee"] if o["heat"][0] > 0 else 0.0)
-                )
-                edge = alt - ticket
-                if edge < 0.0:
-                    return None
-                margins.append(edge)
-
-    if not margins:
-        return None
-    return dict(
-        id=item["id"],
-        turn=t,
-        grade=item["grade"],
-        expected_cash=int(cash),
-        edge=round(min(margins), 6),
-    )
+    for i in dict.fromkeys((first, top)):
+        v = allowed[i]
+        am, ne, _, _, ss, fill, lv, _, _, _ = details(i)
+        if v["rainbow"] and (
+            am + .65*v["pt"] >= c["single_quality"] or lv > c["soft_limit"]
+            or ne > (c["race_max_need_base"] + c["race_max_need_slope"] * eff_w) * c["high_gap"]
+        ):
+            return reject("single_value")
+        if lv > max_lv or (v["cost"] and lv > 15) or (fill > 0 and left <= 3):
+            return reject("levels")
+        if ne > max_need or am > max_raw:
+            return reject("stat_need")
+        if cash - v["pt"] < min_delta:
+            return reject("pt_gap")
+        alt = (
+            (cash - v["pt"])
+            - attr_price * (am - statcash)
+            - c["race_need_price"] * ne
+            - c["race_lv_price"] * max(0.0, lv - 10.0)
+            - target_price * ss
+            + 0.50 * (-RACE_COST - v["hp"])
+            + 3.0 * v["cost"]
+            - poor * 6.5
+            - (7.0 if o.get("last_nontrain") else 0.0)
+            - (c["race_early_fee"] if t < 24 else 0.0)
+            + (c["race_g1_bonus"] if grade_num == 1 else (-c["race_minor_fee"] if eff_w < 1.35 else 0.0))
+            - (c["race_heat_blue_fee"] if o["heat"][0] > 0 else 0.0)
+        )
+        margins.append(alt - ticket)
+    edge = round(min(margins), 6)
+    if trace is not None:
+        trace["race_edge"] = edge
+    if min(margins) < 0:
+        return reject("opportunity_cost")
+    if trace is not None:
+        trace["race_reason"] = "quote"
+    return dict(id=item["id"], turn=t, grade=item["grade"], expected_cash=int(cash), edge=edge)
 
 
 def rerank(
@@ -476,6 +604,7 @@ def rerank(
     meta["extra_race_quoted"] = False
 
     if eff_w <= 1e-9:
+        meta["race_reason"] = "pt_satisfied"
         return first, {}, None, meta
     if any(o.get(k) is None for k in ("caps", "growth", "floor", "target", "skill_pt", "race_bonus")):
         meta["skipped_reason"] = "missing_fields"
@@ -488,6 +617,7 @@ def rerank(
         return top, edits, None, meta
 
     if first >= 50 or t < c["start_turn"]:
+        meta["race_reason"] = "recovery" if first >= 50 else "opening"
         return first, {}, None, meta
 
     cap = o["vital"]
@@ -626,9 +756,14 @@ def rerank(
             top, best = i, val
 
     meta["overridden"] = top != first
-    race_quote = _quote_race(
-        o, first, top, allowed, details, eff_w, plan, short, left, p0,
-        offers, days_since_extra, c,
-    )
+    if pt_weight == MAX_PT_WEIGHT and offers and eff_w >= .20:
+        race_quote = _pt_first_race(
+            o, first, top, allowed, plan, short, left, offers, days_since_extra, c, meta,
+        )
+    else:
+        race_quote = _quote_race(
+            o, first, top, allowed, details, eff_w, plan, short, left, p0,
+            offers, days_since_extra, c, trace=meta,
+        )
     meta["extra_race_quoted"] = race_quote is not None
     return top, edits, race_quote, meta

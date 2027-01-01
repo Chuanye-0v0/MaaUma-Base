@@ -60,6 +60,13 @@ def next_beijing_refresh_ts(now_ts: float | None = None) -> float:
     return candidate.timestamp()
 
 
+def remember_remaining(state, remaining, now_ts=None):
+    """Only counts observed on the same game day can feed the next opening."""
+    if type(remaining) is int and remaining >= 0:
+        state['last_observed_remaining'] = remaining
+        state['remaining_game_day'] = beijing_game_day(now_ts)
+
+
 def _is_lightweight_target(raw) -> bool:
     if not isinstance(raw, dict):
         return False
@@ -378,6 +385,9 @@ def resolve_next_run(
 
     # Beijing 05:00 rollover clears prior-day exhaustion & wait flags cleanly.
     restored = False
+    if state.get('remaining_game_day') and state['remaining_game_day'] != today:
+        state['last_observed_remaining'] = None
+        state['remaining_game_day'] = None
     if state.get('exhausted_game_day') and state['exhausted_game_day'] < today:
         state['exhausted_game_day'] = None
         state['last_observed_remaining'] = None
@@ -415,8 +425,7 @@ def resolve_next_run(
         }
 
     # Check if newly observed exhausted or already exhausted today.
-    if observed_remaining is not None:
-        state['last_observed_remaining'] = observed_remaining
+    remember_remaining(state, observed_remaining, ts)
     match_status = (friend_match or {}).get('status')
     exhausted = (
         observed_remaining == 0
@@ -539,8 +548,8 @@ def record_run_borrow_outcome(
     """Record actual borrow outcome after a run completes (never alters the running career)."""
     ts = time.time() if now_ts is None else float(now_ts)
     today = beijing_game_day(ts)
-    if observed_remaining_after is not None:
-        state['last_observed_remaining'] = observed_remaining_after
+    if type(observed_remaining_after) is int and observed_remaining_after >= 0:
+        remember_remaining(state, observed_remaining_after, ts)
         if observed_remaining_after == 0 and used_borrow:
             state['exhausted_game_day'] = today
     return state

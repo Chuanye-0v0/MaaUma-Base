@@ -26,7 +26,36 @@ internal sealed class UafRunOptions
         return StatKeys.Select(k=>stats?[k]?.Type is null or JTokenType.Null?(int)defaults[k]!:Number(stats,k)).ToArray();
     }
     internal static string GoalLine(JObject options,bool parent)=>string.Join("  /  ",TargetValues(options,parent));
-    // Keep the public selection independent from the IDs needed to reopen saved plans.
+    internal const string AceN1 = "uaf.n1l.reserve";
+    internal readonly record struct PtSettings(double Weight, int? Target, bool ExtraRaces)
+    {
+        public bool Inactive => ExtraRaces && Weight == 0 && Target == null;
+        public string Caption => (Weight, Target) switch
+        {
+            (0, not null) => "按目标自动调节",
+            (0, null) => Inactive ? "加赛未生效" : "原版默认",
+            (<= 0.6, _) => "轻度",
+            (<= 1.2, _) => "标准推荐",
+            (<= 1.7, _) => "强偏",
+            _ => "极致"
+        };
+        public string Summary()
+        {
+            var parts=new List<string>();
+            if(Weight>0)parts.Add($"权重 {Weight:0.0###}");
+            if(Target is int target)parts.Add($"目标 {target} Pt" + (Weight==0?"（自动调节）":""));
+            if(ExtraRaces)parts.Add(Inactive?"加赛未生效":"自主加赛");
+            return parts.Count>0?string.Join(" · ",parts):"原版默认";
+        }
+    }
+    internal static PtSettings ReadPtSettings(JObject options)
+    {
+        var w=options["pt_weight"]?.Type is JTokenType.Float or JTokenType.Integer ? (double)options["pt_weight"]! : 0;
+        var target=options["pt_target"]?.Type==JTokenType.Integer ? (long)options["pt_target"]! : 0;
+        return new(w is >0 and <=2 ? Math.Round(w,4) : 0,
+            target is >=1000 and <=6000 ? (int)target : null,options["extra_races"]?.Type==JTokenType.Boolean && (bool)options["extra_races"]!);
+    }
+    // scripts/build.py extracts literal IDs here. Keep frozen versions out of the menu.
     internal static (string Id, string Label)[] StrategyChoices(bool parent) => parent
         ? new[]{("uaf.n1p0.gauge_ue","历战种马 N1")}
         : new[]{("uaf.r3.reserve","R3 · Reserve（默认推荐）"),("uaf.r3.vote","R3 · Vote"),("uaf.w2.regular","W2 · 基础基线"),
@@ -422,20 +451,10 @@ internal sealed class UafRunOptions
         request["target"]=new JArray(TargetValues(config,parent));
         if(!parent)
         {
-            if(config["pt_weight"]?.Type is JTokenType.Float or JTokenType.Integer)
-            {
-                var ptW=(double)config["pt_weight"]!;
-                if(!double.IsNaN(ptW) && !double.IsInfinity(ptW) && ptW>0.0 && ptW<=2.0)
-                    request["pt_weight"]=Math.Round(ptW,4);
-            }
-            if(config["pt_target"]?.Type==JTokenType.Integer)
-            {
-                var ptT=(int)config["pt_target"]!;
-                if(ptT>=1000 && ptT<=6000)
-                    request["pt_target"]=ptT;
-            }
-            if(config["extra_races"]?.Type==JTokenType.Boolean && (bool)config["extra_races"]!)
-                request["extra_races"]=true;
+            var pt=ReadPtSettings(config);
+            if(pt.Weight>0)request["pt_weight"]=pt.Weight;
+            if(pt.Target is int targetPt)request["pt_target"]=targetPt;
+            if(pt.ExtraRaces)request["extra_races"]=true;
         }
         CareerRunSettings.Apply(config,request,careers);
         return request;

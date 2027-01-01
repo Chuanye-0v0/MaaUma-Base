@@ -3,9 +3,10 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
+import time
 
 from core.career_batch import normalize
-from .screen import WaitRefresh
+from .screen import ConnectionUnavailable, WaitRefresh
 
 
 def make_batch(root, limit):
@@ -42,6 +43,9 @@ def drive_series(owner):
                     'career_batch':deepcopy(batch)},0
         owner.checkpoint(batch)
         before=batch['completed']
+        prior_wait_rot=deepcopy(owner.parent_rotation) if (getattr(owner,'parent_rotation',None) or {}).get('waiting_refresh_until') else None
+        counter=getattr(owner,'action_counter',None)
+        prior_actions=counter() if prior_wait_rot is not None and callable(counter) else None
         owner.prepare()
         batch=owner.current()
         if batch['completed']==batch['max_careers'] or stopped_early(batch):
@@ -69,7 +73,23 @@ def drive_series(owner):
             return {**report,'status':'waiting_refresh','career_complete':False,
                     'stop_reason':'parent_borrow_waiting_refresh','message':str(wr),
                     'career_batch':deepcopy(owner.current())},0
-        except Exception:
+        except Exception as exc:
+            if (isinstance(exc, ConnectionUnavailable) and prior_wait_rot is not None
+                    and type(prior_actions) is int):
+                root_dir=getattr(owner,'root',None)
+                flagged=bool(root_dir and any((root_dir/name).is_file() for name in ('pause.flag','stop-after.flag','discarded.flag')))
+                now_actions=counter()
+                st_path=Path(row['run_root'])/'state.json'
+                pre_input=True
+                if st_path.is_file():
+                    try:
+                        st_obj=json.loads(st_path.read_bytes())
+                        if st_obj.get('entered') is True or st_obj.get('entry_pending') is True or st_obj.get('done') is True:
+                            pre_input=False
+                    except Exception:
+                        pre_input=False
+                if not flagged and type(now_actions) is int and now_actions==prior_actions and pre_input:
+                    owner.parent_rotation=deepcopy(prior_wait_rot)
             if owner.current()['runs'][-1]['status']!='completed':
                 owner.mark('stopped')
             raise
@@ -91,8 +111,10 @@ def plan_key(plan,serial):
 
 class PortraitSeries:
     """Adapter for scenarios using the portrait runtime. A plan is immutable per series."""
-    def __init__(self,log,serial,plan,play,*,resume):
+    def __init__(self,log,serial,plan,play,*,resume,ready_check=None,action_counter=None):
         self.log,self.serial,self.play=log,serial,play
+        self.ready_check=ready_check
+        self.action_counter=action_counter
         self.root=log.root.resolve()
         self.plan=deepcopy(plan)
         self.key=plan_key(plan,serial)
@@ -200,11 +222,18 @@ class PortraitSeries:
             self.parent_rotation=make_rotation_state(cfg,now_ts=now_ts)
         record_run_borrow_outcome(self.parent_rotation,now_ts=now_ts,
                                   used_borrow=used_borrow,observed_remaining_after=observed_remaining_after)
+        # Persist the wait with the home receipt. Never create or navigate a
+        # further round just to discover that the last rental was consumed.
+        if (cfg['mode']=='borrow_wait_refresh' and used_borrow and observed_remaining_after==0
+                and self.batch['runs'][-1]['status']=='completed'
+                and self.batch['completed']<self.limit and not stopped_early(self.batch)):
+            self.resolve_parent_rotation(now_ts=now_ts,observed_remaining=0)
+            return self.parent_rotation
         self._save()
         return self.parent_rotation
 
-    def check_refresh_resume(self,now_ts=None,*,paused=False,connected=True):
-        """Read-only check whether a waiting-refresh batch may resume after Beijing 05:00."""
+    def check_refresh_resume(self,now_ts=None,*,paused=False,connected=True,ready_check=None):
+        """Check due time and ownership before contacting the selected endpoint."""
         cfg=self.plan.get('parent_rotation')
         if not cfg or not self.parent_rotation:
             return False,'no_rotation'
@@ -224,6 +253,17 @@ class PortraitSeries:
                                            paused=paused,connected=connected,
                                            has_unfinished_run=has_unfinished)
         if ok:
+            if ready_check is not None:
+                try:
+                    if not ready_check():
+                        return False,'device_disconnected'
+                except ConnectionUnavailable:
+                    return False,'device_disconnected'
+                except Exception:
+                    # A halt or an unknown failure must wait for a manual
+                    # resume, not the timer. Clear only the due wake.
+                    self.resolve_parent_rotation(now_ts=now_ts)
+                    raise
             self.resolve_parent_rotation(now_ts=now_ts)
         return ok,reason
 
@@ -305,7 +345,8 @@ class PortraitSeries:
                         raise ValueError('上局结算证据不足，已停止连开')
                     self.finish(self._seal(root,state))
         if (self.parent_rotation or {}).get('waiting_refresh_until'):
-            ok,_=self.check_refresh_resume(paused=False,connected=True)
+            paused=(self.root/'pause.flag').is_file() or (self.root/'stop-after.flag').is_file()
+            ok,_=self.check_refresh_resume(paused=paused,ready_check=self.ready_check)
             if not ok:
                 return
         if self._stop_after_current() or batch['completed']>=self.limit or batch['runs'][-1]['status']!='completed':
@@ -360,6 +401,7 @@ class PortraitSeries:
         previous=self.batch['completed']
         completed_once(self.batch,report)
         self._stop_after_current()
+        st={}
         if self.batch['completed']!=previous:
             root=self._folder(self.batch['completed'])
             state_path=root/'state.json'
@@ -371,20 +413,13 @@ class PortraitSeries:
                 sfc=st.get('support_filter_cache')
                 if isinstance(sfc,dict) and sfc.get('verified') is True:
                     self.support_filter_cache=deepcopy(sfc)
-        if self.batch['completed']!=previous and self.plan.get('parent_rotation'):
-            root=self._folder(self.batch['completed'])
-            state_path=root/'state.json'
-            if state_path.is_file():
-                try:
-                    st=json.loads(state_path.read_bytes())
-                except Exception:
-                    st={}
+            if self.plan.get('parent_rotation') and st:
                 rot_st=st.get('parent_rotation_state')
                 if isinstance(rot_st,dict):
                     if self.parent_rotation is None:
                         self.parent_rotation=deepcopy(rot_st)
                     else:
-                        for key in ('exhausted_game_day','active_role','last_observed_remaining','preferred_friend_index','last_verified_role'):
+                        for key in ('exhausted_game_day','active_role','last_observed_remaining','remaining_game_day','preferred_friend_index','last_verified_role'):
                             if key in rot_st and rot_st.get(key) is not None:
                                 self.parent_rotation[key]=deepcopy(rot_st[key])
                         if isinstance(rot_st.get('notified_keys'),list):
@@ -403,11 +438,26 @@ class PortraitSeries:
                                     seen_tr.add(sig)
                             self.parent_rotation['transitions']=merged_tr[-50:]
                 outcome=st.get('parent_borrow_outcome')
+                self.parent_rotation.pop('completed_borrow',None)
                 if isinstance(outcome,dict):
+                    from core.auto_trainer.parent_rotation import beijing_game_day
+                    settled_at=time.time()
                     rem_after=outcome.get('observed_remaining_after')
-                    if rem_after is None:
-                        rem_after=(st.get('parent_rotation_state') or {}).get('last_observed_remaining')
+                    # This block runs once per sealed round. A pre-entry reading
+                    # is not an after-use receipt. A 04:50 start ending at 05:30
+                    # must never exhaust the new day's allowance.
+                    if (outcome.get('used_borrow') is True and st.get('entered') is True
+                            and not st.get('active_parent_selection') and outcome.get('borrow_day')):
+                        day=outcome['borrow_day']
+                        if outcome.get('summary_sig') and self.plan['parent_rotation']['mode']=='borrow_wait_refresh':
+                            self.parent_rotation['completed_borrow']=dict(day=day,summary_sig=outcome['summary_sig'])
+                        before=outcome.get('observed_remaining_before')
+                        if day!=beijing_game_day(settled_at):
+                            rem_after=None
+                        elif rem_after is None and type(before) is int and before>0:
+                            rem_after=before-1
                     self.record_parent_borrow(
+                        now_ts=settled_at,
                         used_borrow=bool(outcome.get('used_borrow')),
                         observed_remaining_after=rem_after,
                     )

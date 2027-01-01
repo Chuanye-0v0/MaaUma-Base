@@ -26,6 +26,9 @@ public sealed partial class UmaPacerView
     private readonly Button manualUafFinish = new() { Name = "PacerManualUafFinish", Content = "已手动收尾", IsVisible = false };
     private bool confirmingUafFinish;
     private sealed record UafFinishTarget(string Root, string Device, int Round, int Total, string Key, string PlanKey, bool StopAfter);
+    private sealed record UafRefreshWakeTarget(string Root, string Device, string PlanKey, double WaitUntil);
+    private const double MinValidRefreshUnix = 1577836800.0; // 2020-01-01T00:00:00Z
+    private const double MaxValidRefreshUnix = 4102444800.0; // 2100-01-01T00:00:00Z
 
     internal bool IsUafScenario => pacerCenter && (uafProcess != null || workflowLibrary?.IsUaf == true);
 
@@ -222,7 +225,7 @@ public sealed partial class UmaPacerView
         return Task.CompletedTask;
     }
 
-    private static ProcessStartInfo UafLaunchInfo(string runDir, string device, string adb, bool resume, UafFinishTarget? approved)
+    private static ProcessStartInfo UafLaunchInfo(string runDir, string device, string adb, bool resume, UafFinishTarget? approved, UafRefreshWakeTarget? autoWake = null)
     {
         var args = new ProcessStartInfo(UafPythonPath)
         {
@@ -239,19 +242,29 @@ public sealed partial class UmaPacerView
 
         if (approved != null)
         {
-            if (!resume || approved.Root != runDir || approved.Device != device)
+            if (!resume || autoWake != null || approved.Root != runDir || approved.Device != device)
                 throw new InvalidOperationException("手动收尾只能用于原设备的当前局。");
             args.ArgumentList.Add("--manual-finish-round");
             args.ArgumentList.Add(approved.Round.ToString(System.Globalization.CultureInfo.InvariantCulture));
             args.ArgumentList.Add("--manual-finish-key");
             args.ArgumentList.Add(approved.Key);
         }
+        if (autoWake != null)
+        {
+            if (!resume || approved != null || autoWake.Root != runDir || autoWake.Device != device)
+                throw new InvalidOperationException("自动唤醒续跑参数与目标记录不匹配。");
+            args.ArgumentList.Add("--auto-refresh-wake");
+            args.ArgumentList.Add("--expected-refresh-until");
+            args.ArgumentList.Add(autoWake.WaitUntil.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            args.ArgumentList.Add("--expected-plan-key");
+            args.ArgumentList.Add(autoWake.PlanKey);
+        }
         return args;
     }
 
-    private void LaunchUafProcess(string runDir, string device, string adb, bool resume, UafFinishTarget? approved = null)
+    private void LaunchUafProcess(string runDir, string device, string adb, bool resume, UafFinishTarget? approved = null, UafRefreshWakeTarget? autoWake = null)
     {
-        var args = UafLaunchInfo(runDir, device, adb, resume, approved);
+        var args = UafLaunchInfo(runDir, device, adb, resume, approved, autoWake);
         var proc = new Process { StartInfo = args, EnableRaisingEvents = true };
         proc.OutputDataReceived += (_, e) =>
         {
@@ -521,56 +534,101 @@ public sealed partial class UmaPacerView
         finally { confirmingUafFinish = false; }
     }
 
-    private static double? ReadUafWaitingRefreshUntil(string? dir)
+    private static UafRefreshWakeTarget? ReadUafRefreshWakeTarget(string? dir, string? endpoint)
     {
-        if (string.IsNullOrEmpty(dir)
-            || File.Exists(Path.Combine(dir, "discarded.flag"))
-            || File.Exists(Path.Combine(dir, "pause.flag"))
-            || File.Exists(Path.Combine(dir, "stop-after.flag")))
-            return null;
-        var series = ReadJsonShared(Path.Combine(dir, "series.json"));
-        var batch = series.Obj("career_batch");
-        if (series == null || batch == null || batch.Val("stopped_after") != null)
-            return null;
-        var completed = (int?)batch["completed"] ?? 0;
-        var maxCareers = (int?)batch["max_careers"] ?? 0;
-        if (maxCareers <= 0 || completed >= maxCareers)
-            return null;
-        var token = series.SelectToken("parent_rotation.waiting_refresh_until");
-        if (token?.Type is JTokenType.Float or JTokenType.Integer)
+        try
         {
-            var value = token.Value<double>();
-            if (double.IsFinite(value) && value > 0)
-                return value;
+            if (string.IsNullOrEmpty(dir)
+                || File.Exists(Path.Combine(dir, "discarded.flag"))
+                || File.Exists(Path.Combine(dir, "pause.flag"))
+                || File.Exists(Path.Combine(dir, "stop-after.flag")))
+                return null;
+            var series = ReadJsonShared(Path.Combine(dir, "series.json"));
+            var batch = series.Obj("career_batch");
+            if (series == null || batch == null
+                || series.Str("schema") != "maauma.career.series.v1"
+                || batch.Val("stopped_after") != null)
+                return null;
+            var serial = series.Str("endpoint");
+            if (string.IsNullOrEmpty(serial)) return null;
+            if (!string.IsNullOrEmpty(endpoint) && !MaaUmaSharedConnection.SameSerial(serial, endpoint))
+                return null;
+            var planKey = series.Str("plan_key");
+            if (string.IsNullOrEmpty(planKey) || !Regex.IsMatch(planKey, @"\A[0-9a-f]{64}\z"))
+                return null;
+            var completed = (int?)batch["completed"] ?? 0;
+            var maxCareers = (int?)batch["max_careers"] ?? 0;
+            if (maxCareers <= 0 || completed < 0 || completed >= maxCareers)
+                return null;
+            var token = series.SelectToken("parent_rotation.waiting_refresh_until");
+            if (token?.Type is JTokenType.Float or JTokenType.Integer)
+            {
+                var value = token.Value<double>();
+                if (double.IsFinite(value) && value >= MinValidRefreshUnix && value <= MaxValidRefreshUnix)
+                    return new UafRefreshWakeTarget(dir, serial, planKey, value);
+            }
+            return null;
         }
-        return null;
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Newtonsoft.Json.JsonException
+            or ArgumentException or FormatException or InvalidCastException or OverflowException)
+        {
+            return null;
+        }
     }
 
-    private static string FormatBeijingRefreshTime(double unixSeconds) =>
-        DateTimeOffset.FromUnixTimeSeconds((long)unixSeconds).ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm");
+    private static double? ReadUafWaitingRefreshUntil(string? dir) =>
+        ReadUafRefreshWakeTarget(dir, null)?.WaitUntil;
+
+    private static string FormatBeijingRefreshTime(double unixSeconds)
+    {
+        if (!double.IsFinite(unixSeconds) || unixSeconds < MinValidRefreshUnix || unixSeconds > MaxValidRefreshUnix)
+            return "05:00";
+        return DateTimeOffset.FromUnixTimeSeconds((long)unixSeconds).ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm");
+    }
+
+    private void AutoResumeUafWaitingRefresh(UafRefreshWakeTarget target, string adb)
+    {
+        if (uafProcess != null || archivingUaf || creatingUaf || confirmingUafFinish)
+            return;
+        if (File.Exists(Path.Combine(target.Root, "pause.flag"))
+            || File.Exists(Path.Combine(target.Root, "stop-after.flag"))
+            || File.Exists(Path.Combine(target.Root, "discarded.flag")))
+            return;
+        if (!File.Exists(adb) || !File.Exists(UafPythonPath) || !File.Exists(UafScriptPath))
+            return;
+        LaunchUafProcess(target.Root, target.Device, adb, resume: true, approved: null, autoWake: target);
+    }
 
     private void UafRefreshWakeTimerTick(object? sender, EventArgs args)
     {
-        if (!pacerCenter || uafProcess != null || archivingUaf || creatingUaf
-            || confirmingUafFinish || submitting || presetBusy)
-            return;
-        var current = context();
-        if (!endpointAllowed(current.Endpoint) || current.DailyRunning
-            || Active.Contains(snapshot.Obj("control").Str("state") ?? "idle")
-            || snapshot?["daily_pending"]?.Value<bool>() == true
-            || snapshot?["device_owner"] is JObject)
-            return;
-        var dir = FindUafRun(current.Endpoint, out var hasPending);
-        if (!hasPending || dir == null) return;
-        var waitUntil = ReadUafWaitingRefreshUntil(dir);
-        if (waitUntil == null) return;
-        if (DateTimeOffset.UtcNow.ToUnixTimeSeconds() < waitUntil.Value) return;
-        if ((DateTime.UtcNow - uafLastAutoWakeAttemptUtc).TotalSeconds < 30) return;
-        var (device, adb, connErr) = ReadUafConnection(current);
-        if (connErr != null || device == null || adb == null) return;
-        uafLastAutoWakeAttemptUtc = DateTime.UtcNow;
-        uafLiveLine = "已到北京时间 05:00 借用刷新时间，正在自动续跑本轮…";
-        _ = ResumeUafFromOverviewAsync();
+        try
+        {
+            if (!pacerCenter || uafProcess != null || archivingUaf || creatingUaf
+                || confirmingUafFinish || submitting || presetBusy)
+                return;
+            var current = context();
+            if (!endpointAllowed(current.Endpoint) || current.DailyRunning
+                || Active.Contains(snapshot.Obj("control").Str("state") ?? "idle")
+                || snapshot?["daily_pending"]?.Value<bool>() == true
+                || snapshot?["device_owner"] is JObject)
+                return;
+            var dir = FindUafRun(current.Endpoint, out var hasPending);
+            if (!hasPending || dir == null) return;
+            var target = ReadUafRefreshWakeTarget(dir, current.Endpoint);
+            if (target == null) return;
+            if (DateTimeOffset.UtcNow.ToUnixTimeSeconds() < target.WaitUntil) return;
+            if ((DateTime.UtcNow - uafLastAutoWakeAttemptUtc).TotalSeconds < 30) return;
+            var (device, adb, connErr) = ReadUafConnection(current);
+            if (connErr != null || device == null || adb == null) return;
+            if (!MaaUmaSharedConnection.SameSerial(target.Device, device)) return;
+            uafLastAutoWakeAttemptUtc = DateTime.UtcNow;
+            uafLiveLine = "已到北京时间 05:00 借用刷新时间，正在自动续跑本轮…";
+            AutoResumeUafWaitingRefresh(target, adb);
+        }
+        catch (Exception)
+        {
+            uafLastAutoWakeAttemptUtc = DateTime.UtcNow;
+        }
     }
 
     private void ApplyUafOverviewRender(UmaPacerContext current)

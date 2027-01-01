@@ -1,7 +1,8 @@
 """Ordinary UAF start using the selected trainee, own parents and in-game deck."""
 from difflib import SequenceMatcher
 import re
-from ..career_runtime.portrait import opening_tp_cost
+from ..career_runtime.portrait import opening_tp_cost, friend_borrow_dialog
+from ..auto_trainer.parent_rotation import remember_remaining
 from ..career_runtime.screen import bright_green, continue_career_modal_point, home_portal, sibling_home_tab_portal
 from .device import Hold,vivid
 
@@ -146,6 +147,40 @@ def _picker_grid_sig(p):
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     small = cv2.resize(gray, (16, 8), interpolation=cv2.INTER_AREA) // 16
     return small.tobytes().hex()
+
+
+def _borrow_summary_sig(p):
+    """Compare the fixed portraits only. TP, moving characters and HUD are unrelated."""
+    im = getattr(p, 'im', None)
+    if getattr(im, 'shape', None) != (1280, 720, 3):
+        return None
+    import cv2
+    badge = im[824:843, 408:505]
+    # The second parent's pink 出借 badge remains present on the summary.
+    pink = cv2.inRange(badge, (120,65,210), (210,150,255))
+    if not (p.has('出借', 808, 861, 370, 565) or cv2.countNonZero(pink) > .35 * pink.size):
+        return None
+    patches = []
+    for x in (0, 340):
+        for left, top, right, bottom in ((54,707,181,823), (238,665,327,759), (238,778,327,870)):
+            tile = cv2.resize(im[top:bottom, x+left:x+right], (8,8), interpolation=cv2.INTER_AREA)
+            if tile.std() < 12:
+                return None
+            patches.append(tile.tobytes().hex())
+    return patches
+
+
+def _same_borrow_summary(previous, current):
+    if not (isinstance(previous, list) and isinstance(current, list) and len(previous)==len(current)==6):
+        return False
+    import numpy as np
+    for old, new in zip(previous, current):
+        if not isinstance(old, str) or not re.fullmatch('[0-9a-f]{384}', old):
+            return False
+        a, b = (np.frombuffer(bytes.fromhex(item), dtype=np.uint8) for item in (old, new))
+        if np.abs(a.astype(np.int16) - b).mean() > 6:
+            return False
+    return True
 
 
 def parse_picker_borrow_remaining(p):
@@ -394,10 +429,7 @@ def evaluate_borrow_list_frame(p, plan, state, *, now_ts=None):
     )
     remaining = parse_picker_borrow_remaining(p)
     rot_state = state.setdefault('parent_rotation_state', make_rotation_state(cfg, now_ts=now_ts))
-    from ..career_runtime.portrait import _friend_borrow_authorized
-    if (_friend_borrow_authorized(plan, state)
-            and p.has('借用确认|确认借用', 200, 560)
-            and not p.has('宝石|购买|支付|充值|萝卜|使用道具|回复训练值|删除|放弃')):
+    if friend_borrow_dialog(p, plan, state):
         return dict(action='wait', reason='borrow_confirm_modal_settling',
                     message='等待借用确认弹窗动画稳定。', remaining=remaining)
     if p.has('宝石|购买|支付|借用确认|确认借用|是否借用|是否租借'):
@@ -449,8 +481,7 @@ def evaluate_borrow_list_frame(p, plan, state, *, now_ts=None):
     if remaining == 0 and rot_state.get('active_role') != 'fallback':
         dec = resolve_next_run(cfg, rot_state, now_ts=now_ts, observed_remaining=0)
         return dict(dec, remaining=0)
-    if remaining is not None:
-        rot_state['last_observed_remaining'] = remaining
+    remember_remaining(rot_state, remaining, now_ts)
 
     want_fallback = (cfg.get('mode') == 'own_only' or rot_state.get('active_role') == 'fallback')
     if want_fallback:
@@ -627,16 +658,30 @@ def parent_rotation_opening_decision(p, plan, state, *, now_ts=None):
     desired_role = 'fallback' if want_fallback else 'primary'
     if (changed == 2 and not p.has('请选择', 690, 855)
             and not p.has('已移除无法选择的继承优俊少女')):
+        if not want_fallback and cfg.get('mode') == 'borrow_wait_refresh':
+            remember_remaining(rot_state, remaining, now_ts)
+            previous = rot_state.get('completed_borrow') or {}
+            sig = _borrow_summary_sig(p)
+            if (match_status is None and not state.get('active_parent_selection')
+                    and not state.get('parent_picking_slot') and previous.get('summary_sig')):
+                if _same_borrow_summary(previous['summary_sig'], sig):
+                    return dict(action='continue', point=(360,1080), reason='completed_borrow_unchanged',
+                                remaining=remaining, changed=changed, summary_sig=sig)
+                # A missing badge or different portraits invalidate fast reuse.
+                return dict(action='needs_verify_current', reason='verify_existing_parent',
+                            remaining=remaining, changed=changed)
+        else:
+            sig = None
         if match_status == 'matched':
             return dict(action='continue', point=(360, 1080), reason='already_matched_keep',
-                        remaining=remaining, changed=changed)
+                        remaining=remaining, changed=changed, summary_sig=sig)
         if (match_status != 'mismatch'
                 and rot_state.get('last_verified_role') == desired_role
                 and (want_fallback
                      or (rot_state.get('last_observed_remaining') is not None
                          and rot_state['last_observed_remaining'] > 1))):
             return dict(action='continue', point=(360, 1080), reason='verified_role_reused_keep',
-                        remaining=remaining, changed=changed)
+                        remaining=remaining, changed=changed, summary_sig=sig)
     labels = getattr(p, 'labels', ()) or ()
     left_filled = any(s == '更改' and x < 360 and 860 < y < 922 for s, x, y in labels)
     left_empty = any('请选择' in s and x < 360 and 690 <= y <= 855 for s, x, y in labels)
@@ -660,12 +705,7 @@ def parent_rotation_opening_decision(p, plan, state, *, now_ts=None):
 
 def parent_borrow_confirm_point(p, plan, state):
     """Return the bright-green confirm button on the scoped CN 借用确认 modal."""
-    from ..career_runtime.portrait import _friend_borrow_authorized
-    if not _friend_borrow_authorized(plan, state):
-        return None
-    if not p.has('借用确认|确认借用', 200, 560):
-        return None
-    if p.has('宝石|购买|支付|充值|萝卜|使用道具|回复训练值|删除|放弃'):
+    if not friend_borrow_dialog(p, plan, state):
         return None
     if not p.has('^取消$', 700, 1120, 20, 360):
         return None

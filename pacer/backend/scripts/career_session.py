@@ -5,6 +5,7 @@ import argparse
 import builtins
 from copy import deepcopy
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -195,6 +196,9 @@ def main(argv=None):
     parser.add_argument('--run',required=True)
     parser.add_argument('--manual-finish-round',type=int)
     parser.add_argument('--manual-finish-key')
+    parser.add_argument('--auto-refresh-wake',action='store_true')
+    parser.add_argument('--expected-refresh-until',type=float)
+    parser.add_argument('--expected-plan-key')
     mode=parser.add_mutually_exclusive_group(required=True)
     for option in ('start','resume','check'):
         mode.add_argument('--'+option,action='store_true')
@@ -206,6 +210,12 @@ def main(argv=None):
                 or not args.manual_finish_round or args.manual_finish_round<1
                 or not re.fullmatch('[0-9a-f]{64}',args.manual_finish_key or '')):
             raise ValueError('已手动收尾仅可在继续本轮时使用，请同时确认局号和本局记录')
+        if args.auto_refresh_wake and (not args.resume or checking_manual
+                or args.expected_refresh_until is None
+                or not math.isfinite(args.expected_refresh_until)
+                or not 1577836800<=args.expected_refresh_until<=4102444800
+                or not re.fullmatch('[0-9a-f]{64}',args.expected_plan_key or '')):
+            raise ValueError('自动刷新续跑参数无效，已取消唤醒')
         mod,folder=SCENARIOS[args.scenario]
         port=target(args.serial)
         root=run_path(args.run,port,PACER/'runs'/folder)
@@ -293,6 +303,10 @@ def main(argv=None):
                                 parent_fallback_card_tapped=False,
                                 parent_list_scrolls=0,
                                 parent_list_last_sig=None,
+                                parent_rotation_match=None,
+                                observed_parents=None,
+                                active_parent_selection=None,
+                                parent_borrow_outcome=None,
                             )
                         runner.save(parent_rotation_state=deepcopy(owner.parent_rotation),**extra_reset)
                 runner.retry_unconfirmed = bool(args.resume and not fresh and runner.state.get('skills_started')
@@ -314,12 +328,33 @@ def main(argv=None):
                     except Exception:
                         pass
                 return runner.state
+        def _refresh_ready_check():
+            if any((root/name).is_file() for name in ('pause.flag','stop-after.flag','discarded.flag')):
+                return False
+            device.ensure_connected()
+            return not any((root/name).is_file() for name in ('pause.flag','stop-after.flag','discarded.flag'))
+
         with device.owner(),hold(root.parent,args.serial,'pacer'):
+            if args.auto_refresh_wake and any((root/name).is_file() for name in ('pause.flag','stop-after.flag','discarded.flag')):
+                log.event('auto-wake-skipped',reason='operator_flag',message='检测到暂停/停止/归档标记，已跳过自动唤醒续跑。')
+                return 0
             # Retire previous runs only once the new plan and series exist,
             # under the same controller lock used to perform the handoff.
             if args.resume and not unfinished(root):
                 raise Hold('本轮已完成或被替代，请刷新本轮记录')
-            owner=PortraitSeries(log,args.serial,plan,play,resume=args.resume)
+            owner=PortraitSeries(log,args.serial,plan,play,resume=args.resume,
+                                 ready_check=_refresh_ready_check,
+                                 action_counter=lambda:device.action_count)
+            if args.auto_refresh_wake:
+                actual_wait=(owner.parent_rotation or {}).get('waiting_refresh_until')
+                if (not isinstance(actual_wait,(int,float)) or isinstance(actual_wait,bool)
+                        or not math.isfinite(actual_wait)
+                        or actual_wait!=args.expected_refresh_until
+                        or owner.key!=args.expected_plan_key
+                        or owner.batch['completed']>=owner.batch['max_careers']
+                        or owner.batch.get('stopped_after') is not None):
+                    log.event('auto-wake-skipped',reason='target_mismatch',message='等待刷新记录已变化，已跳过本次自动唤醒。')
+                    return 0
             if checking_manual:
                 owner.confirm_manual_finish(args.manual_finish_round,args.manual_finish_key,verify_manual_home)
                 checking_manual=False

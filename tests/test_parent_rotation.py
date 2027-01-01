@@ -1540,3 +1540,276 @@ def test_waiting_refresh_clears_after_0500_and_resets_probe_flags(tmp_path):
     assert 'parent_borrow_probed=False' in cs_text
     assert 'parent_picking_slot=None' in cs_text
     assert "if cur_rot.get('waiting_refresh_until') and not owner.parent_rotation.get('waiting_refresh_until'):" in cs_text
+
+
+def test_waiting_refresh_disconnect_preserves_marker(tmp_path):
+    """If 05:00 wake fails to connect before any game input, waiting_refresh_until must stay saved."""
+    from unittest.mock import patch
+    from core.career_runtime.screen import ConnectionUnavailable, Hold, WaitRefresh
+
+    t0 = _ts(2026, 12, 31, 23, 15, 0)
+    t1 = _ts(2027, 1, 1, 5, 0, 0)
+    cfg = _rotation_cfg(mode='borrow_wait_refresh')
+    plan = dict(schema='maauma.uaf.plan.v1', career_batch={'max_careers': 3}, parent_rotation=cfg)
+    log = _MemLog(tmp_path / 'dc_wait')
+    r = make_rotation_state(cfg, now_ts=t0)
+
+    def _first(root, *_a):
+        d = resolve_next_run(cfg, r, now_ts=t0, observed_remaining=0)
+        (root / 'state.json').write_text(json.dumps(dict(
+            entered=False, entry_pending=False, done=False,
+            parent_borrow_probed=True, parent_rotation_match='matched',
+            parent_rotation_state=r,
+        )), encoding='utf-8')
+        raise WaitRefresh(d['message'], rotation_state=r)
+
+    with patch('time.time', return_value=t0):
+        owner = PortraitSeries(log, 'emu-1', plan, _first, resume=False)
+        res, code = drive_series(owner)
+        assert code == 0 and res['status'] == 'waiting_refresh'
+        assert owner.parent_rotation['waiting_refresh_until'] == t1
+
+    # Case A: ready_check reports disconnected -> prepare() keeps marker without calling play()
+    called = []
+    def _should_not_run(*_a):
+        called.append(True)
+        raise Hold('should not be called')
+
+    with patch('time.time', return_value=t1):
+        reopened = PortraitSeries(log, 'emu-1', plan, _should_not_run, resume=True,
+                                  ready_check=lambda: False, action_counter=lambda: 0)
+        res2, code2 = drive_series(reopened)
+        assert code2 == 0 and res2['status'] == 'waiting_refresh' and not called
+        assert log.load('series.json')['parent_rotation']['waiting_refresh_until'] == t1
+
+    # Case B: ready_check passes, then play() fails before any game input -> drive_series restores marker
+    def _disconnect(_root, *_a):
+        called.append('dc')
+        raise ConnectionUnavailable('offline fixture: disconnected before opening input')
+
+    with patch('time.time', return_value=t1):
+        reopened2 = PortraitSeries(log, 'emu-1', plan, _disconnect, resume=True,
+                                   ready_check=lambda: True, action_counter=lambda: 0)
+        with pytest.raises(Hold):
+            drive_series(reopened2)
+        saved = log.load('series.json')
+        assert called == ['dc']
+        assert saved['parent_rotation']['waiting_refresh_until'] == t1
+
+
+def test_waiting_refresh_pause_flag_blocks_wake(tmp_path):
+    """When pause.flag exists at 05:00, drive_series stays in waiting_refresh and never deletes pause.flag."""
+    from unittest.mock import patch
+
+    t1 = _ts(2027, 1, 1, 5, 0, 0)
+    cfg = _rotation_cfg(mode='borrow_wait_refresh')
+    plan = dict(schema='maauma.uaf.plan.v1', career_batch={'max_careers': 3}, parent_rotation=cfg)
+    log = _MemLog(tmp_path / 'pause_wait')
+    owner = PortraitSeries(log, 'emu-1', plan, lambda *a: (_ for _ in ()).throw(AssertionError('must not run')), resume=False)
+    owner.parent_rotation = {
+        'mode': 'borrow_wait_refresh',
+        'active_role': 'waiting_refresh',
+        'exhausted_game_day': '2026-12-31',
+        'last_observed_remaining': 0,
+        'waiting_refresh_until': t1,
+        'waiting_refresh_game_day': '2026-12-31',
+    }
+    owner._save()
+    pause_flag = owner.root / 'pause.flag'
+    pause_flag.write_text('user', encoding='utf-8')
+
+    with patch('time.time', return_value=t1):
+        res, code = drive_series(owner)
+        assert code == 0 and res['status'] == 'waiting_refresh'
+        assert pause_flag.is_file()
+        assert log.load('series.json')['parent_rotation']['waiting_refresh_until'] == t1
+
+
+def test_waiting_refresh_cross_day_clears_stale_parent_match():
+    """Cross-day reset clears stale parent_rotation_match/observed_parents so summary page re-verifies."""
+    import ast
+    from unittest.mock import patch
+    from core.uaf_cn.opening import parent_rotation_opening_decision
+
+    cs_path = PACER / 'scripts' / 'career_session.py'
+    tree = ast.parse(cs_path.read_text(encoding='utf-8'))
+    target_if = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If) and 'waiting_refresh_until' in ast.unparse(node.test) and 'extra_reset' in ast.unparse(node):
+            target_if = node
+            break
+    assert target_if is not None, 'cross-day reset branch not found in career_session.py'
+
+    t1 = _ts(2027, 1, 1, 5, 0, 0)
+    st = {
+        'parent_borrow_probed': True,
+        'parent_picking_slot': 'right',
+        'parent_borrow_tried_points': [[124, 200]],
+        'parent_rotation_match': 'matched',
+        'observed_parents': {'left': {'score': 16645}, 'right': {'score': 22804}},
+        'active_parent_selection': {'right': {'score': 22804}},
+        'parent_borrow_outcome': {'used_borrow': True, 'observed_remaining_after': 0},
+        'parent_rotation_state': {'waiting_refresh_until': t1, 'active_role': 'waiting_refresh'},
+    }
+    owner = SimpleNamespace(parent_rotation={'waiting_refresh_until': None, 'active_role': 'primary'})
+    runner = SimpleNamespace(state=st, save=lambda **kw: st.update(kw))
+    exec(
+        compile(ast.Module(body=[target_if], type_ignores=[]), 'reset-branch', 'exec'),
+        dict(owner=owner, runner=runner, fresh=False, deepcopy=deepcopy, cur_rot=dict(st['parent_rotation_state'])),
+    )
+    for k in ('parent_borrow_probed', 'parent_picking_slot', 'parent_rotation_match',
+              'observed_parents', 'active_parent_selection', 'parent_borrow_outcome'):
+        assert not st.get(k), f'expected {k} cleared, got {st.get(k)!r}'
+
+    cfg = _rotation_cfg(mode='borrow_wait_refresh')
+    plan = dict(schema='maauma.uaf.plan.v1', parent_rotation=cfg)
+
+    class _Summary:
+        labels = [('更改', 139, 890), ('更改', 529, 890)]
+        text = ''
+        def has(self, *_a):
+            return False
+
+    with patch('core.uaf_cn.opening.inheritance_summary_visible', return_value=True):
+        dec = parent_rotation_opening_decision(_Summary(), plan, st, now_ts=t1)
+        assert dec['reason'] != 'already_matched_keep'
+
+
+def test_career_session_auto_wake_flag_checks():
+    """Verify career_session.py validates --auto-refresh-wake binding and never removes pause.flag."""
+    cs_text = (PACER / 'scripts' / 'career_session.py').read_text(encoding='utf-8')
+    assert "'--auto-refresh-wake'" in cs_text
+    assert "'--expected-refresh-until'" in cs_text
+    assert "'--expected-plan-key'" in cs_text
+    assert "auto-wake-skipped" in cs_text
+    assert "pause.flag" in cs_text
+    assert ".unlink(" not in cs_text and "os.remove(" not in cs_text
+
+
+@pytest.mark.parametrize("error", ["halt","manual","unknown","sent","paused","disconnected"])
+def test_wake_retries_only_a_connection_probe_before_input(tmp_path,monkeypatch,error):
+    from core.career_runtime.screen import ConnectionUnavailable, Halt, Hold
+    now = _ts(2027,1,1,5,0)
+    cfg = _rotation_cfg("borrow_wait_refresh")
+    plan = dict(career_batch={"max_careers":2},parent_rotation=cfg)
+    log = _MemLog(tmp_path/"test")
+    checks,inputs=[],[]
+    def play(*_):
+        if error=="sent": inputs.append("tap")
+        if error=="paused": (log.root/"pause.flag").write_text("manual")
+        raise {"halt":Halt,"manual":Hold,"unknown":ValueError}.get(error,ConnectionUnavailable)("fixture")
+    owner=PortraitSeries(log,"offline",plan,play,resume=False,
+                         ready_check=lambda: checks.append(1) or True, action_counter=lambda:len(inputs))
+    owner.resolve_parent_rotation(now_ts=now-120,observed_remaining=0)
+    monkeypatch.setattr("time.time",lambda:now-1)
+    assert drive_series(owner)[0]["status"]=="waiting_refresh" and not checks
+    monkeypatch.setattr("time.time",lambda:now)
+    with pytest.raises((Hold,ValueError),match="fixture"):
+        drive_series(owner)
+    saved=log.load("series.json")
+    assert (saved["parent_rotation"]["waiting_refresh_until"]==now)==(error=="disconnected")
+    assert checks==[1] and saved["career_batch"]["started"]==1
+
+
+def test_automatic_wake_requires_plan_key_before_loading_any_run(monkeypatch):
+    from scripts import career_session
+    monkeypatch.setattr(career_session, "target", lambda *_:pytest.fail("accepted unbound wake"))
+    assert career_session.main(["--scenario","uaf","--run","unused","--resume",
+         "--serial","offline","--auto-refresh-wake","--expected-refresh-until","1798750800"])==2
+
+
+def _borrow_summary():
+    import numpy as np
+    from core.career_runtime.screen import Page
+    img=np.zeros((1280,720,3),dtype=np.uint8)
+    img[660:870,:,0]=134
+    img[660:870,:,2]=240
+    labels=[("选择继承优俊少女",105,177),("因子一览",607,1077),("出借",452,835),
+            ("更改",190,891),("更改",530,891),("继续",360,1080)]
+    return Page(img,{"tokens":[dict(text=t,confidence=.99,bbox=[x-10,y-10,x+10,y+10]) for t,x,y in labels]})
+
+
+def test_last_verified_rental_waits_at_home_and_reuses_without_picker(tmp_path,monkeypatch):
+    from core.uaf_cn import pilot, opening
+    now=_ts(2027,1,1,5,0)
+    monkeypatch.setattr("time.time",lambda:now-3600)
+    monkeypatch.setattr(PortraitSeries,"_notify_completion",lambda *_:None)
+    monkeypatch.setattr(pilot,"setup_action",lambda *_:None)
+    summary=_borrow_summary()
+    plan=dict(career_batch={"max_careers":3},parent_rotation=_rotation_cfg("borrow_wait_refresh"))
+    log=_MemLog(tmp_path/"batch")
+    opened=[]; taps=[]
+    def play(root,frozen,fresh,n):
+        opened.append(n)
+        root.mkdir(exist_ok=True)
+        owner.resolve_parent_rotation(observed_remaining=2 if n==1 else None)
+        st=dict(parent_rotation_state=deepcopy(owner.parent_rotation))
+        if n==1:
+            st["parent_rotation_match"]="matched"
+            st["parent_rotation_state"]["last_verified_role"]="primary"
+        actor=SimpleNamespace(plan=frozen,state=st,save=st.update,assets=None,
+                              tap=lambda tag,*a,**kw:taps.append(tag),log=SimpleNamespace(wait=lambda *_:None))
+        assert pilot.Pilot.entry(actor,summary,True) is True
+        assert taps[-1]=="parents"
+        assert st["parent_borrow_outcome"]["observed_remaining_before"]=={1:2,2:1,3:None}[n]
+        st.update(done=True,entered=True,final_page="home",endpoint="offline",owner_plan_key=owner.key,key=f"r-{n}")
+        (root/"state.json").write_text(json.dumps(st),encoding="utf-8")
+        return st
+    owner=PortraitSeries(log,"offline",plan,play,resume=False)
+    assert drive_series(owner)[0]["status"]=="waiting_refresh"
+    assert opened==[1,2] and not (log.root/"round-0003").exists()
+    assert log.load("series.json")["parent_rotation"]["waiting_refresh_until"]==now
+    owner=PortraitSeries(log,"offline",plan,play,resume=True)
+    monkeypatch.setattr("time.time",lambda:now-1)
+    assert drive_series(owner)[0]["status"]=="waiting_refresh" and taps==["parents"]*2
+    monkeypatch.setattr("time.time",lambda:now)
+    owner.prepare()
+    state=dict(parent_rotation_state=deepcopy(owner.parent_rotation))
+    for index in range(6):
+        changed=deepcopy(state)
+        changed["parent_rotation_state"]["completed_borrow"]["summary_sig"][index]="00"*192
+        assert opening.parent_rotation_opening_decision(summary,plan,changed)["action"]=="needs_verify_current"
+    missing=_borrow_summary()
+    missing.labels=[row for row in missing.labels if row[0]!="出借"]
+    assert opening.parent_rotation_opening_decision(missing,plan,deepcopy(state))["action"]=="needs_verify_current"
+    assert drive_series(owner)[0]["status"]=="completed"
+    assert opened==[1,2,3] and taps==["parents"]*3
+
+
+def test_rental_started_before_refresh_does_not_exhaust_new_day(tmp_path,monkeypatch):
+    now=_ts(2027,1,1,5,0)
+    monkeypatch.setattr("time.time",lambda:now+60)
+    monkeypatch.setattr(PortraitSeries,"_notify_completion",lambda *_:None)
+    log=_MemLog(tmp_path/"overnight")
+    plan=dict(career_batch={"max_careers":2},parent_rotation=_rotation_cfg("borrow_wait_refresh"))
+    def play(root,*_):
+        st=dict(done=True,entered=True,final_page="home",endpoint="offline",owner_plan_key=owner.key,key="one",
+                parent_borrow_outcome=dict(used_borrow=True,borrow_day=beijing_game_day(now-60),observed_remaining_before=1))
+        log.save("state.json",st)
+        return st
+    owner=PortraitSeries(log,"offline",plan,play,resume=False)
+    owner.finish(owner.run(owner.root)[0])
+    assert owner.parent_rotation["waiting_refresh_until"] is None
+    assert owner.parent_rotation["exhausted_game_day"] is None
+
+
+@pytest.mark.parametrize("text,allowed",[
+    ("确认支付2,000金币进行借用",True),("支付金币×2000",True),("消耗金币",True),
+    ("确认支付10萝卜",False),("支付金币×2000并购买宝石",False),("确认支付",False),("支付2000金币并支付其他费用",False)])
+def test_coin_rental_prompt_and_page_guard_agree(text,allowed):
+    from core.career_runtime.portrait import PortraitCareer
+    from core.career_runtime.screen import Halt
+    from core.uaf_cn.opening import parent_borrow_confirm_point
+    import numpy as np
+    im=np.full((1280,720,3),245,np.uint8)
+    im[820:880,440:600]=(50,210,80)
+    data={"tokens":[dict(text=t,confidence=.99,bbox=[x-8,y-7,x+8,y+7]) for t,x,y in
+                     [("借用确认",350,380),(text,360,540),("确定",520,850),("取消",200,850)]]}
+    plan=dict(parent_rotation=_rotation_cfg("borrow_wait_refresh"))
+    actor=SimpleNamespace(log=SimpleNamespace(check=lambda:None),plan=plan,state={},eyes=SimpleNamespace(scan=lambda *_:data))
+    if allowed:
+        page=PortraitCareer._read_page(actor,im)
+        assert parent_borrow_confirm_point(page,plan,{})==(520,850)
+        assert parent_borrow_confirm_point(page,plan,{"active_parent_selection":{"right":{}}}) is None
+    else:
+        with pytest.raises(Halt): PortraitCareer._read_page(actor,im)

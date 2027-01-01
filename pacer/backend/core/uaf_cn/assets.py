@@ -73,8 +73,8 @@ LOCAL_R6_STRATEGIES = {
     'uaf.n1l.reserve': {
         'id': 'uaf.n1l.reserve', 'mode': 'regular', 'name': 'N1L', 'purpose': 'ace',
         'variant': 'Reserve', 'label': '战马 N1',
-        'module': 'uaf_n1l_ace', 'version': 'UAF-N1-Lite-Ace-Pt-20261231-r2',
-        'tree_sha256': '4b0a32e2a6eef3673be41b44e1259b07f519ec4cf50b12d6797f3d73435e11bf',
+        'module': 'uaf_n1l_ace', 'version': 'UAF-N1-Lite-Ace-Pt-20270101-r4',
+        'tree_sha256': 'ae0d1c185a04b6a9fcbd1b86c9e8a09a87b4cdf21f9892dc21bdbe4fee38eadd',
     },
 }
 
@@ -99,16 +99,34 @@ def resolve_strategy_spec(mode, strategy_id):
     raise ValueError('策略与方案用途不一致，请重新打开 UAF 单局')
 
 
-def load_strategy(mode, strategy_id):
+# A frozen batch can span a release (including a wait for the daily refresh).
+# This pin is never a StrategyChoices entry or an input to compile_request.
+FROZEN_N1_VERSION = 'UAF-N1-Lite-Ace-Pt-20261231-r2'
+_FROZEN_N1_TREE = '4b0a32e2a6eef3673be41b44e1259b07f519ec4cf50b12d6797f3d73435e11bf'
+
+
+def uses_frozen_n1(plan):
+    return (plan.get('mode') == 'regular' and plan.get('strategy_id') == 'uaf.n1l.reserve'
+            and plan.get('strategy_version') == FROZEN_N1_VERSION)
+
+
+def load_strategy(mode, strategy_id, *, frozen_version=None):
     if is_versioned_strategy(strategy_id):
         spec = resolve_strategy_spec(mode, strategy_id)
-        folder = Path(__file__).resolve().parents[1] / spec['module']
+        core = Path(__file__).resolve().parents[1]
+        frozen = strategy_id == 'uaf.n1l.reserve' and frozen_version == FROZEN_N1_VERSION
+        if frozen:
+            spec.update(version=FROZEN_N1_VERSION, tree_sha256=_FROZEN_N1_TREE)
+            core = core / 'uaf_frozen' / 'r2'
+        folder = core / spec['module']
         files = {f.relative_to(folder).as_posix(): sha256(f.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
                  for f in folder.rglob('*') if f.suffix in ('.py', '.json') and f.is_file()}
         digest = sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
         if digest != spec['tree_sha256']:
             raise ValueError('UAF 策略文件不完整或版本混用')
-        if spec['module'] == 'uaf_r5_single_link':
+        if frozen:
+            from ..uaf_frozen.r2 import uaf_n1l_ace as engine
+        elif spec['module'] == 'uaf_r5_single_link':
             from .. import uaf_r5_single_link as engine
         elif spec['module'] == 'uaf_n1p0_parent':
             from .. import uaf_n1p0_parent as engine

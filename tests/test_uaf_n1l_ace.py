@@ -12,8 +12,10 @@ from _backend_isolation import backend_imports
 
 PACER = Path(__file__).resolve().parents[1] / 'pacer/backend'
 ID = 'uaf.n1l.reserve'
-VERSION = 'UAF-N1-Lite-Ace-Pt-20261231-r2'
-TREE = '4b0a32e2a6eef3673be41b44e1259b07f519ec4cf50b12d6797f3d73435e11bf'
+VERSION = 'UAF-N1-Lite-Ace-Pt-20270101-r4'
+TREE = 'ae0d1c185a04b6a9fcbd1b86c9e8a09a87b4cdf21f9892dc21bdbe4fee38eadd'
+FROZEN_VERSION = 'UAF-N1-Lite-Ace-Pt-20261231-r2'
+FROZEN_TREE = '4b0a32e2a6eef3673be41b44e1259b07f519ec4cf50b12d6797f3d73435e11bf'
 
 
 @pytest.fixture(scope='module')
@@ -109,6 +111,37 @@ def test_current_menu_and_final_training(host, turn, wins, monkeypatch):
     monkeypatch.setattr(actor.engine, 'decide', lambda *a, **kw: dict(decision['scores'], role='parent'))
     with pytest.raises(ValueError, match='本地策略'):
         actor.decide(board, wins)
+
+
+def test_legacy_plan_uses_original_engine_without_changing_new_requests(host,monkeypatch):
+    monkeypatch.setattr(host.adapter,'DATA',host.data)
+    current=host.compile(pt_weight=2.0,pt_target=4000,extra_races=True)
+    frozen=dict(current,strategy_version=FROZEN_VERSION)
+    old=host.policy.Policy(host.data,frozen)
+    assert host.adapter.preflight(frozen)['strategy_version']==FROZEN_VERSION
+    assert old.digest==FROZEN_TREE and old.engine.VERSION==FROZEN_VERSION
+    assert old.snapshot()['module']=='uaf_n1l_ace'
+    assert 'pt_extra_audit' not in old.decide(current_board(host,frozen),[])
+    actor=host.policy.Policy(host.data,current)
+    assert actor.digest==TREE and actor.engine.VERSION==VERSION
+    assert actor.engine is not old.engine and old.engine.VERSION==FROZEN_VERSION
+    assert 'pt_extra_audit' in actor.decide(current_board(host,current),[])
+    assert host.compile(strategy_version=FROZEN_VERSION)['strategy_version']==VERSION
+    assert host.assets.load_strategy('regular',ID)[2]==TREE
+    assert all(spec['version']!=FROZEN_VERSION for spec in host.assets.LOCAL_R6_STRATEGIES.values())
+    with pytest.raises(ValueError,match='版本不匹配'):
+        host.policy.Policy(host.data,dict(current,strategy_version="not-a-release"))
+
+
+def test_pt_fan_threshold_uses_version_bound_to_the_run(host):
+    current=host.compile(pt_weight=2.0,extra_races=True)
+    current.update(goals=[11],schedule={},aptitude=['A']*6)
+    frozen=dict(current,strategy_version=FROZEN_VERSION)
+    def eligible(plan):
+        return {r['id'] for r in host.policy._pt_available_races(plan,{},23,{'fans':1000})}
+    race='race.1024.junior.12.second'
+    assert race in eligible(current) and race not in eligible(frozen)
+    assert host.policy._pt_available_races(dict(current,schedule={'23':race}),{},23,{'fans':10000})==[]
 
 
 def test_dynamic_risk_and_unavailable_training(host):

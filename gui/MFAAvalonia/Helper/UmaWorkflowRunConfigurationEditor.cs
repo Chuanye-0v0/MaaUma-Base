@@ -243,12 +243,14 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                 var updateNote=Note(UafRunOptions.StrategyUpdateHint(parent,currentId));
                 updateNote.Name=prefix+"UafNewStrategyNote";
                 updateNote.IsVisible=!string.IsNullOrEmpty(updateNote.Text);
+                Border? ptSection=null;
                 strategyCombo.SelectionChanged+=(_,_)=>{
                     if(strategyCombo.SelectedIndex<0||strategyCombo.SelectedIndex>=choices.Length)return;
                     var picked=choices[strategyCombo.SelectedIndex];
                     updateNote.Text=UafRunOptions.StrategyUpdateHint(parent,picked.Id);
                     updateNote.IsVisible=!string.IsNullOrEmpty(updateNote.Text);
                     options["uaf_strategy_id"]=picked.Id;
+                    if(ptSection!=null)ptSection.IsVisible=picked.Id==UafRunOptions.AceN1;
                     strategyNote.IsVisible=true;
                     strategyNote.Text=(parent?"":"常规育成   ·   "+picked.Id+"   ·   ")+"保存后下次开局生效";
                     Emit();
@@ -256,32 +258,28 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                 var goalsBody=new StackPanel{Spacing=10,Children={AttributeGoals(options,settings,kind,prefix,compactCards:true)}};
                 if(!parent && kind=="career")
                 {
-                    var ptWeightVal=0.0;
-                    if(options["pt_weight"]?.Type is JTokenType.Float or JTokenType.Integer)
-                        ptWeightVal=Math.Clamp((double)options["pt_weight"]!,0.0,2.0);
-                    string PtTierLabel(double w)=>w switch{
-                        <=0.0=>"原版默认",
-                        <=0.6=>"轻度",
-                        <=1.2=>"标准推荐",
-                        <=1.7=>"强偏",
-                        _=>"极致",
-                    };
+                    var savedPt=UafRunOptions.ReadPtSettings(options);
                     var ptSlider=new Slider{
                         Name=prefix+"UafPtWeight",
                         Minimum=0.0,Maximum=2.0,TickFrequency=0.1,
                         IsSnapToTickEnabled=true,
-                        Value=Math.Round(ptWeightVal,1),
+                        Value=Math.Round(savedPt.Weight,1),
                         HorizontalAlignment=HorizontalAlignment.Stretch
                     };
-                    var ptValueLabel=PacerPolishTheme.TextBlock($"{ptSlider.Value:0.0} · {PtTierLabel(ptSlider.Value)}",PacerPolishTheme.HintSize,PacerPolishTheme.Sub);
+                    var ptValueLabel=PacerPolishTheme.TextBlock("",PacerPolishTheme.HintSize,PacerPolishTheme.Sub);
                     ptValueLabel.Name=prefix+"UafPtWeightLabel";
                     ptValueLabel.VerticalAlignment=VerticalAlignment.Center;
+                    void UpdatePtLabel()
+                    {
+                        var pt=UafRunOptions.ReadPtSettings(options);
+                        ptValueLabel.Text=$"{pt.Weight:0.0###} · {pt.Caption}";
+                    }
                     ptSlider.PropertyChanged+=(_,change)=>{
                         if(change.Property!=Avalonia.Controls.Primitives.RangeBase.ValueProperty)return;
                         var v=Math.Round(Math.Clamp(ptSlider.Value,0.0,2.0),1);
-                        ptValueLabel.Text=$"{v:0.0} · {PtTierLabel(v)}";
                         if(v<=0.0)options.Remove("pt_weight");
                         else options["pt_weight"]=v;
+                        UpdatePtLabel();
                         Emit();
                     };
                     var ptHeader=new Grid{ColumnDefinitions=new("Auto,*"),ColumnSpacing=10};
@@ -290,8 +288,8 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
 
                     var ptTargetBox=new TextBox{
                         Name=prefix+"UafPtTarget",
-                        Watermark="留空按优先度，填如 3650/3800 达标后自动收手",
-                        Text=options["pt_target"]?.Type==JTokenType.Integer && (int)options["pt_target"]!>=1000 ? ((int)options["pt_target"]!).ToString() : "",
+                        Watermark="留空按优先度，填写后根据目标自动调节",
+                        Text=savedPt.Target?.ToString() ?? "",
                         Height=34,MinHeight=0,
                         HorizontalAlignment=HorizontalAlignment.Stretch,
                         VerticalContentAlignment=VerticalAlignment.Center
@@ -307,6 +305,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                             ptTargetErr.IsVisible=false;
                             ptTargetBox.ClearValue(Border.BorderBrushProperty);
                             options.Remove("pt_target");
+                            UpdatePtLabel();
                             Emit();
                             return;
                         }
@@ -315,6 +314,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                             ptTargetErr.IsVisible=false;
                             ptTargetBox.ClearValue(Border.BorderBrushProperty);
                             options["pt_target"]=t;
+                            UpdatePtLabel();
                             Emit();
                         }
                         else
@@ -330,16 +330,19 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
 
                     var extraRaceBox=new CheckBox{
                         Name=prefix+"UafExtraRaces",
-                        Content="烂回合自主加赛刷 Pt",
-                        IsChecked=options["extra_races"]?.Type==JTokenType.Boolean && (bool)options["extra_races"]!
+                        Content="训练收益低时自主加赛赚取 Pt",
+                        IsChecked=savedPt.ExtraRaces
                     };
                     extraRaceBox.IsCheckedChanged+=(_,_)=>{
                         if(extraRaceBox.IsChecked==true)options["extra_races"]=true;
                         else options.Remove("extra_races");
+                        UpdatePtLabel();
                         Emit();
                     };
-                    var ptSection=new Border{
+                    UpdatePtLabel();
+                    ptSection=new Border{
                         Name=prefix+"UafPtLayerSection",
+                        IsVisible=currentId==UafRunOptions.AceN1,
                         BorderThickness=new Thickness(0,1,0,0),
                         Padding=new Thickness(0,10,0,0),
                         Child=new StackPanel{
@@ -349,8 +352,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                                 ptSlider,
                                 ptTargetRow,
                                 ptTargetErr,
-                                extraRaceBox,
-                                Note("无彩圈烂回合补跑 G1/G2/G3，短英可拉 1.5~2.0，中长距建议 1.0 或设目标 Pt")
+                                extraRaceBox
                             }
                         }
                     };

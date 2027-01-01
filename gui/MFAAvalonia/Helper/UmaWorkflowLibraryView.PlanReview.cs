@@ -42,17 +42,8 @@ public sealed partial class UmaWorkflowLibraryView
             var lastBet=parent ? UafLastBet.EnabledCaption(opt) : null;
             items.Add(new(lastBet==null?"训练失败率":"平时失败率",((string?)opt["failure_limit"]??defRisk)+"% 以内",2));
             if(lastBet!=null)items.Add(new("末练冒险",lastBet+" · 最高 50%",2));
-            if(!parent)
-            {
-                var ptParts=new List<string>();
-                if(opt["pt_weight"]?.Type is JTokenType.Float or JTokenType.Integer && (double)opt["pt_weight"]!>0.0)
-                    ptParts.Add($"权重 {Math.Round((double)opt["pt_weight"]!,1):0.0}");
-                if(opt["pt_target"]?.Type==JTokenType.Integer && (int)opt["pt_target"]!>=1000)
-                    ptParts.Add($"目标 {(int)opt["pt_target"]!}");
-                if(opt["extra_races"]?.Type==JTokenType.Boolean && (bool)opt["extra_races"]!)
-                    ptParts.Add("烂回合加赛");
-                if(ptParts.Count>0)items.Add(new("Pt 优先度",string.Join(" · ",ptParts),2));
-            }
+            if(!parent && UafRunOptions.StrategyId(false,opt)==UafRunOptions.AceN1)
+                items.Add(new("Pt 优先度",UafRunOptions.ReadPtSettings(opt).Summary(),1));
         }
         var eq=EquipmentText(setup);
         var pos=eq.LastIndexOf(" · ",StringComparison.Ordinal);

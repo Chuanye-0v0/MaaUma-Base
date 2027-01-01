@@ -45,11 +45,13 @@ def test_series_resume(tmp_path, tp):
 
 
 def run(tp):
+    from core.career_runtime.portrait import PortraitCareer
     page=SimpleNamespace(text='训练值不足', has=lambda *_:False, im=1)
     c=SimpleNamespace(plan={}, tp_left=tp.freeze(PREF), allow_start=True, log=Mock(),
                       state=dict(entry_pending=True,checked_deck=True,spent_tp=30), tap=Mock(),
                       page=lambda _:page, ready_to_spend=lambda *_:False)
     c.save=c.state.update
+    c._read_page=PortraitCareer._read_page.__get__(c)
     return c,page
 
 

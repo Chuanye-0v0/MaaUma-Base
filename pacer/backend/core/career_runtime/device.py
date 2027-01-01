@@ -19,7 +19,7 @@ import numpy as np
 
 from ..adb_raw_capture import parse_adb_raw_screencap
 from ..auto_trainer.global_home_layout import has_completion_banner
-from .screen import Hold, Halt, canonical
+from .screen import ConnectionUnavailable, Hold, Halt, canonical
 from .timing import count, mark, measure, timed
 
 
@@ -548,6 +548,11 @@ class Device:
 
     def _run(self, *args, timeout=6):
         self.log.check()
+        # Only connection probes can re-arm a 05:00 wake. Never classify a
+        # failed input, foreground guard or operator pause as a lost connection.
+        failure = ConnectionUnavailable if args in (
+            ('get-state',), ('connect', self.serial), ('shell', 'true')
+        ) else Hold
         name = ('adb.input' if args[:2]==('shell','input') else
                 'adb.foreground' if args[:2]==('shell','dumpsys') else
                 'capture.adb' if args[:2]==('exec-out','screencap') else 'adb.other')
@@ -557,9 +562,9 @@ class Device:
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
                                      creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         except (subprocess.TimeoutExpired, OSError) as exc:
-            raise Hold('设备响应异常，停止发送操作') from exc
+            raise failure('设备响应异常，停止发送操作') from exc
         if res.returncode:
-            raise Hold('设备离线或命令失败，未切换实例')
+            raise failure('设备离线或命令失败，未切换实例')
         return res.stdout
 
     def _run_readonly(self, *args):
@@ -609,7 +614,7 @@ class Device:
             raise Hold('所选设备不在线')
         self._run('connect',self.serial,timeout=4)
         if not online():
-            raise Hold('原模拟器未连接，请检查游戏和 ADB 端口')
+            raise ConnectionUnavailable('原模拟器未连接，请检查游戏和 ADB 端口')
 
     def _read_native_frame(self):
         adb = getattr(self, 'adb', None)
