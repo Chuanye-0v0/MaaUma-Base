@@ -166,19 +166,22 @@ public sealed partial class UmaPacerView
         if(width>0)overviewWarning.MaxWidth=Math.Max(0,width-(overviewGoConnection.IsVisible?64:12));
     }
 
+    private static readonly IBrush EndActionBorder=Brush.Parse("#CF697E");
+    private static readonly IBrush EndActionText=Brush.Parse("#D94665");
+
     private void UpdateOverviewActionStyles()
     {
         var uaf=IsUafScenario;
         var running=uaf?uafProcess!=null:snapshot.Obj("control").Str("state")=="running";
-        var resume=uaf && !running && resumeWorkflowSnapshot.IsVisible && resumeWorkflowSnapshot.IsEnabled;
+        var resume=uaf && !running && resumeWorkflowSnapshot.IsVisible;
         SetOverviewActionStyle(start,!running && !resume);
         SetOverviewActionStyle(pause,running);
         SetOverviewActionStyle(resumeWorkflowSnapshot,resume);
         foreach(var button in new[]{stop,endUaf})
             if(uaf && button.IsEnabled && button.IsVisible)
             {
-                button.BorderBrush=Brush.Parse("#CF697E");
-                button.Foreground=Brush.Parse("#D94665");
+                button.BorderBrush=EndActionBorder;
+                button.Foreground=EndActionText;
             }
     }
 

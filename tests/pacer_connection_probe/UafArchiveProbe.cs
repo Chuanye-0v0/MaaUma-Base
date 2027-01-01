@@ -56,6 +56,45 @@ internal sealed class UafArchiveProbe : IUmaPacerBridge
         T Get<T>(string k) => (T)type.GetField(k,fields)!.GetValue(view)!;
         void Set(string k, object? v) => type.GetField(k,fields)!.SetValue(view,v);
         void Render() => type.GetMethod("ApplyUafOverviewRender",fields)!.Invoke(view,[current]);
+        // Exercise the full polling render. Calling the UAF renderer alone
+        // cannot detect transient writes from the shared career renderer.
+        void CheckSteadyActions(string phase)
+        {
+            var tick=type.GetMethod("Render",fields)!;
+            void RefreshOnce()=>tick.Invoke(view,[current]);
+            RefreshOnce();
+            var changes=new List<string>();
+            var names=new[]{"start","pause","afterHome","endUaf","stop","resumeWorkflowSnapshot"};
+            var buttons=names.Select(Get<Button>).Append(view.GetLogicalDescendants().OfType<Button>()
+                .First(b=>b.Name=="OpenBatchDetails")).ToArray();
+            void Watch(object? sender,Avalonia.AvaloniaPropertyChangedEventArgs e)
+            {
+                if(e.Property.Name is "Content" or "IsVisible" or "IsEnabled" or "Background" or "Foreground"
+                    or "BorderBrush" or "FontWeight" or "Padding" or "MinWidth")
+                {
+                    var index=Array.IndexOf(buttons,(Button)sender!);
+                    changes.Add((index<names.Length?names[index]:"inspect")+"."+e.Property.Name);
+                }
+            }
+            foreach(var b in buttons)b.PropertyChanged+=Watch;
+            var states=new List<(string Label,bool Ready,bool Active)>();
+            void Published(string label,bool ready,bool active)=>states.Add((label,ready,active));
+            view.PrimaryRunStateChanged+=Published;
+            try
+            {
+                for(var i=0;i<5;i++) RefreshOnce();
+            }
+            finally
+            {
+                view.PrimaryRunStateChanged-=Published;
+                foreach(var b in buttons)b.PropertyChanged-=Watch;
+            }
+            Console.WriteLine($"{phase} 5 polls: {changes.Count} button changes, {states.Count} notifications; "+
+                string.Join(", ",changes.GroupBy(k=>k).Select(group=>$"{group.Key}={group.Count()}")));
+            Check(changes.Count==0 && states.Count==5 && states.Distinct().Count()==1 &&
+                  states[0].Active==(Get<Process?>("uafProcess")!=null),
+                  phase+" keeps action state stable between polls");
+        }
         var stop = Get<Button>("stop");
         var pause = Get<Button>("pause");
         var action = Get<TextBlock>("action");
@@ -79,6 +118,8 @@ internal sealed class UafArchiveProbe : IUmaPacerBridge
         Set("uafLiveLine","旧日志");
         Render();
         Check(stop.IsEnabled && (string?)stop.Content=="停止脚本" && pause.IsEnabled,"running control labels");
+        Set("snapshot",JObject.Parse("""{"control":{"state":"idle"}}"""));
+        CheckSteadyActions("UAF running");
         view.Submit("pause").GetAwaiter().GetResult();
         Check(File.Exists(FileIn("pause.flag")) && !pause.IsEnabled && stop.IsEnabled &&
             action.Text!.Contains("等当前步骤结束"),"pause pending overrides skill progress and allows stop");
@@ -91,6 +132,7 @@ internal sealed class UafArchiveProbe : IUmaPacerBridge
             "orphaned running row can end without ADB");
         row["status"]="stopped"; Save(); Render();
         Check(stop.IsEnabled,"stopped row can end directly");
+        CheckSteadyActions("UAF between runs");
         int calls=0;
         var pending = new TaskCompletionSource<bool>();
         Task<bool> Fake(ProcessStartInfo info)

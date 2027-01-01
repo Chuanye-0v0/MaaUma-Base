@@ -468,7 +468,24 @@ def _reread_fan_plaque(eyes, p, race, details):
         readings = eyes.read(p.im, boxes, .90)
     except (cv2.error, OSError, ValueError):
         return False
-    return len(readings) == 2 and all(_race_title(s) == title for s in readings)
+    if len(readings) != 2:
+        return False
+    first, second = map(_race_title, readings)
+    if first == second:
+        return first == title
+    # Ornamental strokes can change a glyph as the crop moves. Only a
+    # split pair with one exact hit warrants a second pass on this frame.
+    if title not in (first, second):
+        return False
+    other = second if first == title else first
+    if (not one_glyph_noise(title, other) or not one_glyph_noise(title, text)
+            or any(row[1] == other for row in facts)):
+        return False
+    # Shift the wider crop one pixel each way. Both fresh reads must
+    # agree on the expected name, independently of the first pair.
+    shifted = [(x-14, y-6, right+14, bottom+8), (x-14, y-8, right+14, bottom+6)]
+    verified = read_pair(eyes, p.im, shifted, .90)
+    return bool(verified and _race_title(verified) == title)
 
 
 def _single_heading_slip(title, heading):
@@ -557,6 +574,37 @@ class Races(RaceControls):
         warning = placement_warning(p)
         point = warning[0] if warning else fan_warning_button(p)
         if point:
+            decision = None
+            if not warning and not getattr(self, '_fan_menu_sent', False):
+                from .quota_race import fan_warning_plan
+                # A reminder can precede settlement of yesterday's training.
+                # This date is for navigation only. advance() still needs the
+                # next verified home/list date to settle any pending action.
+                prior = st.get('turn')
+                pending = st.get('pending') or {}
+                expected = (prior+1 if type(prior) is int and pending.get('turn')==prior else prior)
+                header = ''.join(s for s,x,y in p.labels if 20<=y<74 and 140<=x<495)
+                day = parse_turn(header)
+                turn = expected if day is None or (day==prior and pending) else day
+                decision = fan_warning_plan(p, self.plan, st, turn)
+                waits = getattr(self, '_fan_cancel_waits', None)
+                if waits is not None and waits < 5:
+                    self._fan_cancel_waits += 1
+                    self.log.wait(.3)
+                    return True
+                if decision and decision['cancel']:
+                    if st.get('fan_warning_cancelled_turn') == turn:
+                        raise Hold('粉丝提醒未关闭，保留本回合原安排，请核对画面')
+                    cancel = p.point('^取消$', 740, 1080, 36, 360)
+                    if not cancel:
+                        return False
+                    self.save(fan_warning_cancelled_turn=turn, fan_search=None)
+                    self._fan_cancel_waits = 0
+                    self.tap('cancel-fan-warning', cancel, limit=1)
+                    self.log.event('fan-warning-cancel', **decision,
+                                   message='取消粉丝提醒，回主页核对赛程和训练盘面')
+                    self.log.wait(.4)
+                    return True
             # Briefly allow the dialog to fade. A failed navigation may be
             # tried again on resume, but never spin for the whole session.
             if not getattr(self,'_fan_menu_sent',False):
@@ -569,9 +617,11 @@ class Races(RaceControls):
                     self.log.event('placement-warning',**need,
                                    message=f"目标还差 {need['count']} 次前 {need['rank']}，查看符合级别的赛事")
                 else:
-                    self.save(fan_search={'opened':True})
+                    reason = (decision or {}).get('reason', 'verify_on_list')
+                    self.save(fan_search=dict(opened=True, reason=reason))
                     self.tap('fan-race-menu',point,limit=3)
-                    self.log.event('fan-warning',message='目标粉丝数不足，查看可补足的赛事')
+                    self.log.event('fan-warning', **(decision or dict(reason=reason)),
+                                   message='收到粉丝提醒，核实当日可报名的赛事')
             else:
                 self._fan_waits+=1
                 if self._fan_waits == 5:
@@ -590,15 +640,34 @@ class Races(RaceControls):
             # Defer to the tracked month reset or the unowned list exit.
             # A pending action or quota search still needs its own date.
             return False if st.get('pending') or search else None
-        gap = fan_gap(p,from_warning=bool(search))
-        if gap is None and (search or {}).get('proactive') and (search or {}).get('gap'):
-            gap = int(search['gap'])
+        from .quota_race import read_fan_objective, list_fan_window
+        reading = read_fan_objective(p, self.plan, st, turn, warning=bool(search))
+        gap = reading.gap
         placement = placement_gap(p) or (search or {}).get('placement')
+        pt_extra = bool((search or {}).get('pt_extra'))
+        if not pt_extra and not placement:
+            saved_gap = (search or {}).get('gap')
+            if (gap is None and not reading.complete and not reading.conflict
+                    and (search or {}).get('proactive') and search.get('turn') == turn
+                    and type(saved_gap) is int and saved_gap > 0
+                    and (reading.total is None or saved_gap < reading.total)):
+                gap = saved_gap
+                reading = reading._replace(gap=gap)
+            if gap is None:
+                if turn is not None and search and search.get('turn',turn)==turn:
+                    self.save(fan_search=None, quota_race_skipped_turn=turn)
+                    self.log.event('fan-list-skip',turn=turn,
+                                   reason='goal_complete' if reading.complete else 'goal_unverified',
+                                   message='粉丝目标已达成，取消补赛' if reading.complete else '未核实粉丝缺口，不报名')
+                    if not st.get('race') and (back:=p.point('^返回$',1135,1270,20,220)):
+                        self.tap('exit-untracked-race-list',back,limit=2)
+                        self.log.wait(.45)
+                        return True
+                return None
         if placement and p.has('达成条件已达成|目标已达成|目标达成！',60,141,135,711):
             if search:
                 self.save(fan_search=None)
             return None
-        pt_extra = bool((search or {}).get('pt_extra'))
         if not (gap or placement or pt_extra) or turn is None:
             return None
         if not pt_extra:
@@ -618,9 +687,31 @@ class Races(RaceControls):
         search = dict(search or {},turn=turn)
         rows = list(fan_candidates(p, placement=bool(placement or pt_extra)))
         candidates = [c for c in rows if _match_placement_grade(c,turn,placement)] if (placement and not pt_extra) else rows
+        planned = self._scheduled_race_row()
+        fan_window = None
+        if gap and not (placement or pt_extra or planned):
+            fan_window = list_fan_window(self.plan, st, turn, reading)
+        if fan_window:
+            blocked = {_race_title(x['name']) for x in fan_window['below_threshold'] if x['turn']==turn}
+            candidates=[c for c in candidates if _race_title(c['name']) not in blocked]
+            if fan_window['today'] and not search.get('preferred_race'):
+                search['preferred_race'] = fan_window['today'][0]['name_zh_cn']
+            # A suggested race is only a search key. Verify its name, course
+            # and suitability. Do not substitute a recommended OP for a weak
+            # training exchange if the remaining graded dates still suffice.
+            if fan_window['future_covers'] and search.get('reason') != 'warning_repeated':
+                candidates = [card for card in candidates if any(
+                    _race_title(card['name'])==_race_title(row['name_zh_cn'])
+                    and card['surface']==row.get('surface_zh') and card['meters']==row.get('distance_m')
+                    and not card.get('open_grade') and card['grade'] in (row['grade'],'other')
+                    for row in fan_window['today'])]
+                search['proactive'] = True
+            if 'gap' in search and search['gap'] != gap:
+                for key in ('covering','backup','recommended'):
+                    search.pop(key,None)
+            search['gap']=gap
         if not rows and not (search.get('covering') or search.get('recommended') or search.get('backup')):
             return False
-        planned = self._scheduled_race_row()
         def matches_plan(card):
             return bool(planned and _race_title(card['name']) == _race_title(planned['name_zh_cn'])
                         and card['surface'] == planned['surface_zh'] and card['meters'] == planned['distance_m'])
@@ -630,6 +721,8 @@ class Races(RaceControls):
             if placement:
                 return (bool(planned and planned['name_zh_cn']==card['name']) or preferred,
                         card['recommended'], card['grade'] == 'G3', card['grade'] == 'G2')
+            if fan_window:
+                return (preferred, card['grade'] in ('G1','G2','G3'), card['recommended'], card.get('reward') or 0)
             return (matches_plan(card) or preferred, card['recommended'], card.get('reward') or 0)
         if pt_extra:
             pref_title = _race_title(search.get('preferred_race') or '')
@@ -640,12 +733,14 @@ class Races(RaceControls):
             selected = max(suitable,key=priority) if suitable else None
         # A warning or manual list entry can bypass home()'s scheduled race.
         # Keep the original covering choice while looking for it on later pages.
-        if not selected or (not pt_extra and not placement and planned and not any(map(matches_plan,candidates))):
+        seek_preferred = (fan_window and search.get('preferred_race') and not any(
+            _race_title(card['name'])==_race_title(search['preferred_race']) for card in candidates))
+        if not selected or seek_preferred or (not pt_extra and not placement and planned and not any(map(matches_plan,candidates))):
             if not pt_extra:
                 if selected:
                     search.setdefault('covering',selected)
                 for card in candidates:
-                    if card['recommended']:
+                    if card['recommended'] and (placement or card['suitable']):
                         search['recommended']=card
                     if not placement and card['suitable'] and card['reward']>search.get('backup',{}).get('reward',0):
                         search['backup']=card
@@ -671,6 +766,9 @@ class Races(RaceControls):
                 return True
             if (search or {}).get('proactive'):
                 self.save(fan_search=None, quota_race_skipped_turn=turn)
+                if fan_window:
+                    self.log.event('fan-list-skip', turn=turn, gap=gap, windows=fan_window['windows'],
+                                   reason='no_verified_row',message='未核实合适的补粉赛事，返回主页')
                 back = p.point('^返回$', 1135, 1270, 20, 220)
                 if back:
                     self.tap('quota-race-back', back, limit=2)
@@ -692,6 +790,8 @@ class Races(RaceControls):
             self.log.event('pt-extra-race-selected',turn=turn,name=name,race_id=search.get('race_id'),
                            message=f"Pt 优先加赛，选择 {selected.get('grade','')} {name}")
         else:
+            if fan_window and not placement:
+                race['fan_quota'] = True
             self.save(race=race,fan_search=None,fan_check_after=None if placement else turn)
             if placement:
                 self.log.event('placement-race',turn=turn,name=name,**placement,
@@ -700,6 +800,8 @@ class Races(RaceControls):
                 covered=selected['suitable'] and selected['reward']>=gap
                 why='单场可补足且适性合适' if covered else '游戏推荐' if selected['recommended'] else '适性合适'
                 self.log.event('fan-race',turn=turn,gap=gap,reward=selected['reward'],name=name,
+                               reason=search.get('reason','visible_fan_gap'),selection=why,
+                               windows=fan_window['windows'] if fan_window else [],
                                message=f"粉丝还差 {gap} 人，选择{name}（{why}，标示 +{selected['reward']} 人）")
         if visible and not self.selected_race_visible(p,name):
             self.tap('select-planned',(144,visible['y']),limit=3)
@@ -794,6 +896,14 @@ class Races(RaceControls):
         if ((self.plan.get('running_style') not in (None,'keep') or self.plan.get('race_running_styles'))
                 and self._lineup_style(p)):
             return True
+        current = self.state.get('race') or {}
+        if (current.get('fan_quota') and current.get('phase') in ('menu','ready')
+                and not self.state.get('pending') and fan_list_visible(p)
+                and p.has('目标达成|条件已达成|目标已达成',45,141,135,711)):
+            self.save(race=None,fan_search=None,fan_check_after=None,quota_race_skipped_turn=current['turn'])
+            self.log.event('fan-list-skip',turn=current['turn'],reason='goal_complete',
+                           message='目标已达成，已取消尚未报名的补粉赛事')
+            return super().race_screen(p)
         from ..auto_trainer.larc_first_win import first_win_required
         decision=self._fan_race(p)
         if decision is not None:

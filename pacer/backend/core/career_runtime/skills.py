@@ -194,6 +194,19 @@ class TerminalSkills:
         self.log.event('skill-session',message='终局学技 · 按清单扫描全表，购买后复核剩余 Pt')
         self.save(skills_started=True)
         active_batch = None
+        def retry(code,points,excluded):
+            label={
+                'multi_review_target_missing':'同页技能未全部核实',
+                'planned_row_identity_mismatch':'技能行未对上',
+                'planned_row_price_mismatch':'技能价格变化',
+                'planned_row_discount_mismatch':'技能折扣变化',
+                'current_skill_points_drift':'勾选后点数未对上',
+                'fresh_page_capture_failed':'技能页读取失败',
+                'prepare_failed':'技能列表未扫全',
+            }.get(code,'技能勾选未确认')
+            balance=f' · 已核实未扣点，剩余 {points} Pt' if type(points) is int else ''
+            action='暂时跳过重复失败项再扫' if excluded else '重新扫表'
+            self.log.event('skill-retry',code=code,message=f'{label}{balance} · {action}')
         def progress(batch,remaining):
             nonlocal active_batch
             self.log.check()
@@ -207,7 +220,7 @@ class TerminalSkills:
         report,code=run_listed_terminal(
             self.log.root/'learn',scenario=self.scenario,endpoint=self.dev.serial,turn=self.state['turn'],
             skill_list=snapshot,adb_path=self.dev.adb,target=target,observed_identity=identity,
-            rules=self.skill_rules(),on_batch=progress,
+            rules=self.skill_rules(),on_batch=progress,on_retry=retry,
             spend_down=self.plan.get('spend_down') is True,
             resume_from_skills=resume_from_skills,
             retry_unconfirmed=getattr(self,'retry_unconfirmed',False))

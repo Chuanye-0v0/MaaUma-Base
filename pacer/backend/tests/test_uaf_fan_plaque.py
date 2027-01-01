@@ -131,7 +131,8 @@ def test_missing_or_ambiguous_static_course_or_receipt(case, reason, monkeypatch
     case.c.eyes.read.assert_not_called()
 
 
-@pytest.mark.parametrize('lines', [[TITLE,''], ['董菜锦标赛',TITLE], [TITLE], ['其他锦标赛']*2, OSError()])
+@pytest.mark.parametrize('lines', [[TITLE,''], [TITLE], ['其他锦标赛']*2, OSError(),
+                                   [TITLE, '其他锦标赛'], [TITLE, '堇菜锦标春'], ['董菜锦标赛']*2])
 def test_one_match_never_suffices_for_a_disagreement(case, lines):
     if isinstance(lines, Exception):
         case.c.eyes.read.side_effect = lines
@@ -145,3 +146,49 @@ def test_existing_exact_and_embedded_matches_stay_on_original_path(case):
     for title in (TITLE, '推荐'+TITLE+'OP'):
         assert case.c.confirmed_race_title(dialog(title=title),case.race)
     case.c.eyes.read.assert_not_called()
+
+
+@pytest.mark.parametrize('second', [[TITLE, '董菜锦标赛'], [TITLE, ''], [TITLE],
+                                    ['董菜锦标赛']*2, OSError()])
+def test_split_first_read_needs_two_new_exact_reads(case, second):
+    case.c.eyes.read.side_effect = [['董菜锦标赛', TITLE], second]
+    assert not case.c.confirmed_race_title(dialog(), case.race)
+    assert case.c.eyes.read.call_count == 2
+    case.c.tap.assert_not_called()
+
+
+def test_split_read_is_not_limited_to_a_specific_graded_race(case):
+    case.c.eyes.read.side_effect = [[TITLE, '董菜锦标赛'], [TITLE, TITLE]]
+    assert case.c.confirmed_race_title(dialog(), case.race)
+    assert case.c.eyes.read.call_count == 2
+
+
+@pytest.mark.parametrize('turn,title,heading,misread,grade,badge,venue,meters,date', [
+    (48, '日经新春杯', '昌经新春杯', '目经新春杯', 'G2', 'GII', '京都', 2400, '高级1月'),
+    (23, '希望锦标赛', '希塑锦标赛', '希忘锦标赛', 'G1', 'GI', '中山', 2000, '初级12月'),
+    (21, '京都初级锦标赛', '京郁初级锦标赛', '京郡初级锦标赛', 'G3', 'GIII', '京都', 2000, '初级11月'),
+])
+def test_verified_race_uses_shifted_title_crops_once(
+        case, turn, title, heading, misread, grade, badge, venue, meters, date):
+    c = case.c
+    c.state['turn'] = turn
+    case.card.update(name=title, grade=grade, open_grade=False, meters=meters)
+    case.race.update(turn=turn, name=title, pt_extra=(grade == 'G2'))
+    c.eyes.read.side_effect = [[misread, title], [title, title]]
+    p = dialog(heading, f'{venue}草地{meters}米', '举办'+date, badge)
+    assert c.race_screen(p)
+    assert c.eyes.read.call_count == 2
+    c.eyes.read.assert_called_with(p.im, [(229,494,490,556),(229,492,490,554)], .90)
+    c.mark_action.assert_called_once_with(turn, 'race:' + title)
+    c.tap.assert_called_once_with('confirm-race', (518,919), limit=1)
+    with pytest.raises(Hold, match='不重复确认'):
+        c.race_screen(p)
+    assert c.eyes.read.call_count == 2
+    c.tap.assert_called_once()
+
+
+def test_another_known_title_cannot_trigger_extra_crops(case):
+    case.goals.append(dict(case.goal, name='董菜锦标赛'))
+    case.c.eyes.read.side_effect = [[TITLE, '董菜锦标赛'], [TITLE, TITLE]]
+    assert not case.c.confirmed_race_title(dialog(title='堇莱锦标赛'), case.race)
+    case.c.eyes.read.assert_called_once()

@@ -262,8 +262,6 @@ public sealed partial class UmaPacerView
         dashSpent.Text=series==null?"":$"本批已用补给　{series.Value<int?>("tp_items_used")??0} 瓶体力药 · {series.Value<int?>("carrots_used")??0} 萝卜";
         runtimeCard.IsVisible=false;
         if(dashboardDiagnostics!=null)dashboardDiagnostics.Header="截图通道与检测工具";
-        SetOverviewActionStyle(start,!running&&!pending);
-        SetOverviewActionStyle(resumeWorkflowSnapshot,pending&&!running);
     }
 
     private void RenderOtherDashboard()

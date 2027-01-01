@@ -56,6 +56,11 @@ def test_kitasan_fan_quota_proactive_decisions():
         'r4': (26, dict(name_zh_cn='泥地测试', grade='G2', surface='dirt', distance_category='medium', fan_requirement=1000)),
         'r5': (28, dict(name_zh_cn='青叶奖', grade='G2', surface='turf', distance_category='long', fan_requirement=1000)),
     }
+    # The fixture has synthetic IDs. Supply separate entry and reward data,
+    # just as the host joins the CN calendar with the eligibility table.
+    for _, race in cal.values():
+        race['min_fans'] = 1000
+        race['fan_reward'] = 3800
     p = _FakePage('粉丝达到5,000人 达成条件剩余3,500人')
     quota = dict(kind='fan', gap=3500, need_races=1, deadline=29)
     turns, today = eligible_quota_turns(plan, {}, 20, quota, calendar_map=cal)
@@ -260,3 +265,115 @@ def test_proactive_quota_race_log_event_no_duplicate_kind():
         log = Log(Path(td))
         log.event('proactive-quota-race', turn=19, quota_kind='fan', urgency='weak_turn', slack=2, eligible_left=3, race='弥生奖', message='ok')
         assert (Path(td) / 'trace.jsonl').is_file()
+
+def _kitafan():
+    return dict(uma_id=106803, mode='regular', strategy_id='uaf.r3.reserve',
+                aptitude=list('AGECAAABCG'),
+                goals=[11,41,43,47,53,55,59,67,69,71,73,75,77],
+                schedule={'30':'race.1005.classic.04.first','33':'race.1010.classic.05.second'},
+                condition_days=[29], condition_goals=[dict(turn=29,condition_type=3,condition_value=5000)])
+
+
+def test_kitasan_fan_reading_requires_explicit_consistent_shortfall():
+    from core.uaf_cn.quota_race import active_quota_goal
+    plan=_kitafan()
+    def goal(text, hud='', use=plan):
+        return active_quota_goal(_FakePage(text),use,{},23,hud={'goal':hud,'turn':23})
+    for marker in ('剩余','剩全','还差','还需'):
+        for amount in ('3,613','3.613','3613','３，６１３'):
+            text=f'目标获得5000名粉丝成各件{marker}{amount}人'
+            assert fan_gap(_FakePage(text))==3613
+            for page,compact in ((text,''),('',text),('获得5000名粉丝',text)):
+                result=goal(page,compact)
+                assert result['gap']==3613 and result['fans']==1387 and result['deadline']==29
+    p=_FakePage('目标获得5000名粉丝')
+    p.labels.extend([('达成条件剩全',300,118),('3.613人',581,117),('剩余5,000人',300,395)])
+    assert fan_gap(p)==3613
+    for text in ('目标获得5000名粉丝','粉丝达到5,000人','目标获得5000名粉丝 3,613人',
+                 '目标获得5000名粉丝剩余5,000人','获得5000名粉丝剩余5,001人',
+                 '获得5000名粉丝剩余0人','获得5000名粉丝剩余3.61人','获得5000名粉丝剩余3,61.3人',
+                 '获得5000名粉丝剩余3613次','在 G1 赛事中剩余 2 次',
+                 '获得5000名粉丝剩余3,613人目标达成！'):
+        assert goal(text) is None
+    raw='目标获得5000名粉丝成各件剩全3.613人'
+    assert goal(raw,'粉丝达到5000人剩余3,614人') is None
+    assert goal(raw,'目标获得3000名粉丝') is None
+    assert goal(raw,'目标已达成') is None
+    assert goal('条件已达成',raw) is None
+    wrong=dict(plan,condition_goals=[dict(turn=29,condition_type=2,condition_value=3),
+                                  dict(turn=45,condition_type=3,condition_value=5000)])
+    assert goal(raw,use=wrong) is None
+    assert goal(raw,use=dict(plan,condition_goals=[dict(turn=29,condition_type=3,condition_value=3000)])) is None
+
+
+def test_real_cn_race_thresholds_are_not_first_prizes():
+    from core.uaf_cn.quota_race import active_quota_goal
+    plan=_kitafan()
+    for gap,day,expected in [(3613,23,[23,24]),(2613,24,[24,28]),(2613,25,[28]),
+                             (4000,23,[23,24]),(4001,23,[]),(3250,25,[28]),(3251,25,[])]:
+        p=_FakePage(f'目标获得5000名粉丝成各件剩全{gap}人')
+        q=active_quota_goal(p,plan,{},day)
+        days,today=eligible_quota_turns(plan,{},day,q)
+        assert days==expected
+        if day==23 and today:
+            assert (today[0]['name_zh_cn'],today[0]['min_fans'],today[0]['fan_reward'])==('希望锦标赛',1000,7000)
+    q=dict(kind='fan',gap=2613,total=5000,deadline=29)
+    assert eligible_quota_turns(plan,{'uaf_schedule':{'28':'booked'}},25,q)==([],[])
+    assert eligible_quota_turns(plan,{'uaf_fixed':[28]},25,q)==([],[])
+    assert eligible_quota_turns(dict(plan,aptitude=['G']*10),{},25,q)==([],[])
+    assert eligible_quota_turns(dict(plan,aptitude=[]),{},25,q)==([],[])
+
+
+def test_proactive_uses_actual_calendar_and_survival_window():
+    plan=_kitafan()
+    good=_entry(0,gain=(106,8,13,3,8),shining=True,cards=3)
+    weak=_entry(0)
+    for t,amount in ((23,'3.613'),(24,'2.613'),(25,'2.613'),(28,'2.613')):
+        hud=dict(turn=t,vital=80,goal=f'目标获得5000名粉丝成各件剩全{amount}人')
+        def choose(entry):
+            return evaluate_proactive_quota_race(_FakePage(''),plan,{},hud,entry)
+        if t in (23,24):
+            assert choose(good) is None
+            assert choose(weak)['urgency']=='weak_turn'
+        elif t==25:
+            assert choose(weak) is None
+        else:
+            result=choose(good)
+            assert result['urgency']=='deadline' and result['race']['name_zh_cn']=='弥生奖'
+        assert evaluate_proactive_quota_race(_FakePage('目标已达成'),plan,{},hud,weak) is None
+    high=_entry(0)
+    high['decision']['option']={'rainbow':2}
+    assert evaluate_proactive_quota_race(_FakePage('粉丝目标 剩全2.613人'),plan,{},dict(turn=24),high) is None
+
+
+def test_fan_budget_counts_only_one_reward_per_day_and_excludes_locked_dates():
+    from core.uaf_cn.quota_race import fan_warning_plan
+    plan=_kitafan()
+    def race(prize,minimum=1000):
+        return dict(surface='turf',distance_category='medium',grade='G2',name_zh_cn='样例',
+                    min_fans=minimum,fan_requirement=prize)
+    p=_FakePage('粉丝目标 剩余3,613人')
+    cal={'now':(22,race(4000)),'one':(24,race(1800)),'same':(24,race(1900)),
+         'locked':(26,race(8000,2000)), 'unknown':(27,race(8000,None))}
+    def choose():
+        return evaluate_proactive_quota_race(p,plan,{},dict(turn=22),_entry(0,shining=True),calendar_map=cal)
+    assert choose()['urgency']=='deadline'
+    cal.update(two=(27,race(1900)))
+    assert choose() is None
+    assert fan_warning_plan(p,plan,{},25)['cancel'] is False
+    assert fan_warning_plan(_FakePage('粉丝目标 剩余2,613人'),plan,{},25)['cancel'] is True
+
+
+def test_fan_deadline_does_not_promise_a_free_action_on_check_day():
+    plan = _kitafan()
+    row = dict(surface='turf', distance_category='medium', grade='G2',
+               name_zh_cn='可报名赛事', min_fans=1000, fan_reward=5400)
+    cal = {'now': (28, row), 'check': (29, row)}
+    page = _FakePage('目标获得5000名粉丝成各件剩全2.613人')
+    for day in (28, 29):
+        audit = {}
+        result = evaluate_proactive_quota_race(
+            page, plan, {}, dict(turn=day), _entry(0, shining=True), calendar_map=cal, audit=audit)
+        assert result['urgency'] == 'deadline'
+        assert [x['turn'] for x in audit['windows']] == [day]
+        assert not audit['future_covers']

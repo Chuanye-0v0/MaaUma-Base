@@ -160,15 +160,9 @@ internal sealed partial class PacerCenterLayout
         };
         strategyTabs.Add(("PacerStrategyTabAi", "AI 决策", aiSettings, ai, null));
         strategyTabs.Add(("PacerUafReferenceTab","UAF 资料库",new UmaUafReferenceView(),null,null));
-        var tune=SharedSkillWorkspace.Button("打开当前方案的策略微调");
-        tune.Name="UafAdvancedForPlan";
-        tune.Click+=(_,_)=>runtime.OpenUafTuning();
-        var activePlan=PacerPolishTheme.TextBlock("",15);
-        activePlan.TextWrapping=TextWrapping.Wrap;
-        var details=new StackPanel{Spacing=12,Children={
-            PacerPolishTheme.TextBlock("UAF · 当前方案",18), activePlan,
-            PacerPolishTheme.TextBlock("商量、颜色、体力和自主加赛随方案保存。不会改变正在运行的局。",13,PacerPolishTheme.Sub),tune}};
-        strategyTabs.Add(("PacerUafStrategyTab","策略微调",Settings(details),null,null));
+        var tuning=libView?.CreateConfigurationPage("uaf_tuning")
+            ?? PacerPolishTheme.TextBlock("请先选择 UAF 方案。",14);
+        strategyTabs.Add(("PacerUafStrategyTab","策略微调",Settings(tuning,"UafAdvancedForPlan"),null,null));
         var (hub, select) = BuildSubHub(
             "PacerStrategyHub",
             "PacerStrategyTabBar",
@@ -183,7 +177,6 @@ internal sealed partial class PacerCenterLayout
             void SyncScenario()
             {
                 var isUaf = libView.IsUaf;
-                if(isUaf)activePlan.Text=libView.SelectedConfigurationLabel;
                 if(lastIsUaf==isUaf)return;
                 lastIsUaf=isUaf;
                 weightsBanner.IsVisible=aiBanner.IsVisible=false;

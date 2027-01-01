@@ -83,7 +83,7 @@ def probe(tmp_path,monkeypatch):
             return session.run_terminal_skills(run_root=learn,output_dir=stage,d1_root=tmp_path/'bridge',
                 external_skill_db_path=tmp_path/'skill_database.json',adb_port=65535,scenario='uaf',
                 process_runner=child,resolve_runtime=lambda:SimpleNamespace(executable='offline'),
-                ocr_environment=lambda *a,**kw:{},on_batch=kwargs['on_batch'])
+                ocr_environment=lambda *a,**kw:{},on_batch=kwargs['on_batch'],on_retry=kwargs.get('on_retry'))
         monkeypatch.setattr(session,'run_listed_terminal',run)
         old = np.zeros((1280,720,3),np.uint8)
         host = SimpleNamespace(plan=dict(name=IDENTITY['name']),scenario='uaf',state=dict(turn=77),
@@ -96,6 +96,27 @@ def probe(tmp_path,monkeypatch):
                 skills.TerminalSkills.run_terminal_session(host,None)
             return str(exc.value)
         yield SimpleNamespace(**locals())
+
+
+def test_repeated_group_read_miss_shows_reset_and_unchanged_pt(probe,monkeypatch):
+    monkeypatch.setattr(probe.policy,'summarize_run_skill_pt',lambda *args,**kw:{})
+    def miss(argv,**kwargs):
+        out=Path(argv[argv.index('--output-dir')+1])
+        write(out/'worker_report.json',dict(probe.worker, stage='learning_pending',
+            output_dir=str(out),turn_id=argv[argv.index('--turn-id')+1],finish_identity=IDENTITY,
+            before=dict(current_skill_points=3491),after_return_points=3491,
+            reason='ValueError:race_skill_confirmation_not_opened:fresh_page_capture_failed',
+            selection_result=dict(stop_reason='fresh_page_capture_failed',
+                failure_diagnostics=dict(stage='capture',error_detail='multi_review_target_missing')),
+            returned_after_unconfirmed_selection=True,purchase_executed=False,confirmation_opened=False))
+        return SimpleNamespace(returncode=2,stdout='',stderr='')
+    probe.child.side_effect=miss
+    probe.stop()
+    notices=[c.kwargs for c in probe.host.log.event.call_args_list if c.args[0]=='skill-retry']
+    assert len(notices)==2 and probe.child.call_count==3
+    assert all(n['code']=='multi_review_target_missing' and '同页技能未全部核实' in n['message']
+               and '未扣点' in n['message'] and '3491 Pt' in n['message'] for n in notices)
+    assert not probe.host.state.get('skills_done')
 
 
 def test_second_batch_last_frame_and_one_line_report(probe):

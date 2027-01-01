@@ -15,6 +15,54 @@ ROOT = Path(__file__).resolve().parents[1]
 ENDPOINT = "127.0.0.1:65535"
 
 
+@pytest.mark.parametrize("backend", ["backend", "pacer/backend"])
+@pytest.mark.parametrize("old_flag", [False, True])
+def test_retired_push_event_is_read_only_compatibility(tmp_path, monkeypatch, backend, old_flag):
+    with backend_imports(ROOT / backend):
+        from desktop import notifications as notice
+        for method in ("_seal", "_unseal", "_deliver"):
+            monkeypatch.setattr(notice, method, Mock(side_effect=AssertionError(method)))
+        provider = {"mode": "token", "protected": {"encrypted": "synthetic-opaque-data"}}
+        saved = dict(schema_version=notice.SCHEMA, pushplus=provider,
+                     events=dict(cut_hit=old_flag, task_failed=False, manual_takeover=False))
+        path = tmp_path / notice.CONFIG
+        path.parent.mkdir()
+        path.write_text(json.dumps(saved), encoding="utf-8-sig")
+        before = path.read_bytes()
+        info = notice.status(tmp_path)
+        assert info["configured"] and "synthetic-opaque-data" not in json.dumps(info)
+        assert "cut_hit" not in info["events"]
+        assert not any(item["event_id"] == "cut_hit" for item in info["event_catalog"])
+        assert info["events"]["task_failed"] is info["events"]["manual_takeover"] is False
+        assert info["events"]["career_completed"] is True
+        assert notice.send_event(tmp_path, event_id="cut_hit", title="old", content="")["code"] == "invalid_request"
+        with pytest.raises(notice.NotificationError, match="invalid_events"):
+            notice.set_events(tmp_path, {"cut_hit": True})
+        assert path.read_bytes() == before
+        notice.set_events(tmp_path, {"career_completed": False})
+        persisted = json.loads(path.read_bytes())
+        assert persisted["pushplus"] == provider
+        assert persisted["events"] == {**info["events"], "career_completed": False}
+        for method in ("_seal", "_unseal", "_deliver"):
+            getattr(notice, method).assert_not_called()
+
+
+@pytest.mark.parametrize("events", [
+    {"cut_hit": True, "unknown": False}, {"cut_hit": True, "task_completed": 1},
+    {"cut_hit": "false"}, ["cut_hit"],
+])
+def test_retired_push_event_does_not_hide_invalid_config(tmp_path, events):
+    with backend_imports(ROOT / "backend"):
+        from desktop import notifications as notice
+        path = tmp_path / notice.CONFIG
+        path.parent.mkdir()
+        path.write_text(json.dumps({**notice._defaults(), "events": events}), encoding="utf8")
+        with pytest.raises(notice.NotificationError, match="saved_token_unreadable"):
+            notice.status(tmp_path)
+        with pytest.raises(notice.NotificationError, match="invalid_events"):
+            notice.set_events(tmp_path, events)
+
+
 def selection():
     cards = [
         dict(roll=0, rows=[factor(BLUE), factor(W1, 1)], score=20),

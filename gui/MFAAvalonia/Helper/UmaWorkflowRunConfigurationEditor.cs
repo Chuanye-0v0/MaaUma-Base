@@ -210,6 +210,19 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
         var hasAceCycle=node["ace_cycle"] is JObject;
         var policies=ReadObject(document,"policies");var policy=ReadObject(policies,id);
         var options=ReadObject(policy,kind=="cut"?"cut_options":"career_options");
+        if(section=="uaf_tuning")
+        {
+            if(kind!="career" || (string?)document["scenario_id"]!="uaf")return;
+            var forParent=(string?)document["purpose_id"]=="parent_career";
+            var tuningId=UafRunOptions.StrategyId(forParent,options);
+            var caption=Note("UAF · "+UafRunOptions.StrategyTitle(forParent,options)+"    保存后下次开局生效，不影响正在运行的局。");
+            caption.Name="UafTuningStrategy";
+            Children.Add(caption);
+            if(UafAdvancedSettings.Supports(tuningId))
+                Children.Add(new UafAdvancedEditor(options,tuningId,"Plan_"+id+"_",Emit,standalone:true));
+            else Children.Add(Note("当前策略不支持微调。可以在「育成配置 → 目标与策略」中更换基础策略。"));
+            return;
+        }
         var settings=kind=="cut"?ReadObject(options,"cut"):ReadObject(options,"setup");
         var body=new StackPanel{Spacing=12};
         var prefix="WorkflowConfig_"+id+"_"+kind+"_";

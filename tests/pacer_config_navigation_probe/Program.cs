@@ -21,7 +21,7 @@ Environment.SetEnvironmentVariable("MAAUMA_STRATEGY_PACK_DIR", root);
 AppBuilder.Configure<Application>().UseSkia()
     .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
 Application.Current!.Styles.Add(new Avalonia.Themes.Fluent.FluentTheme());
-Application.Current.Styles.Add(new SukiUI.SukiTheme());
+Application.Current.Styles.Add(new SukiUI.SukiTheme{ThemeColor=SukiUI.Enums.SukiColor.Blue});
 AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", root + Path.DirectorySeparatorChar);
 var runs=Path.Combine(UmaPublicRuntime.BackendRoot,"runs");
 if(!Path.GetFullPath(runs).StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
@@ -688,7 +688,7 @@ var layout = (Grid)Activator.CreateInstance(layoutType, new Border(), new Border
     new Border(), new Border(), null, null, false)!;
 const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 var library = (UmaWorkflowLibraryView)typeof(UmaPacerView).GetProperty("WorkflowLibraryView", Private)!.GetValue(runtime)!;
-var build = UmaWorkflowLibraryModel.CreateBlankBuild("导航测试", new JObject());
+var build = UmaWorkflowLibraryModel.CreateBlankBuild(args.Contains("--uaf-tuning")?"纯净新方案":"导航测试", new JObject());
 build["purpose_id"]="direct_career";build["scenario_id"]="larc";
 build["recipe"]!["setup"]!["character_id"] = "101001";
 if(args.Contains("--n1-pt")){
@@ -920,6 +920,104 @@ if(args.Contains("--n1-pt"))
         Check(JToken.DeepEquals(restored,packet) && frozen==packet.ToString() &&
             saved.SelectToken("recipe.extra_options.uaf_advanced")!=null,"reset leaves Pt, targets, other plans and existing requests alone");
         File.WriteAllText(Path.Combine(output,"uaf-requests.json"),samples.ToString());
+        if(args.Contains("--uaf-tuning"))
+        {
+            const string tune="Plan_default_UafAdvanced_";
+            void Snapshot(string name)
+            {
+                if(!args.Contains("--render"))return;
+                for(int i=0;i<4;i++){AvaloniaHeadlessPlatform.ForceRenderTimerTick(2);Flush();}
+                Thread.Sleep(380);
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(2);Flush();
+                using var shot=window.CaptureRenderedFrame()!;
+                shot.Save(Path.Combine(output,name+".png"));
+            }
+            void OpenTools()
+            {
+                Click("Nav_策略与权重");
+                Check(Find<TabControl>(tune+"Tabs").IsEffectivelyVisible &&
+                      Find<TextBlock>("UafTuningPlanName").Text==library.SelectedConfigurationLabel,
+                      "Tools directly edits the selected UAF plan");
+            }
+            void OpenTargets()
+            {
+                Click("Nav_育成配置");
+                Click("PacerConfigTabStrategy");
+            }
+            var baseline=library.ReadSelectedDocument().DeepClone();
+            OpenTools();
+            Check(JToken.DeepEquals(baseline,library.ReadSelectedDocument()),"Navigation does not dirty the plan");
+            var tab=Find<TabControl>(tune+"Tabs");
+            Check(tab.Items.OfType<TabItem>().Select(x=>x.Header?.ToString()).SequenceEqual(
+                new[]{"商量","颜色","体力","自主加赛"}),"All four tuning groups visible without a second navigation");
+            tab.SelectedIndex=3;Flush();
+            var aceRace=Find<CheckBox>(tune+"AceExtraRaces");
+            Check(aceRace.IsChecked==true && Find<StackPanel>(tune+"RaceFields").IsEnabled,
+                "N1 reads the active Pt switch");
+            aceRace.IsChecked=false;Flush();
+            Check(!Find<StackPanel>(tune+"RaceFields").IsEnabled &&
+                library.ReadSelectedDocument().SelectToken(configPath+"uaf_advanced.race.enabled")==null,
+                "N1 does not create a second race permission");
+            OpenTargets();
+            Check(Find<CheckBox>(ptPrefix+"UafExtraRaces").IsChecked==false,"Target page sees the tool change");
+            Find<ComboBox>(ptPrefix+"UafStrategyCombo").SelectedIndex=0;Flush();
+            OpenTools();
+            Check(Find<TextBlock>("UafTuningStrategy").Text!.Contains("Reserve"),"Tools follow strategy changes");
+            foreach(var width in new[]{1000,1250,1320,1480})
+            {
+                window.Width=width;Flush();
+                var manager=Find<Button>("WorkflowManageConfigurations");
+                var left=planPicker.TranslatePoint(default,layout)!.Value;
+                var right=manager.TranslatePoint(default,layout)!.Value;
+                Check(Math.Abs(left.Y-right.Y)<5 && right.X>=left.X+planPicker.Bounds.Width-1 &&
+                      right.X+manager.Bounds.Width<=layout.Bounds.Width,"Plan selector and manage action fit together at "+width);
+            }
+            window.Width=1250;Flush();
+            Snapshot("uaf-tuning-consult");
+            Find<ComboBox>(tune+"max_per_turn").SelectedIndex=1;
+            tab=Find<TabControl>(tune+"Tabs");
+            tab.SelectedIndex=1;Flush();
+            Find<NumericUpDown>(tune+"camp_red").Value=1.3m;
+            tab.SelectedIndex=2;Flush();
+            Find<NumericUpDown>(tune+"rest").Value=.9m;
+            tab.SelectedIndex=3;Flush();
+            Check(!Find<StackPanel>(tune+"RaceFields").IsEnabled,"R3 elective races start disabled");
+            Find<CheckBox>(tune+"enabled").IsChecked=true;Flush();
+            Find<NumericUpDown>(tune+"aggressiveness").Value=1.3m;Flush();
+            Snapshot("uaf-tuning-race");
+            var tuned=Project(Reopen(ExportImport(Saved())));
+            Check((int?)tuned.SelectToken("uaf_advanced.consultation.max_per_turn")==1 &&
+                  (decimal?)tuned.SelectToken("uaf_advanced.color.camp_red")==1.3m &&
+                  (decimal?)tuned.SelectToken("uaf_advanced.energy.rest")==.9m &&
+                  (bool?)tuned.SelectToken("uaf_advanced.race.enabled")==true &&
+                  (decimal?)tuned.SelectToken("uaf_advanced.race.aggressiveness")==1.3m,
+                  "Standalone edits persist through save, export and reimport");
+            OpenTargets();
+            Find<Expander>(key).IsExpanded=true;Flush();
+            Check(Find<ComboBox>(key+"_max_per_turn").SelectedIndex==1,"Shared plan survives switching pages");
+            Find<ComboBox>(key+"_max_per_turn").SelectedIndex=0;Flush();
+            OpenTools();
+            Check(Find<ComboBox>(tune+"max_per_turn").SelectedIndex==0,"Tools see changes from the inline editor");
+            Click(tune+"Reset");
+            Check(Project(library.ReadSelectedDocument())["uaf_advanced"]==null && packet.ToString()==frozen,
+                "Reset does not alter the previously compiled request");
+            var parentFixture=(JObject)parentBuild.DeepClone();
+            parentFixture["scenario_id"]="uaf";
+            parentFixture["recipe"]!["extra_options"]=new JObject{["uaf_strategy_id"]="uaf.n1p0.gauge_ue"};
+            library.LoadLibrary(new JObject {
+                ["schema_version"]=UmaWorkflowLibraryModel.SchemaV2,["revision"]=0,
+                ["builds"]=new JArray(build.DeepClone(),parentFixture),
+                ["selected_build_id"]=parentFixture["id"]!.DeepClone(),["selected_mode_id"]="parent_career"
+            },new JObject());
+            Flush();
+            Check(Find<TextBlock>("UafTuningPlanName").Text==library.SelectedConfigurationLabel &&
+                  Find<TextBlock>("UafTuningStrategy").Text!.Contains("历战种马 N1") &&
+                  Find<ComboBox>(tune+"max_per_turn").SelectedIndex==2,
+                  "Parent plan refreshes the visible tool without inheriting another plan's edits");
+            Find<TabControl>(tune+"Tabs").SelectedIndex=3;Flush();
+            Check(Find<CheckBox>(tune+"enabled").IsChecked==false &&
+                !Find<StackPanel>(tune+"RaceFields").IsEnabled,"Parent races require a separate opt-in");
+        }
     }
     window.Close();
     return;

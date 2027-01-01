@@ -148,6 +148,7 @@ internal sealed class UafAdvancedEditor : StackPanel
     private readonly JObject options;
     private readonly string prefix;
     private readonly Action changed;
+    private readonly bool standalone;
     private readonly TextBlock summary;
     private readonly Button reset;
     private readonly StackPanel pages = new();
@@ -157,12 +158,13 @@ internal sealed class UafAdvancedEditor : StackPanel
     private TextBlock? raceNote;
     private JObject settings = new();
     private bool syncing;
-    internal UafAdvancedEditor(JObject options,string strategy,string prefix,Action changed)
+    internal UafAdvancedEditor(JObject options,string strategy,string prefix,Action changed,bool standalone=false)
     {
         this.options=options;
         this.strategy=strategy;
         this.prefix=prefix+"UafAdvanced_";
         this.changed=changed;
+        this.standalone=standalone;
         Spacing=10;
         summary=Hint("");
         summary.Name=this.prefix+"Summary";
@@ -174,8 +176,21 @@ internal sealed class UafAdvancedEditor : StackPanel
             changed();
         };
         Children.Add(pages);
-        Children.Add(summary);
-        Children.Add(reset);
+        if(standalone)
+        {
+            var footer=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=10,Margin=new Thickness(0,6,0,0)};
+            summary.VerticalAlignment=VerticalAlignment.Center;
+            reset.VerticalAlignment=VerticalAlignment.Center;
+            Grid.SetColumn(reset,1);
+            footer.Children.Add(summary);
+            footer.Children.Add(reset);
+            Children.Add(footer);
+        }
+        else
+        {
+            Children.Add(summary);
+            Children.Add(reset);
+        }
         Build();
     }
 
@@ -198,9 +213,12 @@ internal sealed class UafAdvancedEditor : StackPanel
     {
         if(extra==null || raceFields==null || raceNote==null)return;
         var ace=strategy==UafRunOptions.AceN1;
-        extra.IsVisible=!ace;
+        extra.IsVisible=!ace || standalone;
         raceFields.IsEnabled=UafAdvancedSettings.RaceOn(options,strategy);
-        raceNote.Text=(ace?"沿用上方战马 N1 开关，需设置 Pt 优先度或目标 Pt。":"")+
+        var aceNote=standalone
+            ? "与「目标与策略」共用战马 N1 的加赛开关。请在该页设置 Pt 优先度或目标 Pt。"
+            : "沿用上方战马 N1 开关，需设置 Pt 优先度或目标 Pt。";
+        raceNote.Text=(ace?aceNote:"")+
             "只影响主动赚 Pt 的比赛。目标赛、预约赛和补粉丝、补战绩照常执行。"+
             (ace?"超过 2.0 后，两个设置取较高值，不会相乘。":"超过 2.0 更倾向于放弃训练去加赛。")+"可能降低最终属性或评分。";
         var lines=UafAdvancedSettings.Describe(options,strategy);
@@ -302,7 +320,21 @@ internal sealed class UafAdvancedEditor : StackPanel
                         panel.Children.Add(Hint("1.0 为中性。凉花外出只在已解锁时参与比较，合宿前体力目标不会强制休息。"));
                         break;
                     case "race":
-                        extra=Flag(group,"enabled","训练收益低时自主加赛赚取 Pt",false);
+                        const string raceCaption="训练收益低时自主加赛赚取 Pt";
+                        if(standalone && strategy==UafRunOptions.AceN1)
+                        {
+                            var toggle=new CheckBox{Name=prefix+"AceExtraRaces",Content=raceCaption,
+                                IsChecked=UafRunOptions.ReadPtSettings(options).ExtraRaces};
+                            toggle.IsCheckedChanged+=(_,_)=>{
+                                if(syncing)return;
+                                if(toggle.IsChecked==true)options["extra_races"]=true;
+                                else options.Remove("extra_races");
+                                Refresh();
+                                changed();
+                            };
+                            extra=toggle;
+                        }
+                        else extra=Flag(group,"enabled",raceCaption,false);
                         panel.Children.Add(extra);
                         raceNote=Hint("");
                         panel.Children.Add(raceNote);
@@ -327,7 +359,14 @@ internal sealed class UafAdvancedEditor : StackPanel
                 }
                 foreach(var f in UafAdvancedSettings.Fields.Where(f=>f.Group==group))
                     fields.Children.Add(Number(f));
-                items.Add(new TabItem{Header=title,Content=panel});
+                var tab=new TabItem{Header=title,Content=panel};
+                if(standalone)
+                {
+                    tab.FontSize=15;
+                    tab.Padding=new Thickness(8,4);
+                    tab.FontWeight=FontWeight.Medium;
+                }
+                items.Add(tab);
             }
             tabs.ItemsSource=items;
             tabs.SelectedIndex=0;

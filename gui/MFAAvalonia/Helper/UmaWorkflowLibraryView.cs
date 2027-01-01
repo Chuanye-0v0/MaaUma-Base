@@ -190,10 +190,10 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
         var dirtySlot = new Border { Width=8, Height=8, VerticalAlignment=VerticalAlignment.Center,
             Margin=new Thickness(-8,0,6,0), Child=polishDirtyDot };
         var configPick = new StackPanel { Orientation=Orientation.Horizontal, Spacing=5, VerticalAlignment=VerticalAlignment.Center, Children={CompactField("方案",profiles), dirtySlot} };
-        leftPicks.Children.Add(configPick);
         var manageBtn = ActionButton("WorkflowManageConfigurations", "管理方案…", () => { _ = OpenProfileManagerModalAsync(); });
         manageBtn.Height = 32; manageBtn.Padding = new Thickness(11, 0); manageBtn.Margin = new Thickness(0, 2, 6, 2);
-        leftPicks.Children.Add(manageBtn);
+        configPick.Children.Add(manageBtn);
+        leftPicks.Children.Add(configPick);
 
         saveStateBadge.Child = saveStateBadgeText;
         saveStateBadge.Margin = new Thickness(0, 2, 6, 2);
@@ -226,8 +226,8 @@ public sealed partial class UmaWorkflowLibraryView : StackPanel
         {
             var w = topRowGrid.Bounds.Width;
             if (w <= 0) return;
-            profiles.Width=Math.Clamp(w-(w<976?488:700),158,268);
-            var narrow = PacerLayoutGuard.NextNarrow(w, 940, lastTopNarrow, 28);
+            var narrow = PacerLayoutGuard.NextNarrow(w, 1030, lastTopNarrow, 28);
+            profiles.Width=Math.Clamp(w-(narrow?486:790),158,268);
             if (lastTopNarrow == narrow) return;
             lastTopNarrow = narrow;
             compactSelector=narrow;

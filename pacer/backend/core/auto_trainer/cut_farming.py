@@ -378,20 +378,12 @@ class CutSession:
             'carrots':float('inf') if self.config.max_carrots is None else self.config.max_carrots-self.data['carrots_reserved']}
 
 
-def pushplus_notify(config, content, *, title='Uma 刷切：已确认才能出众', opener=None, token_override=None):
-    """Compatibility entry point; shared settings and event switches are authoritative."""
-    try:
-        from desktop.notifications import send_event
-        return send_event(event_id='cut_hit', title=title, content=content,
-            legacy_token_file=config.pushplus_token_file,
-            token_override=token_override, opener=opener)
-    except Exception:
-        # Notification failure never changes a retained hit or exposes credentials.
-        return {'status': 'failed'}
+def _notification_disabled(config, content):
+    return {'status': 'disabled'}
 
 
 class CutFarmingHook:
-    def __init__(self, session, *, probe, notify=pushplus_notify, local_alert=None):
+    def __init__(self, session, *, probe, notify=_notification_disabled, local_alert=None):
         self.session, self.probe, self.notify = session, probe, notify
         self.local_alert = local_alert or (lambda message: None)
         self.references = load_event_references(session.config)

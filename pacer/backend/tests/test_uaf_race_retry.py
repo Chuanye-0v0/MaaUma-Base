@@ -2326,3 +2326,186 @@ def test_jbc_rotating_venues_and_asahi_hai_stray_digit(tmp_path):
             page12.im[cy-10:cy+10, cx-10:cx+10] = (47, 207, 69)
     assert h12.selected_race_visible(page12, '朝日杯未来锦标赛') is True
     assert h12.selected_race_visible(page12, '阪神初级少女杯赛') is False
+
+def _fan_reminder_host(tmp_path):
+    h=_shortfall_host(tmp_path)
+    h.plan.update(uma_id=106803, mode='regular', strategy_id='uaf.r3.reserve',
+                  goals=[11,41,43,47,53,55,59,67,69,71,73,75,77],
+                  condition_days=[29],condition_goals=[dict(turn=29,condition_type=3,condition_value=5000)],
+                  aptitude=list('AGECAAABCG'))
+    h.state.update(turn=24,pending={'turn':24,'action':'consult:all:yellow+train:3'},
+                   fan_objective=dict(turn=24,total=5000,deadline=29,gap=2613,complete=False))
+    return h
+
+
+def _fan_reminder(*extra):
+    p=frame(('目标粉丝数不足',361,330),('距离目标期限还剩5回合',358,410),
+            ('通过参赛获得粉丝吧。',238,796),('取消',201,919),('前往赛事',519,919),*extra)
+    p.im[880:956,377:659]=(64,209,73)
+    return p
+
+
+def test_kitafan_warning_waits_for_real_home_and_rechecks_before_op(tmp_path):
+    h=_fan_reminder_host(tmp_path)
+    original=h.state['pending']
+    notice=_fan_reminder()
+    assert h.race_screen(notice) and names(h)==['cancel-fan-warning']
+    assert h.tap.call_args.args[1]==(201,919)
+    assert h.state['pending']==original and h.state['turn']==24 and not h.state['actions']
+    assert h.state['fan_warning_cancelled_turn']==25 and not h.state.get('fan_search')
+    for _ in range(3):
+        assert h.race_screen(notice)
+    assert names(h)==['cancel-fan-warning']
+    h.before_action=lambda *_:False
+    hud=dict(turn=25,goal='目标获得5000名粉丝成各件剩全2.613人',race_day=False,vital=90)
+    h.inspect_home=lambda p:(p,hud)
+    h.observe=Mock(return_value=({'decision':{'index':0},'board':{},'tabs':[]},{}))
+    h.execute_choice=Mock()
+    home=frame(('赛事',592,1157))
+    assert h.home(home)
+    h.observe.assert_called_once_with(hud)
+    h.execute_choice.assert_called_once()
+    assert h.state['turn']==25 and h.state['actions']==[original] and h.state['pending'] is None
+    assert names(h)==['cancel-fan-warning']
+    logged={c.args[0]:c.kwargs for c in h.log.event.call_args_list}
+    assert logged['fan-warning-cancel']['source']=='prior_hud'
+    assert logged['fan-quota']['gap']==2613
+    assert [(v['turn'],v['min_fans']) for v in logged['fan-quota']['windows']]==[(28,1750)]
+
+
+def test_warning_recurrence_is_bounded_and_retains_emergency_route(tmp_path):
+    h=_fan_reminder_host(tmp_path)
+    for _ in range(9):
+        assert h.race_screen(_fan_reminder())
+    assert names(h)==['cancel-fan-warning','fan-race-menu']
+    assert h.state['fan_search']['reason']=='warning_repeated'
+    assert h.state['turn']==24 and h.state['pending']['turn']==24
+
+
+@pytest.mark.parametrize('case',['last_day','below_minimum','too_small','no_aptitude','booked'])
+def test_unreliable_future_cannot_delay_warning(tmp_path,case):
+    h=_fan_reminder_host(tmp_path)
+    if case=='last_day':
+        h.state.update(turn=28,pending=None)
+        h.state['fan_objective']['turn']=28
+    if case=='below_minimum':h.state['fan_objective']['gap']=3251
+    if case=='too_small':
+        h.plan['condition_goals'][0]['condition_value']=9000
+        h.state['fan_objective'].update(total=9000,gap=6000)
+    if case=='no_aptitude':h.plan['aptitude']=['G']*10
+    if case=='booked':h.plan['schedule']={'28':'reserved'}
+    assert h.race_screen(_fan_reminder())
+    assert names(h)==['fan-race-menu']
+    assert h.state['fan_search']['reason']=='insufficient_windows'
+
+
+def test_warning_respects_reserved_day_and_refreshes_after_a_race(tmp_path):
+    h=_fan_reminder_host(tmp_path)
+    h.plan['schedule']={'25':'reserved'}
+    assert h.race_screen(_fan_reminder())
+    assert names(h)==['cancel-fan-warning']
+    assert h.log.event.call_args.kwargs['reason']=='reserved_turn'
+    h.state.update(turn=25,pending=None,fan_check_after=24)
+    h.plan['schedule']={}
+    h.before_action=lambda *_:False
+    h.inspect_home=lambda p:(p,dict(turn=25,race_day=False,goal='目标获得5000名粉丝成各件剩全2.613人'))
+    h.observe=Mock(return_value=({},{}))
+    h.execute_choice=Mock()
+    assert h.home(frame(('赛事',595,1158)))
+    h.observe.assert_called_once()
+    assert names(h)==['cancel-fan-warning'] and h.state['fan_check_after'] is None
+
+
+def test_completed_banner_beats_proactive_search_and_stale_hud(tmp_path):
+    h=_fan_reminder_host(tmp_path)
+    h.state.update(turn=22,pending=None,fan_search=dict(proactive=True,turn=22,gap=2613))
+    sheet=_shortfall_list()
+    sheet.labels=[('目标获得5000名粉丝目标达成!' if y==90 else v,x,y) for v,x,y in sheet.labels]
+    assert h.race_screen(sheet)
+    assert h.state.get('fan_search') is None and not h.state.get('race')
+    assert names(h)==['exit-untracked-race-list']
+
+
+def test_optional_graded_race_cannot_turn_into_unneeded_op(tmp_path):
+    h=_fan_reminder_host(tmp_path)
+    h.state.update(turn=22,pending=None,fan_search=dict(proactive=True,turn=22,gap=613,preferred_race='希望锦标赛'))
+    sheet=_shortfall_list(recommended_reward=1000)
+    sheet.labels=[({'获得3000名粉丝':'获得5000名粉丝','1,679人':'613人'}.get(t,t),x,y)
+                  for t,x,y in sheet.labels]
+    assert h.race_screen(sheet)
+    assert names(h)==['quota-race-back']
+    assert h.state.get('race') is None and h.state['quota_race_skipped_turn']==22
+
+
+def test_fan_reminder_with_resource_prompt_never_uses_cancel_shortcut(tmp_path):
+    h=_fan_reminder_host(tmp_path)
+    assert h._fan_race(_fan_reminder(('是否消耗萝卜',420,603))) is None
+    h.tap.assert_not_called()
+
+def _dated_kitafan_sheet(day, gap, *, locked=False):
+    # A visible OP and a row with a GII badge on the final graded day.
+    date={25:'经典级1月下半月',28:'经典级3月上半月'}[day]
+    p=_shortfall_list(suitable=True,recommended_reward=2000)
+    names={'初级12月上半月':date,'获得3000名粉丝':'目标获得5000名粉丝',
+           '达成条件剩余':'成各件剩全','1,679人':gap,'石楠花奖':'若驹锦标赛',
+           'PRE-OP阪神草地2000米(中距离)顺·内':'OP中山草地2000米(中距离)顺·内',
+           'G1':'GII','阪神草地1600米(英里)顺·外':'中山草地2000米(中距离)顺·内',
+           '朝日杯':'弥生奖','未来锦标赛':'','★英里':'★中距离','+7,000人':'+5,400人'}
+    p.labels=[(names.get(t,t),x,y) for t,x,y in p.labels if names.get(t,t) and
+              (day==28 or not 874<=y<=999)]
+    if locked:
+        p.labels.append(('无法参赛',529,930))
+    return p
+
+
+def test_fan_last_window_allowed_only_after_visible_eligibility_and_confirmation(tmp_path):
+    h=_fan_reminder_host(tmp_path)
+    h.state.update(turn=28,pending=None,fan_search=dict(turn=28,proactive=True,gap=2613,
+                   reason='quota_deadline_must_race',preferred_race='弥生奖'))
+    sheet=_dated_kitafan_sheet(28,'2.613人')
+    assert h.race_screen(sheet)
+    assert h.state['race']['name']=='弥生奖'
+    assert names(h)==['select-planned'] and h.state['pending'] is None
+    sheet.labels=[('弥生奖' if text=='若驹锦标赛' and y<400 else text,x,y) for text,x,y in sheet.labels]
+    assert h.race_screen(sheet)
+    assert names(h)[-1]=='review-race' and not h.state['pending']
+    confirm=frame(('参赛确认',360,310),('弥生奖',361,541),('是否参赛',300,701),('参赛',518,919))
+    confirm.im[880:956,377:659]=(64,209,73)
+    assert h.race_screen(confirm) and names(h)[-1]=='confirm-race'
+    assert h.state['pending']==dict(turn=28,action='race:弥生奖')
+
+
+def test_fan_emergency_can_still_take_suitable_op_when_grade_locked(tmp_path):
+    h=_fan_reminder_host(tmp_path)
+    h.state.update(turn=28,pending=None,fan_search=dict(turn=28,proactive=True,gap=2613,
+                   reason='quota_deadline_must_race',preferred_race='弥生奖'))
+    assert h.race_screen(_dated_kitafan_sheet(28,'2,613人',locked=True))
+    assert h.state['race']['name']=='若驹锦标赛' and names(h)==['review-race']
+    assert h.state['pending'] is None
+
+
+def test_kitafan_open_list_has_same_deferral_as_reminder(tmp_path):
+    h=_fan_reminder_host(tmp_path)
+    h.state.update(turn=25,pending=None,fan_search=dict(opened=True))
+    assert h.race_screen(_dated_kitafan_sheet(25,'2613人'))
+    assert names(h)==['quota-race-back'] and h.state.get('race') is None
+
+
+def test_warning_complete_never_resurrects_prior_gap_and_no_cross_goal_cache(tmp_path):
+    h=_fan_reminder_host(tmp_path)
+    p=_fan_reminder(('目标达成!',375,93))
+    assert h.race_screen(p) and names(h)==['cancel-fan-warning']
+    h.state['fan_objective'].update(complete=True,gap=None)
+    h.state.update(pending=None,turn=25)
+    h._fan_cancel_waits=None
+    with pytest.raises(Hold):
+        h.race_screen(p)
+    assert names(h)==['cancel-fan-warning']
+
+
+def test_warning_partial_read_cannot_use_wrong_mission_as_evidence(tmp_path):
+    h=_fan_reminder_host(tmp_path)
+    h.state['fan_objective']['deadline']=17
+    assert h.race_screen(_fan_reminder())
+    assert h.log.event.call_args.kwargs['reason']=='inspect_home'
+    assert h.state.get('fan_search') is None

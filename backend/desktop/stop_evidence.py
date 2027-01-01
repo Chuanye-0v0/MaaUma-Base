@@ -155,6 +155,12 @@ def _step(kind, ev):
         return f"事件选择 · 第 {ev['chosen']} 项"
     if kind == 'training-verified' and type(ev.get('slot')) is int and 0 <= ev['slot'] < 5:
         return '确认训练 · ' + tuple(_TABS.values())[ev['slot']]
+    if kind == 'skill-retry':
+        if ev.get('code') == 'multi_review_target_missing':
+            return '同页技能未全部核实，重新扫表'
+        if ev.get('code') == 'prepare_failed':
+            return '技能列表未扫全，重新扫表'
+        return '技能勾选未确认，重新扫表'
     if kind == 'skill-batch' and isinstance(ev.get('batch'), str):
         match = re.fullmatch(r'batch_([0-9]{3})', ev['batch'])
         if match and int(match[1]):

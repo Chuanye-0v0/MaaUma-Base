@@ -182,7 +182,7 @@ public sealed partial class UmaPacerView
         if(pacerCenter && !IsUafScenario)RenderRealtimeLuck(snapshot);
         if(pacerCenter && !IsUafScenario)RenderCaptureLatency(current, snapshot);
         if (snapshot == null) {
-            if(pacerCenter) UpdateOverviewStatus(current,"idle",false,false,false,false);
+            if(pacerCenter && !IsUafScenario) UpdateOverviewStatus(current,"idle",false,false,false,false);
             if(IsUafScenario) ApplyUafOverviewRender(current);else if(pacerCenter)RenderOtherDashboard();
             return;
         }
@@ -269,88 +269,93 @@ public sealed partial class UmaPacerView
         var canResume=(freshSelectedBatch ? (bool?)cut?["can_resume"] : null) ?? selected?.CanResume ?? true;
         var ready=workflowLibrary!=null?(workflowLibrary.LibraryReady && workflowLibrary.MissingStrategy==null && workflowLibrary.StartBlockReason==null):(IsCut ? (standaloneCutProfiles ? CutCharacter!=null && (CutCharacter.Manual!=true || !string.IsNullOrWhiteSpace(cutName.Text)) : selectedBatch ? canResume : cutConfirmed.IsChecked==true)
             : CareerCharacter?.Manual!=true || !string.IsNullOrWhiteSpace(careerCharacterName.Text));
-        start.Content=state=="paused" ? (IsCut ? "继续识别" : "继续育成") : IsCut ? (selectedBatch ? "续跑本批次" : "开始刷切") : "开始育成";
-        if(standaloneCutProfiles)start.Content=state=="paused" ? (IsCut?"继续本轮":"继续当前局") : IsCut?"开始新一轮":"按当前配置开始";
-        if(workflowLibrary?.LibraryReady==true&&state!="paused")start.Content="按所选配置开始新一轮";
-        var workflowCanResumeToken = flowSnapshot?["can_resume"];
-        var sameWorkflowCutBatch = workflowRoot != null && string.Equals(workflowRoot, (string?)snapshot["run_root"], StringComparison.OrdinalIgnoreCase);
-        var workflowCanResume = workflowRoot != null
-            && workflowStatus is not ("completed" or "preserved")
-            && (workflowCanResumeToken?.Type == JTokenType.Boolean
-                ? (bool)workflowCanResumeToken
-                : !sameWorkflowCutBatch || (bool?)cut?["can_resume"] != false);
-        var legacyCareerCanResume = workflowRoot == null && !IsCut && currentRecord?["path"]?.Type == JTokenType.String
-            && (bool?)currentRecord?["can_resume"] == true;
-        if(workflowLibrary!=null) {
-            resumeRecord.IsVisible=false;
-            var canUnifiedResume=!active&&!ManualHandoffWaiting&&!ManualHandoffTerminal&&(workflowCanResume||legacyCareerCanResume);
-            resumeUsesLegacyRecord=!workflowCanResume&&legacyCareerCanResume;
-            resumeWorkflowSnapshot.IsVisible=canUnifiedResume;
-            var flowExecMode=(string?)flowSnapshot?["execution_mode"];
-            var isCycleResume=workflowCanResume&&(sieveCounts!=null||aceCounts!=null||flowExecMode=="cut");
-            resumeWorkflowSnapshot.Content=isCycleResume?"继续本轮":"继续原局";
-            resumeWorkflowSnapshot.IsEnabled=canUnifiedResume&&editable&&!busy&&!pending&&!NewCareerSelected(current);
-            ToolTip.SetTip(resumeWorkflowSnapshot,resumeUsesLegacyRecord
-                ? (string?)currentRecord?["resume_reason"]??"续跑已保存的原局，不使用当前表单覆盖原设置。"
-                : (string?)flowSnapshot?["resume_reason"]??(isCycleResume
-                    ? "沿用上次停机前的本轮配置、计数与资源额度继续运行。"
-                    : "沿用上次停机前的原局配置继续运行，不新开局。"));
-        } else {
-            resumeUsesLegacyRecord=false;
-            resumeWorkflowSnapshot.IsVisible=workflowCanResume&&!active&&!ManualHandoffWaiting&&!ManualHandoffTerminal;
-            resumeWorkflowSnapshot.Content="继续原工作流";
-            resumeWorkflowSnapshot.IsEnabled=resumeWorkflowSnapshot.IsVisible&&editable&&!busy&&!pending&&!NewCareerSelected(current);
-            ToolTip.SetTip(resumeWorkflowSnapshot,(string?)flowSnapshot?["resume_reason"]??"沿用原工作流配置、次数和资源额度继续运行。");
-            resumeRecord.IsVisible=pacerCenter&&!IsCut&&!active&&currentRecord?["path"]?.Type==JTokenType.String;
-            resumeRecord.IsEnabled=editable&&!busy&&!pending&&!ManualHandoffWaiting&&!ManualHandoffTerminal&&(bool?)currentRecord?["can_resume"]==true;
-            ToolTip.SetTip(resumeRecord,(string?)currentRecord?["resume_reason"]??"续跑已保存的原局，不使用当前表单覆盖原设置。");
+        // The shared snapshot may be idle while the UAF worker is running.
+        // Never publish a transient L'Arc action bar before rendering UAF.
+        if(!IsUafScenario)
+        {
+            var workflowCanResumeToken = flowSnapshot?["can_resume"];
+            var sameWorkflowCutBatch = workflowRoot != null && string.Equals(workflowRoot, (string?)snapshot["run_root"], StringComparison.OrdinalIgnoreCase);
+            var workflowCanResume = workflowRoot != null
+                && workflowStatus is not ("completed" or "preserved")
+                && (workflowCanResumeToken?.Type == JTokenType.Boolean
+                    ? (bool)workflowCanResumeToken
+                    : !sameWorkflowCutBatch || (bool?)cut?["can_resume"] != false);
+            var legacyCareerCanResume = workflowRoot == null && !IsCut && currentRecord?["path"]?.Type == JTokenType.String
+                && (bool?)currentRecord?["can_resume"] == true;
+            if(workflowLibrary!=null) {
+                resumeRecord.IsVisible=false;
+                var canUnifiedResume=!active&&!ManualHandoffWaiting&&!ManualHandoffTerminal&&(workflowCanResume||legacyCareerCanResume);
+                resumeUsesLegacyRecord=!workflowCanResume&&legacyCareerCanResume;
+                resumeWorkflowSnapshot.IsVisible=canUnifiedResume;
+                var flowExecMode=(string?)flowSnapshot?["execution_mode"];
+                var isCycleResume=workflowCanResume&&(sieveCounts!=null||aceCounts!=null||flowExecMode=="cut");
+                resumeWorkflowSnapshot.Content=isCycleResume?"继续本轮":"继续原局";
+                resumeWorkflowSnapshot.IsEnabled=canUnifiedResume&&editable&&!busy&&!pending&&!NewCareerSelected(current);
+                ToolTip.SetTip(resumeWorkflowSnapshot,resumeUsesLegacyRecord
+                    ? (string?)currentRecord?["resume_reason"]??"续跑已保存的原局，不使用当前表单覆盖原设置。"
+                    : (string?)flowSnapshot?["resume_reason"]??(isCycleResume
+                        ? "沿用上次停机前的本轮配置、计数与资源额度继续运行。"
+                        : "沿用上次停机前的原局配置继续运行，不新开局。"));
+            } else {
+                resumeUsesLegacyRecord=false;
+                resumeWorkflowSnapshot.IsVisible=workflowCanResume&&!active&&!ManualHandoffWaiting&&!ManualHandoffTerminal;
+                resumeWorkflowSnapshot.Content="继续原工作流";
+                resumeWorkflowSnapshot.IsEnabled=resumeWorkflowSnapshot.IsVisible&&editable&&!busy&&!pending&&!NewCareerSelected(current);
+                ToolTip.SetTip(resumeWorkflowSnapshot,(string?)flowSnapshot?["resume_reason"]??"沿用原工作流配置、次数和资源额度继续运行。");
+                resumeRecord.IsVisible=pacerCenter&&!IsCut&&!active&&currentRecord?["path"]?.Type==JTokenType.String;
+                resumeRecord.IsEnabled=editable&&!busy&&!pending&&!ManualHandoffWaiting&&!ManualHandoffTerminal&&(bool?)currentRecord?["can_resume"]==true;
+                ToolTip.SetTip(resumeRecord,(string?)currentRecord?["resume_reason"]??"续跑已保存的原局，不使用当前表单覆盖原设置。");
+            }
+            continueFound.IsVisible=pacerCenter&&IsCut&&!active&&
+                ((bool?)snapshot["can_continue_as_career"]??(bool?)currentRecord?["can_continue_as_career"]??false);
+            continueFound.IsEnabled=editable&&!busy&&!pending;
+            ToolTip.SetTip(continueFound,(string?)snapshot["career_handoff_reason"]??(string?)currentRecord?["career_handoff_reason"]??
+                "沿用当前已找到切的原局与设置继续育成，不新开局。");
+            var dateHandoff=(string?)ManualHandoff?["stage"]=="date";
+            var handoffManualSkills=(bool?)(ManualHandoff?["intent"] as JObject)?["first_arc_manual_skills"]
+                ??(string?)ManualHandoff?["stage"]=="first_arc";
+            resumeManualHandoff.IsVisible=ManualHandoffWaiting&&((string?)ManualHandoff?["stage"] is "first_arc" or "date")&&!ManualHandoffTerminal;
+            resumeManualHandoff.Content=handoffManualSkills?"技能已学完，继续本局":"已处理完，继续本局";
+            resumeManualHandoff.IsEnabled=CanResumeManualHandoff(current);
+            if(!HasHandoffChoice
+                ||newCareerHandoffPoint!=HandoffPoint
+                ||!string.Equals(newCareerHandoffRun,HandoffCareerRoot,StringComparison.OrdinalIgnoreCase)
+                ||!string.Equals(newCareerHandoffEndpoint,current.Endpoint,StringComparison.OrdinalIgnoreCase)) {
+                var wasApplying=applying;applying=true;
+                try {newCareerAfterHandoff.IsChecked=false;newCareerHandoffRun=null;newCareerHandoffEndpoint=null;newCareerHandoffPoint=default;}
+                finally {applying=wasApplying;}
+            }
+            newCareerAfterHandoff.IsVisible=HasHandoffChoice;
+            newCareerAfterHandoff.IsEnabled=CanChooseNewCareer(current);
+            manualHandoffStatus.IsVisible=ManualHandoffWaiting||ManualHandoffTerminal;
+            var handoffStopped=(state is "idle" or "stopped") && (bool?)control?["tap_in_flight"]!=true;
+            manualHandoffStatus.Text=ManualHandoffTerminal ? handoffStopped
+                ? "末次凯旋门前已交还操作，本局脚本已结束，不会自动恢复。"
+                : "末次凯旋门交接：等待后台确认停止，确认后再手动操作。" :
+                resumeManualHandoff.IsEnabled ? handoffManualSkills?"首次凯旋门技能交接已停下。请在游戏中手动学技能，完成后点击“技能已学完，继续本局”。":"已到达日期停点。手动操作完成后，点击“已处理完，继续本局”。" :
+                (string?)ManualHandoff?["stage"]=="final_arc" ? "末次凯旋门交接：等待后台确认停止。" :
+                dateHandoff?"日期停点：等待后台确认安全暂停。":"首次凯旋门交接：等待后台确认安全暂停。";
+            if(NewCareerSelected(current))manualHandoffStatus.Text="已选择新一轮；开始时先结束旧局脚本，确认连接释放后再按当前配置新建，不续跑旧局。";
+            pause.Content=IsCut ? "暂停查看" : "暂停";
+            stop.Content=IsCut ? "停止并保留" : "停止脚本";
+            var freshCareer=NewCareerSelected(current);
+            start.Content=freshCareer ? "开始新育成" :
+                state=="paused" ? (standaloneCutProfiles ? (IsCut?"继续本轮":"继续当前局") : (IsCut?"继续识别":"继续育成")) :
+                workflowLibrary?.LibraryReady==true ? (pacerCenter?"开始新一轮":"按所选配置开始新一轮") :
+                standaloneCutProfiles ? (IsCut?"开始新一轮":"按当前配置开始") :
+                IsCut ? (selectedBatch?"续跑本批次":"开始刷切") : "开始育成";
+            start.IsEnabled=endpointAllowed(current.Endpoint) && !submitting && !presetBusy && !busy && !pending
+                &&(!(ManualHandoffWaiting||ManualHandoffTerminal)||freshCareer)
+                &&(freshCareer?ready&&!current.DailyRunning:state=="paused" || (ready && !current.DailyRunning && state is "idle" or "stopped"));
+            if(!pacerCenter) {
+                if(start.IsEnabled){if(!start.Classes.Contains("Accent"))start.Classes.Add("Accent");start.FontWeight=FontWeight.SemiBold;}
+                else{start.Classes.Remove("Accent");start.FontWeight=FontWeight.Normal;}
+            }
+            pause.IsEnabled=!submitting && state=="running";
+            stop.IsEnabled=!submitting && active && state!="stop_requested";
+            PrimaryRunStateChanged?.Invoke(start.Content?.ToString()??"开始运行",start.IsEnabled,active);
         }
-        continueFound.IsVisible=pacerCenter&&IsCut&&!active&&
-            ((bool?)snapshot["can_continue_as_career"]??(bool?)currentRecord?["can_continue_as_career"]??false);
-        continueFound.IsEnabled=editable&&!busy&&!pending;
-        ToolTip.SetTip(continueFound,(string?)snapshot["career_handoff_reason"]??(string?)currentRecord?["career_handoff_reason"]??
-            "沿用当前已找到切的原局与设置继续育成，不新开局。");
-        var dateHandoff=(string?)ManualHandoff?["stage"]=="date";
-        var handoffManualSkills=(bool?)(ManualHandoff?["intent"] as JObject)?["first_arc_manual_skills"]
-            ??(string?)ManualHandoff?["stage"]=="first_arc";
-        resumeManualHandoff.IsVisible=ManualHandoffWaiting&&((string?)ManualHandoff?["stage"] is "first_arc" or "date")&&!ManualHandoffTerminal;
-        resumeManualHandoff.Content=handoffManualSkills?"技能已学完，继续本局":"已处理完，继续本局";
-        resumeManualHandoff.IsEnabled=CanResumeManualHandoff(current);
-        if(!HasHandoffChoice
-            ||newCareerHandoffPoint!=HandoffPoint
-            ||!string.Equals(newCareerHandoffRun,HandoffCareerRoot,StringComparison.OrdinalIgnoreCase)
-            ||!string.Equals(newCareerHandoffEndpoint,current.Endpoint,StringComparison.OrdinalIgnoreCase)) {
-            var wasApplying=applying;applying=true;
-            try {newCareerAfterHandoff.IsChecked=false;newCareerHandoffRun=null;newCareerHandoffEndpoint=null;newCareerHandoffPoint=default;}
-            finally {applying=wasApplying;}
-        }
-        newCareerAfterHandoff.IsVisible=HasHandoffChoice;
-        newCareerAfterHandoff.IsEnabled=CanChooseNewCareer(current);
-        if(NewCareerSelected(current))start.Content="开始新育成";
-        else if(pacerCenter && workflowLibrary?.LibraryReady==true && state!="paused")start.Content="开始新一轮";
-        manualHandoffStatus.IsVisible=ManualHandoffWaiting||ManualHandoffTerminal;
-        var handoffStopped=(state is "idle" or "stopped") && (bool?)control?["tap_in_flight"]!=true;
-        manualHandoffStatus.Text=ManualHandoffTerminal ? handoffStopped
-            ? "末次凯旋门前已交还操作，本局脚本已结束，不会自动恢复。"
-            : "末次凯旋门交接：等待后台确认停止，确认后再手动操作。" :
-            resumeManualHandoff.IsEnabled ? handoffManualSkills?"首次凯旋门技能交接已停下。请在游戏中手动学技能，完成后点击“技能已学完，继续本局”。":"已到达日期停点。手动操作完成后，点击“已处理完，继续本局”。" :
-            (string?)ManualHandoff?["stage"]=="final_arc" ? "末次凯旋门交接：等待后台确认停止。" :
-            dateHandoff?"日期停点：等待后台确认安全暂停。":"首次凯旋门交接：等待后台确认安全暂停。";
-        if(NewCareerSelected(current))manualHandoffStatus.Text="已选择新一轮；开始时先结束旧局脚本，确认连接释放后再按当前配置新建，不续跑旧局。";
         RenderManualPlan(current);
-        pause.Content=IsCut ? "暂停查看" : "暂停";
-        stop.Content=IsCut ? "停止并保留" : "停止脚本";
-        var freshCareer=NewCareerSelected(current);
-        start.IsEnabled=endpointAllowed(current.Endpoint) && !submitting && !presetBusy && !busy && !pending
-            &&(!(ManualHandoffWaiting||ManualHandoffTerminal)||freshCareer)
-            &&(freshCareer?ready&&!current.DailyRunning:state=="paused" || (ready && !current.DailyRunning && state is "idle" or "stopped"));
-        if(!pacerCenter) {
-            if(start.IsEnabled){if(!start.Classes.Contains("Accent"))start.Classes.Add("Accent");start.FontWeight=FontWeight.SemiBold;}
-            else{start.Classes.Remove("Accent");start.FontWeight=FontWeight.Normal;}
-        }
-        pause.IsEnabled=!submitting && state=="running";
-        stop.IsEnabled=!submitting && active && state!="stop_requested";
-        PrimaryRunStateChanged?.Invoke(start.Content?.ToString()??"开始运行",start.IsEnabled,active);
         runRoot=(string?)snapshot["run_root"];
         if(pacerCenter)RenderOverviewTop(cut,sieveCounts,aceCounts,workflowState.Obj("career_batch"),active,workflowStatus);
         var viewingOldBatch=!standaloneCutProfiles && IsCut && !active && selectedBatch && selected!.Path!=(string?)snapshot["run_root"];
@@ -444,7 +449,7 @@ public sealed partial class UmaPacerView
         if(stopPresentation.PreviousReason.Length>0)log.Text+="\n"+MaaUmaPacerStopReason.PreviousText(stopPresentation)+"\n上一育成段原始结果："+stopPresentation.PreviousReason;
         submitStopReport.IsEnabled=stopReportAvailable&&!stopReportBusy;
         exportStopDiagnostics.RefreshAvailability();
-        if(pacerCenter) UpdateOverviewStatus(current,state,active,busy,pending,ready);
+        if(pacerCenter && !IsUafScenario) UpdateOverviewStatus(current,state,active,busy,pending,ready);
         if(IsUafScenario) ApplyUafOverviewRender(current);else if(pacerCenter)RenderOtherDashboard();
     }
 

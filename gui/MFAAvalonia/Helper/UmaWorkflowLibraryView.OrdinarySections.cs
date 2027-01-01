@@ -25,7 +25,7 @@ public sealed partial class UmaWorkflowLibraryView
         var capturedModeId=modeId;
         var key=Key;
         var sectionKey=section??"ordinary";
-        if(section is not (null or "deck" or "strategy_targets" or "cycle")) {
+        if(section is not (null or "deck" or "strategy_targets" or "uaf_tuning" or "cycle")) {
             var initial=ResolveCurrentDocument();var previous=(JObject)initial.DeepClone();
             string? singleStepId=null;
             string? singleEditedKind=null;
@@ -427,6 +427,20 @@ public sealed partial class UmaWorkflowLibraryView
         }
         var prevSuppress=suppressDirty;suppressDirty=true;
         try {
+            if(section=="uaf_tuning") {
+                if(!IsUaf || !HasValidSelection()) {
+                    activeSectionCommits.Remove(section);
+                    polishPendingReaders.Remove(section);
+                    host.Content=Note("请先选择 UAF 方案。");
+                    return;
+                }
+                var planName=PacerPolishTheme.TextBlock(SelectedConfigurationLabel,18);
+                planName.FontWeight=FontWeight.SemiBold;
+                planName.Name="UafTuningPlanName";
+                planName.TextWrapping=TextWrapping.Wrap;
+                host.Content=new StackPanel{Spacing=8,Children={planName,ConfigurationPanel(section)}};
+                return;
+            }
             if(section is "deck" or "strategy_targets" or "cycle" or "custom_races" or "mid_skills") {
                 host.Content=ConfigurationPanel(section);
                 return;

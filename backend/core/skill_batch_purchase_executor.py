@@ -1,6 +1,7 @@
 """Page-grouped selector for a SHA-bound skill batch plan and traversal."""
 from __future__ import annotations
 import time
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -98,7 +99,11 @@ class SkillBatchPurchaseExecutor:
         cumulative_cost = self._selected_cost()
         post_state: Mapping[str, Any] | None = None
         last_items: list[Mapping[str, Any]] | None = None
-        for group_index, raw_group in enumerate(page_groups):
+        # Work on a traversal queue only. The validated plan, selection order,
+        # original page numbers and the confirmation receipt remain unchanged.
+        work = deque((n, group, False) for n, group in enumerate(page_groups))
+        while work:
+            group_index, raw_group, single_review = work.popleft()
             self._last_failure_diag = None
             if not isinstance(raw_group, Mapping):
                 return self._result('page_group_invalid')
@@ -128,6 +133,16 @@ class SkillBatchPurchaseExecutor:
                 except Exception as exc:
                     return self._result('selection_alignment_failed',exc=exc)
             state, error = self._fresh_page(active_ids)
+            if (error == 'fresh_page_capture_failed'
+                    and self._last_fresh_page_error_detail == 'multi review target missing'
+                    and len(items) > 1 and self.resume_checkpoint is None):
+                # Before any plus tap on this page, a shifted viewport can make
+                # the reviewed rows impossible to see together. Re-read each
+                # in plan order with its own fresh frame, price and Pt checks.
+                # A single row cannot enter this branch, even on another miss.
+                for item in reversed(items):
+                    work.appendleft((group_index, dict(raw_group, items=[item]), True))
+                continue
             group_cost = sum((int(item['display_cost']) for item in items))
             selected_after = self._selected + [str(item['action_id']) for item in items]
             cumulative_after = cumulative_cost + group_cost
@@ -164,6 +179,9 @@ class SkillBatchPurchaseExecutor:
                     return self._result(error)
             assert state is not None
             base_error = self._validate_page_base(state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_cost)
+            if single_review and base_error:
+                # A changed balance cannot prove a newly isolated row was bought.
+                return self._result(base_error)
             if base_error:
                 original_diag = self._last_failure_diag
                 recovered_base_error = self._validate_page_base(state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_after)
@@ -241,6 +259,13 @@ class SkillBatchPurchaseExecutor:
                         return self._result(f'planned_plus_tap_failed:{action_id}', exc=exc)
                     self._tap_count += 1
                 post_state, error = self._fresh_page(active_ids)
+                if (error == 'fresh_page_capture_failed' and len(active_ids) > 1
+                        and self._last_fresh_page_error_detail == 'multi review target missing'
+                        and callable(getattr(self.adapter, 'recapture_page', None))):
+                    # After plus taps a row may briefly be changing. Observe once
+                    # without aligning, scrolling, splitting or repeating any tap.
+                    time.sleep(FRESH_PAGE_RETRY_DELAY_SECONDS)
+                    post_state, error = self._fresh_page(active_ids, observe_only=True)
                 if error:
                     self._persist_checkpoint(status='selection_unverified', page_index=page_index, pending_group_ids=active_ids)
                     return self._result(error)
@@ -255,7 +280,7 @@ class SkillBatchPurchaseExecutor:
                         return self._result(error)
                     assert post_state is not None
                     base_error = self._validate_page_base(post_state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_after)
-                if (base_error == 'current_skill_points_drift' and len(items) == 1
+                if (base_error == 'current_skill_points_drift' and len(items) == 1 and not single_review
                         and self._validate_page_base(first_post_state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_cost) is None
                         and self._validate_page_base(post_state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_cost) is None):
                     first_rows, first_row_err = self._validate_planned_rows(first_post_state, items)
@@ -307,6 +332,9 @@ class SkillBatchPurchaseExecutor:
                     return self._result(selected_error)
                 self._selected = selected_after
                 cumulative_cost = cumulative_after
+            if single_review and work and work[0][0] == group_index:
+                # Never publish half a page as a completed checkpoint.
+                continue
             self._persist_checkpoint(status='page_verified', page_index=page_index, pending_group_ids=())
             if page_index == self._resume_pending_page_index:
                 self._resume_pending_page_index = None
@@ -450,13 +478,13 @@ class SkillBatchPurchaseExecutor:
                     total += int(item['display_cost'])
         return total
 
-    def _fresh_page(self, active_ids: tuple[str, ...]) -> tuple[Mapping[str, Any] | None, str | None]:
+    def _fresh_page(self, active_ids: tuple[str, ...], *, observe_only: bool = False) -> tuple[Mapping[str, Any] | None, str | None]:
         self._last_fresh_page_error_detail = None
         for attempt in range(MAX_FRESH_PAGE_READS):
             duplicate = False
             try:
                 capture = (getattr(self.adapter, 'recapture_page', self.adapter.capture_page)
-                           if attempt else self.adapter.capture_page)
+                           if attempt or observe_only else self.adapter.capture_page)
                 state = capture(active_ids)
             except ValueError as error:
                 if str(error) != 'frame SHA already seen':

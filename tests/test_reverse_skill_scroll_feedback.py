@@ -39,6 +39,91 @@ def _backend_modules(root):
 
 
 @pytest.mark.parametrize('backend', _BACKENDS)
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('case', ['split', 'normal', 'unreadable', 'price', 'discount', 'drift',
+                                  'ambiguous', 'post_tap', 'settling', 'unknown_error'])
+def test_multi_review_recovery_never_repeats_a_selected_page(backend,reverse,case):
+    """A previous 112-Pt group is verified. The next two rows no longer fit together."""
+    from copy import deepcopy
+    with _backend_modules(backend), patch("time.sleep"):
+        from core.skill_batch_purchase import build_skill_inventory_packet, build_skill_batch_plan
+        from core.skill_batch_purchase_executor import SkillBatchPurchaseExecutor
+        ids=['cn:技能甲','cn:技能乙','cn:技能丙']
+        prices=dict(zip(ids,(112,50,192)))
+        pages=[dict(name=f"page_{i:02}.png",sha256=hashlib.sha256(str(i).encode()).hexdigest()) for i in range(2)]
+        rows=[]
+        for i,aid in enumerate(ids):
+            page=int(reverse) if i==0 else int(not reverse)
+            y=550+160*max(0,i-1)
+            rows.append(dict(skill_id=aid,display_cost=prices[aid],recognition_confidence=.98,
+                cost_basis='observed_final',observed_discount_percent=0,
+                identity_binding=dict(status='auto_confirmed',confidence=.98,margin=.65,evidence_dimensions=4),
+                source_evidence=[dict(source_page=pages[page]['name'],page_index=page,row_index=max(0,i-1),
+                                      row_bbox=[30,y,690,y+152],fragment_only=False)]))
+        inv=build_skill_inventory_packet(
+            capture_binding=dict(schema_version='uma.skill_capture_binding.v1',turn_id='t',
+                capture_sha256='a'*64,captured_at_unix_ms=1000,expires_at_unix_ms=301000,page_hashes=pages),
+            planner_observation=dict(schema_version='uma.skill_planner_observation.v1',
+                current_skill_pt=2642,available_skills=rows),
+            planner_plan=dict(purchases=[],resource_checks=dict(uses_skill_points_only=True,
+                uses_carrots=False,uses_clocks=False,uses_paid_currency=False)),
+            build_context=dict(target_mode='race'))
+        plan=build_skill_batch_plan(inventory=inv,selected_action_ids=ids,decision_source='local_auto',
+                                    reverse_scroll_shifts=[360] if reverse else None)
+        frozen=deepcopy(plan)
+        taps,frames,confirmed,verified=[],[],[],[]
+        class Cart:
+            def begin_reverse_selection(self,*_):return True
+            def rewind_to_top(self,*_):return True
+            def swipe_forward(self):pass
+            def swipe_backward(self):pass
+            def persist_checkpoint(self,cp):
+                if cp['status']=='page_verified':verified.append(cp['selected_action_ids'])
+            def capture_page(self,active):
+                frames.append(active)
+                picked=[x for x in active if x in taps]
+                if len(active)>1 and case!='normal':
+                    if case=='unknown_error':
+                        raise ValueError('other failure')
+                    if case not in ('post_tap','settling') or (picked and (case=='post_tap' or len(frames)==4)):
+                        raise ValueError('multi review target missing')
+                fail=active==(ids[2],) and not picked
+                spent=sum(prices[x] for x in taps)
+                pt=2642-spent-int(fail and case=='drift')
+                seen=[dict(item_id=aid,row_index=0,observed_final_cost=prices[aid]+int(fail and case=='price'),
+                    observed_discount_percent=int(fail and case=='discount'),selected=False,plus_available=True,
+                    plus_control=dict(x=600,y=710)) for aid in active if aid not in taps]
+                if fail and case=='unreadable':seen=[]
+                if fail and case=='ambiguous':seen=seen*2
+                return dict(page_kind='skill_acquisition',screen_kind='skill_acquisition',fresh=True,
+                    frame_sha256=f"{len(frames):064x}",currency_scope='skill_points_only',dangerous_resource_flags=[],
+                    current_skill_points=pt,selected_item_ids=picked,rows=seen,selected_total=spent,
+                    remaining_skill_points=pt,remaining_points_semantics='post_selection',
+                    green_confirm_control=dict(x=360,y=1180))
+            def recapture_page(self,active):
+                assert len(active)==2 and len(taps)==3
+                return self.capture_page(active)
+            def tap_plus(self,ctrl,aid):
+                assert aid not in taps
+                taps.append(aid)
+            def open_confirmation(self,ctrl):confirmed.append(tuple(taps))
+        executor=SkillBatchPurchaseExecutor(inventory=inv,plan=plan,adapter=Cart(),mode='live',execute=True,
+            safety_token='UG_PARENT_SKILL_BATCH_PURCHASE',expected_inventory_sha256=inv['packet_sha256'],
+            expected_plan_sha256=plan['plan_sha256'],now_unix_ms=2000)
+        result=executor.run_selection()
+        assert frozen==plan and taps.count(ids[0])==1
+        if case in ('split','normal','settling'):
+            assert result.confirmation_opened and taps==ids and confirmed==[tuple(ids)],result
+            assert verified==[ids[:1],ids]
+            assert len(frames)=={'split':7,'normal':4,'settling':5}[case]
+        else:
+            assert not confirmed and not result.confirmation_opened and verified==[ids[:1]]
+            if case=='post_tap':assert len(taps)==3 and len(frames)==5
+            elif case=='unknown_error':assert taps==ids[:1]
+            else:assert taps==ids[:2]
+
+
+@pytest.mark.parametrize('backend', _BACKENDS)
 @pytest.mark.parametrize('case', [
     'shifted', 'still_missing', 'price_changed', 'pt_changed', 'normal',
     'partial', 'partial_unmeasurable', 'ambiguous', 'pre_pt_changed',

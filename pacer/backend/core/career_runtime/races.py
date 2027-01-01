@@ -1,5 +1,6 @@
 """Common CN race calendar controls. No optional race is selected without an ID."""
 import re
+from typing import NamedTuple
 
 from .screen import Hold, vivid, norm, bright_green
 
@@ -124,18 +125,52 @@ def matches_placement(card, need):
             or (need['higher'] and int(grade[1]) < int(need['grade'][1])))
 
 
-def fan_gap(p, *, from_warning=False):
-    """Only the goal banner contains the shortfall. The total below is earned fans."""
-    banner = ''.join(s for s,x,y in p.labels if 135 <= x < 711 and 60 <= y < 141)
-    if '已达成' in banner or '目标达成' in banner:
-        return None
-    has_fan_text = bool(re.search(r'获得[0-9,]+名?粉丝|粉丝(?:达到|数达到|数目标)|粉丝', banner))
-    if not from_warning and not has_fan_text:
-        return None
-    matched = re.search(r'(?:达成|参赛)条件剩余\s*([1-9][0-9,]*)人', banner)
-    if not matched and (from_warning or has_fan_text):
-        matched = re.search(r'(?:还差|还需|剩余)\s*([1-9][0-9,]*)人', banner)
-    return int(matched[1].replace(',','')) if matched else None
+class FanReading(NamedTuple):
+    total: int | None = None
+    gap: int | None = None
+    complete: bool = False
+    conflict: bool = False
+
+
+_FAN_NUMBER = re.compile(r'(?:[1-9][0-9]{0,6}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,2}|[1-9][0-9]{0,2}(?:\.[0-9]{3}){1,2})')
+_FAN_TOTAL = re.compile(r'(?:获得|收集)([0-9.,]+)名?粉丝|粉丝(?:数?达到|数?目标)[:：]?([0-9.,]+)人')
+_FAN_LEFT = re.compile(r'(?:还差|还需|剩[余全])[:：]?([0-9.,]+)人')
+
+
+def fan_number(raw):
+    """A dot can replace a thousands separator, never a decimal point."""
+    if _FAN_NUMBER.fullmatch(raw):
+        return int(raw.replace(',', '').replace('.', ''))
+    return None
+
+
+def fan_reading(p, *, hud=None, target=None, from_warning=False):
+    """Combine only the two goal regions. Never search rewards, current fans or the whole dialog."""
+    banner = ''.join(s for s,x,y in getattr(p,'labels',()) if 135 <= x < 711 and 60 <= y < 141)
+    texts = [norm(banner), norm((hud or {}).get('goal') or '')]
+    if from_warning and p.has('目标粉丝数不足|粉丝数未达到', 220, 500):
+        texts.append(norm(''.join(s for s,x,y in p.labels if 70<=x<=650 and 460<=y<=800)))
+    if any(re.search(r'已达成|目标达成(?!次数)|已完成', text) for text in texts):
+        return FanReading(target, complete=True)
+    totals = {target} if target is not None else set()
+    gaps = set()
+    for text in texts:
+        if not text or not (from_warning or '粉丝' in text or target is not None):
+            continue
+        for match in _FAN_TOTAL.finditer(text):
+            totals.add(fan_number(match[1] or match[2]))
+        for match in _FAN_LEFT.finditer(text):
+            gaps.add(fan_number(match[1]))
+    if len(totals)>1 or len(gaps)>1 or None in totals or None in gaps:
+        return FanReading(target, conflict=True)
+    total, gap = next(iter(totals), None), next(iter(gaps), None)
+    if total is not None and (type(total) is not int or total<=0 or (gap is not None and gap>=total)):
+        return FanReading(target, conflict=True)
+    return FanReading(total, gap)
+
+
+def fan_gap(p, *, from_warning=False, hud=None, target=None):
+    return fan_reading(p, hud=hud, target=target, from_warning=from_warning).gap
 
 
 def fan_list_visible(p):

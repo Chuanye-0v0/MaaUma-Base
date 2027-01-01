@@ -22,7 +22,6 @@ EVENTS = {
     'task_completed': ('任务完成', 'public'),
     'task_failed': ('任务失败', 'public'),
     'seed_factor_hit': ('种马因子命中', 'public'),
-    'cut_hit': ('刷切命中', 'pacer'),
     'manual_takeover': ('等待人工接管', 'pacer'),
     'career_completed': ('育成完成', 'pacer'),
     'career_stopped': ('育成异常停止', 'pacer'),
@@ -162,9 +161,14 @@ def _load_unlocked(root):
         value = _read_json(path)
         if value.get('schema_version') != SCHEMA:
             raise NotificationError('saved_token_unreadable')
+        # Older clients persisted every switch. Drop only the retired boolean
+        # on load, leaving the file untouched until an explicit settings save.
+        events = value.get('events', {})
+        if isinstance(events, dict) and type(events.get('cut_hit')) is bool:
+            del events['cut_hit']
         try:
             return {**value, 'pushplus': _provider(value.get('pushplus')),
-                    'events': _event_settings(value.get('events', {}))}
+                    'events': _event_settings(events)}
         except NotificationError:
             raise NotificationError('saved_token_unreadable') from None
     value = _defaults()

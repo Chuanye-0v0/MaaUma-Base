@@ -51,7 +51,7 @@ def freeze_terminal_stage(root, *, scenario, endpoint, turn, skill_list, target=
 
 def run_listed_terminal(root, *, scenario, endpoint, turn, skill_list, adb_path, target=None, rules=None,
                         observed_identity=None, on_batch=None, retry_unconfirmed=False, spend_down=False,
-                        resume_from_skills=False):
+                        resume_from_skills=False, on_retry=None):
     """Use the same D1 scan, planner, purchase checks and receipts as ordinary Pacer.
 
     The caller owns the controller lock. Only a verified pending scan may
@@ -68,7 +68,7 @@ def run_listed_terminal(root, *, scenario, endpoint, turn, skill_list, adb_path,
                                d1_root=backend/"bridges/skills/backend",
                                external_skill_db_path=backend/"data/skill_database.json",
                                adb_port=int(endpoint.rsplit(":",1)[1]), adb_path=adb_path,
-                               scenario=scenario, observed_identity=observed_identity, on_batch=on_batch,
+                               scenario=scenario, observed_identity=observed_identity, on_batch=on_batch, on_retry=on_retry,
                                resume_from_skills=resume_from_skills,
                                retry_unconfirmed=retry_unconfirmed)
 
@@ -391,7 +391,7 @@ def _terminal_confirmation_open(root, batch, turn_id, endpoint):
 def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path, adb_port,
                         adb_path=None, scenario, process_runner=None, resolve_runtime=None,
                         ocr_environment=None, observed_identity=None, on_batch=None, retry_unconfirmed=False,
-                        resume_from_skills=False):
+                        resume_from_skills=False, on_retry=None):
     """Own the complete skill session, leaving career settlement to the caller.
 
     Both callers provide an immutable goal snapshot and real endpoint/turn in
@@ -700,6 +700,13 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                                              "rescan_same_skill" if mismatched_id else "rescan"),
                         })
                         _atomic_write_json(destination, report)
+                        if on_retry:
+                            diag = build_safe_selection_diagnostics(
+                                report, worker, worker_path, excluded_skill_ids=excluded_skill_ids)
+                            code = diag["code"]
+                            if code == "fresh_page_capture_failed" and diag.get("error_detail") == "multi_review_target_missing":
+                                code = "multi_review_target_missing"
+                            on_retry(code, worker["after_return_points"], bool(excluded_id))
                         child_env["UMA_CUT_CAPTURE_BACKEND"] = "adb"
                         pending_return = None
                         readonly_recovery = None
@@ -738,6 +745,8 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                             "batch": str(worker_path),
                             "reason": worker.get("reason"),
                         })
+                        if on_retry:
+                            on_retry("prepare_failed", None, False)
                         child_env["UMA_CUT_CAPTURE_BACKEND"] = "adb"
                         pending_return = None
                         readonly_recovery = None

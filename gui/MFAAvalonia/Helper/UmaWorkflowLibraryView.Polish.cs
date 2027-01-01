@@ -89,6 +89,9 @@ public sealed partial class UmaWorkflowLibraryView
     private static PolishChange DescribePolishPath(string path)
     {
         var p=path.ToLowerInvariant();
+        if(p.Split('.').Contains("uaf_advanced"))return new("策略微调",1,false);
+        if(p.EndsWith(".uaf_strategy_id",StringComparison.Ordinal))return new("基础策略",1,false);
+        if(p.Split('.').Any(key=>key is "extra_races" or "pt_weight" or "pt_target"))return new("Pt 与自主加赛",1,false);
         if(p.Split('.').Contains("parent_selection"))return new("种马",0,false);
         if(p.Split('.').Contains("event_skill_hints"))return new("事件提示来源与档位",3,false);
         if(p.Contains("event_preferences"))

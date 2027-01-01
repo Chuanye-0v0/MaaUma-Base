@@ -655,6 +655,14 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         if self.state.get('pending'):
             self.log.wait(.7)
             return False
+        from .quota_race import remember_fan_objective, evaluate_proactive_quota_race
+        self._fan_cancel_waits = None
+        self._fan_menu_sent = False
+        observed_fans = remember_fan_objective(p, self.plan, self.state, hud)
+        if observed_fans and observed_fans != self.state.get('fan_objective'):
+            self.save(fan_objective=observed_fans)
+            if observed_fans['complete']:
+                self.log.event('fan-goal-met', turn=turn, message='粉丝目标已达成，不再主动补粉')
         if self.state.get('outing_requested') == turn:
             return self._wait_outing_transition()
         self.log.shot(p.im,f'home-{turn:02d}')
@@ -693,7 +701,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
         # A conditional fan race is visible in the preview and in future W2 menus.
         # Never skip an explicitly selected race merely because a goal is complete.
         if route.get('fan_race') and route['schedule'].get(str(turn))==route['fan_race']:
-            if p.has('目标达成|条件已达成|目标已达成',45,139):
+            if (observed_fans and observed_fans['complete']) or p.has('目标达成|条件已达成|目标已达成',45,139):
                 updated=dict(route['schedule'])
                 updated.pop(str(turn))
                 self.save(uaf_schedule=updated,uaf_fixed=list(route['goals']))
@@ -703,13 +711,14 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
                 self.log.event('fan-goal-unreadable', turn=turn, message='目标栏暂未读全，保留已排补赛')
         race=due_race(route,hud,p)
         if self.state.get('fan_check_after') is not None and turn>self.state['fan_check_after']:
-            from ..career_runtime.races import fan_gap
+            from .quota_race import followup_needs_list
             self.save(fan_check_after=None)
-            if not race and fan_gap(p) and (pos:=p.point('^(赛事|比赛|出赛)$',1010,1203,356,710)):
-                self.save(fan_search=dict(turn=turn))
-                self.tap('fan-race-menu',pos,limit=3)
-                self.log.wait(.55)
-                return True
+            if not race and followup_needs_list(p, self.plan, self.state, hud):
+                if pos:=p.point('^(赛事|比赛|出赛)$',1010,1203,356,710):
+                    self.save(fan_search=dict(turn=turn,reason='followup_no_graded_cover'))
+                    self.tap('fan-race-menu',pos,limit=3)
+                    self.log.wait(.55)
+                    return True
         if race:
             self.open_race(p,turn,race)
             return True
@@ -734,20 +743,25 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             self.save(bad_skin=False)
         entry,current=self.observe(hud)
         meet_rescue = _needs_last_day_meet_rescue(route, self.state, turn, hud)
-        from .quota_race import evaluate_proactive_quota_race
+        audit = {}
         qdec = evaluate_proactive_quota_race(
             p, self.plan, self.state, hud, entry,
-            last_day_meet_rescue=meet_rescue,
+            last_day_meet_rescue=meet_rescue, audit=audit,
         )
+        if audit:
+            reason = (qdec or {}).get('reason') or ('keep_training' if audit['today_eligible'] else 'no_graded_race_today')
+            days = '、'.join(f"T{x['turn']} {x['name']}" for x in audit['windows']) or '无已核实窗口'
+            self.log.event('fan-quota', **audit, reason=reason,
+                           message=f"粉丝差 {audit['gap']} 人 · {days} · "+('准备补赛' if qdec else '保留原决策'))
         if qdec and qdec.get('run'):
             q = qdec['quota']
-            rname = qdec['race']['name_zh_cn']
+            rname = (qdec['race'] or {}).get('name_zh_cn')
             label = f"粉丝差 {q['gap']} 人" if q['kind'] == 'fan' else f"战绩差 {q['need_races']} 场"
             tag = '保底必跑' if qdec['urgency'] == 'deadline' else '烂回合提前补赛'
             self.log.event(
                 'proactive-quota-race', turn=turn, quota_kind=q['kind'], urgency=qdec['urgency'],
-                slack=qdec['slack'], eligible_left=qdec['eligible_left'], race=rname,
-                message=f"第 {turn+1} 回合 · {label} · {tag}（余量 {qdec['slack']}，参考 {rname}）",
+                slack=qdec['slack'], eligible_left=qdec['eligible_left'], race=rname, reason=qdec['reason'],
+                message=f"第 {turn+1} 回合 · {label} · {tag}（余量 {qdec['slack']}，{rname or '核实可报赛事'}）",
             )
             self.tap('leave-train', (83, 1230))
             home_p = self.page(.49)
@@ -763,7 +777,8 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             if pos := home_p.point('^(赛事|比赛|出赛)$', 1010, 1203, 356, 710):
                 self.save(fan_search=dict(
                     turn=turn, proactive=True, gap=q.get('gap'),
-                    placement=q.get('placement'), preferred_race=rname,
+                    placement=q.get('placement'), preferred_race=rname, reason=qdec['reason'],
+                    future_covers=audit.get('future_covers',False),
                 ))
                 self.tap('fan-race-menu', pos, limit=3)
                 self.log.wait(.55)

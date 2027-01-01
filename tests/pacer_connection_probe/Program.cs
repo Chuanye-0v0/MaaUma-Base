@@ -94,7 +94,7 @@ if (args is ["--uaf-manual-finish"])
         void Write(string name, JObject obj) => File.WriteAllText(Path.Combine(root.FullName, name), obj.ToString());
         object? Target(string device=endpoint) => read.Invoke(null, [root.FullName, device]);
         string[] Tail(bool resume, object? approval) =>
-            ((ProcessStartInfo)launch.Invoke(null,[root.FullName, endpoint, "offline", resume, approval])!)
+            ((ProcessStartInfo)launch.Invoke(null,[root.FullName, endpoint, "offline", resume, approval, null])!)
                 .ArgumentList.SkipWhile(x=>x!=id).Skip(1).ToArray();
         Write("series.json",series);Write("state.json",state);
         var first = Target() ?? throw new InvalidOperationException("missing paused round");
