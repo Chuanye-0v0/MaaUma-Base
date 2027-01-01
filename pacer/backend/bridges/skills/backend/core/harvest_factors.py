@@ -7,6 +7,8 @@ not touch devices; the existing harvest executor owns every dispatched input.
 from __future__ import annotations
 import math
 import re
+from functools import lru_cache
+from types import MappingProxyType
 import cv2
 import numpy as np
 FACTOR_NAVIGATION = frozenset({'open_factor_choices','continue_factor_choices',
@@ -65,24 +67,36 @@ def _row_kind(image, cy):
         return 'green'
     return 'white'
 
+@lru_cache(maxsize=4)
+def _index_labels(items):
+    """Cache only catalog data. Per-run weights and OCR observations stay local."""
+    by_name = {}
+    for name,key in items:
+        by_name.setdefault(normalize(name), []).append(key)
+    return MappingProxyType({name: tuple(keys) for name, keys in by_name.items()})
+
+
+def catalog_labels(library):
+    return _index_labels(tuple((r['name'],r['key']) for r in library['factors']))
+
+
 def read_factors(image, tokens, library, profile=None):
     """Names from row OCR, filled stars from pixels; no fuzzy identity guessing."""
-    by_name = {}
-    for row in library['factors']:
-        by_name.setdefault(normalize(row['name']), []).append(row['key'])
+    by_name = catalog_labels(library)
     requirements = (profile or {}).get('requirements', {})
     white = requirements.get('white', {})
     white_custom = {normalize(rule['key'][7:]): rule['key'] for group in white.get('groups', [])
                     for rule in group if rule['key'].startswith('custom:')}
+    weighted_custom = {}
     for rule in (profile or {}).get('weights', []):
         if rule['key'].startswith('custom:') and rule['key'] not in white_custom.values():
-            by_name.setdefault(normalize(rule['key'][7:]), []).append(rule['key'])
+            weighted_custom.setdefault(normalize(rule['key'][7:]), []).append(rule['key'])
 
     def lookup(text, kind):
         if kind == 'white' and text in white_custom:
             return [white_custom[text]]
-        known = by_name.get(text, [])
-        custom = [k for k in known if k.startswith('custom:')]
+        known = by_name.get(text, ())
+        custom = [k for k in known if k.startswith('custom:')] + weighted_custom.get(text, [])
         return custom or [k for k in known if k.startswith(kind + ':')]
 
     rows = []

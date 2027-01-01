@@ -30,6 +30,54 @@ def norm(text):
     return ''.join(unicodedata.normalize('NFKC', text).split()).upper()
 
 
+def one_glyph_noise(a, b):
+    """Only a reason to re-read. Never use similarity to resolve identity."""
+    if len(a) != len(b) or len(a) < 4 or a == b:
+        return False
+    differences = [(x,y) for x,y in zip(a,b) if x != y]
+    if len(differences) != 1:
+        return False
+    # A number, polarity, distance, direction or season can change the meaning.
+    return all('\u3400' <= c <= '\u9fff' and c not in '春夏秋冬左右顺逆长短中内外东西南北不无有是否'
+               for c in differences[0])
+
+
+def read_pair(eyes, image, boxes, minimum=.90):
+    """Read two crops from the existing frame and return only exact consensus."""
+    read = getattr(eyes, 'read', None)
+    if not callable(read) or image is None or len(boxes) != 2 or boxes[0] == boxes[1]:
+        return None
+    h,w = image.shape[:2]
+    if not all(0 <= x < r <= w and 0 <= y < b <= h for x,y,r,b in boxes):
+        return None
+    try:
+        texts = read(image, boxes, minimum)
+    except (cv2.error, OSError, ValueError):
+        return None
+    if not isinstance(texts, (tuple,list)) or len(texts) != 2 or not all(isinstance(t,str) for t in texts):
+        return None
+    first, second = map(norm, texts)
+    return first if first and first == second else None
+
+
+def reread_label(eyes, page, observed, region, key):
+    """Re-read one unambiguous label, never a button or a guessed coordinate."""
+    if page.im is None or not observed or not callable(getattr(eyes, 'read', None)):
+        return None
+    left,top,right,bottom = region
+    matches = []
+    for token in page.info.get('tokens', ()):
+        if token.get('confidence',0) < .56 or key(token['text']) != observed:
+            continue
+        x,y,r,b = token['bbox']
+        if left <= (x+r)//2 < right and top <= (y+b)//2 < bottom:
+            matches.append((x,y,r,b))
+    if len(matches) != 1:
+        return None
+    x,y,r,b = matches[0]
+    return read_pair(eyes, page.im, [(x-2,y-2,r+2,b+2),(x-5,y-4,r+5,b+4)])
+
+
 def canonical(image):
     if image is None or not image.size:
         raise ValueError('截图为空')

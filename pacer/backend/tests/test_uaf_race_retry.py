@@ -2177,6 +2177,80 @@ def test_uaf_style_resume_from_selected_modal(tmp_path,style_plan):
     assert names(h)==["race-style-confirm","view-race-result"]
 
 
+def _takarazuka_list(*, title='宝冢纪念', heading='宝家纪念', badge='GI',
+                     course='阪神草地2200米(中距离)顺·内', date='经典级6月下半月', selected=True):
+    p = frame(('赛事一览',86,21),('经典级6月下半月',243,55),('GI',508,279),
+              (heading,512,352),(date,359,650),('推荐!',632,717),
+              ('OP',293,742),('阪神草地1600米',487,742),('米子锦标赛',142,779),
+              (badge,293,895),(course,498,895),(title,142,929),
+              ('预测',139,1082),('参赛',360,1083),('参赛计划',604,1082))
+    p.im[1046:1118,221:500]=(32,221,117)
+    if selected:
+        for y in (872,996):
+            for x in (36,683):
+                p.im[y-10:y+10,x-10:x+10]=(32,221,117)
+    return p
+
+
+@pytest.mark.parametrize('title,badge', [('宝冢纪念','GI'),('宝家纪念','GI'),
+                                         ('宝家纪念',''),('宝冢纪念','')])
+def test_selected_takarazuka_goes_to_review_once(tmp_path, title, badge):
+    h = _heading_case(tmp_path,35,'race.1012.classic.06.second','宝冢纪念')
+    h.eyes.read=Mock(return_value=['GI','GI'])
+    p=_takarazuka_list(title=title,badge=badge)
+    assert h.race_screen(p)
+    assert names(h)==['review-race']
+    assert h.state['pending'] is None and h.state['race']['phase']=='ready'
+    assert h.eyes.read.call_count == (0 if badge else 1)
+    assert not h.race_screen(p) and names(h)==['review-race']
+
+
+@pytest.mark.parametrize('change', [
+    dict(title='米子锦标赛'), dict(heading='米子锦标赛'), dict(selected=False),
+    dict(course='阪神草地1600米'), dict(course='东京草地2200米'),
+    dict(badge='GII'), dict(badge='OP'), dict(date='经典级6月上半月'),
+])
+def test_takarazuka_row_needs_independent_course_and_selection(tmp_path,change):
+    h = _heading_case(tmp_path,35,'race.1012.classic.06.second','宝冢纪念')
+    h.eyes.read=Mock(return_value=['GI','GI'])
+    assert not h.selected_race_visible(_takarazuka_list(**change),'宝冢纪念')
+    assert not h.eyes.read.called
+
+
+@pytest.mark.parametrize('reads', [['GI',''],['GII','GI'],['GII','GII'],[]])
+def test_missing_race_badge_requires_two_matching_reads(tmp_path,reads):
+    h=_heading_case(tmp_path,35,'race.1012.classic.06.second','宝冢纪念')
+    h.eyes.read=Mock(return_value=reads)
+    assert not h.selected_race_visible(_takarazuka_list(badge=''),'宝冢纪念')
+    h.eyes.read.assert_called_once()
+
+
+@pytest.mark.parametrize('case', ['clean','agree','disagree','wrong_course','wrong_date','other_row','ambiguous'])
+def test_planned_title_crop_is_only_used_for_verified_disagreements(tmp_path,case):
+    h=_heading_case(tmp_path)
+    title='维多利亚英里赛'
+    heading=title if case=='clean' else '维多利购英里赛'
+    p=_senior_mile_page(header=heading,
+                        title='柏市纪念' if case=='other_row' else title,
+                        date='高级5月下半月' if case=='wrong_date' else '高级5月上半月',
+                        course='东京草地1800米' if case=='wrong_course' else '东京草地1600米')
+    if case=='ambiguous':
+        p.info['tokens'].append(dict(text=heading,bbox=[459,340,565,370],confidence=.92))
+    h.eyes.read=Mock(return_value=[title,heading if case=='disagree' else title])
+    assert h.selected_race_visible(p,title) is (case in ('clean','agree'))
+    assert h.eyes.read.call_count==int(case in ('agree','disagree'))
+    if h.eyes.read.called:
+        image,boxes,cutoff=h.eyes.read.call_args.args
+        assert image is p.im and len(boxes)==2 and boxes[0]!=boxes[1] and cutoff>=.90
+
+
+@pytest.mark.parametrize('a,b', [('天王奖春','天王奖秋'),('英里赛1号','英里赛2号'),
+                                 ('进入内赛道','进入外赛道'),('现在出发','现在不发')])
+def test_recheck_never_treats_semantic_changes_as_noise(a,b):
+    from core.career_runtime.screen import one_glyph_noise
+    assert not one_glyph_noise(a,b)
+
+
 def test_same_dropped_glyph_on_unique_course_selects_without_looping(tmp_path):
     h = _heading_case(tmp_path, 32, 'race.1007.classic.05.first', '广播协会英里杯')
     def mk(heading, row_text):

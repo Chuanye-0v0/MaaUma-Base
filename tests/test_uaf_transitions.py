@@ -131,6 +131,65 @@ def test_changed_choices_or_contradictory_title_prevent_tap(api,untitled,bad):
     assert [r.args[0] for r in f.c.tap.call_args_list]==['event-effects','hide-effects']
 
 
+def test_return_from_effects_same_story_alias_keeps_option_order(api, untitled, monkeypatch):
+    f=untitled
+    f.c.plan['event_choices']={}
+    monkeypatch.setattr(api.events, 'local_effects', lambda *_: [])
+    first=f.page(f.row['name'])
+    alias=f.page(f.row['aliases'][0])
+    f.c.page.side_effect=[f.modal,alias,alias,alias]
+    assert api.events.Events.handle_options(f.c, first)
+    assert f.c.log.event.call_args.kwargs['story_id']==f.sid
+    assert f.c.tap.call_count==3
+
+
+@pytest.mark.parametrize('settled', [True, False])
+def test_effect_return_waits_for_one_unstable_option_without_accepting_a_change(
+        api, untitled, settled):
+    f=untitled
+    first=f.page('某次事件')
+    blurred=f.page('某次事件', (f.labels[0], f.labels[1].replace('指导','指异')))
+    f.c.page.side_effect=[f.modal]+[blurred]*3+([first] if settled else [blurred]*2)
+    if settled:
+        assert api.events.Events.handle_options(f.c, first)
+        assert f.c.tap.call_count==3
+    else:
+        with pytest.raises(api.Hold):
+            api.events.Events.handle_options(f.c, first)
+        assert [r.args[0] for r in f.c.tap.call_args_list]==['event-effects','hide-effects']
+
+
+@pytest.mark.parametrize("case", ["clean", "recovered", "different", "wrong_read", "duplicate", "reversed"])
+def test_both_event_frames_must_agree_before_using_new_button(api, untitled, case):
+    f=untitled
+    first=f.page('测试对话')
+    first.im=np.zeros((1280,720,3),dtype=np.uint8)
+    text=f.labels[1]
+    variant=text.replace('指导','指异')
+    labels=[f.labels[0],text if case=='clean' else variant]
+    if case=='reversed':
+        labels.reverse()
+    after=f.page('测试对话',labels)
+    after.im=first.im.copy()
+    if case=='duplicate':
+        after.info['tokens'].append(dict(text=variant,bbox=[150,810,356,850],confidence=.88))
+    f.c.page.side_effect=[f.modal]+[after]*5
+    second=variant if case=='different' else text
+    f.c.eyes=NS(read=Mock(side_effect=[[text,text],[second,variant if case=='wrong_read' else second]]))
+    if case in ('clean','recovered'):
+        assert api.events.Events.handle_options(f.c,first)
+        assert f.c.tap.call_args.args[1]==(360,829)
+        assert len(f.c.tap.call_args_list)==3
+    else:
+        with pytest.raises(api.Hold):
+            api.events.Events.handle_options(f.c,first)
+        assert len(f.c.tap.call_args_list)==2
+    assert f.c.eyes.read.call_count==dict(clean=0,reversed=0,duplicate=1).get(case,2)
+    if case=='recovered':
+        assert f.c.eyes.read.call_args_list[0].args[0] is first.im
+        assert f.c.eyes.read.call_args_list[1].args[0] is after.im
+
+
 def test_personal_option_count_must_match_before_applying(api,untitled):
     f=untitled
     f.c.plan.update(personal_event_option_counts={f.sid:3})
@@ -392,8 +451,10 @@ def test_return_from_effects_accepts_completed_option_layout_for_same_event(
     monkeypatch.setattr(api.events, 'local_effects', lambda *_: [])
     monkeypatch.setattr(api.events, 'universal_event_effects', lambda *_: ([], ''))
     monkeypatch.setattr(api.events, '_bar', lambda *_: None)
-    monkeypatch.setattr(api.events, 'effects', lambda *_: ['体力+5', '体力+5', '体力+40'])
-    monkeypatch.setattr(api.events, 'vitality', lambda *_: (50, 100, None))
+    # Use the actual New Year order and a settled bar. At 90/100 the
+    # final Pt option exercises the newly revealed third button.
+    monkeypatch.setattr(api.events, 'effects', lambda *_: ['体力+30', '速度+5 耐力+5 力量+5 毅力+5 智力+5', '技能点数+35'])
+    monkeypatch.setattr(api.events, 'vitality', lambda *_: (90, 100, 0))
     monkeypatch.setattr(
         api.events, 'button_points',
         lambda page: [(360, 605), (360, 717), (365, 828)] if page is full else (partial_pts if page is partial else []),

@@ -188,8 +188,32 @@ def reroll_card_enabled(image,box):
     return bool(white.mean()>.44 and (white[:,:30].mean()+white[:,-30:].mean())*.5>.55)
 
 
+def _recheck_factor_label(image, row, text, ocr, library):
+    """A low-confidence name must already point to one factor of the observed kind."""
+    from .harvest_factors import normalize, _row_kind, _stars, catalog_labels
+    x,y,right,b = row['bbox']
+    if not (45 <= x < right <= 510 and 145 <= y < b < 900 and 16 <= b-y <= 45
+            and len(text) >= 2 and re.search(r'[\u3400-\u9fff]',text)):
+        return row
+    cy = (y+b)//2
+    kind = _row_kind(image,cy)
+    marked = kind == 'white' and row['text'].rstrip().endswith(('○','◎','〇'))
+    if not marked and _stars(image,cy) is None:
+        return row
+    keys = {key for key in catalog_labels(library).get(text, ()) if key.startswith(kind+':')}
+    if len(keys) != 1:
+        return row
+    # Circle suffixes are already ignored by normalize. For ordinary names
+    # keep every glyph. Only the current frame can supply stars and colour.
+    end = right-round((b-y)*2/3) if marked else right+1
+    clean = exact_crop(ocr, image, (x-1,y-1,end,b+1)) if end > x else None
+    if clean and normalize(clean) == text:
+        return dict(row,confidence=.95,source='factor_label_recheck')
+    return row
+
+
 def factor_tokens(image,tokens,ocr,library):
-    """Re-read a leading badge merged into a red or blue name. Require an exact catalog hit."""
+    """Recheck uncertain marked labels against the catalog, never guess a name."""
     from .harvest_factors import normalize,_row_kind
     names={normalize(q['name']) for q in library['factors'] if q['key'].startswith(('blue:','pink:'))}
     result=[]
@@ -205,6 +229,8 @@ def factor_tokens(image,tokens,ocr,library):
             clean=exact_crop(ocr,image,(left,y-1,right+4,b+3))
             if clean and normalize(clean) in names and re.sub(r'^[O0QoD°•·()（）\-_]+','',text)==normalize(clean):
                 row=dict(row,text=clean,confidence=.95,bbox=[left,y,right,b],source='factor_label_recheck')
+        elif ocr is not None and row.get('confidence',0)<.85:
+            row = _recheck_factor_label(image, row, text, ocr, library)
         result.append(row)
     return result
 
@@ -339,6 +365,26 @@ def whole_list(device,observed,*,picker=False):
         current=after
         return bool(sheet(current))
 
+    def settle_view(*, top_only=False):
+        """Re-read a clipped picker viewport without repeating a gesture or splicing rows."""
+        nonlocal current
+        if not picker:
+            return True
+        for attempt in range(3):
+            if (not sheet(current)
+                    or current.get('factor_last_card') != observed.get('factor_last_card')
+                    or current.get('factor_reroll_cost') != observed.get('factor_reroll_cost')
+                    or set(current.get('actions',{})) != set(observed['actions'])):
+                return False
+            view=current['factor_observation']
+            if view.get('coverage') or (top_only and not _at_top(view)) or attempt == 2:
+                break
+            time.sleep(.22)
+            current=device.capture()
+            if current.get('endpoint') != device.endpoint:
+                raise RuntimeError('factor_source_device_changed')
+        return True
+
     if picker:
         # A player may leave the card halfway down its white-factor list.
         for _ in range(8):
@@ -353,6 +399,7 @@ def whole_list(device,observed,*,picker=False):
     for step in range(8):
         prior=current['factor_observation']
         if not move(True):break
+        if not settle_view():return current
         data=current['factor_observation']
         if not data.get('coverage') or data['rail']['top']<=prior['rail']['top']+2:break
         rows=stitch(rows,data)
@@ -365,8 +412,9 @@ def whole_list(device,observed,*,picker=False):
         previous=current['factor_observation']['rail']['top']
         if not move(False) or current['factor_observation']['rail']['top']>=previous-2:break
     if current.get('page')!='factor_result':return current
+    if complete and not settle_view(top_only=True):return current
     top=current.get('factor_observation') or {}
-    if (complete and top.get('coverage') and top.get('rail') and _at_top(top)
+    if (complete and sheet(current) and top.get('coverage') and _at_top(top)
             and signature(top)==signature(first)
             and current.get('factor_reroll_cost')==observed.get('factor_reroll_cost')
             and set(current.get('actions',{}))==set(observed['actions'])):

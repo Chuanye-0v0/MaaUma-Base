@@ -12,6 +12,7 @@ from ..career_runtime.races import (RaceControls, race_home, post_race_visible, 
 from .device import Hold, vivid
 from .opening import bright_green
 from .vision import parse_turn, CLOCKS
+from ..career_runtime.screen import one_glyph_noise, read_pair, reread_label
 
 
 def meet_skip_button(image, *, center_x=655, tolerance=5):
@@ -310,7 +311,7 @@ def _visible_fan_course(p, card, name, turn):
     return _fan_course_row(fan_candidates(p, placement=card.get('reward') is None), card)
 
 
-def _marked_unique_course_matches(p, row, turn, marked):
+def _marked_unique_course_matches(p, row, turn, marked, *, reread_grade=None):
     """Confirm the green-bracketed row matches a unique scheduled course on this turn."""
     if marked is None or not _unique_planned_course(row, turn):
         return False
@@ -319,6 +320,8 @@ def _marked_unique_course_matches(p, row, turn, marked):
         if 245 <= x <= 358 and abs(yy - marked) <= 18
     ]
     grades = {g for g in row_badges if g is not None}
+    if not grades and reread_grade:
+        grades.add(reread_grade)
     if grades != {row['grade']}:
         return False
     course = ''.join(t for t, xx, yy in p.labels if xx >= 260 and abs(yy - marked) <= 18)
@@ -330,6 +333,50 @@ def _marked_unique_course_matches(p, row, turn, marked):
            if day == turn and other['race_id'] != row['race_id']):
         return False
     return True
+
+
+def _known_plaque_slip(title, heading):
+    # The same lettering may fool both crops. Only use this observed variant
+    # on a green-bracketed row with an independently verified unique course.
+    return title == '宝冢纪念' and heading == '宝家纪念'
+
+
+def _reread_heading(eyes, p, title, heading):
+    if not one_glyph_noise(title, heading):
+        return False
+    value = reread_label(eyes, p, heading, (410,309,610,440), _race_title)
+    return bool(value and _race_title(value) == title)
+
+
+def _recheck_selected_course(eyes, p, row, turn, heading):
+    """If a grade was omitted, re-read that badge on the selected course only."""
+    title = _race_title(row['name_zh_cn'])
+    if not callable(getattr(eyes, 'read', None)) or row['grade'] not in ('G1', 'G2', 'G3'):
+        return False
+    known_alias = _known_plaque_slip(title, heading)
+    slipped = _single_heading_slip(title, heading)
+    if not (known_alias or slipped or one_glyph_noise(title, heading)):
+        return False
+    if (parse_turn(''.join(s for s,x,y in p.labels if 609<=y<681 and 140<=x<495)) != turn
+            or not _unique_planned_course(row, turn)):
+        return False
+    candidates = {y for s,x,y in p.labels if 320 <= x < 665 and 690 <= y <= 965
+                  and _course_text_matches_row(s, row) and _green_corners(p, y)}
+    if len(candidates) != 1:
+        return False
+    y = candidates.pop()
+    # Never override a conflicting grade or identify an event by colour alone.
+    if any(_badge_grade(s) for s,x,yy in p.labels if 245<=x<=358 and abs(yy-y)<=18):
+        return False
+    plaque = _joined_plaque_text(p.labels, y-18, y+93, 42, 240)
+    if plaque != title and not (known_alias and plaque == heading):
+        return False
+    badge = read_pair(eyes, p.im, [(272,y-12,314,y+12),(272,y-15,314,y+15)])
+    if not badge or _badge_grade(badge) != row['grade']:
+        return False
+    if not (known_alias or slipped or _reread_heading(eyes, p, title, heading)):
+        return False
+    return _marked_unique_course_matches(p, row, turn, y, reread_grade=row['grade'])
 
 
 def _listed_plaque(p, row, *, marked=None):
@@ -933,11 +980,18 @@ class Races(RaceControls):
                     return False
             if _calendar_plaque(p,row,210,493,510):
                 return True
+            heading = _joined_plaque_text(p.labels,309,440,410,609)
             if marked is None:
-                return False
+                return _recheck_selected_course(getattr(self, 'eyes', None), p, row, self.state['turn'], heading)
             listed = _listed_plaque(p,row,marked=marked)
             title = _race_title(name)
-            heading = _joined_plaque_text(p.labels,309,440,410,609)
+            # This decorative logo often reads 家 for 冢. Handle both mixed
+            # and identical OCR readings without changing the confirmation gate.
+            if _known_plaque_slip(title, heading):
+                plaque = _joined_plaque_text(p.labels, marked-18, marked+93, 42, 240)
+                if plaque and plaque not in (title, heading):
+                    return False
+                return _marked_unique_course_matches(p, row, self.state['turn'], marked)
             slip = _single_heading_slip(title, heading)
             if listed is None:
                 row_plaque = _joined_plaque_text(p.labels, marked-18, marked+93, 42, 240)
@@ -964,6 +1018,12 @@ class Races(RaceControls):
                 if len(heading) > len(title):
                     return _marked_unique_course_matches(p,row,self.state['turn'],marked)
                 return _unique_planned_course(row,self.state['turn'])
+            # Only the unresolved heading reaches this point. The row must
+            # already be marked, named and unique before spending another OCR.
+            if (one_glyph_noise(title, heading)
+                    and title_cluster(p,name,marked-18,marked+93,141) is not None
+                    and _marked_unique_course_matches(p,row,self.state['turn'],marked)):
+                return _reread_heading(getattr(self,'eyes',None), p, title, heading)
         return False
 
     def find_race_in_list(self, p, name):

@@ -8,6 +8,7 @@ import json
 import re
 
 from ..career_runtime.choices import button_points, effects, _bar, _offset
+from ..career_runtime.screen import one_glyph_noise, reread_label
 from ..auto_trainer.larc_additional_training_event import (
     TITLES as TRAINING_TITLES, family_title, resolve_additional_training)
 from ..auto_trainer.larc_scenario_events import (
@@ -525,6 +526,31 @@ def _row_names(page, points):
     return [''.join(s for s,_,yy in page.labels if abs(yy-y)<39) for _,y in points]
 
 
+def _recheck_option(eyes, before, after, points, fresh, old_names, fresh_names):
+    """One disagreeing line on a stable event. Re-read both sides of the modal."""
+    if (not callable(getattr(eyes,'read',None)) or len(old_names) < 2
+            or not all(old_names) or not all(fresh_names)
+            or len(old_names) != len(fresh_names)
+            or not after.has('选项效果',790,1185)
+            or after.has('取消|关闭|购买|支付|确认',650,1250)):
+        return None
+    changed = [i for i,(a,b) in enumerate(zip(old_names, fresh_names)) if a != b]
+    if len(changed) != 1:
+        return None
+    i = changed[0]
+    a,b = old_names[i],fresh_names[i]
+    if not one_glyph_noise(a,b) or a in fresh_names or b in old_names:
+        return None
+    y0,y1 = points[i][1],fresh[i][1]
+    old = reread_label(eyes,before,a,(0,y0-38,720,y0+39),_key)
+    if not old or _key(old) not in (a,b):
+        return None
+    new = reread_label(eyes,after,b,(0,y1-38,720,y1+39),_key)
+    if new and _key(old) == _key(new):
+        return i,new
+    return None
+
+
 def _manual_option(plan, known, names):
     key = str(known['story_id']) if known else ('809044004' if _ryoka_unlock(known, names) else None)
     if not key:
@@ -723,6 +749,8 @@ class Events:
             # the same options slide together by more than one text height.
             previous = None
             unrelated = 0
+            corrected_row = None
+            tried_recheck = False
             old_names = [_key(s) for s in names]
             for attempt in range(12):
                 current = self.page(.42 if not attempt else .28)
@@ -744,11 +772,16 @@ class Events:
                 fresh_names = list(map(_key,_row_names(current,fresh)))
                 same_title = bool(original_title and original_title == current_title)
                 title_conflict = bool(current_title and original_title and current_title != original_title)
-                if title_conflict and inferred and all(old_names) and old_names == fresh_names:
-                    # A misread header can recover. Accept it only if both
-                    # independent identifiers resolve to the same story.
+                if title_conflict and (known or inferred) and all(old_names) and old_names == fresh_names:
+                    # An alias is valid only for the same independently resolved
+                    # event with the entire ordered list still visible.
                     rebound=lookup(self.assets,current,self.plan,len(fresh))
-                    title_conflict = not rebound or rebound['story_id'] != inferred['story_id']
+                    if rebound and rebound['story_id'] == (known or inferred)['story_id']:
+                        if known:
+                            titles = {_key(t) for t in (known.get('name'), *(known.get('aliases') or [])) if t}
+                            title_conflict = not {original_title, current_title} <= titles
+                        else:
+                            title_conflict = False
                 if expanded:
                     old_non_empty = [a for a in old_names if a]
                     pos = 0
@@ -764,6 +797,12 @@ class Events:
                 else:
                     same_rows = any(_option_row_matches(a, b) for a, b in zip(old_names, fresh_names))
                     moved = any(a and b and not _option_row_matches(a,b) for a,b in zip(old_names,fresh_names))
+                    if moved and same_title and same_rows and unrelated and not tried_recheck:
+                        tried_recheck = True
+                        corrected_row = _recheck_option(getattr(self,'eyes',None), p, current,
+                                                        points, fresh, old_names, fresh_names)
+                        if corrected_row:
+                            moved = False
                 if not title_conflict and not moved and (same_title or same_rows):
                     if (not known and not current_title and not inferred and attempt == 0
                             and self.plan.get('event_choices')):
@@ -773,7 +812,12 @@ class Events:
                 mismatch = '返回事件后标题或选项变化'
                 changed = moved or title_conflict
                 unrelated = unrelated+1 if changed else 0
-                if unrelated >= 3:
+                # A single blurred line can outlast the close animation. It
+                # earns two more reads, never a tap on mismatched text.
+                settling = (same_title and not expanded and len(old_names) >= 2
+                            and all(old_names) and all(fresh_names)
+                            and sum(a != b for a, b in zip(old_names, fresh_names)) == 1)
+                if unrelated >= (5 if settling else 3):
                     raise Hold(mismatch)
                 # No readable identity yet. Two stable, unobscured sets of
                 # option buttons are enough when no text contradicts them.
@@ -791,6 +835,9 @@ class Events:
             # Refresh on same-size returns too. The effect panel may have
             # obscured the title, or the first capture had too few buttons.
             names = _row_names(p,points)
+            if corrected_row:
+                index, corrected = corrected_row
+                names[index] = corrected
             rebound = lookup(self.assets,p,self.plan,len(points))
             if rebound and (known or inferred) and rebound['story_id'] != (known or inferred)['story_id']:
                 raise Hold('返回事件后标题与选项效果不一致，未点击')
