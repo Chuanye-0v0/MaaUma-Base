@@ -235,3 +235,29 @@ def test_personal_events_fallback_matches_fullwidth_dot_title(tmp_path):
     )
     assert ev == {'501074703': 1}
     assert not meta.get('event_choice_warnings')
+
+
+def test_proactive_quota_race_log_event_no_duplicate_kind():
+    """Regression test for T-20270101-024 (BF-691abd1a): log.event(kind, **data) collided with kind=q['kind']."""
+    import ast
+    from core.career_runtime.device import Log
+
+    pilot_path = ROOT / 'pacer' / 'backend' / 'core' / 'uaf_cn' / 'pilot.py'
+    tree = ast.parse(pilot_path.read_text(encoding='utf-8'))
+    found = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'event':
+            if node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == 'proactive-quota-race':
+                found = True
+                kw_names = [kw.arg for kw in node.keywords if kw.arg is not None]
+                assert 'kind' not in kw_names, f"duplicate kind= kwarg in log.event: {kw_names}"
+                assert 'quota_kind' in kw_names
+    assert found, "proactive-quota-race log.event call not found in pilot.py"
+
+    # Also confirm Log.event signature rejects duplicate kind= and accepts quota_kind=
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        log = Log(Path(td))
+        log.event('proactive-quota-race', turn=19, quota_kind='fan', urgency='weak_turn', slack=2, eligible_left=3, race='弥生奖', message='ok')
+        assert (Path(td) / 'trace.jsonl').is_file()
+

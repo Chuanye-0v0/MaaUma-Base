@@ -1407,19 +1407,20 @@ def test_wait_refresh_exception_persists_and_resumes_after_0500(tmp_path, monkey
 
 
 def test_finish_propagates_round_rotation_state_to_series(tmp_path):
+    today = beijing_game_day()
     cfg = _rotation_cfg(mode='borrow_then_own_resume')
     plan = dict(schema='maauma.uaf.plan.v1', career_batch={'max_careers': 3}, parent_rotation=cfg)
     log = _MemLog(tmp_path / 'prop_batch')
 
     def _play(root, _plan, _fresh, n):
-        rot_st = make_rotation_state(cfg, now_ts=_ts(2026, 12, 31, 10, 0))
+        rot_st = make_rotation_state(cfg)
         rot_st.update(
-            exhausted_game_day='2026-12-31',
+            exhausted_game_day=today,
             active_role='fallback',
             last_observed_remaining=0,
             preferred_friend_index=4,
-            notified_keys=['2026-12-31:exhausted_fallback'],
-            transitions=[{'game_day': '2026-12-31', 'role': 'fallback', 'reason': 'exhausted_fallback'}],
+            notified_keys=[f'{today}:exhausted_fallback'],
+            transitions=[{'game_day': today, 'role': 'fallback', 'reason': 'exhausted_fallback'}],
         )
         st = dict(
             done=True, final_page='home', endpoint='emu-1',
@@ -1434,11 +1435,11 @@ def test_finish_propagates_round_rotation_state_to_series(tmp_path):
     report1, code1 = series.run(series._folder(1))
     assert code1 == 0
     series.finish(report1)
-    assert series.parent_rotation['exhausted_game_day'] == '2026-12-31'
+    assert series.parent_rotation['exhausted_game_day'] == today
     assert series.parent_rotation['active_role'] == 'fallback'
     assert series.parent_rotation['last_observed_remaining'] == 0
     assert series.parent_rotation['preferred_friend_index'] == 4
-    assert '2026-12-31:exhausted_fallback' in series.parent_rotation['notified_keys']
+    assert f'{today}:exhausted_fallback' in series.parent_rotation['notified_keys']
     assert len(series.parent_rotation['transitions']) == 1
 
 
@@ -1499,3 +1500,43 @@ def test_parent_reuse_fast_path_and_support_filter_cache_persistence(tmp_path):
     reloaded = PortraitSeries(log, 'emu-1', series_plan, _play, resume=True)
     assert reloaded.support_filter_cache == {'verified': True, 'signature': '{"borrow_card_id":30188}'}
     assert reloaded.parent_rotation['last_verified_role'] == 'primary'
+
+
+def test_waiting_refresh_clears_after_0500_and_resets_probe_flags(tmp_path):
+    """After Beijing 05:00 refresh, career_session resets stale picker probe flags."""
+    from core.career_runtime.series import PortraitSeries
+
+    cfg = normalize_parent_rotation({
+        'mode': 'borrow_wait_refresh',
+        'primary': {
+            'right': {'source': 'friend', 'score': 22804, 'preferred_slot_index': 1, 'capture_mode': 'picker_lightweight'},
+        },
+    })
+    plan = dict(schema='maauma.uaf.plan.v1', career_batch={'max_careers': 3}, parent_rotation=cfg)
+    log = _MemLog(tmp_path / 'wait_refresh')
+    wait_until = _ts(2027, 1, 1, 5, 0)
+    series = PortraitSeries(log, 'emu-1', plan, lambda *a: {}, resume=False)
+    series.parent_rotation = {
+        'mode': 'borrow_wait_refresh',
+        'active_role': 'waiting_refresh',
+        'exhausted_game_day': '2026-12-31',
+        'last_observed_remaining': 0,
+        'waiting_refresh_until': wait_until,
+        'waiting_refresh_game_day': '2026-12-31',
+    }
+    series._save()
+
+    # Before 05:00 -> still waiting
+    ok_before, reason_before = series.check_refresh_resume(now_ts=_ts(2027, 1, 1, 4, 59), paused=False, connected=True)
+    assert ok_before is False and reason_before == 'before_refresh_time'
+
+    # At 05:00 -> resumes and clears waiting_refresh_until
+    ok_after, _ = series.check_refresh_resume(now_ts=_ts(2027, 1, 1, 5, 0), paused=False, connected=True)
+    assert ok_after is True
+    assert not series.parent_rotation.get('waiting_refresh_until')
+
+    # Verify career_session.py clears stale probe flags when waiting_refresh_until transitions to cleared
+    cs_text = (PACER / 'scripts' / 'career_session.py').read_text(encoding='utf-8')
+    assert 'parent_borrow_probed=False' in cs_text
+    assert 'parent_picking_slot=None' in cs_text
+    assert "if cur_rot.get('waiting_refresh_until') and not owner.parent_rotation.get('waiting_refresh_until'):" in cs_text

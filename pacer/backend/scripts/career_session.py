@@ -283,7 +283,18 @@ def main(argv=None):
                     cur_rot=runner.state.get('parent_rotation_state') or {}
                     if (fresh or not cur_rot
                             or cur_rot.get('waiting_refresh_until')!=owner.parent_rotation.get('waiting_refresh_until')):
-                        runner.save(parent_rotation_state=deepcopy(owner.parent_rotation))
+                        extra_reset={}
+                        if cur_rot.get('waiting_refresh_until') and not owner.parent_rotation.get('waiting_refresh_until'):
+                            extra_reset=dict(
+                                parent_borrow_probed=False,
+                                parent_picking_slot=None,
+                                parent_borrow_tried_points=[],
+                                parent_borrow_card_tapped=False,
+                                parent_fallback_card_tapped=False,
+                                parent_list_scrolls=0,
+                                parent_list_last_sig=None,
+                            )
+                        runner.save(parent_rotation_state=deepcopy(owner.parent_rotation),**extra_reset)
                 runner.retry_unconfirmed = bool(args.resume and not fresh and runner.state.get('skills_started')
                                                 and not runner.state.get('skills_done'))
                 if timing is not None and runner.state.get('entered'):

@@ -21,6 +21,8 @@ public sealed partial class UmaPacerView
     private string uafLiveLine = "";
     private bool uafPauseRequested;
     private bool uafStopRequested;
+    private readonly DispatcherTimer uafRefreshWakeTimer = new() { Interval = TimeSpan.FromSeconds(15) };
+    private DateTime uafLastAutoWakeAttemptUtc = DateTime.MinValue;
     private readonly Button manualUafFinish = new() { Name = "PacerManualUafFinish", Content = "已手动收尾", IsVisible = false };
     private bool confirmingUafFinish;
     private sealed record UafFinishTarget(string Root, string Device, int Round, int Total, string Key, string PlanKey, bool StopAfter);
@@ -317,7 +319,12 @@ public sealed partial class UmaPacerView
                     uafPauseRequested = false;
                     uafStopRequested = false;
                     if (exitCode == 0)
-                        uafLiveLine = "本轮已完成，可在记录目录查看详情。";
+                    {
+                        var waitUntil = ReadUafWaitingRefreshUntil(runDir);
+                        uafLiveLine = waitUntil != null
+                            ? $"今日借用已用完，已释放设备，等待 {FormatBeijingRefreshTime(waitUntil.Value)} 刷新后自动续跑。"
+                            : "本轮已完成，可在记录目录查看详情。";
+                    }
                     else if (!string.IsNullOrWhiteSpace(detail))
                         uafLiveLine = "本局已暂停，诊断信息已保存到记录目录。";
                     Render(context());
@@ -514,6 +521,58 @@ public sealed partial class UmaPacerView
         finally { confirmingUafFinish = false; }
     }
 
+    private static double? ReadUafWaitingRefreshUntil(string? dir)
+    {
+        if (string.IsNullOrEmpty(dir)
+            || File.Exists(Path.Combine(dir, "discarded.flag"))
+            || File.Exists(Path.Combine(dir, "pause.flag"))
+            || File.Exists(Path.Combine(dir, "stop-after.flag")))
+            return null;
+        var series = ReadJsonShared(Path.Combine(dir, "series.json"));
+        var batch = series.Obj("career_batch");
+        if (series == null || batch == null || batch.Val("stopped_after") != null)
+            return null;
+        var completed = (int?)batch["completed"] ?? 0;
+        var maxCareers = (int?)batch["max_careers"] ?? 0;
+        if (maxCareers <= 0 || completed >= maxCareers)
+            return null;
+        var token = series.SelectToken("parent_rotation.waiting_refresh_until");
+        if (token?.Type is JTokenType.Float or JTokenType.Integer)
+        {
+            var value = token.Value<double>();
+            if (double.IsFinite(value) && value > 0)
+                return value;
+        }
+        return null;
+    }
+
+    private static string FormatBeijingRefreshTime(double unixSeconds) =>
+        DateTimeOffset.FromUnixTimeSeconds((long)unixSeconds).ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm");
+
+    private void UafRefreshWakeTimerTick(object? sender, EventArgs args)
+    {
+        if (!pacerCenter || uafProcess != null || archivingUaf || creatingUaf
+            || confirmingUafFinish || submitting || presetBusy)
+            return;
+        var current = context();
+        if (!endpointAllowed(current.Endpoint) || current.DailyRunning
+            || Active.Contains(snapshot.Obj("control").Str("state") ?? "idle")
+            || snapshot?["daily_pending"]?.Value<bool>() == true
+            || snapshot?["device_owner"] is JObject)
+            return;
+        var dir = FindUafRun(current.Endpoint, out var hasPending);
+        if (!hasPending || dir == null) return;
+        var waitUntil = ReadUafWaitingRefreshUntil(dir);
+        if (waitUntil == null) return;
+        if (DateTimeOffset.UtcNow.ToUnixTimeSeconds() < waitUntil.Value) return;
+        if ((DateTime.UtcNow - uafLastAutoWakeAttemptUtc).TotalSeconds < 30) return;
+        var (device, adb, connErr) = ReadUafConnection(current);
+        if (connErr != null || device == null || adb == null) return;
+        uafLastAutoWakeAttemptUtc = DateTime.UtcNow;
+        uafLiveLine = "已到北京时间 05:00 借用刷新时间，正在自动续跑本轮…";
+        _ = ResumeUafFromOverviewAsync();
+    }
+
     private void ApplyUafOverviewRender(UmaPacerContext current)
     {
         var running = uafProcess != null;
@@ -542,14 +601,17 @@ public sealed partial class UmaPacerView
         var done = stateObj?.Value<bool>("done") == true;
         var finishing = stateObj?.Value<bool>("finishing") == true;
         var discarded = dir != null && File.Exists(Path.Combine(dir, "discarded.flag"));
+        var waitUntil = (!running && hasPending && dir != null) ? ReadUafWaitingRefreshUntil(dir) : null;
         var uafState = running ? (uafStopRequested ? "stop_requested" : uafPauseRequested ? "pause_requested" : "running")
             : hasPending ? "paused" : "idle";
 
         stateText.Text = running ? (uafStopRequested ? "正在停止" : uafPauseRequested ? "正在暂停" : "运行中")
+            : waitUntil != null ? "等待刷新"
             : hasPending ? "已暂停" : "待开始";
         overviewProgress.Text = dir == null ? "UAF · 本轮尚未开始"
             : (!running && !hasPending && done) ? "UAF · 上局已完成 · 可开始新一轮"
             : (!running && !hasPending && discarded) ? "UAF · 上局已归档 · 可开始新一轮"
+            : waitUntil != null ? $"UAF · 第 {index} / {maximum} 局 · 等待 {FormatBeijingRefreshTime(waitUntil.Value)} 自动续跑"
             : $"UAF · 第 {index} / {maximum} 局 · " + (done ? "已完成" : finishing ? "收尾中" : running ? "运行中" : "已保留");
 
         if (planObj != null)
@@ -683,9 +745,13 @@ public sealed partial class UmaPacerView
 
         UpdateOverviewStatus(current, uafState, running, foreignBusy, dailyPending, workflowLibrary?.LibraryReady == true);
         if (hasPending && !running && canOperate)
-            DisplayStartReason(manualUafFinish.IsVisible
-                ? $"仍在结算中请点「{resumeWorkflowSnapshot.Content}」。已结算回主页可点「已手动收尾」。仅归档请点「结束本轮」。"
-                : "沿用原进度请点继续。仅归档本轮请点「结束本轮」，无需先恢复游戏。");
+            DisplayStartReason(waitUntil != null
+                ? (DateTimeOffset.UtcNow.ToUnixTimeSeconds() >= waitUntil.Value
+                    ? "已到 05:00 刷新时间，将自动续跑（也可直接点「继续本轮」）。"
+                    : $"今日借用已用完，已释放设备；将在 {FormatBeijingRefreshTime(waitUntil.Value)} 刷新且设备空闲时自动续跑。")
+                : manualUafFinish.IsVisible
+                    ? $"仍在结算中请点「{resumeWorkflowSnapshot.Content}」。已结算回主页可点「已手动收尾」。仅归档请点「结束本轮」。"
+                    : "沿用原进度请点继续。仅归档本轮请点「结束本轮」，无需先恢复游戏。");
         PrimaryRunStateChanged?.Invoke(start.Content?.ToString() ?? "开始新一轮", start.IsEnabled, running);
     }
 

@@ -426,13 +426,14 @@ public sealed partial class UmaPacerView
             cutDraft=Options(); if(standaloneCutProfiles)savePreset.Content="保存配置";
         };
         SizeChanged += (_,_) => Reflow();
-        Loaded += async (_,_) => { timer.Start(); await Refresh();
+        Loaded += async (_,_) => { timer.Start(); if (pacerCenter) uafRefreshWakeTimer.Start(); await Refresh();
             if(standaloneCutProfiles&&!pacerCenter)try {var info=await bridge.Request(new JObject {["action"]="pushplus_settings"});if(string.IsNullOrWhiteSpace(cutPushToken.Text))pushStatus.Text=(string?)info["message"] ?? "可直接填写推送令牌。";}
                 catch {pushStatus.Text="推送设置暂未读取，可以重新填写后保存。";}
         };
         Unloaded += (_,_) => {
-            if(!settingsHostedSeparately) {timer.Stop();schemaAttempts.Clear();}
+            if(!settingsHostedSeparately) {timer.Stop();uafRefreshWakeTimer.Stop();schemaAttempts.Clear();}
         }; // Presentation only. No stop request.
         timer.Tick += RuntimeTimerTick;
+        uafRefreshWakeTimer.Tick += UafRefreshWakeTimerTick;
     }
 }

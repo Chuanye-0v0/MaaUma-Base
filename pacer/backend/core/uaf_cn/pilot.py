@@ -738,7 +738,7 @@ class Pilot(TurnHooks,Training,Events,Races,Finish,ExistingDeck,PortraitCareer):
             label = f"粉丝差 {q['gap']} 人" if q['kind'] == 'fan' else f"战绩差 {q['need_races']} 场"
             tag = '保底必跑' if qdec['urgency'] == 'deadline' else '烂回合提前补赛'
             self.log.event(
-                'proactive-quota-race', turn=turn, kind=q['kind'], urgency=qdec['urgency'],
+                'proactive-quota-race', turn=turn, quota_kind=q['kind'], urgency=qdec['urgency'],
                 slack=qdec['slack'], eligible_left=qdec['eligible_left'], race=rname,
                 message=f"第 {turn+1} 回合 · {label} · {tag}（余量 {qdec['slack']}，参考 {rname}）",
             )
