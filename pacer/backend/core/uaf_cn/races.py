@@ -658,7 +658,9 @@ class Races(RaceControls):
                 self.log.wait(.45)
                 return True
             if not pt_extra:
-                selected = search.get('covering') or search.get('recommended') or search.get('backup')
+                # When one race cannot close the gap, maximize eligible fans
+                # across all pages before relying on the game's recommendation.
+                selected = search.get('covering') or (not placement and search.get('backup')) or search.get('recommended')
         if not selected:
             if pt_extra:
                 self.save(fan_search=None, pt_race_skipped_turn=turn)

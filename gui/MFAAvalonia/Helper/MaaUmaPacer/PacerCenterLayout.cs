@@ -417,7 +417,7 @@ internal sealed partial class PacerCenterLayout : Grid
             gettingStartedBtn.Classes.Remove("Accent");
             gettingStartedBtn.FontWeight = FontWeight.Normal;
             var sel = Navigation.SelectedItem;
-            selectorBar.IsVisible = !ReferenceEquals(sel,reviewItem) && !ReferenceEquals(sel,libraryItem)
+            selectorBar.IsVisible = !ReferenceEquals(sel,overviewItem) && !ReferenceEquals(sel,reviewItem) && !ReferenceEquals(sel,libraryItem)
                 && (parentLibraryItem == null || !ReferenceEquals(sel, parentLibraryItem));
         }
 

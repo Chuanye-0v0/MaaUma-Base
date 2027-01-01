@@ -170,6 +170,17 @@ public sealed partial class UmaPacerView
             throw new InvalidOperationException("当前有其他任务占用设备，请先完成或停止该任务。");
         if (!File.Exists(adb) || !File.Exists(UafPythonPath) || !File.Exists(UafScriptPath))
             throw new InvalidOperationException("未找到 ADB 或 UAF 运行文件，请检查安装。");
+        var existing=FindUafRun(device,out bool pending);
+        if(pending && existing!=null)
+        {
+            if(TopLevel.GetTopLevel(this) is not Window window ||
+                !await SharedSkillWorkspace.Confirm(window,"另开一轮 UAF？",
+                    "当前设备有未完成的批次。若要保留原方案、局数和剩余补给，请取消并在运行总览点「继续本轮」。另开后原批将归档，不删除游戏存档。","另开一轮"))return;
+            var refreshed=context();
+            if(!IsUafScenario || uafProcess!=null || !MaaUmaSharedConnection.SameSerial(device,refreshed.Endpoint)
+                || refreshed.DailyRunning || snapshot?["device_owner"] is JObject || FindUafRun(device,out bool stillPending)!=existing||!stillPending)
+                throw new InvalidOperationException("设备或原批状态有变化，请重新核对。");
+        }
         // career_session archives prior runs under the device lock after creating the new series.
         var lib = workflowLibrary!;
         var parent = lib.SelectedModeId == "parent_career";
@@ -398,7 +409,9 @@ public sealed partial class UmaPacerView
         return worker.ExitCode == 0;
     }
 
-    private async Task ArchivePendingUafAsync(Func<ProcessStartInfo, Task<bool>> archive)
+    private Task ArchivePendingUafAsync(Func<ProcessStartInfo, Task<bool>> archive) =>
+        ArchiveVerifiedBatch(archive,null);
+    private async Task ArchiveVerifiedBatch(Func<ProcessStartInfo, Task<bool>> archive,UafArchiveTarget? approved)
     {
         if (archivingUaf || !ArchiveIdle(context()) || stop.Tag is not UafArchiveTarget target
             || TopLevel.GetTopLevel(this) is not Window owner) return;
@@ -406,7 +419,8 @@ public sealed partial class UmaPacerView
         try
         {
             Render(context());
-            if (!await SharedSkillWorkspace.Confirm(owner, "结束本轮 UAF？",
+            if(approved!=null && approved!=target)return;
+            if (approved==null && !await SharedSkillWorkspace.Confirm(owner, "结束本轮 UAF？",
                 $"设备 {target.Serial} 的第 {target.Round} / {target.Total} 局已保留。仅归档本机当前批次，之后不能再从面板继续本轮。\n\n"
                 + "不会删除游戏存档，不会把本局计为完成，也不会开启下一局。已有复盘记录会保留。", "确认结束本轮")) return;
             var current = context();
@@ -721,6 +735,7 @@ public sealed partial class UmaPacerView
         RenderUafCaptureStatus(current, roundDir, running);
         RenderUafRealtimeLuck(roundDir, uafState, running, hasPending, done, wins);
 
+
         var tracePath = string.IsNullOrEmpty(roundDir) ? "" : Path.Combine(roundDir, "trace.jsonl");
         var tailLines = string.IsNullOrEmpty(tracePath) ? [] : ReadTailLinesShared(tracePath, 35);
         var formatted = new List<string>();
@@ -782,7 +797,7 @@ public sealed partial class UmaPacerView
 
         resumeWorkflowSnapshot.IsVisible = hasPending && !running;
         resumeWorkflowSnapshot.Content = maximum > 1 ? "继续本轮" : "继续原局";
-        resumeWorkflowSnapshot.IsEnabled = canOperate && hasPending && !running;
+        resumeWorkflowSnapshot.IsEnabled = !endingFromRun && canOperate && hasPending && !running;
         ToolTip.SetTip(resumeWorkflowSnapshot, "沿用当前未完成 UAF 记录的原方案与进度继续运行。");
 
         manualUafFinish.Tag = hasPending && !running && finishing && !done && !discarded && dir != null
@@ -790,19 +805,29 @@ public sealed partial class UmaPacerView
         manualUafFinish.IsVisible = manualUafFinish.Tag != null;
         manualUafFinish.IsEnabled = manualUafFinish.IsVisible && canOperate && snapshot?["device_owner"] is not JObject;
 
-        start.Content = "开始新一轮";
+        start.Content = hasPending && !running ? "另开新一轮…" : "开始新一轮";
         start.IsVisible = true;
-        start.IsEnabled = canOperate && !running && workflowLibrary?.LibraryReady == true;
-        pause.Content = "暂停";
+        start.IsEnabled = !endingFromRun && canOperate && !running && workflowLibrary?.LibraryReady == true;
+        pause.IsVisible=running;
+        pause.Content = "暂停本轮";
+        afterHome.IsVisible=running && maximum>1 && index<maximum;
+        afterHome.IsEnabled=running && !done && !uafPauseRequested && !uafStopRequested && !endingFromRun;
+        string? marker=running && uafActiveRun!=null?BoundaryMarker(uafActiveRun,index):null;
+        afterHome.Content=marker!=null && File.Exists(marker)?"取消局间暂停":"本局后暂停";
+        ToolTip.SetTip(afterHome,"结算并回到主页后暂停。保留剩余局数，稍后可继续。");
+        endUaf.IsVisible=running;
+        endUaf.IsEnabled=running && !uafStopRequested && !endingFromRun;
+        ToolTip.SetTip(endUaf,"停止并归档此批次，保留游戏存档和复盘。");
         pause.IsEnabled = running && !uafPauseRequested && !uafStopRequested;
         var pendingArchive = !running && hasPending && dir != null;
         stop.Tag = pendingArchive ? ArchiveTarget(dir!, current.Endpoint) : null;
+        stop.IsVisible=!pacerCenter || pendingArchive;
         stop.Content = pendingArchive ? "结束本轮" : "停止脚本";
-        stop.IsEnabled = running ? !uafStopRequested : !archivingUaf && stop.Tag != null && ArchiveIdle(current);
+        stop.IsEnabled = running ? !uafStopRequested : !endingFromRun && !archivingUaf && stop.Tag != null && ArchiveIdle(current);
         ToolTip.SetTip(stop, pendingArchive ? "仅归档本轮记录，不删除游戏存档，不会开下一局。" : "停止脚本会保留当前育成。");
 
         UpdateOverviewStatus(current, uafState, running, foreignBusy, dailyPending, workflowLibrary?.LibraryReady == true);
-        if (hasPending && !running && canOperate)
+        if (hasPending && !running && canOperate && (waitUntil!=null || manualUafFinish.IsVisible))
             DisplayStartReason(waitUntil != null
                 ? (DateTimeOffset.UtcNow.ToUnixTimeSeconds() >= waitUntil.Value
                     ? "已到 05:00 刷新时间，将自动续跑（也可直接点「继续本轮」）。"
@@ -810,6 +835,7 @@ public sealed partial class UmaPacerView
                 : manualUafFinish.IsVisible
                     ? $"仍在结算中请点「{resumeWorkflowSnapshot.Content}」。已结算回主页可点「已手动收尾」。仅归档请点「结束本轮」。"
                     : "沿用原进度请点继续。仅归档本轮请点「结束本轮」，无需先恢复游戏。");
+        RenderUafDashboard(dir,roundDir,index,maximum,running,hasPending,done,discarded,planObj,stateObj,boardObj,formatted,wins,outings,turn,hp,pt);
         PrimaryRunStateChanged?.Invoke(start.Content?.ToString() ?? "开始新一轮", start.IsEnabled, running);
     }
 

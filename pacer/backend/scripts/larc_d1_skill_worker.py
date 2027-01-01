@@ -179,7 +179,7 @@ def _safe_return_after_unconfirmed_selection(device, report_sink, expected_endpo
 
 
 def _learn_race_skills(api, device, output, context, preference, initial_points,
-                       *, expected_endpoint=ENDPOINT, report_sink=None):
+                       *, expected_endpoint=ENDPOINT, report_sink=None, allow_cart_retry=True):
     """Use the race planner while retaining D1's existing purchase/return chain."""
     if not hasattr(api, "prepare"):
         _load_race_api(api)
@@ -248,12 +248,37 @@ def _learn_race_skills(api, device, output, context, preference, initial_points,
         session_id=f"race-terminal-{nonce}", capture_batch_id=f"race-terminal-capture-{nonce}",
         safety_token=api.token, expected_endpoint=expected_endpoint)
     helper = _prerace_helper()
-    if ((selected.get("confirmation_opened") is not True or selected.get("stop_reason") != "confirmation_opened")
-            and "reverse_scroll_shifts" in plan and helper._is_zero_input_selection_rejection(selected)):
+    reverse = "reverse_scroll_shifts" in plan
+    def uncommitted(result, folder):
+        return (result.get("confirmation_opened") is False and not result.get("purchase_may_have_occurred")
+                and not result.get("purchase_executed")
+                and all(result.get(k) is None for k in (
+                    "selection_ledger_path", "selection_ledger_state_path", "selection_ledger_frame_path"))
+                and not (folder / "selection_ledger.json").exists())
+
+    reset = (reverse and allow_cart_retry and uncommitted(selected, selection_root)
+             and type(selected.get("tap_count")) is int and selected["tap_count"] > 0
+             and helper._is_unconfirmed_row_identity_mismatch(selected))
+    if reset:
+        ok, reason, observed = helper._reset_unconfirmed_skill_cart(device, expected_endpoint, initial_points)
+        verified = ok and helper._cart_is_empty(observed, expected_endpoint, initial_points)
+        if isinstance(report_sink, dict):
+            report_sink["selection_reverse_failed"] = dict(selected)
+            report_sink["selection_cart_resets"] = [
+                {"ok": verified, "reason": reason, "stop_reason": selected["stop_reason"]}]
+        if not verified:
+            raise ValueError("unconfirmed_cart_reset_failed:" + reason)
+    if reset or (reverse and uncommitted(selected, selection_root) and helper._is_zero_input_selection_rejection(selected)):
+        # The forward plan preserves the selected set and receipt chain. Only
+        # the order of traversal changes. No new inventory scan is necessary.
+        mode = "cart_reset_forward_scroll" if reset else "forward_scroll"
+        if isinstance(report_sink, dict):
+            report_sink.update(selection_reverse_failed=dict(selected), selection_fallback_mode=mode)
         fwd_plan_path, fwd_report_path, fwd_plan = helper._write_forward_fallback_artifacts(
-            inventory, plan, prepared["planner_report_path"], output / "selection_forward_fallback",
+            inventory, plan, prepared["planner_report_path"],
+            output / ("selection_forward_after_reset" if reset else "selection_forward_fallback"),
             canonical_plan_sha256=api.canonical_plan_sha256, validate=api.validate)
-        fwd_selection_root = output / "selection_forward"
+        fwd_selection_root = output / ("selection_forward_after_reset_run" if reset else "selection_forward")
         fwd_nonce = f"{context['turn_id']}-{time.time_ns()}"
         fwd_selected = api.select(device=device, inventory_path=prepared["inventory_path"],
             plan_path=fwd_plan_path, review_path=None, output_dir=fwd_selection_root,
@@ -263,18 +288,14 @@ def _learn_race_skills(api, device, output, context, preference, initial_points,
             external_skill_db_path=context["external_skill_db_path"],
             session_id=f"race-terminal-{fwd_nonce}", capture_batch_id=f"race-terminal-capture-{fwd_nonce}",
             safety_token=api.token, expected_endpoint=expected_endpoint)
-        if isinstance(report_sink, dict):
-            report_sink["selection_reverse_failed"] = dict(selected)
-            report_sink["selection_fallback_mode"] = "forward_scroll"
         selected = fwd_selected
-        if selected.get("confirmation_opened") is True and selected.get("stop_reason") == "confirmation_opened":
-            selection_root = fwd_selection_root
+        selection_root = fwd_selection_root
     if selected.get("confirmation_opened") is not True or selected.get("stop_reason") != "confirmation_opened":
         if isinstance(report_sink, dict):
             report_sink["selection_result"] = dict(selected)
             report_sink["confirmation_opened"] = bool(selected.get("confirmation_opened"))
-            report_sink["purchase_executed"] = False
-        if selected.get("confirmation_opened") is False:
+            report_sink["purchase_executed"] = False if uncommitted(selected, selection_root) else None
+        if uncommitted(selected, selection_root):
             _safe_return_after_unconfirmed_selection(device, report_sink, expected_endpoint)
         raise ValueError(f"race_skill_confirmation_not_opened:{selected.get('stop_reason')}")
     learned = api.complete(device, output, selection_root, selected,
@@ -531,7 +552,8 @@ def _propagate_verified_purchase(report, output):
             return
         child_path = Path(learned["child_plan_path"]).resolve()
         selection_root = child_path.parent.parent
-        if (selection_root not in {transaction / "selection", transaction / "selection_forward"}
+        if (selection_root not in {transaction / "selection", transaction / "selection_forward",
+                                   transaction / "selection_forward_after_reset_run"}
                 or child_path != selection_root / "issued/promotion_plan.final_child.json"):
             return
         child = read(child_path)
@@ -601,9 +623,10 @@ def _propagate_verified_purchase(report, output):
                 return
             inventory_paths = [recorded_path]
         for inventory_path in inventory_paths:
-            planner_path = (transaction / "selection_forward_fallback/fresh_skill_dry_run.forward.report.json"
-                            if selection_root.name == "selection_forward" else
-                            inventory_path.parent / "planner/fresh_skill_dry_run.report.json")
+            forward_dir = {"selection_forward": "selection_forward_fallback",
+                           "selection_forward_after_reset_run": "selection_forward_after_reset"}.get(selection_root.name)
+            planner_path = (transaction / forward_dir / "fresh_skill_dry_run.forward.report.json" if forward_dir
+                            else inventory_path.parent / "planner/fresh_skill_dry_run.report.json")
             if (planner_path.is_file() and inventory_path.is_file()
                     and child["input"]["source_report_sha256"] == sha(planner_path)):
                 planner, inventory = read(planner_path), read(inventory_path)
@@ -659,6 +682,7 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
                     current_speed: int | None = None,
                     prior_identity: dict | None = None,
                     expected_unspent_points: int | None = None,
+                    no_cart_retry: bool = False,
                     excluded_skill_ids: list[str] | tuple[str, ...] = (),
                     resume_confirmed_return: bool = False, resume_readonly_prepare: Path | None = None) -> dict:
     report = {"schema_version": "larc_d1_skill_batch.v1", "ok": False,
@@ -802,6 +826,11 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
         if (progress.get("scenario_id")=="uaf" and progress.get("next_turn")==77
                 and root.name=="learn" and arc_policy.get("spend_down") is True):
             api.uaf_parent_ue_root=root
+            try:
+                frozen = json.loads((root.parent/"plan.json").read_bytes())
+                context["uaf_regular"] = isinstance(frozen, dict) and frozen.get("mode") == "regular"
+            except (OSError, ValueError):
+                pass  # No inferred mode for legacy standalone sessions.
         if (progress.get("scenario_id")=="uaf" and progress.get("next_turn")==77
                 and root.name=="learn" and not clean_excluded and expected_unspent_points is None
                 and (output.name=="batch_001" or (readonly_saved is not None and output.name=="batch_002"))):
@@ -819,7 +848,7 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
         save()
         returned = _learn_race_skills(api, device, output / "transaction", context, None,
                                       before["current_skill_points"], expected_endpoint=endpoint,
-                                      report_sink=report)
+                                      report_sink=report, allow_cart_retry=not no_cart_retry)
         report["learning_result"] = returned
         if returned.get("ok") is not True or returned.get("reason") not in {
                 "no_purchase_return_verified", "race_skill_learning_verified"}:
@@ -874,6 +903,7 @@ def main() -> int:
     parser.add_argument("--current-speed", type=int)
     parser.add_argument("--prior-identity-json")
     parser.add_argument("--expected-unspent-points",type=int)
+    parser.add_argument("--no-cart-retry", action="store_true")
     parser.add_argument("--exclude-skill-id", action="append", dest="excluded_skill_ids", default=[])
     parser.add_argument("--resume-confirmed-return", action="store_true")
     parser.add_argument("--resume-readonly-prepare", type=Path)

@@ -107,7 +107,8 @@ def landscape_skip_action(frame, tokens=()):
         if t.get('confidence', 0) >= 0.85 and len(t.get('bbox') or ()) == 4
     ]
     texts = ''.join(t['text'] for t in good)
-    if _LANDSCAPE_BLOCK.search(texts):
+    from .tp import is_tp_prompt
+    if _LANDSCAPE_BLOCK.search(texts) or is_tp_prompt(texts):
         raise Halt('横屏页面触发安全保护，已停止')
     if (any(w in texts for w in ('连接中', '加载中', '正在下载'))
             or float(land.mean()) < 25.0 or float(land.std()) < 12.0):

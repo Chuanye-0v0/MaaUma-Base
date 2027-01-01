@@ -497,6 +497,8 @@ def stage_skill_preference(profile, inventory, catalog, *, context, year, knowle
         knowledge = load_knowledge(context.get("planner_catalog"))
     planner_policy = dict(context.get("policy") or {})
     if context.get("terminal_build") and policy.get("spend_down"):
+        if context.get("uaf_regular") is True:
+            planner_policy["filter_marginal_ranks"] = True
         apts = _resolve_finish_aptitudes(context)
         if apts:
             planner_policy.setdefault("finish_aptitudes", apts)

@@ -95,7 +95,15 @@ public sealed partial class UmaPacerView
         stateText.VerticalAlignment=overviewProgress.VerticalAlignment=VerticalAlignment.Center;
         overviewProgress.Margin=new Thickness(8,0,0,0);
         stateLine.Children.Add(stateText);stateLine.Children.Add(overviewProgress);
-        var left=new StackPanel {Spacing=4,Children={stateLine,overviewEquipment,chips,warningRow,newCareerAfterHandoff}};
+        var extraInfo=new StackPanel {Spacing=6,IsVisible=false,Children={stateLine,overviewEquipment,chips}};
+        var left=new StackPanel {Spacing=3,VerticalAlignment=VerticalAlignment.Center,Children={
+            DashText("运行总览",25,PacerPolishTheme.Text,true),homeHeading}};
+        var inspect=new Button{Name="OpenBatchDetails",Content="查看方案",MinHeight=34};
+        buttons.Children.Insert(0,inspect);
+        inspect.Click+=(_,_)=>{
+            extraInfo.IsVisible=!extraInfo.IsVisible;
+            inspect.Content=extraInfo.IsVisible?"收起方案":"查看方案";
+        };
         foreach(var button in buttons.Children.OfType<Button>())
         {
             if(ReferenceEquals(button,start)||ReferenceEquals(button,pause))
@@ -109,7 +117,7 @@ public sealed partial class UmaPacerView
                 };
             }
             else PacerPolishTheme.Secondary(button);
-            button.Height=button.MinHeight=40;
+            button.Height=button.MinHeight=37;
             button.HorizontalContentAlignment=HorizontalAlignment.Center;
             button.VerticalAlignment=button.VerticalContentAlignment=VerticalAlignment.Center;
             button.Margin=new Thickness(0);
@@ -123,7 +131,7 @@ public sealed partial class UmaPacerView
         {
             foreach(var button in buttons.Children.OfType<Button>())
             {
-                button.MinWidth=compact ? 84 : ReferenceEquals(button,start) ? 112 : 100;
+                button.MinWidth=compact ? 76 : 98;
                 button.Padding=new Thickness(compact ? 6 : 10,6);
             }
         }
@@ -139,30 +147,17 @@ public sealed partial class UmaPacerView
             var width=panel.Bounds.Width;if(width<=0)return;
             var compact=PacerLayoutGuard.NextNarrow(width,464,lastCompact,16);
             if(compact!=lastCompact){lastCompact=compact;SizeActions(compact);}
-            bool narrow=PacerLayoutGuard.NextNarrow(width,940,lastNarrow,24);
+            bool narrow=PacerLayoutGuard.NextNarrow(width,810,lastNarrow,24);
             if(lastNarrow==narrow)return;lastNarrow=narrow;
             panel.ColumnDefinitions=new(narrow?"*":"*,Auto");
             panel.RowDefinitions=new(narrow?"Auto,Auto":"Auto");
             Grid.SetColumn(buttons,narrow?0:1);Grid.SetRow(buttons,narrow?1:0);
             buttons.HorizontalAlignment=narrow?HorizontalAlignment.Left:HorizontalAlignment.Right;
         };
-        var manual=SharedSkillWorkspace.Button("手动工具 · 单次学技…");
-        manual.Name="PacerOverviewSkillOnce";
-        manual.VerticalAlignment=VerticalAlignment.Top;
-        manual.MinHeight=30;
-        manual.Padding=new Thickness(10,4);
-        manual.FontSize=13;
-        ToolTip.SetTip(manual,"在技能获取页或育成结束确认页按清单购买一批。不会结束育成。");
-        manual.Click+=async (_,_)=>{
-            if(TopLevel.GetTopLevel(this) is Window window)await SharedSkillOnceView.ShowAsync(window);
-        };
-        var tools=new DockPanel { Margin=new Thickness(0,4,0,0) };
-        DockPanel.SetDock(manual,Dock.Right);
-        tools.Children.Add(manual);
-        tools.Children.Add(BuildOverviewPreflightDisclosure());
-        var card=PacerPolishTheme.Card(new StackPanel{Spacing=3,Children={panel,tools}},12);
-        card.Name="PacerOverviewStatusCard";card.Margin=new Thickness(0,0,0,10);
-        return card;
+        extraInfo.Children.Add(BuildOverviewPreflightDisclosure());
+        var header=new StackPanel{Name="PacerOverviewStatusCard",Spacing=6,Margin=new Thickness(0,3,0,15),
+            Children={panel,warningRow,newCareerAfterHandoff,extraInfo}};
+        return header;
     }
 
     private void FitOverviewWarning()
@@ -173,9 +168,18 @@ public sealed partial class UmaPacerView
 
     private void UpdateOverviewActionStyles()
     {
-        var running=snapshot.Obj("control").Str("state")=="running";
-        SetOverviewActionStyle(start,!running);
+        var uaf=IsUafScenario;
+        var running=uaf?uafProcess!=null:snapshot.Obj("control").Str("state")=="running";
+        var resume=uaf && !running && resumeWorkflowSnapshot.IsVisible && resumeWorkflowSnapshot.IsEnabled;
+        SetOverviewActionStyle(start,!running && !resume);
         SetOverviewActionStyle(pause,running);
+        SetOverviewActionStyle(resumeWorkflowSnapshot,resume);
+        foreach(var button in new[]{stop,endUaf})
+            if(uaf && button.IsEnabled && button.IsVisible)
+            {
+                button.BorderBrush=Brush.Parse("#CF697E");
+                button.Foreground=Brush.Parse("#D94665");
+            }
     }
 
     private void SetOverviewActionStyle(Button button,bool primary)
@@ -360,9 +364,7 @@ public sealed partial class UmaPacerView
     {
         OverviewTextStyle(timing,15,PacerPolishTheme.Sub);
         var box=new StackPanel{Spacing=7};
-        var title=PacerPolishTheme.TextBlock("本次运行",PacerPolishTheme.SectionSize);title.FontWeight=FontWeight.SemiBold;
-        box.Children.Add(title);
-        box.Children.Add(timing);
+
         box.Children.Add(continuationStatus);
         box.Children.Add(BuildCaptureLatencyBar());
         box.Children.Add(BuildCurrentPausePlan());
@@ -372,10 +374,10 @@ public sealed partial class UmaPacerView
     private Control BuildOverviewRecordsCard(TextBlock title,Expander detail,Button openRecords)
     {
         title.FontWeight=FontWeight.SemiBold;
-        OverviewTextStyle(title,18);OverviewTextStyle(action,15);OverviewTextStyle(lastSegmentText,13,PacerPolishTheme.Sub);
+        title.Text="异常与反馈";OverviewTextStyle(title,17);OverviewTextStyle(action,14);OverviewTextStyle(lastSegmentText,13,PacerPolishTheme.Sub);
         PacerPolishTheme.Secondary(submitStopReport);openRecords.Classes.Remove("Accent");PacerPolishTheme.Secondary(openRecords);
         if(exportStopDiagnostics is Button diagnostic)PacerPolishTheme.Secondary(diagnostic);
-        submitStopReport.Content="查看并提交停止报告";
+        submitStopReport.Content="停机报告";openRecords.Content="记录位置";
         var header=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=10,RowSpacing=7};
         header.Children.Add(title);
         openRecords.Name="PacerOpenRecordsLocation";openRecords.Margin=new Thickness(0,0,0,5);
@@ -383,14 +385,14 @@ public sealed partial class UmaPacerView
         Grid.SetColumn(actions,1);header.Children.Add(actions);
         bool? lastNarrow=null;
         header.SizeChanged+=(_,_)=> {
-            if(header.Bounds.Width<=0)return;var narrow=PacerLayoutGuard.NextNarrow(header.Bounds.Width,600,lastNarrow,20);
+            if(header.Bounds.Width<=0)return;var narrow=PacerLayoutGuard.NextNarrow(header.Bounds.Width,415,lastNarrow,20);
             if(narrow==lastNarrow)return;lastNarrow=narrow;
             header.ColumnDefinitions=new(narrow?"*":"*,Auto");header.RowDefinitions=new(narrow?"Auto,Auto":"Auto");
             Grid.SetColumn(actions,narrow?0:1);Grid.SetRow(actions,narrow?1:0);
             actions.HorizontalAlignment=narrow?HorizontalAlignment.Left:HorizontalAlignment.Right;
         };
         var inner=new StackPanel{Spacing=6,Children={header,action,lastSegmentText,midSkillRuntimeStatus,continuationResults,detail}};
-        var card=PacerPolishTheme.Card(inner,12);card.Name="PacerOverviewRecordsCard";return card;
+        var card=DashCard(inner);card.Name="PacerOverviewRecordsCard";return card;
     }
 
     private Control BuildOverviewProgressBars()
@@ -400,6 +402,7 @@ public sealed partial class UmaPacerView
         header.Children.Add(PacerPolishTheme.TextBlock("回合进度",13,PacerPolishTheme.Sub));
         Grid.SetColumn(overviewTurnValue,1);header.Children.Add(overviewTurnValue);rows.Children.Add(header);
         overviewTurnStrip=new OverviewProgressStrip{Name="PacerOverviewTurnBar"};rows.Children.Add(overviewTurnStrip);
+        runTrend.PropertyChanged+=(_,e)=>{if(e.Property==IsVisibleProperty)header.IsVisible=overviewTurnStrip.IsVisible=!runTrend.IsVisible;};
         foreach(var item in new[]{("speed","速度"),("stamina","耐力"),("power","力量"),("guts","毅力"),("wisdom","智力")}) {
             var strip=new OverviewProgressStrip{Name="PacerOverviewStat_"+item.Item1};
             var value=PacerPolishTheme.TextBlock("—",15);value.Name="PacerOverviewStatValue_"+item.Item1;
@@ -430,6 +433,10 @@ public sealed partial class UmaPacerView
         if(turn==null && string.IsNullOrEmpty(runRoot))turn=0;
         overviewTurnValue.Text=$"{(turn?.ToString()??"—")} / {total}";
         overviewTurnStrip?.SetFraction((turn??0)/(double)total);
+        lastDashTurn=turn??0;
+        lastDashTotal=total;
+        lastDashStats=currentStats;
+        lastDashGoals=targetValues;
         foreach(var item in overviewStatBars) {
             var current=OverviewNumber(currentStats?[item.Key]);var target=OverviewNumber(targetValues?[item.Key]);
             var hasTarget=target>0;
@@ -441,22 +448,8 @@ public sealed partial class UmaPacerView
 
     private void ReflowPolishedOverview()
     {
-        if(realtimeLuckCard==null)return;
-        var narrow=PacerLayoutGuard.NextNarrow(Bounds.Width,885,lastShowSideLuck.HasValue?!lastShowSideLuck.Value:null,24);
-        var side=!narrow;
-        void Place(Control? control,int column,int row,int span=1) {
-            if(control==null)return;Grid.SetColumn(control,column);Grid.SetRow(control,row);Grid.SetColumnSpan(control,span);
-        }
-        if(lastShowSideLuck!=side) {
-            lastShowSideLuck=side;
-            body.ColumnDefinitions=new(side?"*,2*":"*");
-            body.RowDefinitions=new(side?"Auto,Auto":"Auto,Auto,Auto,Auto");
-            Place(realtimeLuckCard,0,0);Place(runtimeCard,side?1:0,side?0:1);
-            Place(overviewMetricsCard,0,side?1:2);Place(overviewRecordsCard,side?1:0,side?1:3);
-            foreach(var card in new[]{realtimeLuckCard,runtimeCard,overviewMetricsCard,overviewRecordsCard})
-                if(card!=null)card.VerticalAlignment=VerticalAlignment.Top;
-        }
-        realtimeLuckCard.IsVisible=true;
+        if(homeColumns==null)return;
+        FitDashboard();
         realtimeLuckSummary.IsVisible=false;
     }
 
@@ -464,12 +457,13 @@ public sealed partial class UmaPacerView
     {
         private readonly Border fill=new(){HorizontalAlignment=HorizontalAlignment.Left,CornerRadius=new CornerRadius(4),Width=0};
         private double fraction;
-        public OverviewProgressStrip()
+        public OverviewProgressStrip(string? color=null)
         {
             Height=8;MinHeight=8;VerticalAlignment=VerticalAlignment.Center;ClipToBounds=true;IsHitTestVisible=false;
             var track=new Border{CornerRadius=new CornerRadius(4)};
             PacerPolishTheme.Bind(track,Border.BackgroundProperty,PacerPolishTheme.Panel2);
-            PacerPolishTheme.Bind(fill,Border.BackgroundProperty,PacerPolishTheme.Accent);
+            if(color==null)PacerPolishTheme.Bind(fill,Border.BackgroundProperty,PacerPolishTheme.Accent);
+            else fill.Background=Brush.Parse(color);
             Children.Add(track);Children.Add(fill);SizeChanged+=(_,_)=>UpdateWidth();
         }
         public void SetFraction(double value){fraction=Math.Clamp(double.IsFinite(value)?value:0,0,1);UpdateWidth();}

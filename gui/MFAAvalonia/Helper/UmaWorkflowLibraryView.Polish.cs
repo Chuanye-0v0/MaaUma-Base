@@ -100,7 +100,7 @@ public sealed partial class UmaWorkflowLibraryView
         }
         if(p.Split('.').Contains("shared_skill_lists"))return new("技能清单与学习档位",4,false);
         if(p.Split('.').Any(key=>key is "factor_plan" or "factor_plan_disabled"))return new("因子与重抽",4,false);
-        if(p.Contains("arc_policy.final_target")||p.Contains("arc_policy.preset_id"))return new("目标赛道",1,false);
+        if(p.Contains("arc_policy.final_target")||p.Contains("arc_policy.preset_id"))return new("目标比赛条件",1,false);
         if(p.Contains("arc_policy.evolution_policy"))return new("技能进化",4,false);
         if(p.Split('.').Contains("arc_policy"))return new("收尾与方案内清单",4,false);
         if(p.Contains("terminal_skills"))return new("终局收尾",4,false);

@@ -140,6 +140,27 @@ def test_gold_modifier_does_not_reinstate_ignored_skill(graph,monkeypatch):
     assert ignored['scores']==[6.,0.] and ignored['chosen']==1
 
 
+def test_independent_hint_route_requires_locked_card_and_unbroken_chain(graph):
+    event=dict(story_id='123',support_ids=['31000'])
+    state=dict(locked_deck=[dict(card_id=k) for k in (1,2,3,4,5,31000)])
+    graph.by_skill[FUTURE].append(dict(support_card_id='2',event_id='alt'))
+    graph.events['alt']=dict(event_id='alt',chain_id='second',is_choice=False,
+                             options=[option(1,'complete',FUTURE)])
+    graph.events['early']=dict(options=[option(1,'continue')])
+    graph.chains['second']=dict(kind='continuous',card_id='2',event_ids=['early','alt'])
+    def alternatives():
+        return event_routes._other_card_hints(event,state,{FUTURE,DIRECT})
+    assert alternatives()=={FUTURE}
+    advice=dict(protect=True,targets=[FUTURE,DIRECT],late=False,alternate=alternatives(),
+                rows=[dict(direct=[DIRECT],retained=[DIRECT]),dict(direct=[FUTURE],retained=[FUTURE])])
+    assert event_routes.preferred_options(advice,[0,1],['速度+10','体力+10'],60,100)==[0]
+    state['observed_only']=True
+    assert not alternatives()
+    state['observed_only']=False
+    graph.events['early']['options'].append(option(2,'end'))
+    assert not alternatives()
+
+
 def test_invalid_or_unaligned_events_keep_ordinary_scoring(graph):
     prefs=dict(target_skills=[DIRECT])
     for event in (None,{},dict(story_id='1',options=[row(2,['sk','+1',202801]),row(1)]),

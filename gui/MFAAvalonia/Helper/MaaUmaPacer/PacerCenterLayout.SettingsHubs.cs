@@ -25,9 +25,9 @@ internal sealed partial class PacerCenterLayout
         static Control Page(Control? content,string name)=>content!=null?Settings(content,name):new Border();
         (string Name,string Label,Control Page,Control? Visibility,Action? OnActivate)[] specs=
         [
-            ("PacerConfigTabDeck","马娘与卡组",Page(runtime.WorkflowDeckPage,"PacerDeckScroll"),null,null),
+            ("PacerConfigTabDeck","种马与配卡",Page(runtime.WorkflowDeckPage,"PacerDeckScroll"),null,null),
             ("PacerConfigTabStrategy","目标与策略",Page(runtime.WorkflowStrategyTargetsPage,"PacerStrategyTargetsScroll"),null,null),
-            ("PacerConfigTabCycle","育成条件",Page(runtime.WorkflowCyclePage,"PacerCycleScroll"),null,null),
+            ("PacerConfigTabCycle","开局准备",Page(runtime.WorkflowCyclePage,"PacerCycleScroll"),null,null),
             ("PacerConfigTabEvents","事件偏好",pages,null,pages.ShowEvents),
             ("PacerConfigTabSkills","学技与收尾",pages,null,pages.ShowMidSkills),
             ("PacerConfigTabRaces","赛程与跑法",pages,null,pages.ShowRaces)
@@ -51,6 +51,11 @@ internal sealed partial class PacerCenterLayout
             buttons[i].Content=new StackPanel {Orientation=Orientation.Horizontal,Spacing=4,
                 VerticalAlignment=VerticalAlignment.Center,Children={labels[i],badges[i]}};
         }
+        // Keep editor and dirty-count indices stable. Only the visual order changes.
+        var tabBar=(Panel)bar.Content!;
+        tabBar.Children.Clear();
+        foreach(var page in new[]{ConfigPage.Cycle,ConfigPage.Deck,ConfigPage.Strategy,ConfigPage.Races,ConfigPage.Events,ConfigPage.Skills})
+            tabBar.Children.Add(buttons[(int)page]);
         void LayoutTabs()
         {
             var width=bar.Bounds.Width;
@@ -88,14 +93,13 @@ internal sealed partial class PacerCenterLayout
             {
                 var uaf=libView.IsUaf; uafRun.IsVisible=uaf;pages.Uaf=uaf;
                 var cut=libView.SelectedModeId=="cut_preserve";
-                labels[(int)ConfigPage.Cycle].Text="育成条件";
+                labels[(int)ConfigPage.Cycle].Text="开局准备";
                 labels[(int)ConfigPage.Skills].Text=cut?"中途学技":"学技与收尾";
                 buttons[(int)ConfigPage.Races].IsVisible=!cut&&pages.HasRaces;
                 copy.IsEnabled=libView.CanCopyPlan;
                 ToolTip.SetTip(copy,copy.IsEnabled?"从同剧本已保存的其他方案复制指定设置":"请先在本剧本保存另一份方案。");
                 if(cut && buttons[(int)ConfigPage.Races].FontWeight==FontWeight.SemiBold)select(0);
                 if(previous==uaf)return;
-                var initial=previous==null;
                 previous=uaf;
                 var hint=hub.GetLogicalDescendants().OfType<TextBlock>().FirstOrDefault(t=>t.Name=="PacerScenarioHint");
                 if(hint!=null)hint.Text=uaf?"UAF · 启动前核对局数和消耗":"新一轮使用保存的方案";
@@ -103,7 +107,7 @@ internal sealed partial class PacerCenterLayout
                 buttons[(int)ConfigPage.Strategy].IsVisible=true;
                 buttons[(int)ConfigPage.Cycle].IsVisible=true;
                 buttons[(int)ConfigPage.Events].IsVisible=true;
-                if(uaf||!initial)select((int)ConfigPage.Deck);
+                select((int)ConfigPage.Cycle);
             }
             libView.SelectionChanged+=OnScenarioChanged;
             OnScenarioChanged();
@@ -156,6 +160,15 @@ internal sealed partial class PacerCenterLayout
         };
         strategyTabs.Add(("PacerStrategyTabAi", "AI 决策", aiSettings, ai, null));
         strategyTabs.Add(("PacerUafReferenceTab","UAF 资料库",new UmaUafReferenceView(),null,null));
+        var tune=SharedSkillWorkspace.Button("打开当前方案的策略微调");
+        tune.Name="UafAdvancedForPlan";
+        tune.Click+=(_,_)=>runtime.OpenUafTuning();
+        var activePlan=PacerPolishTheme.TextBlock("",15);
+        activePlan.TextWrapping=TextWrapping.Wrap;
+        var details=new StackPanel{Spacing=12,Children={
+            PacerPolishTheme.TextBlock("UAF · 当前方案",18), activePlan,
+            PacerPolishTheme.TextBlock("商量、颜色、体力和自主加赛随方案保存。不会改变正在运行的局。",13,PacerPolishTheme.Sub),tune}};
+        strategyTabs.Add(("PacerUafStrategyTab","策略微调",Settings(details),null,null));
         var (hub, select) = BuildSubHub(
             "PacerStrategyHub",
             "PacerStrategyTabBar",
@@ -170,38 +183,22 @@ internal sealed partial class PacerCenterLayout
             void SyncScenario()
             {
                 var isUaf = libView.IsUaf;
-                if (lastIsUaf == isUaf) return;
-                lastIsUaf = isUaf;
-                weightsBanner.IsVisible = isUaf;
-                aiBanner.IsVisible = isUaf;
-                if (isUaf)
-                {
-                    btns[0].Content = "评分权重与基础倍率（仅凯旋门）";
-                    btns[1].Content = "分年阶段策略（仅凯旋门）";
-                    btns[2].Content = "AI 决策（仅凯旋门）";
-                    pills.Children.Clear();
-                    pills.Children.Add(btns[3]);
-                    pills.Children.Add(btns[0]);
-                    pills.Children.Add(btns[1]);
-                    pills.Children.Add(btns[2]);
-                    select(3);
-                }
-                else
-                {
-                    btns[0].Content = "评分权重与基础倍率";
-                    btns[1].Content = "分年阶段策略";
-                    btns[2].Content = "AI 决策";
-                    pills.Children.Clear();
-                    pills.Children.Add(btns[0]);
-                    pills.Children.Add(btns[1]);
-                    pills.Children.Add(btns[2]);
-                    pills.Children.Add(btns[3]);
-                }
+                if(isUaf)activePlan.Text=libView.SelectedConfigurationLabel;
+                if(lastIsUaf==isUaf)return;
+                lastIsUaf=isUaf;
+                weightsBanner.IsVisible=aiBanner.IsVisible=false;
+                pills.Children.Clear();
+                foreach(int id in isUaf?new[]{4,3}:new[]{0,1,2})pills.Children.Add(btns[id]);
+                select(isUaf?4:0);
             }
             libView.SelectionChanged += SyncScenario;
             SyncScenario();
         }
-        return (hub, select);
+        return (hub, i => {
+            if(libView?.IsUaf==true && i>=0 && i<3)i=4;
+            else if(libView?.IsUaf!=true && i>=3)i=0;
+            select(i);
+        });
     }
 
     internal static Control LocalWeightFiles(Control exchange)
@@ -253,6 +250,7 @@ internal sealed partial class PacerCenterLayout
         void Activate(int index)
         {
             if (specs.Length == 0) return;
+            if(strategyStyle && index>=0 && index<buttons.Count && !pills.Children.Contains(buttons[index]))return;
             if (index < 0 || index >= specs.Length) index = current;
             if (!buttons[index].IsVisible || (current!=index && canLeave?.Invoke(current)==false)) return;
             current = index;
@@ -320,7 +318,7 @@ internal sealed partial class PacerCenterLayout
             pills.Children.Add(btn);
         }
 
-        Activate(0);
+        Activate(config ? (int)ConfigPage.Cycle : 0);
         return (hub, Activate);
     }
 

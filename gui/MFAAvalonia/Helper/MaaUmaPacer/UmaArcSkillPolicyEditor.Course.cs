@@ -103,7 +103,7 @@ internal sealed class UmaCourseTargetEditor : StackPanel
         header.Children.Add(reset);
         header.Children.Add(title);
         Children.Add(header);
-        Children.Add(PacerPolishTheme.TextBlock("供学技时判断技能条件。不会添加比赛、改动购技清单或改变育成中的跑法。",13,PacerPolishTheme.Sub));
+        Children.Add(PacerPolishTheme.TextBlock("用于学技评估。清单指定技能仍可能购买，不想学的技能请加入禁买。实际跑法在「赛程与跑法」设置。",13,PacerPolishTheme.Sub));
         var form = new WrapPanel();
         void Add(string name,ComboBox box,double width)
         {
@@ -113,13 +113,11 @@ internal sealed class UmaCourseTargetEditor : StackPanel
                 Children={PacerPolishTheme.TextBlock(name,13,PacerPolishTheme.Sub),box}
             });
         }
-        Add("赛场",venue,138); Add("场地",surface,128); Add("赛道",route,295); Add("距离适性",distance,137);
-        Add("跑法",style,130); Add("参赛人数",field,138); Add("季节",season,128);
-        Add("天气",weather,128); Add("场地状态",going,135);
+        Add("距离",distance,148);Add("跑法",style,142);Add("参赛人数",field,136);
         Children.Add(form);
         summary=PacerPolishTheme.TextBlock("",13,PacerPolishTheme.Sub);
         summary.Name=prefix+"CourseSummary";
-        Children.Add(summary);
+        summary.IsVisible=false;
         initial=Expand(policy);
         target=(JObject)initial.DeepClone();
         Refresh();
@@ -237,7 +235,7 @@ internal sealed class UmaCourseTargetEditor : StackPanel
             var match=candidates.Length==1 ? candidates[0] : null;
             route.IsEnabled=matching.Length>0;
             route.SelectedIndex=match!=null ? Array.IndexOf(matching,match)+1 : 0;
-            distance.IsEnabled=match==null;
+            distance.IsEnabled=true;
             distance.SelectedIndex=match?.Type ?? Math.Max(0,Array.IndexOf(DistanceKeys,(string?)target["distance_type"]));
             style.SelectedIndex=Math.Max(0,Array.IndexOf(StylesKeys,(string?)target["style"]));
             season.SelectedIndex=Index("season",5);

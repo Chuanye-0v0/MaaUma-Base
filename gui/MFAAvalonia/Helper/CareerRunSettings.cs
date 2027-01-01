@@ -93,6 +93,10 @@ internal static class CareerRunSettings
         // SharedSkillUse has already resolved the active mode and saved list
         // for this launch. Never copy special L'Arc policies or live list links.
         var preferences=config["event_preferences"] as JObject;
+        if(preferences?["uaf_extra_practice"] is JValue {Type:JTokenType.Integer} practice && (int)practice is 1 or 2)
+            request["uaf_extra_practice"]=(int)practice;
+        if(preferences?["meal_gap"] is JValue {Type:JTokenType.Integer} mealGap && (int)mealGap is >=0 and <=120)
+            request["meal_gap"]=(int)mealGap;
         if (preferences?["acupuncture_policy"] is JObject acupuncturePolicy)
             request["acupuncture_policy"] = acupuncturePolicy.DeepClone();
         else if (preferences?["acupuncture_choice"] is JValue { Type: JTokenType.Integer } acupunctureChoice)

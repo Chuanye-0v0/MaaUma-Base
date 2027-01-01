@@ -10,6 +10,11 @@ _SPEND_OR_ERROR = (
 )
 
 
+def _has_spend_or_error(p):
+    from .tp import is_tp_prompt
+    return bool(p.has(_SPEND_OR_ERROR) or is_tp_prompt(p))
+
+
 def passive_guide(image, tokens, *, ocr=None):
     """Return only a verified guide control, never a button in the illustration."""
     from bridges.skills.backend.core.passive_tutorial import detect
@@ -92,7 +97,7 @@ def recover_network_disconnect(career, p) -> bool:
 
 def dismiss_date_change(career, p):
     """Follow only the rollover we just observed. Never choose an account."""
-    if not p.has(_SPEND_OR_ERROR) and not p.has('密码|验证码|账号.*其他设备|同意协议'):
+    if not _has_spend_or_error(p) and not p.has('密码|验证码|账号.*其他设备|同意协议'):
         if (p.has('^兑换积分到期通知$', 300, 500) and p.has('^前往招募$', 750, 935, 390, 685)
                 and (close := p.point('^关闭$', 750, 935, 60, 340))):
             career.tap('rollover-close-expiry', close, limit=2)
@@ -109,7 +114,7 @@ def dismiss_date_change(career, p):
             career.log.wait(.65)
             return True
     if (p.has('^日期变化$', 300, 500) and p.has('^日期发生了变化$', 510, 745)
-            and not p.has(_SPEND_OR_ERROR) and not p.has('取消|消耗|登录|账号|删除|放弃|确认开局')):
+            and not _has_spend_or_error(p) and not p.has('取消|消耗|登录|账号|删除|放弃|确认开局')):
         ok = p.point('^确定$', 740, 960, 220, 500)
         if not ok or not bright_green(p.im, *ok):
             return False
@@ -163,7 +168,7 @@ def dismiss_unowned_reversible_modal(career, p) -> bool:
 
     Never taps confirm/purchase/spend controls. Returns True when a tap was sent.
     """
-    if p.has(_SPEND_OR_ERROR):
+    if _has_spend_or_error(p):
         return False
 
     st = career.state
@@ -224,7 +229,7 @@ def resume_interrupted_career(career, p) -> bool:
     st = career.state
     if not st.get('entered') or st.get('finishing') or st.get('done'):
         return False
-    if p.has(_SPEND_OR_ERROR) or p.has('删除确认|确认放弃|确定要删除|无法恢复'):
+    if _has_spend_or_error(p) or p.has('删除确认|确认放弃|确定要删除|无法恢复'):
         return False
 
     # Safety boundary: if tapping 养成 landed on new-career setup instead of 继续养成,

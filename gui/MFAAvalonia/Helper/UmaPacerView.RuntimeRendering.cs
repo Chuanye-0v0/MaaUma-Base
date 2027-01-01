@@ -171,7 +171,7 @@ public sealed partial class UmaPacerView
 
     private void Render(UmaPacerContext current)
     {
-        if (!IsUafScenario) manualUafFinish.IsVisible = false;
+        if (!IsUafScenario) { pause.IsVisible=true;stop.IsVisible=true;manualUafFinish.IsVisible=false;afterHome.IsVisible=endUaf.IsVisible=false; }
         if (!IsUafScenario && stop.Tag is UafArchiveTarget)
         {
             stop.Tag = null;
@@ -183,7 +183,7 @@ public sealed partial class UmaPacerView
         if(pacerCenter && !IsUafScenario)RenderCaptureLatency(current, snapshot);
         if (snapshot == null) {
             if(pacerCenter) UpdateOverviewStatus(current,"idle",false,false,false,false);
-            if(IsUafScenario) ApplyUafOverviewRender(current);
+            if(IsUafScenario) ApplyUafOverviewRender(current);else if(pacerCenter)RenderOtherDashboard();
             return;
         }
         var learning=snapshot["mid_skill_learning_status"] as JObject
@@ -445,7 +445,7 @@ public sealed partial class UmaPacerView
         submitStopReport.IsEnabled=stopReportAvailable&&!stopReportBusy;
         exportStopDiagnostics.RefreshAvailability();
         if(pacerCenter) UpdateOverviewStatus(current,state,active,busy,pending,ready);
-        if(IsUafScenario) ApplyUafOverviewRender(current);
+        if(IsUafScenario) ApplyUafOverviewRender(current);else if(pacerCenter)RenderOtherDashboard();
     }
 
     private void RenderOverviewTop(JObject? cut,JObject? sieveCounts,JObject? aceCounts,JObject? careerBatch,bool active,string? workflowStatus)

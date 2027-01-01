@@ -174,6 +174,16 @@ public sealed partial class UmaPacerView : UserControl
     public event Action? CustomWeightsRequested;
 #pragma warning restore CS0067
     public event Action? ConfigStrategyRequested;
+    internal void OpenUafTuning()
+    {
+        ConfigStrategyRequested?.Invoke();
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => {
+            if(WorkflowStrategyTargetsPage is not Control page)return;
+            var item=Avalonia.LogicalTree.LogicalExtensions.GetLogicalDescendants(page)
+                .OfType<Expander>().FirstOrDefault(x=>x.IsVisible && x.Name?.EndsWith("UafAdvanced",StringComparison.Ordinal)==true);
+            if(item!=null){item.IsExpanded=true;item.BringIntoView();}
+        },Avalonia.Threading.DispatcherPriority.Loaded);
+    }
     public event Action? ConfigEventsRequested;
     public event Action<string, bool, bool>? PrimaryRunStateChanged;
     internal void RefreshOverviewPreflightCard()

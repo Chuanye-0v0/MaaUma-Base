@@ -344,6 +344,15 @@ class PortraitSeries:
                             or state.get('final_page')!='home' or state.get('pending')):
                         raise ValueError('上局结算证据不足，已停止连开')
                     self.finish(self._seal(root,state))
+        if (batch['runs'][-1]['status']=='completed' and batch['completed']==n and n<self.limit
+                and not (self.root/'stop-after.flag').is_file()):
+            requested=self.root/f'pause-after-{n}.flag'
+            if requested.is_file():
+                try:
+                    requested.replace(self.root/'pause.flag')
+                except FileNotFoundError:
+                    pass  # withdrawn on the panel
+                self.log.check()
         if (self.parent_rotation or {}).get('waiting_refresh_until'):
             paused=(self.root/'pause.flag').is_file() or (self.root/'stop-after.flag').is_file()
             ok,_=self.check_refresh_resume(paused=paused,ready_check=self.ready_check)

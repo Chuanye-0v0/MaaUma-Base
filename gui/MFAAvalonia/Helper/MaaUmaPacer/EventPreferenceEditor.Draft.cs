@@ -42,7 +42,7 @@ public sealed partial class EventPreferenceEditor
     }
 
     private JObject CaptureForm()=>new() {
-        ["target_skills"]=targets.Values,["ignored_skills"]=ignored.Values,
+        ["uaf_extra_practice"]=extraPractice.SelectedIndex,["meal_gap"]=ReadMealGap(),["target_skills"]=targets.Values,["ignored_skills"]=ignored.Values,
         ["conserve_energy"]=conserve.IsChecked==true,["prioritize_target_routes"]=preserve.IsChecked==true,
         ["target_skill_break_chain_from"]=SelectedBreakChainKey(),
         ["manual_choices"]=rules.DeepClone(),["mei_gamble"]=meiGamble.IsChecked==true,
@@ -55,15 +55,21 @@ public sealed partial class EventPreferenceEditor
         // Keep the manual skill lists independent of the active hint mode.
         preferences["manual_choices"]=rules.DeepClone();
         preferences["conserve_energy"]=conserve.IsChecked==true;
+        if (!useLarcEvents && ReadMealGap() is int gap)preferences["meal_gap"]=gap;
+        else if(!useLarcEvents)preferences.Remove("meal_gap");
+        if(!useLarcEvents){
+            if(extraPractice.SelectedIndex is 1 or 2)preferences["uaf_extra_practice"]=extraPractice.SelectedIndex;
+            else preferences.Remove("uaf_extra_practice");
+        }
         preferences["target_skills"]=targets.Values;
         preferences["ignored_skills"]=ignored.Values;
         preferences["prioritize_target_routes"]=preserve.IsChecked==true;
         preferences["target_skill_break_chain_from"]=SelectedBreakChainKey();
+        preferences["acupuncture_policy"]=inlineAcupuncture.DeepClone();
+        preferences.Remove("acupuncture_choice");
         if(!useLarcEvents)return preferences;
         preferences["with_priority"]=new JArray(withPriorityList);
         preferences.Remove("with_target");
-        preferences["acupuncture_policy"]=inlineAcupuncture.DeepClone();
-        preferences.Remove("acupuncture_choice");
         // Only change a legacy policy when its owner explicitly turns it off.
         if(meiGamble.IsChecked!=true && preferences["mei_unlock_policy"] is JObject oldMei
             && (string?)oldMei["mode"]=="gamble_when_low")
@@ -137,6 +143,7 @@ public sealed partial class EventPreferenceEditor
             conserve.IsChecked=(bool?)source["conserve_energy"] ?? true;
             preserve.IsChecked=(bool?)source["prioritize_target_routes"] ?? true;
             LoadBreakChain(source);
+            ReadMeal(source);
             breakChainCombo.IsEnabled=preserve.IsChecked==true;
             var mp=source["mei_unlock_policy"] as JObject;
             meiGamble.IsChecked=(string?)mp?["mode"]=="gamble_when_low";

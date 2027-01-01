@@ -109,7 +109,7 @@ def resolve_race_style(plan,turn,*,goal=False,race_id=None):
     return default if default in SUPPORTED_RUNNING_STYLES else None
 
 
-def profile_for(mode,request):
+def profile_for(mode,request,*,strategy_id=None):
     base_target=list(DEFAULTS[mode][0])
     data=request.get('target')
     if data is not None:
@@ -155,8 +155,8 @@ def profile_for(mode,request):
         if raw_pt_w is None:
             pt_weight=0.0
         else:
-            if type(raw_pt_w) is bool or type(raw_pt_w) not in (int,float) or not math.isfinite(float(raw_pt_w)) or not 0.0<=float(raw_pt_w)<=2.0:
-                raise Hold('Pt 优先度须在 0.0 到 2.0 之间')
+            if type(raw_pt_w) is bool or type(raw_pt_w) not in (int,float) or not math.isfinite(float(raw_pt_w)) or not 0.0<=float(raw_pt_w)<=4.0:
+                raise Hold('Pt 优先度须在 0.0 到 4.0 之间')
             pt_weight=round(float(raw_pt_w),4)
         raw_pt_t=request.get('pt_target')
         if raw_pt_t in (None,'',0):
@@ -173,6 +173,16 @@ def profile_for(mode,request):
                 raise Hold('烂回合自主加赛刷 Pt 开关无效')
             extra_races=raw_extra
         result.update(pt_weight=pt_weight,pt_target=pt_target,extra_races=extra_races)
+    if 'uaf_advanced' in request:
+        from .advanced_settings import PUBLIC, PARENT, normalize
+        sid = strategy_id or request.get('strategy_id')
+        if sid in PUBLIC and ((mode=='parent') == (sid == PARENT)):
+            try:
+                preferences = normalize(request['uaf_advanced'])
+            except ValueError as exc:
+                raise Hold(str(exc)) from exc
+            if preferences:
+                result['uaf_advanced'] = preferences
     return result
 
 
@@ -310,6 +320,16 @@ def compile_request(request,reference=REFERENCE):
     from ..career_runtime.services import freeze_services
     from ..career_runtime.tp import freeze
     budget=freeze(request.get("tp_refill"))
+    if 'uaf_extra_practice' in request:
+        choice=request['uaf_extra_practice']
+        if type(choice) is not int or choice not in (1,2):
+            raise Hold('请核对追加自主训练设置')
+        local['uaf_extra_practice']=choice
+    if 'meal_gap' in request:
+        gap=request['meal_gap']
+        if type(gap) is not int or not 0<=gap<=120:
+            raise Hold('请核对吃饭事件体力缺口')
+        local['meal_gap']=gap
     if 'uaf_parent_last_bet' in request:
         from . import final_ue
         mode_bet = request[final_ue.KEY]
@@ -363,7 +383,7 @@ def compile_request(request,reference=REFERENCE):
             raise Hold(str(exc)) from exc
     return dict(**freeze_services(request),**local,schema='maauma.uaf.plan.v1',uma_id=int(cid),name=row['name'],outfit=row['outfit'],mode=mode,
                 strategy=strategy['name'],strategy_id=strategy['id'],variant=strategy['variant'],
-                profile=profile_for(mode,request),
+                profile=profile_for(mode,request,strategy_id=strategy['id']),
                 goals=fixed,branch_days=branch,schedule=schedule,fan_race=fan_race,consult=True,select_variant=True,
                 support_deck=support,borrow_card_id=borrowed,owned_ids=owned,
                 borrow_min_level=number(request.get('borrow_min_level') or 1,1,50,'好友卡等级'),

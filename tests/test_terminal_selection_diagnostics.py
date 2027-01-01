@@ -21,6 +21,72 @@ def _load_session():
     return sls
 
 
+@pytest.mark.parametrize("case", ["verified","wrong_pt","purchase","ledger","retry","wrong_page","confirmation"])
+def test_reverse_row_missing_after_selection_has_one_verified_forward_path(tmp_path,case):
+    from unittest.mock import Mock, patch
+    from _backend_isolation import backend_imports
+    with backend_imports(PACER), patch("time.sleep"):
+        from scripts import larc_d1_skill_worker as worker
+        def store(name, obj):
+            path=tmp_path/name
+            path.write_text(json.dumps(obj),encoding="utf8")
+            return str(path)
+        ids=["cn:技能甲","cn:技能乙","cn:开始行动"]
+        plan=dict(selected_action_ids=ids,initial_skill_points=3631,expected_remaining_skill_points=2911,
+                  reverse_scroll_shifts=[360,360],plan_sha256="reverse")
+        prepared=dict(status="ready", inventory_path=store("i",dict(packet_sha256="i")),
+                      batch_plan_path=store("p",plan),planner_report_path=store("r",dict(batch_plan=plan)),
+                      capture_manifest_path="unused")
+        fail=dict(schema_version="uma.autonomous_skill_purchase_preflight.v1", tap_count=2,
+                  stop_reason="planned_row_identity_mismatch:cn:开始行动", confirmation_opened=case=="confirmation",
+                  purchase_may_have_occurred=case=="purchase", selection_ledger_path="path" if case=="ledger" else None)
+        api=NS(prepare=Mock(return_value=prepared),apply_race_preference=lambda *_:prepared,
+               validate=lambda *_:(True,None),canonical_plan_sha256=lambda *_:"forward",token="offline",
+               select=Mock(side_effect=[fail,dict(confirmation_opened=True,stop_reason="confirmation_opened")]),
+               complete=Mock(return_value=dict(ok=True,remaining_skill_points=2911)))
+        empty=dict(page="other" if case=="wrong_page" else "skills",endpoint="offline",actions={},
+                   skill_cart_disabled=True,current_skill_points=3630 if case=="wrong_pt" else 3631)
+        staged=dict(empty,page="skills",current_skill_points=3046,skill_cart_disabled=False,
+                    actions=dict(reset_skill_selection=dict(point=[92,870])))
+        dev=Mock()
+        dev.capture.side_effect=[staged]+[empty]*5
+        report={}
+        def invoke():
+            return worker._learn_race_skills(api,dev,tmp_path,dict(turn_id="t",policy={"max_purchase_count":24},
+                external_skill_db_path="unused"),None,3631,expected_endpoint="offline",report_sink=report,
+                allow_cart_retry=case!="retry")
+        if case!="verified":
+            with pytest.raises(ValueError):
+                invoke()
+            assert api.select.call_count==1 and not api.complete.called
+            if case in ("purchase","ledger","confirmation"):
+                assert not dev.command.called
+            return
+        assert invoke()["ok"] and api.complete.call_count==1 and api.select.call_count==2
+        assert api.complete.call_args.args[2]==tmp_path/"selection_forward_after_reset_run"
+        first,second=api.select.call_args_list
+        assert first.kwargs["session_id"]!=second.kwargs["session_id"]
+        forward=json.loads(Path(second.kwargs["plan_path"]).read_bytes())
+        assert forward["selected_action_ids"]==ids and "reverse_scroll_shifts" not in forward
+        assert report["selection_cart_resets"][0]["ok"]
+
+
+@pytest.mark.parametrize("size",[9,12])
+def test_unlisted_rank_overlap_keeps_broad_alternative(size):
+    from _backend_isolation import backend_imports
+    with backend_imports(PACER):
+        from core.auto_trainer.larc_target_skills import _compiler
+        cm=_compiler()
+        def evaluate(node, values):
+            return all(values['order']>=t['value'] for t in node["all"])
+        def marginal(style):
+            return cm.marginal_rank_only(master, dict(style=style,field_size=size),{},evaluate)
+        master=dict(activation_branches=[dict(condition_ast=dict(variable="order_rate",value=30))])
+        assert marginal('leader') and not marginal('betweener') and not marginal('any')
+        master['activation_branches'].append(dict(condition_ast=dict(constant=True)))
+        assert not marginal('leader')
+
+
 def test_skill_batch_purchase_executor_dual_parity():
     a = (BACKEND / "core/skill_batch_purchase_executor.py").read_bytes().replace(b"\r\n", b"\n")
     b = (PACER / "bridges/skills/backend/core/skill_batch_purchase_executor.py").read_bytes().replace(b"\r\n", b"\n")

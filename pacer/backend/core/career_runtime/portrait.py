@@ -209,18 +209,19 @@ class PortraitCareer:
                      or (p.has(r'^取消$', 790, 929, 32, 346) and p.has(r'^放弃$', 790, 929, 365, 690)))):
             raise Hold('游戏正在确认放弃养成，脚本已暂停。请手动处理，若已放弃可点「结束本轮」。')
         protected=p.text
-        from .tp import PROMPT, may_refill
-        if PROMPT.search(p.text) and may_refill(self):
-            # Route only the scoped TP modal to the opening recognizer.
-            # Account, storefront, payment and deletion guards remain active.
-            protected=PROMPT.sub('',protected)
-            if self.state.get('refill_flow',{}):
-                protected=protected.replace('使用道具确认','')
+        from .tp import is_tp_prompt, strip_tp_prompt, may_refill
+        if is_tp_prompt(p):
+            if may_refill(self):
+                # Route only the scoped TP modal to the opening recognizer.
+                # Account, storefront, payment and deletion guards remain active.
+                protected = strip_tp_prompt(protected)
+                if self.state.get('refill_flow', {}):
+                    protected = protected.replace('使用道具确认', '')
+            elif not BLOCK.search(strip_tp_prompt(protected)):
+                raise Hold('开局 TP 不足或不允许补给，已暂停，未重复消费')
         if ('借用确认' in protected or '确认借用' in protected) and friend_borrow_dialog(p, self.plan, self.state):
             protected = protected.replace('借用确认', '').replace('确认借用', '').replace('确认支付', '')
         if BLOCK.search(protected):
-            if PROMPT.search(p.text) and not BLOCK.search(PROMPT.sub('',p.text)):
-                raise Hold('开局 TP 不足或不允许补给，已暂停，未重复消费')
             raise Halt('出现账号、资源或需要人工确认的页面，未继续操作')
         in_story = p.has('跳过|缩短版|记录', 1180)
         _guard_connection(p, in_story, career=self)
@@ -247,7 +248,9 @@ class PortraitCareer:
     def entry(self, p, allow_start=False):
         """Called only before any in-career screen. TP is submitted once per run."""
         if self.state.get('entry_pending'):
+            from .tp import is_tp_prompt
             if (p.has('^最终确认$',0,114) and p.has('开始养成',1080)
+                    and not is_tp_prompt(p)
                     and not p.has('余额不足|购买|支付|训练值不足|回复训练值|网络错误')
                     and getattr(self,'idle',0)<5):
                 # The accepted TP dialog may stay on screen behind the first
@@ -471,6 +474,27 @@ class PortraitCareer:
                               wait=self.log.wait,checkpoint=self.log.check,endpoint=self.dev.serial,
                               report=report,ocr=getattr(self.eyes,'engine',None))
 
+    @staticmethod
+    def _opening_unrecognized_message(p):
+        base = '开局页面未识别，请检查当前页面'
+        if not p.has(r'^(?:确认|提示|注意|通知|警告|错误)$', 260, 520):
+            return base
+        seen = []
+        for s, _, y in getattr(p, 'labels', ()) or ():
+            if not 450 <= y <= 790:
+                continue
+            token = s.strip()
+            if not token or re.fullmatch(r'确认|取消|否|是|关闭|确定|回复|恢复|OK', token, re.IGNORECASE):
+                continue
+            if token not in seen:
+                seen.append(token)
+        snippet = ' '.join(seen).strip()
+        if not snippet or re.search(r'\d{5}|账号|昵称|玩家|好友|登录|借用|ID|UID|@|[:：]//',snippet,re.I):
+            return base
+        if len(snippet) > 48:
+            snippet = snippet[:48] + '…'
+        return f'{base}（当前弹窗：{snippet}）'
+
     def _opening(self,p):
         if not self.state['entered']:
             if self.in_career_screen(p) and self.adopt_active_career(p):
@@ -484,7 +508,7 @@ class PortraitCareer:
             if result is None:
                 if self.allow_start and self.return_from_lobby(p):
                     return self._acted()
-                return self._wait('开局页面未识别，请检查当前页面',5,.5)
+                return self._wait(self._opening_unrecognized_message(p),5,.5)
         return NEXT_HANDLER
 
     def _finish(self,p):

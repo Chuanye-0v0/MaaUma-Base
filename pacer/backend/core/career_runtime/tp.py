@@ -4,7 +4,63 @@ import re
 from .screen import Hold
 
 LIMITS = {'tp_items': 1000, 'carrots': 9999}
-PROMPT = re.compile(r'训练值不足|TP不足|(?:恢复|回复)(?:训练值|TP)|训练值(?:不够|已耗尽)')
+_TP_RESOURCE = re.compile(r'训练值|(?<![A-Z0-9])TP(?![A-Z0-9])')
+_TP_FORBIDDEN = re.compile(
+    r'竞技值|RP不足|购买|充值|支付|商城|放弃|删除|金币不足|粉丝.{0,4}不足|技能点不足|闹钟'
+    r'|出售|借用确认|确认借用|登录|登陆|账号|余额不足'
+)
+_TP_SHORTAGE_QUESTION = re.compile(r'是否(?:进行)?(?:回复|恢复)')
+PROMPT = re.compile(
+    r'(?:恢复|回复|补给|补充)(?:训练值|(?<![A-Z0-9])TP(?![A-Z0-9]))'
+    r'|(?:训练值|(?<![A-Z0-9])TP(?![A-Z0-9]))[\s|：:]*(?:不足|不够|已?耗尽|还差|缺少|缺乏|用完|用尽)'
+    r'|还需\d*(?:点)?(?:训练值|(?<![A-Z0-9])TP(?![A-Z0-9]))'
+)
+
+
+def strip_tp_prompt(text):
+    """Strip only matched TP shortage/refill phrases, keeping all other hazard text intact."""
+    return PROMPT.sub('', str(text or ''))
+
+
+def is_tp_prompt(page_or_text, *, tokens=None):
+    """Universal structural + semantic check for CN TP shortage / refill modals."""
+    if isinstance(page_or_text, str):
+        raw_text = page_or_text
+        labels = ()
+    else:
+        raw_text = getattr(page_or_text, 'text', '') or ''
+        labels = getattr(page_or_text, 'labels', ()) or ()
+    flat = re.sub(r'[\s|]+', '', raw_text).upper()
+    if _TP_FORBIDDEN.search(flat):
+        return False
+    if PROMPT.search(raw_text) or PROMPT.search(flat):
+        return True
+    positioned = []
+    if tokens:
+        for t in tokens:
+            bbox = t.get('bbox')
+            if bbox and len(bbox) == 4:
+                positioned.append((str(t.get('text', '')), (bbox[1] + bbox[3]) / 2))
+    elif labels:
+        positioned = [(str(s), y) for s, _, y in labels]
+    if positioned:
+        modal_entries = [(s, cy) for s, cy in positioned if 250 <= cy <= 960]
+        modal_text = ''.join(re.sub(r'\s+', '', s) for s, _ in modal_entries).upper()
+        if (_TP_RESOURCE.search(modal_text)
+                and not _TP_FORBIDDEN.search(modal_text)
+                and not re.search(r'开始养成|放弃养成|当前数据会被删除', modal_text)):
+            if _TP_SHORTAGE_QUESTION.search(modal_text):
+                return True
+            controls = [re.sub(r'\s+', '', s) for s, cy in positioned if 590 <= cy <= 1040]
+            if (any(re.fullmatch(r'回复|恢复', s) for s in controls)
+                    and any(re.fullmatch(r'否|取消', s) for s in controls)):
+                return True
+    elif (_TP_RESOURCE.search(flat)
+            and _TP_SHORTAGE_QUESTION.search(flat)
+            and not _TP_FORBIDDEN.search(flat)
+            and not re.search(r'体力|干劲|耐力|开始养成|放弃养成', flat)):
+        return True
+    return False
 
 
 def freeze(value):
@@ -56,9 +112,12 @@ def recognize(frame, reader, left, flow):
     if not foreground:
         tokens = ocr_tokens(frame, reader)
         text = ''.join(t['text'] for t in tokens)
-        if (not flow and re.search('训练值不足|TP不足|是否恢复训练值|是否回复训练值',text)
-                and not re.search('竞技值|RP不足|支付|购买|充值|宝石|萝卜|道具|消耗',text)):
-            point = visible_control(tokens,button_boxes(frame),{'回复','恢复','确定','OK'})
+        if (not flow and is_tp_prompt(text, tokens=tokens)
+                and not re.search(r'竞技值|RP不足|支付|购买|充值|宝石|萝卜|道具|消耗(?!\d*(?:点)?(?:训练值|TP))', text)):
+            controls = {'回复','恢复'}
+            if PROMPT.search(text):
+                controls.update(('确定','OK'))
+            point = visible_control(tokens,button_boxes(frame),controls)
             if point and point[1] > 590:
                 return dict(state='open_tp_refill',center=point)
         return {}
@@ -107,7 +166,7 @@ def may_refill(career):
 def handle(career, page):
     state = career.state
     flow = state.get('refill_flow') or {}
-    if not flow and not PROMPT.search(page.text):
+    if not flow and not is_tp_prompt(page):
         return False
     left = getattr(career,'tp_left',{})
     if not may_refill(career):
@@ -116,7 +175,7 @@ def handle(career, page):
     from .support import deck_page
     if flow.get('stage')=='paid' and (
             career.ready_to_spend(page,career.plan)
-            or (not PROMPT.search(page.text) and deck_page(page))):
+            or (not is_tp_prompt(page) and deck_page(page))):
         if not debit or debit.get('verified') is not True:
             raise Hold('补给结果未确认')
         # Resume normal deck / final-page checks. Keep the verified debit
@@ -131,7 +190,7 @@ def handle(career, page):
         return recognize(p.im,lambda im:career.eyes.engine(im,use_cls=False)[0],left,flow)
     a = read(page)
     action = a.get('state')
-    if action=='wait' or (not a and flow and not PROMPT.search(page.text)):
+    if action=='wait' or (not a and flow and not is_tp_prompt(page)):
         if getattr(career,'refill_wait',0)>=5:
             raise Hold('补给结果未确认，不重复使用')
         career.refill_wait=getattr(career,'refill_wait',0)+1

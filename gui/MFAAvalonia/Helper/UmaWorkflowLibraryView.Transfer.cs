@@ -82,6 +82,8 @@ public sealed partial class UmaWorkflowLibraryView
             if(stem.Length==0)stem="导入的配置";
             var name=stem;
             for(var idx=2;!existingNames.Add(purpose+"/"+name);idx++)name=stem+" "+idx;
+            if(ScenarioId=="uaf" && tpl.SelectToken("recipe.extra_options") is JObject advancedOptions)
+                _=UafAdvancedSettings.Read(advancedOptions);
             var created=UmaWorkflowLibraryModel.CreateBuildFromTemplate(tpl,name,null);
             UmaWorkflowLibraryModel.SetPlanType(created,ScenarioId,purpose);
             lastCreatedId=(string)created["id"]!;

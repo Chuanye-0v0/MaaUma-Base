@@ -9,7 +9,7 @@ from time import perf_counter
 
 from ..career_runtime.timing import timed
 from ..uaf.feature_encoder import build_legal_mask
-from . import final_ue
+from . import final_ue, advanced_settings
 from .assets import DIGESTS, is_versioned_strategy, load_strategy, uses_frozen_n1
 from .projection import Forecast, BASE_CAPS, cumulative_wins
 from .vision import COLORS, CLOCKS, in_summer_camp
@@ -176,10 +176,15 @@ def assemble_board(plan, state, hud, tabs, grid):
         board['tournament_color_wins'] = [5*len(wins)]*3
     if turn == final_ue.TURN and final_ue.choice(plan) != final_ue.OFF:
         board['last_bet_info'] = final_ue.prep(plan, state, None)
-    if plan.get('mode') == 'regular' and plan.get('strategy_id') == 'uaf.n1l.reserve':
+    if ((plan.get('mode') == 'regular' and plan.get('strategy_id') == 'uaf.n1l.reserve')
+            or advanced_settings.active(plan)):
         prof = plan.get('profile') or {}
-        if (prof.get('extra_races') is True
-                and (float(prof.get('pt_weight', 0.0) or 0.0) > 0.0 or prof.get('pt_target') is not None)):
+        if not uses_frozen_n1(plan) and (prof.get('uaf_advanced') or {}).get('race'):
+            # Count only Pt races settled by the existing host, never quotes or quota races.
+            ran = state.get('pt_races_run', [])
+            board['pt_confirmed_extra'] = (len(set(ran)) if isinstance(ran, list)
+                and all(isinstance(x, str) and x for x in ran) else None)
+        if advanced_settings.elective(prof, plan.get('strategy_id')):
             # Never convert a first-place reward into an entry threshold.
             # If a fresh HUD does not supply the count, this is a prefilter only.
             if not uses_frozen_n1(plan):
@@ -344,6 +349,16 @@ class Policy:
             obs['extra_races'] = bool(self.profile.get('extra_races', False))
         return obs
 
+    def _select_menu(self, obs, board, args):
+        settings = self.profile.get('uaf_advanced')
+        high = (self.strategy_id == advanced_settings.STRATEGY and obs.get('pt_weight', 0.0) > 2.0)
+        if self.frozen_n1 or self.strategy_id not in advanced_settings.PUBLIC or not (settings or high):
+            return self.engine.decide(obs, **args)
+        return advanced_settings.decide(
+            self.engine, obs, settings, strategy=self.strategy_id,
+            confirmed_extra=board.get('pt_confirmed_extra'), offers=board.get('pt_available_races'),
+            gap=board.get('days_since_extra'), **args)
+
     @timed('strategy.uaf')
     def decide(self,board,wins=()):
         # The scorer recommends an index only. The host still owns the visible menu,
@@ -362,25 +377,13 @@ class Policy:
                     dict(kind='unknown', typ=None, at=None, bond=0, hint=False,
                          link=False, hint_bonus=[0]*6) for _ in range(6)
                 ])
-            if self.strategy_id == 'uaf.n1l.reserve':
-                scores=self.engine.decide(
-                    scoring,
-                    role='ace',
-                    risk_limit=self.max_risk,
-                    variant=self.variant,
-                    dynamic_risk=self.dynamic_risk,
-                    available_races=board.get('pt_available_races'),
-                    days_since_extra=board.get('days_since_extra'),
-                    allow_extra_races=bool(self.profile.get('extra_races', False)),
-                )
-            else:
-                scores=self.engine.decide(
-                    scoring,
-                    role='parent' if self.parent else 'ace',
-                    risk_limit=self.max_risk,
-                    variant=self.variant,
-                    dynamic_risk=self.dynamic_risk,
-                )
+            args = dict(role='parent' if self.parent else 'ace',
+                        risk_limit=self.max_risk, variant=self.variant, dynamic_risk=self.dynamic_risk)
+            if self.strategy_id == advanced_settings.STRATEGY:
+                args.update(available_races=board.get('pt_available_races'),
+                            days_since_extra=board.get('days_since_extra'),
+                            allow_extra_races=bool(self.profile.get('extra_races', False)))
+            scores = self._select_menu(scoring, board, args)
             if scores.get('variant')!=self.variant:
                 raise ValueError('UAF 本地策略变体不匹配')
             if self.local_version and (scores.get('version')!=self.local_version
@@ -388,8 +391,8 @@ class Policy:
                     or scores.get('dynamic_risk') is not self.dynamic_risk):
                 raise ValueError('UAF 本地策略、用途或失败率上限不符')
         else:
-            scores=self.engine.decide(obs,purpose=self.purpose,risk_limit=self.max_risk,
-                                      variant=self.variant,detail=True)
+            scores = self._select_menu(obs, board, dict(purpose=self.purpose,
+                                        risk_limit=self.max_risk, variant=self.variant, detail=True))
             if scores.get('execution_allowed') is not False or scores.get('variant')!=self.variant:
                 raise ValueError('UAF 策略返回格式不匹配')
         i = scores['pick']
@@ -407,6 +410,8 @@ class Policy:
                 and (slots := final_ue.extra_slots(board, self.max_risk))):
             alternate = dict(board, legal_controls=dict(board['legal_controls'], train=slots))
             menu = self.current_menu(alternate, wins)
+            if self.strategy_id == advanced_settings.PARENT and self.profile.get('uaf_advanced'):
+                menu, _ = advanced_settings.constrain(menu, self.profile['uaf_advanced'])
             info = board.get('last_bet_info')
             review = final_ue.pick(menu, self.max_risk, self.last_mode, info)
             bet['last_bet_review'] = review
@@ -454,9 +459,17 @@ class Policy:
         if scores.get('race') is not None:
             detail['pt_race']=scores['race']
         detail.update(bet)
+        changes = scores.get('advanced') or {}
+        blocked = changes.get('consultation', {}).get('blocked', ())
+        if changes:
+            if i in blocked:
+                raise ValueError('商量超出高级设置限制')
+            original = changes['original_pick']
+            if bet.get('final_bet'):
+                changes.update(selected=i, selected_action=names[i], terminal_override=True)
         return dict(**detail,turn=board['turn'],index=i,action=names[i],raw_index=original,raw_action=names[original],
                     strategy_id=self.strategy_id,variant=self.variant,applied_rule=self.rule,
-                    legal=[j for j,ok in enumerate(obs['mask']) if ok],
+                    legal=[j for j,ok in enumerate(obs['mask']) if ok and j not in blocked],
                     top3=[(x['action'],x['total']) for x in scores['choices'][:3]],
                     estimated_fields=estimates,inference_ms=round((perf_counter()-start)*1000,3),
                     sha256=self.digest,option=obs['options'].get(i),scores=scores,

@@ -87,7 +87,11 @@ public static class PacerConfigTransfer
         if (StrategyPackCatalog.IsSessionLaunch)
         {
             if (cleanBuild["recipe"]?["extra_options"] is JObject extra)
+            {
                 extra.Remove("uaf_strategy_id");
+                extra.Remove("extra_races");
+                UafAdvancedSettings.DropRaceSwitch(extra);
+            }
             foreach (var policy in cleanBuild.Descendants().OfType<JProperty>()
                          .Where(p => p.Name == "larc_policy")
                          .Select(p => p.Value).OfType<JObject>())

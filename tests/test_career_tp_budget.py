@@ -248,3 +248,165 @@ def test_early_refill_preserves_boundaries(tp, scope):
         with pytest.raises(tp.Hold):
             tp.handle(c,p)
     c.tap.assert_not_called()
+
+
+def _make_page_with_labels(entries):
+    from core.career_runtime.screen import Page
+    tokens = [
+        dict(text=text, confidence=.99, bbox=[x0, y - 16, x1, y + 16])
+        for text, x0, x1, y in entries
+    ]
+    return Page(None, {'tokens': tokens})
+
+
+@pytest.mark.parametrize('shortage', ['1', '15', '30'])
+def test_split_cn_tp_shortage_modal_budgeted_and_disabled(tp, monkeypatch, shortage):
+    from core.career_runtime.portrait import PortraitCareer
+    from core.auto_trainer import cut_tp_refill as reader, cut_restart_route as route
+    from core.auto_trainer import cut_condition_probe as probe
+    entries = [
+        ('确认', 320, 400, 390),
+        ('养成所需', 180, 310, 560),
+        ('训练值', 320, 420, 560),
+        ('还差', 430, 500, 560),
+        (shortage, 510, 550, 560),
+        ('是否进行回复?', 240, 480, 630),
+        ('否', 140, 220, 820),
+        ('回复', 480, 560, 820),
+    ]
+    page_obj = _make_page_with_labels(entries)
+    assert tp.is_tp_prompt(page_obj)
+
+    c, _ = run(tp)
+    c.state = {'checked_deck': True, 'entered': False}
+    c.tp_left = {'tp_items': 1, 'carrots': 0}
+    c.save = c.state.update
+    c.eyes = Mock()
+    c.dev = Mock()
+    c.eyes.scan.return_value = page_obj.info
+    # Budgeted: passes _read_page and recognize() returns open_tp_refill pointing at 回复.
+    checked = PortraitCareer.page(c)
+    assert tp.is_tp_prompt(checked)
+    monkeypatch.setattr(reader, '_foreground', lambda *_: None)
+    monkeypatch.setattr(probe, 'ocr_tokens', lambda *_: page_obj.info['tokens'])
+    monkeypatch.setattr(route, 'button_boxes', lambda _: [(430, 790, 180, 60)])
+    monkeypatch.setattr(route, 'visible_control', lambda *_: (520, 820))
+    recognized = tp.recognize(None, None, c.tp_left, {})
+    assert recognized == {'state': 'open_tp_refill', 'center': (520, 820)}
+
+    monkeypatch.setattr(tp, 'recognize', Mock(return_value=recognized))
+    assert tp.handle(c, checked)
+    assert c.tap.call_args.args == ('open_tp_refill', (520, 820))
+
+    # Disabled: raises Hold immediately with explicit TP message (not unrecognized page).
+    c.tp_left = tp.freeze(None)
+    with pytest.raises(tp.Hold) as err:
+        PortraitCareer.page(c)
+    assert type(err.value) is tp.Hold
+    assert 'TP' in str(err.value)
+
+
+def test_tp_prompt_resilient_to_ocr_typo_and_button_structure(tp):
+    typo_page = _make_page_with_labels([
+        ('确认', 320, 400, 390),
+        ('养成所需', 180, 310, 560),
+        ('训练值', 320, 420, 560),
+        ('还美', 430, 500, 560),
+        ('1', 510, 550, 560),
+        ('是否进行回复?', 240, 480, 630),
+        ('否', 140, 220, 820),
+        ('回复', 480, 560, 820),
+    ])
+    assert tp.is_tp_prompt(typo_page)
+
+    button_only_page = _make_page_with_labels([
+        ('确认', 320, 400, 390),
+        ('养成需要30训练值', 200, 520, 570),
+        ('否', 140, 220, 820),
+        ('回复', 480, 560, 820),
+    ])
+    assert tp.is_tp_prompt(button_only_page)
+
+    missing_shortage = _make_page_with_labels([
+        ('确认', 320, 400, 390),
+        ('训练值缺少12', 240, 480, 570),
+        ('否', 140, 220, 820),
+        ('确定', 480, 560, 820),
+    ])
+    assert tp.is_tp_prompt(missing_shortage)
+
+
+def test_tp_prompt_no_false_positives_and_keeps_hazard_guards(tp):
+    from core.career_runtime.portrait import PortraitCareer
+    from core.career_runtime.screen import Halt
+
+    final_confirm = _make_page_with_labels([
+        ('最终确认', 280, 440, 60),
+        ('消耗30训练值开始养成', 180, 540, 1020),
+        ('取消', 120, 260, 1180),
+        ('开始养成!', 440, 600, 1180),
+    ])
+    assert not tp.is_tp_prompt(final_confirm)
+
+    abandon = _make_page_with_labels([
+        ('放弃', 300, 420, 380),
+        ('放弃养成后', 220, 500, 560),
+        ('已消耗的训练值不会返还', 180, 540, 620),
+        ('取消', 120, 260, 840),
+        ('放弃', 440, 600, 840),
+    ])
+    assert not tp.is_tp_prompt(abandon)
+
+    hud_and_stamina_event = _make_page_with_labels([
+        ('TP 70/100', 240, 400, 40),
+        ('体力回复+20', 180, 420, 700),
+    ])
+    assert not tp.is_tp_prompt(hud_and_stamina_event)
+
+    c, _ = run(tp)
+    c.state = {'checked_deck': True, 'entered': False}
+    c.dev = Mock()
+    c.eyes = Mock()
+    for hazard in ('确认支付', '删除确认'):
+        danger_page = _make_page_with_labels([
+            ('确认', 320, 400, 390),
+            ('养成所需训练值还差1', 180, 540, 560),
+            (hazard, 240, 480, 640),
+            ('否', 140, 220, 820),
+            ('回复', 480, 560, 820),
+        ])
+        c.eyes.scan.return_value = danger_page.info
+        c.tp_left = {'tp_items': 1, 'carrots': 0}
+        with pytest.raises(Halt):
+            PortraitCareer.page(c)
+        c.tp_left = tp.freeze(None)
+        with pytest.raises(Halt):
+            PortraitCareer.page(c)
+
+
+@pytest.mark.parametrize("text", ["确认出售", "确认借用", "登录过期", "余额不足", "支付确认", "删除确认"])
+def test_shortage_does_not_absorb_other_dialogs(tp,text):
+    raw=f"训练值|{text}|还差1|是否进行回复?|取消|回复"
+    assert text in tp.strip_tp_prompt(raw)
+    assert not tp.is_tp_prompt(raw)
+    assert not tp.is_tp_prompt("TP|余额不足")
+
+
+def test_opening_unrecognized_message_includes_modal_snippet(tp):
+    from core.career_runtime.portrait import PortraitCareer
+
+    modal_page = _make_page_with_labels([
+        ('确认', 320, 400, 390),
+        ('某新活动说明', 220, 500, 560),
+        ('取消', 140, 220, 820),
+        ('确定', 480, 560, 820),
+    ])
+    assert PortraitCareer._opening_unrecognized_message(modal_page) == (
+        '开局页面未识别，请检查当前页面（当前弹窗：某新活动说明）'
+    )
+
+    plain_page = _make_page_with_labels([
+        ('背景画面', 100, 240, 200),
+        ('按钮', 400, 500, 1100),
+    ])
+    assert PortraitCareer._opening_unrecognized_message(plain_page) == '开局页面未识别，请检查当前页面'

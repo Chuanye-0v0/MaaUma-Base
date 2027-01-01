@@ -244,12 +244,16 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                 updateNote.Name=prefix+"UafNewStrategyNote";
                 updateNote.IsVisible=!string.IsNullOrEmpty(updateNote.Text);
                 Border? ptSection=null;
+                UafAdvancedEditor? uafAdvanced=null;
+                Expander? advancedPanel=null;
                 strategyCombo.SelectionChanged+=(_,_)=>{
                     if(strategyCombo.SelectedIndex<0||strategyCombo.SelectedIndex>=choices.Length)return;
                     var picked=choices[strategyCombo.SelectedIndex];
                     updateNote.Text=UafRunOptions.StrategyUpdateHint(parent,picked.Id);
                     updateNote.IsVisible=!string.IsNullOrEmpty(updateNote.Text);
                     options["uaf_strategy_id"]=picked.Id;
+                    uafAdvanced?.StrategyChanged(picked.Id);
+                    if(advancedPanel!=null)advancedPanel.IsVisible=UafAdvancedSettings.Supports(picked.Id);
                     if(ptSection!=null)ptSection.IsVisible=picked.Id==UafRunOptions.AceN1;
                     strategyNote.IsVisible=true;
                     strategyNote.Text=(parent?"":"常规育成   ·   "+picked.Id+"   ·   ")+"保存后下次开局生效";
@@ -261,7 +265,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                     var savedPt=UafRunOptions.ReadPtSettings(options);
                     var ptSlider=new Slider{
                         Name=prefix+"UafPtWeight",
-                        Minimum=0.0,Maximum=2.0,TickFrequency=0.1,
+                        Minimum=0.0,Maximum=4.0,TickFrequency=0.1,
                         IsSnapToTickEnabled=true,
                         Value=Math.Round(savedPt.Weight,1),
                         HorizontalAlignment=HorizontalAlignment.Stretch
@@ -273,10 +277,11 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                     {
                         var pt=UafRunOptions.ReadPtSettings(options);
                         ptValueLabel.Text=$"{pt.Weight:0.0###} · {pt.Caption}";
+                        uafAdvanced?.Refresh();
                     }
                     ptSlider.PropertyChanged+=(_,change)=>{
                         if(change.Property!=Avalonia.Controls.Primitives.RangeBase.ValueProperty)return;
-                        var v=Math.Round(Math.Clamp(ptSlider.Value,0.0,2.0),1);
+                        var v=Math.Round(Math.Clamp(ptSlider.Value,0.0,4.0),1);
                         if(v<=0.0)options.Remove("pt_weight");
                         else options["pt_weight"]=v;
                         UpdatePtLabel();
@@ -350,6 +355,7 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                             Children={
                                 ptHeader,
                                 ptSlider,
+                                Note("超过 2.0 只会加强自主加赛，可能放弃更好的训练。与加赛倾向取较高值。"),
                                 ptTargetRow,
                                 ptTargetErr,
                                 extraRaceBox
@@ -358,6 +364,13 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                     };
                     PacerPolishTheme.Bind(ptSection,Border.BorderBrushProperty,PacerPolishTheme.Line);
                     goalsBody.Children.Add(ptSection);
+                }
+                if(kind=="career")
+                {
+                    uafAdvanced=new UafAdvancedEditor(options,currentId,prefix,Emit);
+                    advancedPanel=SettingsExpander(prefix+"UafAdvanced","策略微调",uafAdvanced,gutter:true);
+                    advancedPanel.IsVisible=UafAdvancedSettings.Supports(currentId);
+                    goalsBody.Children.Add(advancedPanel);
                 }
                 Children.Add(SettingsCard(prefix+"GoalsCard",goalsBody));
                 Children.Add(SettingsCard(prefix+"TargetCourseCard",TargetCourse(options,prefix)));
@@ -468,21 +481,10 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
         if(section is "cycle")
         {
             var cycleStack=new StackPanel{Spacing=12};
-            cycleStack.Children.Add(Heading("本轮安排"));
+            cycleStack.Children.Add(Heading("开局准备"));
             var Uaf=(string?)document["scenario_id"]=="uaf";
-            var modeGuideText = node["ss_sieve"] is JObject
-                ? "当前模式「SS筛局循环（旧版）」：第1年末未达指定五人SS次数自动放弃重开。"
-                : hasAceCycle
-                    ? "当前模式「筛选后养」：统一支持首年SS前筛、训练失败重开、多节点杀马线与终局属性/适性验货；门槛与预算仅对本培养方案生效。"
-                    : kind == "cut" && (postCutContinueCareer || downstreamCareer != null)
-                        ? "当前模式「刷切 · 出切后同局养完」：确认出切后自动停机；点确认继续即沿用同一套培养方案自动养完。"
-                        : kind == "cut"
-                            ? "当前模式「刷切 · 出切停机保留」：按下方刷切条件与预算重开；确认出切后直接停机并保留该局。"
-                            : "当前模式「自动育成」：接管已有凯旋门育成或按当前培养方案开新局并养完（支持多节点胡度/条件监控，未达标仅暂停保留）。";
-            var modeGuide=Note("设置本模式的育成次数、续养条件与人工停点。");
+            var modeGuide=Note(Uaf?"设置本轮局数、开局补给和人工交接。补给上限按本轮累计。":"设置育成次数与人工交接日期。");
             modeGuide.Name=prefix+"ModeGuideBanner";
-            if(Uaf)modeGuide.Text="优先使用现有 TP 和自有种马。未确认结算或触发暂停时不会继续开局。";
-            ToolTip.SetTip(modeGuide,Uaf?"补体按本轮预算执行。重赛按本局的闹钟设置执行。":modeGuideText+"\n恢复官方策略不会改动连开局数、停点计划与预算设置。");
             cycleStack.Children.Add(modeGuide);
             if(useExtraCycle&&extraCycleControl!=null)
             {
@@ -547,9 +549,6 @@ public sealed partial class UmaWorkflowRunConfigurationEditor : StackPanel
                     Note("默认关闭。仅在局内执行非消费操作后，画面连续 30 秒完全静止，才会在原模拟器中重启游戏并尝试接回本局。每局最多一次。涉及账号、扣费或操作结果未确认时仍会暂停。")
                 }});
             }
-            if(kind=="cut")cycleStack.Children.Add(ContinuationSettings(settings,true,prefix,ordinary:true));
-            else if(hasAceCycle)cycleStack.Children.Add(ContinuationSettings(options,true,prefix,ordinary:true,aceCycle:true));
-            else if(kind=="career")cycleStack.Children.Add(ContinuationSettings(options,false,prefix,ordinary:true,aceCycle:false));
             if(kind=="career") {
                 var thresholdStart=dirtyFieldDots.Count;
                 var limits=new WrapPanel{Children={

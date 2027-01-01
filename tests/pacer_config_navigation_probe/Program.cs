@@ -565,12 +565,21 @@ if(args.Contains("--uaf-race-styles") || args.Contains("--uaf-events") || args.C
         void LayoutEvents(){Dispatcher.UIThread.RunJobs();eventWindow.UpdateLayout();}
         T E<T>(string name) where T:Control=>tabsHost.GetLogicalDescendants().OfType<T>().Single(c=>c.Name==name);
         LayoutEvents();
+        void EventTab(int tab){
+            E<Button>("EventRouteTab"+tab).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            LayoutEvents();
+        }
+        Check(E<Control>("EventDeckDensity").IsEffectivelyVisible,"Card routes open first");
+        EventTab(2);
+        Check(E<Control>("EventExtraPractice").IsEffectivelyVisible && E<Control>("EventMealEnabled").IsEffectivelyVisible &&
+            !E<Control>("LarcSpecialEvents").IsEffectivelyVisible && !E<Control>("EventInlineWithCard").IsEffectivelyVisible &&
+            !E<Control>("MeiUnlockGamble").IsEffectivelyVisible,"UAF common events only");
+        EventTab(3);
         var eventMode=E<ComboBox>("EventSkillHintMode");
         var keepHints=E<CheckBox>("EventPreserveTargets");
         var startBreak=E<ComboBox>("EventTargetBreakChainFrom");
-        Check(modifiedPrefs==null && eventMode.IsEffectivelyVisible && keepHints.IsEffectivelyVisible && startBreak.IsEffectivelyVisible &&
-            !E<Control>("LarcSpecialEvents").IsEffectivelyVisible && !E<Control>("EventInlineWithCard").IsEffectivelyVisible &&
-            !E<Control>("MeiUnlockGamble").IsEffectivelyVisible,"UAF shows only supported controls without writing an old draft");
+        Check(modifiedPrefs==null && eventMode.IsEffectivelyVisible && keepHints.IsEffectivelyVisible && startBreak.IsEffectivelyVisible,
+            "UAF shows only supported controls without writing an old draft");
         Check(!startBreak.IsEnabled && !startBreak.Items.Cast<string>().Any(x=>x.Contains("远征")||x.Contains("首凯")),"UAF break dates are scenario-neutral");
         eventMode.SelectedIndex=1; LayoutEvents();
         Check(E<Control>("EventHintListFields").IsEffectivelyVisible && (string?)modeDraft?["mode"]=="list","Event list mode visible");
@@ -582,8 +591,11 @@ if(args.Contains("--uaf-race-styles") || args.Contains("--uaf-events") || args.C
               (string?)modifiedPrefs?["target_skill_break_chain_from"]=="off" &&
               (string?)modifiedPrefs?["target_skills"]?[0]=="cn-db:210301","UAF editor writes target settings and retains UAF skill IDs");
         Scenario(true); LayoutEvents();
-        Check(E<Control>("LarcSpecialEvents").IsEffectivelyVisible && E<Control>("EventMilePreset").IsEffectivelyVisible &&
+        Check(E<Control>("EventMilePreset").IsEffectivelyVisible &&
             startBreak.Items.Cast<string>().Any(x=>x.Contains("首凯")),"L'Arc event controls restored when switching back");
+        EventTab(2);
+        Check(E<Control>("LarcSpecialEvents").IsEffectivelyVisible && !E<Control>("EventExtraPractice").IsEffectivelyVisible,
+            "L'Arc common events restored when switching back");
         eventWindow.Close();
         return;
     }
@@ -790,6 +802,125 @@ if(args.Contains("--n1-pt"))
     var packet=(JObject)method.Invoke(null,[reopenedPt,"127.0.0.1:65535",false,"离线",root])!;
     Check((string?)packet["strategy_id"]=="uaf.n1l.reserve" && (double?)packet["pt_weight"]==2 &&
           (int?)packet["pt_target"]==4000 && (bool?)packet["extra_races"]==true,"N1 launch projection without runtime");
+    if(args.Contains("--uaf-advanced"))
+    {
+        const string key=ptPrefix+"UafAdvanced";
+        var fold=Find<Expander>(key);
+        Check(!fold.IsExpanded && packet["uaf_advanced"]==null,"advanced settings default to collapsed and omitted");
+        var frozen=packet.ToString();
+        fold.IsExpanded=true;Flush();
+        var advanceTabs=Find<TabControl>(key+"_Tabs");
+        void PageAt(int index){advanceTabs.SelectedIndex=index;Flush();}
+        var limits=Find<ComboBox>(key+"_max_per_turn");
+        Check(limits.SelectedIndex==2 && !Find<Button>(key+"_Reset").IsEnabled,"opening does not create settings");
+        limits.SelectedIndex=1;
+        Find<CheckBox>(key+"_allow_double_311").IsChecked=false;
+        Find<ComboBox>(key+"_reserve").SelectedIndex=1;
+        PageAt(1);
+        Find<NumericUpDown>(key+"_camp_red").Value=1.2m;
+        Find<NumericUpDown>(key+"_senior_red_heat").Value=1.1m;
+        PageAt(2);
+        Find<NumericUpDown>(key+"_ryoka").Value=1.2m;
+        Find<ComboBox>(key+"_camp_target").SelectedIndex=80;
+        PageAt(3);
+        Check(!Find<CheckBox>(key+"_enabled").IsVisible && Find<StackPanel>(key+"_RaceFields").IsEnabled,
+            "N1 uses only the existing Pt switch");
+        weight.Value=0;target.Text="";Flush();
+        Check(!Find<StackPanel>(key+"_RaceFields").IsEnabled,"N1 still requires a Pt priority or goal");
+        weight.Value=2;target.Text="4000";Flush();
+        Find<CheckBox>(key+"_G3").IsChecked=false;
+        Find<CheckBox>(key+"_allow_consecutive").IsChecked=false;
+        Find<ComboBox>(key+"_max_extra").SelectedIndex=4;
+        Find<ComboBox>(key+"_min_gap").SelectedIndex=4;
+        Find<NumericUpDown>(key+"_aggressiveness").Value=1.15m;Flush();
+        JObject Project(JObject doc,bool parent=false)=>(JObject)method.Invoke(null,[doc,"127.0.0.1:65535",parent,"离线",root])!;
+        JObject Saved()
+        {
+            var copy=(JObject)build.DeepClone();
+            UmaWorkflowLibraryModel.CaptureV2(copy,"direct_career",library.ReadSelectedDocument());
+            return JObject.Parse(copy.ToString());
+        }
+        JObject Reopen(JObject copy)=>UmaWorkflowLibraryModel.CompileV2(copy,"direct_career");
+        var saved=Saved();
+        var reopened=Reopen(saved);
+        var ace=Project(reopened);
+        var settings=ace["uaf_advanced"]!;
+        Check((int?)settings.SelectToken("consultation.max_per_turn")==1 &&
+              (bool?)settings.SelectToken("consultation.allow_double_311")==false &&
+              (decimal?)settings.SelectToken("color.camp_red")==1.2m &&
+              (int?)settings.SelectToken("energy.camp_target")==80 &&
+              (int?)settings.SelectToken("race.max_extra")==3 &&
+              (decimal?)settings.SelectToken("race.aggressiveness")==1.15m &&
+              (bool?)settings.SelectToken("race.allow_consecutive")==false &&
+              settings.SelectToken("race.allowed_grades")!.Count()==2 && settings.SelectToken("race.enabled")==null,
+              "all four groups persist and reach the launch request");
+        JObject ExportImport(JObject copy)
+        {
+            var json=PacerConfigTransfer.CreateExportEnvelope(copy).ToString();
+            var tpl=PacerConfigTransfer.ExtractBuildsFromJson(json).Single();
+            return UmaWorkflowLibraryModel.CreateBuildFromTemplate(tpl,"离线导入",null);
+        }
+        Check(JToken.DeepEquals(Project(Reopen(ExportImport(saved)))["uaf_advanced"],settings),
+              "template import and export keep the settings");
+        var intensity=Find<NumericUpDown>(key+"_aggressiveness");
+        Check(weight.Maximum==4 && intensity.Maximum==4 && weight.Minimum==0 && intensity.Minimum==0,
+              "Pt and elective bounds match");
+        weight.Value=4;intensity.Value=4;Flush();
+        var highDoc=Reopen(ExportImport(Saved()));
+        var highRequest=Project(highDoc);
+        Check((double?)highRequest["pt_weight"]==4 &&
+              (decimal?)highRequest.SelectToken("uaf_advanced.race.aggressiveness")==4 &&
+              (bool?)highRequest["extra_races"]==true && (int?)highRequest["pt_target"]==4000,
+              "both 4.0 values survive save, export, import and launch projection");
+        intensity.Value=0;Flush();
+        Check((decimal?)Project(Reopen(Saved())).SelectToken("uaf_advanced.race.aggressiveness")==0,
+              "explicit zero survives at maximum Pt priority");
+        weight.Value=3.7;intensity.Value=2.65m;extra.IsChecked=false;Flush();
+        var disabled=Project(Reopen(ExportImport(Saved())));
+        Check(disabled["extra_races"]==null && (double?)disabled["pt_weight"]==3.7 &&
+              (decimal?)disabled.SelectToken("uaf_advanced.race.aggressiveness")==2.65m,
+              "raising a priority never enables a disabled switch");
+        weight.Value=2;intensity.Value=4;extra.IsChecked=true;Flush();
+        var samples=new JArray(highRequest);
+        picker.SelectedIndex=0;Flush();
+        advanceTabs=Find<TabControl>(key+"_Tabs");PageAt(3);
+        var other=Project(library.ReadSelectedDocument());
+        Check(Find<CheckBox>(key+"_enabled").IsVisible && !Find<StackPanel>(key+"_RaceFields").IsEnabled &&
+              other["extra_races"]==null && other.SelectToken("uaf_advanced.race.enabled")==null,
+              "an N1 switch cannot authorize other strategies");
+        Find<CheckBox>(key+"_enabled").IsChecked=true;Flush();
+        var r3=Project(Reopen(ExportImport(Saved())));
+        Check((bool?)r3.SelectToken("uaf_advanced.race.enabled")==true &&
+              (decimal?)r3.SelectToken("uaf_advanced.race.aggressiveness")==4,
+              "explicit regular elective switch and high priority survive transfer");
+        samples.Add(r3);
+        picker.SelectedIndex=1;Flush();
+        Check(Project(library.ReadSelectedDocument()).SelectToken("uaf_advanced.race.enabled")==null,
+              "changing the active strategy clears elective permission");
+        foreach(var sid in new[]{"uaf.r3.vote","uaf.w2.regular","uaf.r5.reserve","uaf.n1p0.gauge_ue"})
+        {
+            var d=(JObject)highDoc.DeepClone();
+            var o=(JObject)d.SelectToken("policies.default.career_options")!;
+            o["uaf_strategy_id"]=sid;
+            o["uaf_advanced"]!["race"]!["enabled"]=true;
+            var projected=Project(d,sid=="uaf.n1p0.gauge_ue");
+            Check((string?)projected["strategy_id"]==sid && (bool?)projected.SelectToken("uaf_advanced.race.enabled")==true &&
+                  (decimal?)projected.SelectToken("uaf_advanced.race.aggressiveness")==4 &&
+                  projected["extra_races"]==null && projected["pt_weight"]==null,"separate elective request for "+sid);
+            samples.Add(projected);
+        }
+        var broken=(JObject)reopened.DeepClone();
+        broken.SelectToken(configPath+"uaf_advanced.energy")!["camp_target"]=121;
+        bool rejected=false;
+        try { Project(broken); } catch(TargetInvocationException ex) when(ex.InnerException is InvalidDataException) { rejected=true; }
+        Check(rejected,"out-of-range values rejected before launch");
+        picker.SelectedIndex=titles.IndexOf("战马 N1");Flush();
+        Click(key+"_Reset");
+        var restored=Project(library.ReadSelectedDocument());
+        Check(JToken.DeepEquals(restored,packet) && frozen==packet.ToString() &&
+            saved.SelectToken("recipe.extra_options.uaf_advanced")!=null,"reset leaves Pt, targets, other plans and existing requests alone");
+        File.WriteAllText(Path.Combine(output,"uaf-requests.json"),samples.ToString());
+    }
     window.Close();
     return;
 }

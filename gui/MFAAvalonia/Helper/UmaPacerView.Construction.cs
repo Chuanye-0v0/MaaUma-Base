@@ -328,7 +328,12 @@ public sealed partial class UmaPacerView
         var buttons = footerButtons = new WrapPanel { Name="PacerFooterButtons",Orientation = Orientation.Horizontal,
             HorizontalAlignment=HorizontalAlignment.Stretch };
         if(pacerCenter){buttons.Children.Add(resumeWorkflowSnapshot);buttons.Children.Add(manualUafFinish);buttons.Children.Add(resumeRecord);buttons.Children.Add(continueFound);buttons.Children.Add(resumeManualHandoff);}
-        buttons.Children.Add(start); buttons.Children.Add(pause); buttons.Children.Add(stop);
+        buttons.Children.Add(start);
+        if(pacerCenter)buttons.Children.Add(afterHome);
+        buttons.Children.Add(pause);buttons.Children.Add(stop);
+        if(pacerCenter)buttons.Children.Add(endUaf);
+        afterHome.Click+=(_,_)=>ToggleHomePause();
+        endUaf.Click+=async (_,_)=>await EndRunningSeries();
         resumeRecord.Click+=async(_,_)=>await ResumeSavedCareer();
         continueFound.Click+=async(_,_)=>await ContinueFoundCareer();
         resumeManualHandoff.Click+=async(_,_)=>await ResumeManualHandoff();
@@ -358,7 +363,7 @@ public sealed partial class UmaPacerView
             title.IsVisible=false;root.Children.Add(title);
             root.Children.Add(BuildOverviewStatusCard(buttons));
             root.RowDefinitions=new("Auto,0,*,0");
-            root.Margin=new Thickness(24,12,24,12);
+            root.Margin=new Thickness(24,20,24,14);
         } else bottom.Children.Add(buttons);
         hint.MaxLines=2;
         hint.TextTrimming=TextTrimming.CharacterEllipsis;

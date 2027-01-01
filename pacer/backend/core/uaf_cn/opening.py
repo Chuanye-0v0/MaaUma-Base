@@ -35,7 +35,8 @@ def ready_to_spend(p, plan):
             and p.has(re.escape(plan['name']),290,443) and p.has('^开始养成!?$',1120,1235,392)
             and bright_green(p.im,517,1181)):
         return False
-    if p.has(r'宝石|购买|支付|回复训练值|训练值不足|确认放弃|使用道具'):
+    from ..career_runtime.tp import is_tp_prompt
+    if p.has(r'宝石|购买|支付|回复训练值|训练值不足|确认放弃|使用道具') or is_tp_prompt(p):
         return False
     if vivid(p.im,(49,929,106,985),23,86) > .012:
         return False

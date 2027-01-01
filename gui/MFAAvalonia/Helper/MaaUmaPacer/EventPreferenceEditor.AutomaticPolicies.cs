@@ -27,6 +27,7 @@ public sealed partial class EventPreferenceEditor
     {
         if (useLarcEvents == enabled) return;
         useLarcEvents = enabled;
+        if(mealBox!=null)mealBox.IsVisible=!enabled;
         foreach (var control in larcEventControls) control.IsVisible = enabled;
         RenderHints();
         // The keys are shared. Leave scenario-specific milestones out of UAF.

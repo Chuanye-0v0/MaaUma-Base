@@ -96,6 +96,38 @@ def _safe_recovery(text):
         and not re.search(r'[-−ー]\d|长胖|不擅长训练|皮肤异常|夜不能寐|失败时', s) for s in branches)
 
 
+def _other_card_hints(event, state, targets):
+    """Find independent hint routes, never count a future hint as learned."""
+    card = _locked_card(event, state)
+    if not card or len(targets) < 2:
+        return set()
+    others = {str(c['card_id']) for c in state['locked_deck']} - {card}
+    library = _support_library()
+    covered = set()
+    for skill in targets:
+        for offer in library.by_skill.get(skill, ()):
+            if offer['support_card_id'] not in others:
+                continue
+            source = library.events[offer['event_id']]
+            chain = library.chains.get(source.get('chain_id'), {})
+            ids = chain.get('event_ids') or []
+            if (chain.get('kind') != 'continuous' or chain.get('card_id') != offer['support_card_id']
+                    or not ids or ids[-1] != source['event_id'] or source.get('is_choice')
+                    or source.get('usable_for_action') is False or len(source['options']) != 1):
+                continue
+            # A branch that can break early is not a dependable second route.
+            if any(not library.events[k]['options'] or
+                   any(o.get('chain_transition') != 'continue' for o in library.events[k]['options'])
+                   for k in ids[:-1]):
+                continue
+            branches = source['options'][0].get('branches')
+            if branches and all(any(s.get('skill_id') == skill and s.get('operation') == 'hint'
+                                    for s in branch['skills']) for branch in branches):
+                covered.add(skill)
+                break
+    return covered
+
+
 def route_advice(event, texts, prefs, state, run_id):
     """Give direct hint weights and advisory route ranks for an already matched event."""
     if not event or not prefs or not (prefs.get('target_skills') or prefs.get('ignored_skills')):
@@ -132,7 +164,9 @@ def route_advice(event, texts, prefs, state, run_id):
     day = target_skill_break_chain_day(prefs.get('target_skill_break_chain_from'))
     turn = state.get('turn')
     late = day == 0 or (day is not None and type(turn) is int and turn >= day)
-    return dict(rows=rows, targets=targets, protect=bool(paths), late=late)
+    direct = {skill for row in rows for skill in row['direct']}
+    alternate = _other_card_hints(event, state, direct) if paths and len(direct) > 1 else set()
+    return dict(rows=rows, targets=targets, protect=bool(paths), late=late, alternate=sorted(alternate))
 
 
 def preferred_options(advice, allowed, texts, hp, cap):
@@ -140,6 +174,13 @@ def preferred_options(advice, allowed, texts, hp, cap):
     if not advice['protect']:
         return allowed
     rows, targets = advice['rows'], advice['targets']
+    # Resolve competing one-for-one hints before the ordinary recovery tie-break.
+    alternate = advice.get('alternate')
+    if alternate and allowed and all(len(rows[i]['direct']) == 1 for i in allowed):
+        unique = [i for i in allowed if rows[i]['direct'][0] not in alternate]
+        if len(unique) == 1 and len(allowed) > 1:
+            advice['reason'] = '优先其他卡无法提供的目标提示'
+            return unique
     def ranks(field):
         return {i:(len(rows[i][field]), tuple(-targets.index(s) for s in rows[i][field])) for i in allowed}
     priority = ranks('direct') if advice['late'] else {}

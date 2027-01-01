@@ -373,7 +373,7 @@ def _terminal_confirmation_open(root, batch, turn_id, endpoint):
             or worker.get("endpoint") != endpoint
             or worker.get("stage") not in ("learning_pending", "verify_terminal", "complete")):
         return False
-    for name in ("selection", "selection_forward"):
+    for name in ("selection", "selection_forward", "selection_forward_after_reset_run"):
         cart = batch / "transaction" / name
         receipt = read(cart / "purchase_preflight.json")
         if (receipt.get("mode") == "live" and receipt.get("execute") is True
@@ -568,6 +568,8 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                 argv.extend(["--prior-identity-json", json.dumps(identity, ensure_ascii=False)])
             if retry_balance is not None:
                 argv.extend(["--expected-unspent-points",str(retry_balance)])
+            if retry_balance is not None or report.get("selection_retry_batches"):
+                argv.append("--no-cart-retry")
             if pending_return is not None:
                 argv.append("--resume-confirmed-return")
             if readonly_recovery is not None and not identity_retry:
@@ -646,9 +648,7 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                 report["batches"].append(str(worker_path))
             if (child_code or worker.get("ok") is not True or worker.get("stage") != "complete"):
                 safe_unconfirmed = (
-                    worker.get("purchase_executed") is False
-                    and worker.get("confirmation_opened") is False
-                    and worker.get("returned_after_unconfirmed_selection") is True
+                    _pt_unchanged_safe(worker)
                     and "race_skill_confirmation_not_opened" in str(worker.get("reason", ""))
                 )
                 if safe_unconfirmed:
@@ -665,6 +665,10 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                     else:
                         mismatched_id = None
                     retries = report.setdefault("selection_retry_batches", [])
+                    if worker.get("selection_fallback_mode") == "cart_reset_forward_scroll":
+                        retries.append({"batch": str(worker_path), "retry_action": "cart_reset_forward_scroll",
+                                        "selection_result": worker.get("selection_reverse_failed")})
+                        _atomic_write_json(destination, report)
                     repeated_mismatch = mismatched_id is not None and any(
                         isinstance(entry, dict) and (
                             entry.get("mismatched_skill_id") == mismatched_id

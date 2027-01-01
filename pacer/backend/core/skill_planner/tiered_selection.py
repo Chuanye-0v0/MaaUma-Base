@@ -152,6 +152,10 @@ class SelectionPasses:
                 if (green_quota["enabled"] or green_quota["spillover_enabled"]) and self._is_green_skill(sid):
                     continue
                 rating, exclusion = self.cand_ratings[sid], self.cand_exclusions[sid]
+                if (self.spend_down and self.planner_policy.get("filter_marginal_ranks")
+                        and self.cm.marginal_rank_only(self.masters[sid], self.target, self.inputs, self.evaluate)):
+                    self.decisions[sid]["reason"] = "marginal_rank_for_style"
+                    continue
                 if targetless_parent_spend:
                     if self._is_negative_or_debuff(sid):
                         self.decisions[sid]["reason"] = "negative_or_debuff_skipped"

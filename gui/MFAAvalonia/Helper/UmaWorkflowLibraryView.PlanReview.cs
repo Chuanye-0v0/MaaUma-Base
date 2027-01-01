@@ -44,6 +44,9 @@ public sealed partial class UmaWorkflowLibraryView
             if(lastBet!=null)items.Add(new("末练冒险",lastBet+" · 最高 50%",2));
             if(!parent && UafRunOptions.StrategyId(false,opt)==UafRunOptions.AceN1)
                 items.Add(new("Pt 优先度",UafRunOptions.ReadPtSettings(opt).Summary(),1));
+            var uafDetails=UafAdvancedSettings.Describe(opt,UafRunOptions.StrategyId(parent,opt));
+            if(uafDetails.Length>0)
+                items.Add(new("策略微调",string.Join("、",uafDetails.Select(line=>line.Split(' ')[0])),1,uafDetails));
         }
         var eq=EquipmentText(setup);
         var pos=eq.LastIndexOf(" · ",StringComparison.Ordinal);

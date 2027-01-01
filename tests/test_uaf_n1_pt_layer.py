@@ -125,7 +125,7 @@ def test_profile_for_pt_fields_validation_and_legacy_defaults():
     for bad in (
         {"pt_weight": True},
         {"pt_weight": -0.1},
-        {"pt_weight": 2.1},
+        {"pt_weight": 4.1},
         {"pt_weight": float("nan")},
         {"pt_target": True},
         {"pt_target": 999},

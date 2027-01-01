@@ -665,6 +665,17 @@ def test_fan_shortfall_dialog_and_resume_to_recommended_preop(tmp_path):
     assert h.state["race"]["phase"]=="submitted" and h._clock_category()=="other"
 
 
+@pytest.mark.parametrize("suitable,expected",[(True,"京都初级锦标赛"),(False,"石楠花奖")])
+def test_fan_shortfall_best_partial_reward_beats_recommended_preop(tmp_path,suitable,expected):
+    h=_shortfall_host(tmp_path)
+    p=_shortfall_list(suitable)
+    replace={"获得3000名粉丝":"获得5000名粉丝","1,679人":"3,999人","1,321人":"1,001人",
+             "G1":"GIII","朝日杯":"京都初级锦标赛","未来锦标赛":"","+7,000人":"+3,300人"}
+    p.labels=[(replace.get(t,t),x,y) for t,x,y in p.labels if replace.get(t,t)]
+    assert h.race_screen(p)
+    assert h.state["race"]["name"]==expected
+
+
 def test_fan_shortfall_list_prefers_suitable_covering_alternative(tmp_path):
     h=_shortfall_host(tmp_path)
     sheet=_shortfall_list(True)

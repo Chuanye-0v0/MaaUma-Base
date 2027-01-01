@@ -551,6 +551,17 @@ def _recheck_option(eyes, before, after, points, fresh, old_names, fresh_names):
     return None
 
 
+def _meal_by_gap(plan,known,opts,hp,cap):
+    gap=plan.get('meal_gap')
+    if (type(gap) is not int or not 0<=gap<=120 or type(hp) is not int
+            or type(cap) is not int or not 0<=hp<=cap or cap<=0):
+        return None
+    from ..uaf_n1p0_parent.meal import standard_meal
+    if not standard_meal((known or {}).get('story_id'),opts):
+        return None
+    return int(cap-hp>=gap)
+
+
 def _manual_option(plan, known, names):
     key = str(known['story_id']) if known else ('809044004' if _ryoka_unlock(known, names) else None)
     if not key:
@@ -866,6 +877,8 @@ class Events:
         idx=0
         if forced:
             idx,source=forced-1,acu_source or ('针灸 · 默认拒绝' if forced==5 and acupuncture_title([title]) else '方案指定')
+        elif (extra and len(points)==2 and self.plan.get('uaf_extra_practice') in (1,2)):
+            idx,source=self.plan['uaf_extra_practice']-1,'追加的自主训练 · 方案指定'
         elif extra:
             # The cached value predates this training. A dark, unsettled cost
             # segment can also make the previous full bar look current.
@@ -923,7 +936,11 @@ class Events:
                     source+=' · '+choice_reason(advice,idx)
                 # A forced choice, extra training and unlock events take precedence above.
                 meal_strategy = _MEAL_STRATEGIES.get(self.plan.get('strategy_id'))
-                if self.plan.get('mode')=='parent' and meal_strategy:
+                override=_meal_by_gap(self.plan,known,opts,hp,cap)
+                if override is not None:
+                    idx=override
+                    source='吃饭 · 按方案体力缺口'
+                elif self.plan.get('mode')=='parent' and meal_strategy:
                     meal=self.policy.engine.choose_meal(
                         story_id=(known or {}).get('story_id'), effects=opts, vitality=hp, capacity=cap,
                         turn=self.state.get('turn'), pending=self.state.get('pending'), race_turns=race_turns,

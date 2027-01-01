@@ -607,7 +607,7 @@ public sealed partial class UmaPacerView
         return sample;
     }
 
-    private (int Count, double Score, double? RecentDelta) ComputeUafRunLuck(string roundDir, int[]? winsOverride = null)
+    private (int Count, double Score, double? RecentDelta) ComputeUafRunLuck(string roundDir, int[]? winsOverride = null, List<(int Turn,double Value)>? curve=null)
     {
         if (string.IsNullOrEmpty(roundDir) || !Directory.Exists(roundDir))
             return (0, 0.0, null);
@@ -697,6 +697,7 @@ public sealed partial class UmaPacerView
             double z = 0.65 * zRb + 0.38 * zSyn + 0.35 * zCol + 0.18 * zPres
                 + 0.38 * zRisk + 0.30 * zRyoka + 0.38 * zWins;
             scores.Add(Math.Round(30.0 * Math.Tanh(z / 2.35), 1));
+            curve?.Add((sample.Turn+1,scores[^1]));
         }
 
         double latest = scores[^1];
@@ -790,7 +791,8 @@ public sealed partial class UmaPacerView
         var today = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         EnsureUafDailyLuckLoaded(today);
 
-        var (scoredCount, score, recentDelta) = ComputeUafRunLuck(roundDir, wins);
+        liveScores.Clear();
+        var (scoredCount, score, recentDelta) = ComputeUafRunLuck(roundDir, wins,liveScores);
         if (scoredCount >= 5 && !string.IsNullOrEmpty(roundDir))
         {
             if (ApplyUafDailyExtrema(UafDailyRunId(roundDir), scoredCount, score))

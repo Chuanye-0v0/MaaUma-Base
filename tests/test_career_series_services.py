@@ -179,6 +179,24 @@ def test_parent_budget_never_inherits_from_regular_or_manual(api):
     with pytest.raises(api.Hold):
         api.factors.freeze_factor_plan(dict(mode='parent',finish='skip',factor_plan=p))
 
+def test_pause_after_home_retains_remaining_rounds(api,tmp_path):
+    def play(path,plan,fresh,n):
+        assert n==1
+        (tmp_path/'pause-after-1.flag').write_text('user')
+        return home(api,path,plan)
+    owner=fake_series(api,tmp_path,play)
+    def check():
+        if (tmp_path/'pause.flag').exists():
+            raise api.Hold('paused')
+    owner.log.check=check
+    with pytest.raises(api.Hold,match='paused'):
+        api.series.drive_series(owner)
+    assert owner.current()['completed']==1 and owner.current()['started']==1
+    assert not (tmp_path/'pause-after-1.flag').exists()
+    assert not (tmp_path/'round-0002').exists()
+    assert api.series.unfinished(tmp_path)
+
+
 def test_stop_after_home_never_begins_another_run(api,tmp_path):
     def play(path,plan,fresh,n):
         assert n==1

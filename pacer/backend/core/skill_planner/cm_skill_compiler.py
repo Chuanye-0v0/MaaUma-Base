@@ -304,10 +304,10 @@ def _static_status(atoms, inputs, evaluate):
     return evaluate({"all": [term for term in atoms if term["variable"] in _STATIC]}, inputs)
 
 
-def _rank_quality(atoms, style, evaluate, *, field_size=9):
+def _rank_overlap(atoms, style, evaluate, *, field_size=9):
     terms = [term for term in atoms if term["variable"] in {"order", "order_rate"}]
     if not terms:
-        return 1.
+        return 1, 1
     size = field_size if field_size in {9, 12} else 9
     # Percentage boundaries are converted to rank boundaries for the active field size.
     terms = [dict(term, variable="order", value=max(1, int(term["value"] * size / 100 + .5)))
@@ -315,9 +315,34 @@ def _rank_quality(atoms, style, evaluate, *, field_size=9):
     style_map = _STYLE_RANKS_12 if size == 12 else _STYLE_RANKS
     ranks = style_map.get(style, tuple(range(1, size + 1)))
     matched = sum(evaluate({"all": terms}, {"order": rank}) is True for rank in ranks)
+    return matched, len(ranks)
+
+
+def _rank_quality(atoms, style, evaluate, *, field_size=9):
+    matched, size = _rank_overlap(atoms, style, evaluate, field_size=field_size)
+    if size == 1:
+        return 1.
     if matched == 0:
         return 0.
-    return .45 + .55 * matched / len(ranks) if style in style_map else .45 + .25 * matched / size
+    return .45 + (.55 if style in _STYLE_RANKS else .25) * matched / size
+
+
+def marginal_rank_only(master, target, inputs, evaluate):
+    """Only for unlisted fillers. Keep any viable, broadly usable alternative."""
+    style = target.get("style")
+    if style not in _STYLE_RANKS:
+        return False
+    viable = False
+    for branch in master.get("activation_branches", ()):
+        for terms, pre in product(_alternatives(branch.get("condition_ast", {})),
+                                  _alternatives(branch.get("precondition_ast", {}))):
+            if _static_status(terms + pre, inputs, evaluate) is not True:
+                continue
+            viable = True
+            count, size = _rank_overlap(terms, style, evaluate, field_size=target.get("field_size", 9))
+            if count * 3 > size:
+                return False
+    return viable
 
 
 _PHASE_EVENTS = {"phase": (0., 1.), "phase_random": (0., 1.),

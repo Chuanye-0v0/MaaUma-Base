@@ -52,7 +52,8 @@ public sealed partial class EventPreferenceEditor:Expander
         choicesBody.Children.Remove(automaticSection);
         automaticSection.Content=null;
         Content=null;
-        return (choicesBody,automaticBody,sharedStatus);
+        if (routeHolder!=null && automaticBody.Parent==null)routeHolder.Children.Add(automaticBody);
+        return (choicesBody,new Border{IsVisible=false},sharedStatus);
     }
 
     public EventPreferenceEditor(string root,IUmaPacerBridge bridge,Action<string> message,bool collapseAfterSave=true)
@@ -68,6 +69,7 @@ public sealed partial class EventPreferenceEditor:Expander
         saveState.Bind(TextBlock.ForegroundProperty,new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SukiLowText"));
         path=Path.Combine(PacerRoot,"portable_config.json");
         saved=ReadPortablePreferences();
+        ReadMeal(saved);
         rules=saved.Obj("manual_choices")?.DeepClone() as JObject ?? new JObject();
         knownEvents=new Dictionary<string,JObject>(StringComparer.Ordinal);
         localCardNames=new Dictionary<string,string>(StringComparer.Ordinal);
@@ -179,7 +181,7 @@ public sealed partial class EventPreferenceEditor:Expander
         }
         var needleControls=new Grid {ColumnDefinitions=new("*,Auto"),ColumnSpacing=8};
         needleControls.Children.Add(needleCombo);Grid.SetColumn(needle,1);needleControls.Children.Add(needle);
-        var needleRow=SettingRow("庸医扎针",needleControls,"安心针灸的选项；如需组合条件，可打开规则明细。");
+        var needleRow=SettingRow("选择方式",needleControls,"安心针灸的选项；如需组合条件，可打开规则明细。");
         needle.HorizontalAlignment=HorizontalAlignment.Right;
         meiGamble.HorizontalAlignment=HorizontalAlignment.Right;
         var meiRow=SettingRow("旧版黄帽冒险",meiGamble,"关闭后请保存，原方案的体力阈值将保留。");
@@ -190,11 +192,10 @@ public sealed partial class EventPreferenceEditor:Expander
         var larcSpecial=new StackPanel {Name="LarcSpecialEvents",Spacing=9,Children={
             withCard,meiSection}};
         var special=new StackPanel {Name="SharedSpecialEvents",Spacing=9,Children={
-            SectionHeading("特殊事件"),needleRow,larcSpecial,Divider()}};
+            new Expander{Name="NeedleFold",Header="庸医扎针",Content=needleRow,HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch},larcSpecial}};
         larcEventControls.AddRange(new Control[]{larcSpecial,withCard,preset});
-        var guardCard=PacerPolishTheme.Card(new StackPanel {Spacing=9,Children={
-            special,SectionHeading("自动取舍"),conserve,preserve,breakChainRow}},14);
-        guardCard.Name="EventInlineGuardsCard";guardCard.VerticalAlignment=VerticalAlignment.Top;
+
+
 
         var tips=PacerPolishTheme.TextBlock("你的事件指定优先于自动策略 ⓘ",13,PacerPolishTheme.Sub);
         ToolTip.SetTip(tips,"选“自动选择”可取消该事件的指定；选项收益仅供参考，保存后对后续事件生效。");
@@ -205,21 +206,9 @@ public sealed partial class EventPreferenceEditor:Expander
             new ScrollViewer {Name="EventResultRowsScroll",Content=results,MaxHeight=560,
                 HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}}},14);
         eventListCard.Name="EventListCard";eventListCard.VerticalAlignment=VerticalAlignment.Top;
-        var inlineRulesGrid=new Grid {Name="EventInlineRulesGrid",ColumnDefinitions=new("1.3*,*"),ColumnSpacing=12,RowSpacing=12};
-        var eventColumn = new StackPanel { Spacing = 12, Children = { eventListCard } };
-        inlineRulesGrid.Children.Add(eventColumn);
-        Grid.SetColumn(guardCard,1);inlineRulesGrid.Children.Add(guardCard);
-        bool? lastInlineNarrow=null;
-        inlineRulesGrid.SizeChanged+=(_,_)=>{
-            var w=inlineRulesGrid.Bounds.Width;
-            if(w<=0)return;
-            var narrow=PacerLayoutGuard.NextNarrow(w,790,lastInlineNarrow,24);
-            if(lastInlineNarrow==narrow)return;
-            lastInlineNarrow=narrow;
-            inlineRulesGrid.ColumnDefinitions=new(narrow?"*":"1.3*,*");
-            inlineRulesGrid.RowDefinitions=new(narrow?"Auto,Auto":"Auto");
-            Grid.SetColumn(guardCard,narrow?0:1);Grid.SetRow(guardCard,narrow?1:0);
-        };
+        var routeRules=new StackPanel {Spacing=9,Children={SectionHeading("技能路线"),conserve,preserve,breakChainRow}};
+        var sharedEvents=new StackPanel {Spacing=10,Children={SectionHeading("通用事件"),special,MealControls()}};
+        var manualRules=new StackPanel{Spacing=9,Children={eventListCard}};
 
         targets.SetValues(saved?["target_skills"]);ignored.SetValues(saved?["ignored_skills"]);
 
@@ -255,14 +244,14 @@ public sealed partial class EventPreferenceEditor:Expander
         var ignoredCardStack=new StackPanel {Spacing=10,Children={ignoredHeader,ignoredConflictBanner,ignored}};
         var ignoredCard=PacerPolishTheme.Card(ignoredCardStack,16);
         ignoredCard.Name="EventIgnoredSkillsCard";
-        automaticBody=BuildHintSettings(eventColumn,priorityCard,ignoredCard);
+        automaticBody=BuildHintSettings(routeRules,priorityCard,ignoredCard);
         automaticSection=new Expander {Name="EventAutomaticPreferences",Header="未指定事件时的自动取舍（可选）",Content=automaticBody};
         buttons=new WrapPanel {Orientation=Orientation.Horizontal};save.Margin=new Thickness(0,0,8,4);buttons.Children.Add(save);
         polishSaveVisibility=value=>{save.IsVisible=buttons.IsVisible=!value;saveState.IsVisible=!value||HasSaveFeedbackError;};
         sharedStatus.Children.Add(buttons);sharedStatus.Children.Add(saveState);
         var body=choicesBody=new StackPanel {Name="EventChoicesBody",Spacing=12};
         PacerPolishTheme.Install(body);PacerPolishTheme.Install(automaticBody);
-        body.Children.Add(inlineRulesGrid);
+        body.Children.Add(BuildEventNavigation(manualRules,sharedEvents,routeRules));
         body.Children.Add(sharedStatus);body.Children.Add(automaticSection);Content=body;
         savedForm=CaptureForm();
         polishDirtyReader=()=>{var form=CaptureForm();return form.Properties().Where(prop=>!JToken.DeepEquals(prop.Value,savedForm[prop.Name])).Select(prop=>prop.Name).ToArray();};

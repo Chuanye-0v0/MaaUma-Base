@@ -37,6 +37,7 @@ internal sealed class UafRunOptions
             (<= 0.6, _) => "轻度",
             (<= 1.2, _) => "标准推荐",
             (<= 1.7, _) => "强偏",
+            (> 2, _) => ExtraRaces ? "强化加赛" : "加赛关闭，训练按 2.0",
             _ => "极致"
         };
         public string Summary()
@@ -45,6 +46,7 @@ internal sealed class UafRunOptions
             if(Weight>0)parts.Add($"权重 {Weight:0.0###}");
             if(Target is int target)parts.Add($"目标 {target} Pt" + (Weight==0?"（自动调节）":""));
             if(ExtraRaces)parts.Add(Inactive?"加赛未生效":"自主加赛");
+            if(Weight>2)parts.Add("训练按 2.0，超出部分仅加赛");
             return parts.Count>0?string.Join(" · ",parts):"原版默认";
         }
     }
@@ -52,7 +54,7 @@ internal sealed class UafRunOptions
     {
         var w=options["pt_weight"]?.Type is JTokenType.Float or JTokenType.Integer ? (double)options["pt_weight"]! : 0;
         var target=options["pt_target"]?.Type==JTokenType.Integer ? (long)options["pt_target"]! : 0;
-        return new(w is >0 and <=2 ? Math.Round(w,4) : 0,
+        return new(w is >0 and <=4 ? Math.Round(w,4) : 0,
             target is >=1000 and <=6000 ? (int)target : null,options["extra_races"]?.Type==JTokenType.Boolean && (bool)options["extra_races"]!);
     }
     // scripts/build.py extracts literal IDs here. Keep frozen versions out of the menu.
@@ -412,6 +414,9 @@ internal sealed class UafRunOptions
             ["evolution_policy"]=config.SelectToken("arc_policy.evolution_policy")?.DeepClone(),
             ["skill_target"]=config.SelectToken("arc_policy.final_target")?.DeepClone()
         };
+        if (request["skill_target"] is JObject visibleTarget)
+            foreach(var prop in visibleTarget.Properties().ToList())
+                if(prop.Name is not ("distance_type" or "style" or "field_size"))prop.Remove();
         if (UmaCustomRaceCalendarEditor.NormalizeRunningStyle(config.Str("running_style")) is string style)
             request["running_style"] = style;
         if (config["race_running_styles"] is JObject styles)
@@ -449,13 +454,15 @@ internal sealed class UafRunOptions
             request["owned_ids"]=new JArray(ordered.Select(c=>Number(c,"card_id")));
         }
         request["target"]=new JArray(TargetValues(config,parent));
-        if(!parent)
+        if(!parent && SelectedStrategy.Id==AceN1)
         {
             var pt=ReadPtSettings(config);
             if(pt.Weight>0)request["pt_weight"]=pt.Weight;
             if(pt.Target is int targetPt)request["pt_target"]=targetPt;
             if(pt.ExtraRaces)request["extra_races"]=true;
         }
+        var advanced=UafAdvancedSettings.ForRequest(config,SelectedStrategy.Id);
+        if(advanced.HasValues)request[UafAdvancedSettings.Key]=advanced;
         CareerRunSettings.Apply(config,request,careers);
         return request;
     }
