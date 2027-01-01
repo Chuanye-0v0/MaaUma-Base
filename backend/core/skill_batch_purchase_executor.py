@@ -99,6 +99,7 @@ class SkillBatchPurchaseExecutor:
         post_state: Mapping[str, Any] | None = None
         last_items: list[Mapping[str, Any]] | None = None
         for group_index, raw_group in enumerate(page_groups):
+            self._last_failure_diag = None
             if not isinstance(raw_group, Mapping):
                 return self._result('page_group_invalid')
             page_index = raw_group.get('page_index')
@@ -154,12 +155,17 @@ class SkillBatchPurchaseExecutor:
                     elif nudge_exc is not None:
                         return self._result(nudge_err or 'page_swipe_failed', exc=nudge_exc)
                     else:
+                        # A synthetic missing id starts alignment only. Never
+                        # attribute a capture failure to the group's first skill.
+                        if nudge_err and not nudge_err.startswith('planned_row_identity_mismatch:'):
+                            return self._result(nudge_err)
                         return self._result('fresh_page_capture_failed')
                 else:
                     return self._result(error)
             assert state is not None
             base_error = self._validate_page_base(state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_cost)
             if base_error:
+                original_diag = self._last_failure_diag
                 recovered_base_error = self._validate_page_base(state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_after)
                 recovered_selected_error = self._validate_selected_group(state, items, selected_after=selected_after, cumulative_cost=cumulative_after)
                 if recovered_base_error is None and recovered_selected_error is None:
@@ -169,6 +175,7 @@ class SkillBatchPurchaseExecutor:
                     recovered = True
                     self._persist_checkpoint(status='page_recovered', page_index=page_index, pending_group_ids=())
                 else:
+                    self._last_failure_diag = original_diag
                     return self._result(base_error)
             if not recovered:
                 rows, row_error = self._validate_planned_rows(state, items)
@@ -193,11 +200,11 @@ class SkillBatchPurchaseExecutor:
                     time.sleep(0.6)
                     retry_state, retry_err = self._fresh_page(active_ids)
                     if not retry_err and retry_state is not None:
-                        if self._validate_page_base(retry_state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_cost) is None:
-                            retry_rows, retry_row_err = self._validate_planned_rows(retry_state, items)
-                            if retry_row_err is None:
-                                state = retry_state
-                                rows, row_error = retry_rows, None
+                        retry_base_error = self._validate_page_base(retry_state, expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_cost)
+                        if retry_base_error:
+                            return self._result(retry_base_error)
+                        state = retry_state
+                        rows, row_error = self._validate_planned_rows(state, items)
                 if row_error and row_error.startswith('planned_row_identity_mismatch:') and callable(getattr(self.adapter, 'nudge_scroll', None)):
                     nudge_state, nudge_rows, nudge_err, nudge_exc = self._recover_missing_planned_rows(
                         items=items,
@@ -444,6 +451,7 @@ class SkillBatchPurchaseExecutor:
         return total
 
     def _fresh_page(self, active_ids: tuple[str, ...]) -> tuple[Mapping[str, Any] | None, str | None]:
+        self._last_fresh_page_error_detail = None
         for attempt in range(MAX_FRESH_PAGE_READS):
             duplicate = False
             try:
@@ -483,8 +491,7 @@ class SkillBatchPurchaseExecutor:
         if state.get('current_skill_points') != expected_current_skill_points:
             obs_pt = state.get('current_skill_points')
             self._last_failure_diag = {
-                **(self._last_failure_diag or {}),
-                'stage': (self._last_failure_diag or {}).get('stage', 'page_base_check'),
+                'stage': 'page_base_check',
                 'expected_pt': expected_current_skill_points if type(expected_current_skill_points) is int else None,
                 'observed_pt': obs_pt if type(obs_pt) is int else None,
             }
@@ -507,6 +514,10 @@ class SkillBatchPurchaseExecutor:
             action_id = str(item['action_id'])
             matches = rows_by_id.get(action_id, [])
             if len(matches) != 1:
+                self._last_failure_diag = {
+                    'stage': 'pre_tap_row_check',
+                    'error_detail': 'target_row_ambiguous' if matches else 'target_row_missing',
+                }
                 return (None, f'planned_row_identity_mismatch:{action_id}')
             row = matches[0]
             if row.get('observed_final_cost') != item.get('display_cost'):
@@ -553,7 +564,20 @@ class SkillBatchPurchaseExecutor:
         return self._swipe_count + (extra if type(extra) is int and extra >= 0 else 0)
 
     def _result(self, reason: str, *, confirmation_opened: bool=False, exc: Exception | None=None) -> SkillBatchExecutionResult:
-        diag = dict(self._last_failure_diag) if isinstance(self._last_failure_diag, dict) else None
+        # Probes can see pre-animation Pt and then succeed. Those numbers do
+        # not describe a later missing row or an unrelated capture failure.
+        diag = None
+        if reason == 'current_skill_points_drift' and self._last_failure_diag:
+            diag = dict(self._last_failure_diag)
+        elif reason.startswith('planned_row_'):
+            diag = {'stage': 'pre_tap_row_check'}
+            if (reason.startswith('planned_row_identity_mismatch:')
+                    and (self._last_failure_diag or {}).get('stage') == 'pre_tap_row_check'):
+                diag.update(self._last_failure_diag)
+        elif reason == 'fresh_page_capture_failed':
+            diag = {'stage': 'capture'}
+            if self._last_fresh_page_error_detail in _RECOVERABLE_ALIGNMENT_CAPTURE_ERRORS:
+                diag['error_detail'] = self._last_fresh_page_error_detail.replace(' ', '_')
         return SkillBatchExecutionResult(stop_reason=reason, selected_action_ids=tuple((action for action in self.plan.get('selected_action_ids', []) if action in self._selected)), remaining_action_ids=self._remaining_actions(), confirmation_opened=confirmation_opened, tap_count=self._tap_count, swipe_count=self._total_swipe_count(), error_type=None if exc is None else type(exc).__name__, error_detail=None if exc is None else str(exc), failure_diagnostics=diag)
 
     def _recover_missing_planned_rows(
@@ -574,7 +598,21 @@ class SkillBatchPurchaseExecutor:
             (not primary_reverse, 200),
             (not primary_reverse, 200),
         )
+        measure = getattr(self.adapter, 'reviewed_row_nudge', None) if reverse_traversal else None
+        pending_capture_error = False
         for nudge_reverse, travel_px in schedule:
+            # A scan row near the top can now be below the viewport. Prefer
+            # measured text displacement within the existing four gestures.
+            motion = None
+            if callable(measure):
+                try:
+                    motion = measure(items=items)
+                except (OSError, ValueError, RuntimeError):
+                    pass  # Unavailable reference: retain the old search.
+            if pending_capture_error and motion is None:
+                return (None, None, 'fresh_page_capture_failed', None)
+            if motion is not None:
+                nudge_reverse, travel_px = motion
             try:
                 nudge_ok = self.adapter.nudge_scroll(reverse=nudge_reverse, travel_px=travel_px)
             except Exception as exc:
@@ -585,8 +623,15 @@ class SkillBatchPurchaseExecutor:
             nudge_state, nudge_err = self._fresh_page(active_ids)
             if nudge_err == 'frame_sha_replayed':
                 continue
+            if (motion is not None and nudge_err == 'fresh_page_capture_failed'
+                    and self._last_fresh_page_error_detail in _RECOVERABLE_ALIGNMENT_CAPTURE_ERRORS):
+                # A shift larger than one gesture can still clip a group.
+                # Require a new measured displacement for a second gesture.
+                pending_capture_error = True
+                continue
             if nudge_err or nudge_state is None:
                 return (None, None, nudge_err or 'fresh_page_capture_failed', None)
+            pending_capture_error = False
             nudge_base_err = self._validate_page_base(
                 nudge_state,
                 expected_current_skill_points=int(self.plan['initial_skill_points']) - cumulative_cost,
@@ -598,7 +643,8 @@ class SkillBatchPurchaseExecutor:
                 return (nudge_state, nudge_rows, None, None)
             if not nudge_row_err.startswith('planned_row_identity_mismatch:'):
                 return (None, None, nudge_row_err, None)
-        return (None, None, initial_row_error, None)
+            initial_row_error = nudge_row_err
+        return (None, None, 'fresh_page_capture_failed' if pending_capture_error else initial_row_error, None)
 
     def _recalibrate_after_nudge(
         self,

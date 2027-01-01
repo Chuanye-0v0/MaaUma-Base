@@ -126,6 +126,8 @@ def transition_pending(action, before, after):
         return not after.get('plan_race_selected')
     if action.startswith('plan_year_') and after['page'] == 'plan_calendar':
         return after.get('plan_year') != int(action.rsplit('_', 1)[1])
+    if action in ('plan_cancel_read', 'plan_confirm_read') and after['page'] == 'plan_read_confirm':
+        return True
     if action in PLAN_ACTION_PAGES and after['page'] == before['page']:
         return False
     if action.startswith('inspect_trainee_') and after['page'] == 'trainee':
@@ -186,6 +188,10 @@ def authorize_action(action, observed, context):
     if action in PLAN_ACTION_PAGES:
         if 'plant_options' not in context or context.get('start_submitted'):
             raise RuntimeError('plan_preparation_not_authorized')
+        if action in ('plan_cancel_read', 'plan_confirm_read'):
+            from core.autonomous_training.plant_plan import read_prompt_action
+            if action != read_prompt_action(observed, context) or action not in observed['actions']:
+                raise RuntimeError('plan_read_not_authorized')
         if action == 'plan_accept_overwrite' and (not context['plant_options']['overwrite_plan']):
             raise RuntimeError('plan_overwrite_not_authorized')
         if action == 'plan_accept_overwrite' and observed.get('plan_overwrite_slot') != context['plant_options']['save_slot']:

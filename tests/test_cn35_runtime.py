@@ -65,6 +65,104 @@ def test_plan_text(heading,body):
     assert r['page']=='plan_loaded' and set(r['actions'])=={'plan_dismiss_loaded'}
 
 
+
+def _read_prompt(count=24):
+    # Native OCR boxes transcribed from a Chinese read-confirmation dialog.
+    tokens = [tok('“我的参赛计划”读取确认',365,413,375),
+              tok('确定要读取“我的参赛计划”吗？',355,730,353),
+              tok('取消',201,835,81),tok('确定',518,835,81),tok('预约数',182,642,59)]
+    if count is not None:
+        tokens.append(tok(str(count),262,642,45))
+    return tokens
+
+
+def test_unrequested_plan_prompt_is_cancelled_only_during_setup(monkeypatch):
+    monkeypatch.setenv('UMA_PUBLIC_ENDPOINT', EP)
+    from core.autonomous_training import live, runner
+    ctx = dict(mode='start', plant_options=plant_plan.validate({}))
+    item = dict(page='unknown', actions={})
+    plant_plan.enrich(item, IMG, _read_prompt(), ctx)
+    assert item['page'] == 'plan_read_confirm'
+    act = runner.choose_action('start', item, ctx)
+    assert act == 'plan_cancel_read'
+    assert item['actions'][act]['point'] == [201,835]
+    assert not ctx.get('plan_restart')
+    live.authorize_action(act, item, ctx)
+    for before in ('continue_support','select_autonomous','continue_autonomous_tutorial','plan_edit'):
+        assert item['page'] in runner.NEXT_PAGES[before]
+    assert 'final_autonomous' in runner.NEXT_PAGES[act]
+    assert live.transition_pending(act, item, item)
+    with pytest.raises(RuntimeError):
+        live.authorize_action('plan_confirm_read', item, ctx)
+    for settings in (dict(mode='harvest'), dict(start_submitted=True)):
+        with pytest.raises(RuntimeError):
+            live.authorize_action(act, item, dict(ctx, **settings))
+    # Closing an unsolicited prompt may leave the game's calendar underneath.
+    calendar = dict(page='plan_calendar', actions={'plan_close_calendar': {}})
+    plant_plan.after_action(act, calendar, ctx)
+    assert runner.choose_action('start', calendar, ctx) == 'plan_close_calendar'
+    final = dict(page='final_autonomous', scenario_id='arc', actions={'plan_cancel_final': {}})
+    assert runner.choose_action('start', final, ctx) == 'plan_cancel_final'
+    assert not ctx.get('verified_scenario') and not ctx.get('start_submitted')
+
+    # An in-flight support choice remains bound across the same prompt.
+    from core.autonomous_training import plant_support
+    ctx = dict(mode='start', plant_options=plant_plan.validate({}), verified_scenario='arc',
+               support_options={'deck_index': 2})
+    plant_support.after_action('continue_support', {'support_deck_index':2}, item, ctx)
+    assert ctx['verified_support']['deck'] == 2
+    plant_plan.after_action(act, calendar, ctx)
+    assert runner.choose_action('start', calendar, ctx) == 'plan_close_calendar'
+    assert plant_plan.choose(final, ctx) is None and not ctx.get('plan_restart')
+
+
+@pytest.mark.parametrize('cached', [False, True])
+def test_explicit_plan_read_requires_bound_slot_and_matching_count(cached, monkeypatch):
+    monkeypatch.setenv('UMA_PUBLIC_ENDPOINT', EP)
+    from core.autonomous_training import live, runner
+    options = plant_plan.validate(dict(plan_source='local' if cached else 'account',
+                                        save_slot=4, plan_slot=2))
+    slot = 4 if cached else 2
+    ctx = dict(mode='start', plant_options=options, plan_cached=cached,
+               verified_scenario='arc', plan_phase='loading_slot')
+    select = 'plan_enable_'+str(slot)
+    before = dict(page='plan_slots', plan_slots=[dict(number=slot,count=24)],
+                  actions={select:dict(slot=slot,count=24)})
+    def prompt(n):
+        obs = dict(page='unknown', actions={})
+        plant_plan.enrich(obs, IMG, _read_prompt(n), ctx)
+        return obs
+    item = prompt(24)
+    assert runner.choose_action('start', before, ctx) == select
+    assert 'plan_read_confirm' in runner.NEXT_PAGES[select]
+    with pytest.raises(RuntimeError):
+        live.authorize_action('plan_confirm_read', item, ctx)
+    plant_plan.after_action(select, item, ctx, before=before)
+    act = runner.choose_action('start', item, ctx)
+    assert act == 'plan_confirm_read' and item['actions'][act]['point'] == [518,835]
+    live.authorize_action(act, item, ctx)
+    for count in (None, 0, 23):
+        with pytest.raises(RuntimeError):
+            live.authorize_action(act, prompt(count), ctx)
+    with pytest.raises(RuntimeError):
+        live.authorize_action(act, item, dict(ctx, plan_read_request=(slot+1,24)))
+    assert 'plan_loaded' in runner.NEXT_PAGES[act]
+    plant_plan.after_action(act, dict(page='plan_loaded'), ctx)
+    assert ctx['plan_phase']=='slot_done'
+    with pytest.raises(RuntimeError):
+        live.authorize_action(act, item, ctx)
+
+
+def test_plan_prompt_does_not_match_unrelated_confirmation_or_overwrite():
+    ctx = dict(mode='start',plant_options=plant_plan.validate({}))
+    for bad in ('确定要覆盖“我的参赛计划”吗？','确定要读取其他数据吗？','确定要购买吗？'):
+        tokens = _read_prompt()
+        tokens[1]['text'] = bad
+        obs = dict(page='unknown',actions={})
+        plant_plan.enrich(obs,IMG,tokens,ctx)
+        assert obs['page']=='unknown' and not obs['actions']
+
+
 def obsolete():
     return [tok('养成数据删除确认',360,394),tok('养成功能维护前的养成数据无法继续使用，',360,549),
             tok('请删除该养成数据。',360,605),tok('取消',200,860),tok('删除数据',520,860)]

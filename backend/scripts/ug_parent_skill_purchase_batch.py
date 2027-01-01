@@ -246,27 +246,43 @@ class _LiveBatchAdapter:
         self._last_skill_points = None
         self._rewound_to_top = False
 
-    def align_reviewed_page(self, *, items, expected_points):
-        """Restore forward list alignment before parsing the group, without selecting.
-
-        Accept only this transaction's recorded inventory page. The driver
-        still has to parse and verify every live row and the exact balance.
-        """
-        from core.skill_scroll import reviewed_list_displacement, MAX_SKILL_NUDGE_PX
+    def _reviewed_page_template(self, items):
+        """Read only the scan for this group in the current transaction."""
         import cv2
         import numpy as np
-        if (not items or self._reverse_shifts is not None or
-                not callable(getattr(self.adb,'swipe_skill_nudge',None))):
-            return 0
         folder = self.screenshot_dir.resolve().parents[1]/'prepare'/'capture'
         paths = {item.get('source_page') for item in items}
         if len(paths)!=1 or not isinstance(items[0].get('source_page'),str):
-            return 0
+            return None
         source = Path(items[0]['source_page']).resolve()
         if (source.parent!=folder or not source.name.startswith('page_')
                 or source.suffix!='.png' or not source.is_file()):
+            return None
+        try:
+            data = np.frombuffer(source.read_bytes(), dtype=np.uint8)
+            return cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+        except (OSError, cv2.error):
+            return None
+
+    def reviewed_row_nudge(self, *, items):
+        """Use the failed reverse read only for movement, never as tap evidence."""
+        from core.skill_scroll import reviewed_list_displacement, MAX_SKILL_NUDGE_PX
+        if self._reverse_shifts is None or self._reverse_anchor_image is None:
+            return None
+        dy = reviewed_list_displacement(self._reviewed_page_template(items), self._reverse_anchor_image)
+        if dy is None or abs(dy) <= 19:
+            return None
+        return dy < 0, min(MAX_SKILL_NUDGE_PX, max(12, round(abs(dy) / self._reverse_gain)))
+
+    def align_reviewed_page(self, *, items, expected_points):
+        """Restore forward alignment. The driver still verifies every live row and Pt."""
+        from core.skill_scroll import reviewed_list_displacement, MAX_SKILL_NUDGE_PX
+        if (not items or self._reverse_shifts is not None or
+                not callable(getattr(self.adb,'swipe_skill_nudge',None))):
             return 0
-        template = cv2.imdecode(np.frombuffer(source.read_bytes(),dtype=np.uint8),cv2.IMREAD_COLOR)
+        template = self._reviewed_page_template(items)
+        if template is None:
+            return 0
         # Let inertia settle. Only a motion observed *before* a plus tap may
         # be corrected. A post-tap read must never issue another gesture.
         time.sleep(.22)

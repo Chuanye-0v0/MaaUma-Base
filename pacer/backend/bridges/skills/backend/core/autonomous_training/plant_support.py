@@ -592,7 +592,7 @@ def after_action(action, before, after, context):
         context['support_refreshes'] = context.get('support_refreshes', 0) + 1
         context['support_scrolls'] = 0
     elif action == 'continue_support':
-        if after['page'] not in ('final_confirm', 'final_autonomous', 'autonomous_tutorial'):
+        if after['page'] not in ('final_confirm', 'final_autonomous', 'autonomous_tutorial', 'plan_read_confirm'):
             raise RuntimeError('support_continue_unverified')
         index = before.get('support_deck_index')
         context['verified_support'] = dict(options=dict(context['support_options']), deck=index, deck_basis=before.get('support_deck_index_basis') if index is not None else 'current_deck_without_index', borrowed_support=before.get('borrowed_support'), source_frame_sha256=before.get('frame_sha256'))

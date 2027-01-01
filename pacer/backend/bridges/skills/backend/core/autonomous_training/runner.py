@@ -339,6 +339,8 @@ from core.autonomous_training.plant_plan import NEXT_PAGES as PLAN_NEXT_PAGES
 NEXT_PAGES.update(PLAN_NEXT_PAGES)
 from core.autonomous_training.plant_support import NEXT_PAGES as SUPPORT_NEXT_PAGES, SEARCH_ACTION_LIMITS
 NEXT_PAGES.update(SUPPORT_NEXT_PAGES)
+for _entry in ('continue_support', 'select_autonomous', 'continue_autonomous_tutorial'):
+    NEXT_PAGES[_entry].add('plan_read_confirm')
 
 def record_setup_selection(action, before, context):
     """Update only setup choices established at the source of a forward transition."""
@@ -483,7 +485,7 @@ class AutonomousRunner:
                 limit = 12 if action == 'history_scroll' else 6 if action in ('scenario_next', 'scroll_exams', 'scroll_exams_up', 'scroll_trainees', 'scroll_trainees_up', 'continue_skill_tutorial', 'continue_exam_tutorial') else 3
                 if context.get('required_variant') and (action.startswith('inspect_trainee_') or action in ('scroll_trainees', 'scroll_trainees_up')):
                     limit = 40
-                if action in PLAN_NEXT_PAGES:
+                if action in PLAN_NEXT_PAGES and action not in ('plan_confirm_read', 'plan_cancel_read'):
                     limit = 32
                 if action in SUPPORT_NEXT_PAGES:
                     limit = SEARCH_ACTION_LIMITS.get(action, 24)
@@ -523,7 +525,7 @@ class AutonomousRunner:
                     if self.stop.is_set():
                         raise RuntimeError('operator_stop')
                     receipt['observation'] = reobserve_once(receipt['observation'], context, self.device.capture, action)
-                    after_action(action, receipt['observation'], context)
+                    after_action(action, receipt['observation'], context, before=observed)
                     if context.get('plan_empty') and (not context.get('plan_empty_reported')):
                         self.emit(dict(type='progress', message='账号计划槽位为空，保留当前剧本默认赛程继续'))
                         context['plan_empty_reported'] = True

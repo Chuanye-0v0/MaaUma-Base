@@ -314,15 +314,17 @@ class TestSkillScrollOverlapHardeningAndDegradation(unittest.TestCase):
             sys.modules.update(saved_modules)
             sys.path[:] = saved_path
 
-    def test_measure_skill_overlap_accepts_shift_420_and_rejects_470_both_copies(self) -> None:
+    def test_measure_skill_overlap_respects_current_short_gesture_both_copies(self) -> None:
+        before_378, after_378 = self._make_distinct_skill_frames(378)
         before_420, after_420 = self._make_distinct_skill_frames(420)
         before_470, after_470 = self._make_distinct_skill_frames(470)
         for tag, root in (("main", self._REPO / "backend"), ("pacer", self._PACER_SKILLS_BRIDGE / "backend")):
             def check():
                 import core.skill_scroll as ss
-                self.assertEqual(ss.MAX_SKILL_OVERLAP_SHIFT, 450, tag)
-                ok = ss.measure_skill_overlap(before_420, after_420)
-                self.assertTrue(ok.get("verified"), f"{tag}: shift=420 failed: {ok}")
+                self.assertEqual(ss.MAX_SKILL_OVERLAP_SHIFT, 378, tag)
+                ok = ss.measure_skill_overlap(before_378, after_378)
+                self.assertTrue(ok.get("verified"), f"{tag}: shift=378 failed: {ok}")
+                self.assertFalse(ss.measure_skill_overlap(before_420, after_420).get("verified"), tag)
                 bad = ss.measure_skill_overlap(before_470, after_470)
                 self.assertFalse(bad.get("verified"), f"{tag}: shift=470 should fail: {bad}")
             self._run_with_root(root, check)
@@ -379,9 +381,9 @@ class TestSkillScrollOverlapHardeningAndDegradation(unittest.TestCase):
                     clipped = row("热度升", "在赛事中期进行名次争夺时", None,
                                   20, 3, [30, 945, 690, 1029], rarity="gold", confidence=0.9569)
                     full = row("热度升", "在赛事中期进行名次争夺时 速度提升<泥地>", 252,
-                               21, 0, [30, 545, 690, 710], rarity="gold", confidence=0.9495)
+                               21, 0, [30, 585, 690, 750], rarity="gold", confidence=0.9495)
                     lower = row("人气股", "在赛事中期进行名次争夺时 速度略微提升<泥地>", 126,
-                                21, 1, [30, 730, 690, 895], rarity="normal", confidence=0.957)
+                                21, 1, [30, 770, 690, 935], rarity="normal", confidence=0.957)
                     merged = parser.deduplicate_skill_entries([clipped, full, lower])
                     self.assertEqual(len(merged), 2)
                     self.assertEqual(merged[0]["cost"], 252)
@@ -431,6 +433,9 @@ class TestSkillScrollOverlapHardeningAndDegradation(unittest.TestCase):
                     nonadjacent = copy.deepcopy(full)
                     nonadjacent["source_evidence"][0]["page_index"] = 22
                     self.assertIn("row_partially_visible", parser.deduplicate_skill_entries([clipped, nonadjacent])[0]["unknown_reason"])
+                    beyond_overlap = copy.deepcopy(full)
+                    beyond_overlap["source_evidence"][0]["normalized_row_bbox"] = [30, 545, 690, 710]
+                    self.assertIn("row_partially_visible", parser.deduplicate_skill_entries([clipped, beyond_overlap])[0]["unknown_reason"])
                     different = {**full, "name": "别的技能"}
                     self.assertEqual(len(parser.deduplicate_skill_entries([clipped, different])), 2)
 

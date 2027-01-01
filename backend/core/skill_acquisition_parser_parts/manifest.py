@@ -64,9 +64,7 @@ def _bottom_clip_followed_by_full_row(parser, partial: dict[str, Any], complete:
         return False
     if parser._entry_has_complete_row(partial):
         return False
-    rarity = partial.get('rarity')
-    full_rarity = complete.get('rarity')
-    if rarity not in (None, 'unknown') and full_rarity not in (None, 'unknown') and rarity != full_rarity:
+    if _rarity_conflict(partial, complete):
         return False
     for left in partial.get('source_evidence', []):
         box = left.get('normalized_row_bbox')
@@ -151,10 +149,15 @@ def _entry_overlaps_bottom_toolbar(entry: dict[str, Any]) -> bool:
 
 
 def _occluded_agrees_with_clean(parser, occluded: dict[str, Any], clean: dict[str, Any]) -> bool:
-    occluded_by_toolbar = _entry_overlaps_bottom_toolbar(occluded) and not _entry_overlaps_bottom_toolbar(clean)
-    partial_or_occluded = not parser._entry_has_complete_row(occluded) or occluded_by_toolbar
-    if not partial_or_occluded:
+    if not parser._entry_has_complete_row(occluded):
+        # A fragment lacks independent evidence for the hidden text and
+        # controls. The more permissive toolbar comparison is for whole rows.
         return parser._partial_agrees_with_complete(occluded, clean)
+    occluded_by_toolbar = _entry_overlaps_bottom_toolbar(occluded) and not _entry_overlaps_bottom_toolbar(clean)
+    if not occluded_by_toolbar:
+        return parser._partial_agrees_with_complete(occluded, clean)
+    if _rarity_conflict(occluded, clean):
+        return False
     for field in ('name', 'description', 'cost', 'hint_level', 'discount_percent'):
         occ_val = parser._entry_field_value(occluded, field)
         clean_val = parser._entry_field_value(clean, field)
@@ -189,16 +192,26 @@ def _occluded_agrees_with_clean(parser, occluded: dict[str, Any], clean: dict[st
     return True
 
 
+def _rarity_conflict(left, right):
+    a, b = left.get('rarity'), right.get('rarity')
+    return a not in (None, 'unknown') and b not in (None, 'unknown') and a != b
+
+
 def _partial_agrees_with_complete(parser, partial: dict[str, Any], complete: dict[str, Any]) -> bool:
-    partial_is_clipped_or_occluded = not parser._entry_has_complete_row(partial) or _entry_overlaps_bottom_toolbar(partial)
+    if _rarity_conflict(partial, complete):
+        return False
+    clipped = not parser._entry_has_complete_row(partial)
+    if (clipped and _entry_overlaps_bottom_toolbar(partial)
+            and not parser._bottom_clip_followed_by_full_row(partial, complete)):
+        return False
+    partial_is_clipped_or_occluded = clipped or _entry_overlaps_bottom_toolbar(partial)
     for field in ('name', 'description', 'cost', 'hint_level', 'discount_percent'):
         partial_value = parser._entry_field_value(partial, field)
         complete_value = parser._entry_field_value(complete, field)
         if field == 'description' and isinstance(partial_value, str) and isinstance(complete_value, str):
             partial_clean = _strip_toolbar_artifacts(partial_value) or partial_value
             partial_value = _description_key(partial_clean)
-            if (_clipped_description_matches(partial_value, complete_value)
-                    and (parser._bottom_clip_followed_by_full_row(partial, complete) or partial_is_clipped_or_occluded)):
+            if partial_is_clipped_or_occluded and _clipped_description_matches(partial_value, complete_value):
                 continue
             complete_value = _description_key(complete_value)
         if partial_value is not None and partial_value != complete_value:

@@ -220,6 +220,10 @@ _SAFE_SEL_STAGES = frozenset({
     'post_tap_capture', 'selection_unverified', 'page_verified', 'unknown',
 })
 _SAFE_SEL_UNDO = frozenset({'undone_pt_unchanged', 'unverified'})
+_SAFE_SEL_DETAILS = {
+    'planned_row_identity_mismatch': ('target_row_missing', 'target_row_ambiguous'),
+    'fresh_page_capture_failed': ('multi_review_target_missing', 'partial_target_not_fully_revealed'),
+}
 
 
 def _clean_selection_diag(ev):
@@ -228,6 +232,8 @@ def _clean_selection_diag(ev):
         out['code'] = ev['code']
     if ev.get('stage') in _SAFE_SEL_STAGES:
         out['stage'] = ev['stage']
+    if ev.get('error_detail') in _SAFE_SEL_DETAILS.get(out.get('code'), ()):
+        out['error_detail'] = ev['error_detail']
     batch = ev.get('batch')
     if isinstance(batch, str) and re.fullmatch(r'batch_\d{3,4}', batch):
         out['batch'] = batch
@@ -243,6 +249,12 @@ def _clean_selection_diag(ev):
         v = ev.get(k)
         if type(v) is int and 0 <= v <= 999999:
             out[k] = v
+    # Older logs could carry a previous row's settled Pt into a later failure.
+    if out.get('code', '').startswith('planned_row_'):
+        if out.get('stage') == 'page_base_check':
+            out['stage'] = 'pre_tap_row_check'
+        out.pop('expected_pt', None)
+        out.pop('observed_pt', None)
     return out or None
 
 

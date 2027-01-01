@@ -330,6 +330,7 @@ def test_r2_dual_whitelist_preview_and_intercepted_submit(tmp_path):
             "code": "C:\\Users\\admin\\secret",
             "stage": "Traceback (most recent call last)",
             "batch": "batch_99999_evil",
+            "error_detail": "secret/trace.log",
             "undo_status": "token=sk-12345",
             "skill_name": "https://evil.example/token",
             "expected_pt": True,
@@ -339,6 +340,11 @@ def test_r2_dual_whitelist_preview_and_intercepted_submit(tmp_path):
         }
         cleaned = se._clean_selection_diag(dirty)
         assert cleaned == {"observed_pt": 1518, "retry_count": 2, "excluded_count": 1}
+        for code, detail in (("planned_row_identity_mismatch", "target_row_missing"),
+                             ("fresh_page_capture_failed", "multi_review_target_missing")):
+            diag = {"code": code, "error_detail": detail}
+            assert se._clean_selection_diag(diag) == diag
+            assert se._clean_selection_diag(dict(diag, error_detail="secret/file")) == {"code": code}
 
         # Real prepare_uaf_failure preview + intercepted submit payload
         run_dir = tmp_path / "pacer/runs/uaf-cn/16384-20261231-083048-227/round-0004"
@@ -383,3 +389,20 @@ def test_r2_dual_whitelist_preview_and_intercepted_submit(tmp_path):
         assert "current_skill_points_drift" in submitted_msg
         assert "烈风一闪" in submitted_msg
         assert "C:\\" not in submitted_msg and "16384" not in submitted_msg
+
+        # A 0.8.50 mixed diagnostic should still identify the failed row when
+        # the user upgrades before submitting the saved stop report.
+        events[1].update(code="planned_row_identity_mismatch", stage="page_base_check",
+                         expected_pt=2988, observed_pt=3213, skill_name="回避失速优俊少女")
+        cleaned = se._clean_selection_diag(events[1])
+        assert cleaned["stage"] == "pre_tap_row_check"
+        assert not {"expected_pt", "observed_pt"}.intersection(cleaned)
+        events[1]["error_detail"] = "target_row_missing"
+        (run_dir / "trace.jsonl").write_text(
+            "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
+        text = fb.prepare_uaf_failure(tmp_path, {
+            "run_id": run_dir.parent.name, "round": 4, "paused_at": "2026-12-31 12:00:00",
+            "app_version": "0.8.50",
+        })["preview_text"]
+        assert "目标技能=回避失速优俊少女" in text and "行核对=target_row_missing" in text
+        assert "阶段=pre_tap_row_check" in text and "预期Pt" not in text and "实读Pt" not in text

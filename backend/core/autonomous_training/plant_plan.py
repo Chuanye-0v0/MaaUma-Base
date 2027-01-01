@@ -151,6 +151,26 @@ def enrich(observed, image, tokens, context):
             point = [(a + c) // 2, (b + d) // 2]
         if point:
             observed['actions'][name] = dict(point=point, **fields)
+    # The game can offer the last plan automatically on entry. Neither the
+    # plan name nor the number of races proves which slot was requested.
+    title = find('读取确认', (40, 300, 680, 485))
+    if title:
+        body = find('确定要读取', (40, 655, 680, 795))
+        def plain(token):
+            return re.sub(r'[“”「」"？?]', '', token['text']) if token else ''
+        if (plain(title) == '我的参赛计划读取确认'
+                and plain(body) == '确定要读取我的参赛计划吗'):
+            observed.update(page='plan_read_confirm', actions={})
+            add('plan_cancel_read', find('取消', (25, 760, 350, 915), exact=True))
+            add('plan_confirm_read', find('确定', (370, 760, 695, 915), exact=True))
+            label = find('预约数', (70, 590, 320, 690))
+            counts = [int(t['text']) for t in good if re.fullmatch(r'[0-9]{1,2}', t['text'])
+                      and 215 <= t['bbox'][0] < t['bbox'][2] <= 310
+                      and 590 <= t['bbox'][1] < t['bbox'][3] <= 690]
+            if label and (joined := re.fullmatch(r'预约数([0-9]{1,2})', label['text'])):
+                counts.append(int(joined[1]))
+            observed['plan_read_count'] = counts[0] if label and len(counts) == 1 else None
+            return
     if observed['page'] == 'scenario':
         observed['scenario_id'] = scenario_on_screen(good)
         add('continue_scenario', find('继续', (150, 960, 590, 1160)))
@@ -259,11 +279,39 @@ def enrich(observed, image, tokens, context):
     if observed['page'] in ('support_deck', 'inheritance', 'trainee', 'exam_mode'):
         add('plan_back_' + observed['page'], find('返回', (0, 950, 180, 1170)))
 
+def _requested_slot(context):
+    options = context['plant_options']
+    if options.get('plan_source') == 'account':
+        return options['plan_slot']
+    if options.get('plan_source') == 'local' and context.get('plan_cached'):
+        return options['save_slot']
+    return None
+
+
+def read_prompt_action(observed, context):
+    if context.get('plan_phase') != 'confirm_slot':
+        return 'plan_cancel_read'
+    count = observed.get('plan_read_count')
+    slot = _requested_slot(context)
+    if (not slot or type(count) is not int or count <= 0
+            or context.get('plan_read_request') != (slot, count)):
+        raise RuntimeError('plan_read_slot_or_count_unverified')
+    return 'plan_confirm_read'
+
+
 def choose(observed, context):
     if 'plant_options' not in context or context.get('start_submitted'):
         return None
     options = context['plant_options']
     page = observed['page']
+    if page == 'plan_read_confirm':
+        return read_prompt_action(observed, context)
+    if context.get('plan_exiting_prompt'):
+        if page == 'plan_slots':
+            return 'plan_close_slots'
+        if page == 'plan_calendar':
+            return 'plan_close_calendar'
+        context.pop('plan_exiting_prompt', None)
     if page in PAGES and (not context.get('plan_phase')) and (not context.get('verified_scenario')):
         context['plan_restart'] = True
     if context.get('plan_restart'):
@@ -376,9 +424,31 @@ def choose(observed, context):
         return 'plan_enable_' + str(slot)
     return None
 
-def after_action(action, observed, context):
+def after_action(action, observed, context, *, before=None):
+    if action == 'plan_cancel_read':
+        context.pop('plan_read_request', None)
+        if not context.get('verified_scenario'):
+            # Cold entry on the dialog has no setup receipts. Reuse the normal
+            # return to scenario selection; a cancellation cannot verify setup.
+            context['plan_restart'] = True
+        elif (observed['page'] in ('plan_calendar', 'plan_slots')
+              and (context['plant_options']['plan_source'] == 'default' or context.get('plan_done'))):
+            context['plan_exiting_prompt'] = True
+        return
     if context.get('plan_restart'):
         return
+    if action.startswith('plan_enable_') and observed['page'] == 'plan_read_confirm':
+        slot = _requested_slot(context)
+        row = (before or {}).get('actions', {}).get(action, {})
+        count = row.get('count')
+        if (context.get('plan_phase') != 'loading_slot' or not slot
+                or action != 'plan_enable_' + str(slot) or row.get('slot') != slot
+                or type(count) is not int or count <= 0):
+            raise RuntimeError('plan_read_source_unverified')
+        context.update(plan_phase='confirm_slot', plan_read_request=(slot, count))
+    if action == 'plan_confirm_read':
+        context.pop('plan_read_request', None)
+        context['plan_phase'] = 'slot_done'
     if action == 'plan_next_half':
         if observed.get('plan_date') != context.get('plan_expected_date'):
             raise RuntimeError('plan_date_transition_not_verified')
@@ -411,6 +481,7 @@ def after_action(action, observed, context):
     if action == 'plan_cancel_overwrite' and observed['page'] == 'plan_slots':
         context.update(plan_phase='slot_done', plan_cached=False)
 ACTION_PAGES = {'plan_edit': 'final_autonomous', 'plan_cancel_final': 'final_autonomous', 'plan_open_slots': 'plan_calendar', 'plan_close_calendar': 'plan_calendar', 'plan_open_date': 'plan_calendar', 'plan_select_race': 'plan_races', 'plan_deselect_race': 'plan_races', 'plan_next_half': 'plan_races', 'plan_save_races': 'plan_races', 'plan_cancel_races': 'plan_races', 'plan_races_down': 'plan_races', 'plan_close_slots': 'plan_slots', 'plan_slots_up': 'plan_slots', 'plan_slots_down': 'plan_slots', 'plan_accept_overwrite': 'plan_overwrite', 'plan_cancel_overwrite': 'plan_overwrite', 'plan_dismiss_consecutive': 'plan_consecutive', 'plan_dismiss_loaded': 'plan_loaded'}
+ACTION_PAGES.update(plan_cancel_read='plan_read_confirm', plan_confirm_read='plan_read_confirm')
 ACTION_PAGES.update({'plan_year_' + str(i): 'plan_calendar' for i in range(3)})
 ACTION_PAGES.update({'plan_' + verb + '_' + str(i): 'plan_slots' for verb in ('enable', 'store') for i in range(1, 9)})
 ACTION_PAGES.update({'plan_back_' + p: p for p in ('support_deck', 'inheritance', 'trainee', 'exam_mode')})
@@ -418,4 +489,7 @@ NEXT_PAGES = {a: {p} for a, p in ACTION_PAGES.items()}
 NEXT_PAGES.update(plan_edit={'plan_calendar'}, plan_open_slots={'plan_slots'}, plan_open_date={'plan_races'}, plan_close_calendar={'final_autonomous'}, plan_save_races={'plan_calendar', 'plan_consecutive'}, plan_cancel_races={'plan_calendar'}, plan_close_slots={'plan_calendar'}, plan_dismiss_consecutive={'plan_calendar', 'plan_slots'}, plan_dismiss_loaded={'plan_slots', 'plan_calendar', 'plan_consecutive'}, plan_cancel_overwrite={'plan_slots'}, plan_accept_overwrite={'plan_slots'}, plan_cancel_final={'support_deck'}, plan_back_support_deck={'inheritance'}, plan_back_inheritance={'trainee'}, plan_back_trainee={'scenario', 'exam_mode'}, plan_back_exam_mode={'scenario'})
 for i in range(1, 9):
     NEXT_PAGES['plan_store_' + str(i)] = {'plan_slots', 'plan_overwrite'}
-    NEXT_PAGES['plan_enable_' + str(i)] = {'plan_slots', 'plan_calendar', 'plan_consecutive', 'plan_loaded'}
+    NEXT_PAGES['plan_enable_' + str(i)] = {'plan_slots', 'plan_calendar', 'plan_consecutive', 'plan_loaded', 'plan_read_confirm'}
+NEXT_PAGES['plan_edit'].add('plan_read_confirm')
+NEXT_PAGES['plan_cancel_read'] = {'plan_slots', 'plan_calendar', 'final_confirm', 'final_autonomous'}
+NEXT_PAGES['plan_confirm_read'] = {'plan_slots', 'plan_calendar', 'plan_consecutive', 'plan_loaded'}

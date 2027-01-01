@@ -37,6 +37,127 @@ def _backend_modules(root):
         sys.path[:] = saved_path
 
 
+
+@pytest.mark.parametrize('backend', _BACKENDS)
+@pytest.mark.parametrize('case', [
+    'shifted', 'still_missing', 'price_changed', 'pt_changed', 'normal',
+    'partial', 'partial_unmeasurable', 'ambiguous', 'pre_pt_changed',
+])
+def test_reverse_group_recovery_and_current_page_diagnostics(backend, case, tmp_path):
+    """A delayed debit on page 1 must never become page 0's reported balance."""
+    with _backend_modules(backend) as (mod, scroll), patch('time.sleep'):
+        from core.skill_batch_purchase import build_skill_inventory_packet, build_skill_batch_plan
+        from core.skill_batch_purchase_executor import SkillBatchPurchaseExecutor
+
+        folder = tmp_path / 'prepare' / 'capture'
+        folder.mkdir(parents=True)
+        ids = ['cn:回避失速优俊少女', 'cn:技能乙', 'cn:技能甲']
+        costs = [135, 225, 360]
+        ink = np.random.default_rng(81).integers(0, 256, (1280, 720, 3), dtype=np.uint8)
+        pages, rows = [], []
+        for i, name in enumerate(ids):
+            path = folder / f'page_{i:02}.png'
+            path.write_bytes(cv2.imencode('.png', np.roll(ink, 360*i, axis=0))[1].tobytes())
+            pages.append(dict(name=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
+            rows.append(dict(skill_id=name, display_cost=costs[i], recognition_confidence=.98,
+                             cost_basis='observed_final', observed_discount_percent=0,
+                             identity_binding=dict(status='auto_confirmed', confidence=.98,
+                                                   margin=.65, evidence_dimensions=4),
+                             source_evidence=[dict(source_page=str(path), page_index=i, row_index=1,
+                                                   row_bbox=[30,680,690,845], fragment_only=False)]))
+        inv = build_skill_inventory_packet(
+            capture_binding=dict(schema_version='uma.skill_capture_binding.v1', turn_id='t',
+                                 capture_sha256='a'*64, captured_at_unix_ms=1000,
+                                 expires_at_unix_ms=301000, page_hashes=pages),
+            planner_observation=dict(schema_version='uma.skill_planner_observation.v1',
+                                     current_skill_pt=3573, available_skills=rows),
+            planner_plan=dict(purchases=[], resource_checks=dict(uses_skill_points_only=True,
+                              uses_carrots=False, uses_clocks=False, uses_paid_currency=False)),
+            build_context=dict(target_mode='parent'))
+        plan = build_skill_batch_plan(inventory=inv, selected_action_ids=ids, decision_source='local_auto',
+                                      reverse_scroll_shifts=[360,360])
+        taps, gestures = [], []
+
+        class Cart(mod._LiveBatchAdapter):
+            page, dy, balance, delayed = 2, 0, 3573, False
+            def begin_reverse_selection(self, shifts, limit):
+                self._reverse_shifts = shifts
+                return True
+            def swipe_backward(self):
+                self.page -= 1
+                self.dy = 360 if self.page == 0 and case != 'normal' else 0
+            def _capture_raw_frame(self):
+                self.capture_index += 1
+                if self.page == 0 and case == 'partial_unmeasurable' and gestures:
+                    return self.capture_index, np.zeros_like(ink)
+                return self.capture_index, np.roll(ink, self.dy + self.page*360, axis=0)
+            def capture(self, path, *, active_item_ids, navigation_only=False):
+                i = self.page
+                name = ids[i]
+                chosen = name in taps
+                pts = self.balance + (225 if self.delayed else 0)
+                self.delayed = False
+                y = 680 + self.dy
+                visible = 468 <= y and y+165 <= 956 and not (i == 0 and case == 'still_missing')
+                if i == 0 and case.startswith('partial') and not visible:
+                    raise ValueError('partial target not fully revealed')
+                cost = costs[i] + int(i == 0 and case == 'price_changed')
+                if i == 0 and (case == 'pre_pt_changed' or (case == 'pt_changed' and gestures)):
+                    pts -= 1
+                row = dict(item_id=name, observed_final_cost=cost, discount_percent=0,
+                           plus_available=not chosen, plus_control={'x':650,'y':y+82},
+                           source_evidence=[dict(row_index=1, row_bbox=[30,y,690,y+165])])
+                live = [row, row] if i == 0 and case == 'ambiguous' else ([row] if visible else [])
+                return dict(fresh=True, frame_sha256=f'{path:064x}', page_kind='skill_acquisition',
+                            screen_kind='skill_acquisition', currency_scope='skill_points_only',
+                            dangerous_resource_flags=[], current_skill_points=pts,
+                            selected_item_ids=[name] if chosen else [], rows=live,
+                            selected_total=3573-pts, remaining_skill_points=pts,
+                            remaining_points_semantics='post_selection', green_confirm_control={'x':360,'y':1180})
+            def tap_plus(self, control, aid):
+                taps.append(aid)
+                self.delayed = self.page == 1
+                self.balance -= costs[self.page]
+            def swipe_skill_nudge(self, *, reverse, travel_px):
+                gestures.append((reverse,travel_px))
+                self.dy += round(travel_px*.82)*(1 if reverse else -1)
+                return True
+            def persist_checkpoint(self, cp): pass
+            def open_confirmation(self, ctrl):
+                assert self.balance == 2853 and taps == ids[::-1]
+
+        adapter = Cart(adb=None, session=None, review={}, screenshot_dir=tmp_path/'selection'/'live_capture',
+                       checkpoint=tmp_path/'cp.json', swipe_profile=scroll.SKILL_OVERLAP_SWIPE['name'])
+        adapter.adb = adapter.session = adapter
+        result = SkillBatchPurchaseExecutor(
+            inventory=inv, plan=plan, adapter=adapter, mode='live', execute=True,
+            safety_token='UG_PARENT_SKILL_BATCH_PURCHASE', expected_inventory_sha256=inv['packet_sha256'],
+            expected_plan_sha256=plan['plan_sha256'], now_unix_ms=2000).run_selection()
+        assert len(gestures) <= 4
+        if case in ('normal','shifted','partial'):
+            assert result.confirmation_opened and taps == ids[::-1], result
+            assert result.failure_diagnostics is None
+            assert not gestures if case=='normal' else gestures[0][0] is False
+        else:
+            assert not result.confirmation_opened and taps == ids[:0:-1]
+            diag = result.failure_diagnostics
+            if case in ('pt_changed', 'pre_pt_changed'):
+                assert result.stop_reason == 'current_skill_points_drift'
+                assert diag['stage'] == 'page_base_check'
+                assert (diag['expected_pt'],diag['observed_pt']) == (2988,2987)
+            elif case == 'partial_unmeasurable':
+                assert len(gestures) == 1
+                assert result.stop_reason == 'fresh_page_capture_failed'
+                assert diag == {'stage': 'capture', 'error_detail': 'partial_target_not_fully_revealed'}
+            else:
+                expected = 'price' if case=='price_changed' else 'identity'
+                assert result.stop_reason == f'planned_row_{expected}_mismatch:{ids[0]}'
+                assert diag['stage'] == 'pre_tap_row_check'
+                if expected == 'identity':
+                    assert diag['error_detail'] == ('target_row_ambiguous' if case=='ambiguous' else 'target_row_missing')
+                assert 'observed_pt' not in diag and 'expected_pt' not in diag
+
+
 def _offset(image):
     # Synthetic camera metadata, used only by the overlap measurement mock.
     return int(image[0, 0, 0]) + 256 * int(image[0, 0, 1])

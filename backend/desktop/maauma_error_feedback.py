@@ -585,7 +585,7 @@ def prepare_uaf_failure(root,value):
         clean = _clean_selection_diag(sdiag) or {}
         parts = []
         for label, key in (('失败码', 'code'), ('阶段', 'stage'), ('批次', 'batch'),
-                           ('目标技能', 'skill_name'), ('撤销状态', 'undo_status')):
+                           ('目标技能', 'skill_name'), ('行核对', 'error_detail'), ('撤销状态', 'undo_status')):
             val = clean.get(key)
             if isinstance(val, str) and val:
                 parts.append(f'{label}={val}')
