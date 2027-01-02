@@ -17,6 +17,7 @@ from .notices import ManualHandoff
 from .screen import Page, Hold, Halt, bright_green
 from .races import manual_retry_prompt, race_home, race_transition_wait
 from .support import advance_support, prepare_support, SupportRequest
+from core.connection_wait import connecting, wait_for_clear, ConnectionWaitExpired
 
 
 BLOCK = re.compile(r'确认支付|购买确认|购买宝石|确定购买|是否购买|购买通行证|确认充值|立即充值|前往充值|宝石充值|请充值|确认放弃|删除确认|'
@@ -199,6 +200,27 @@ class PortraitCareer:
         return self._read_page(self.dev.capture(wait))
 
     def _read_page(self, im):
+        return self._await_connection(self._guarded_page(im), 'career')
+
+    def _await_connection(self, page, phase):
+        if not connecting(page.info.get('tokens')):
+            return page
+        self.log.event('connection-wait', phase=phase, message='游戏连接中，等待画面恢复，未重复操作')
+
+        def read():
+            self.log.check()
+            return self._guarded_page(self.dev.capture(0))
+
+        try:
+            fresh, reads = wait_for_clear(read, lambda p: connecting(p.info.get('tokens')),
+                                          pause=self.log.wait)
+        except ConnectionWaitExpired as exc:
+            self.log.event('connection-timeout', phase=phase, message='游戏持续连接中，已保留当前进度')
+            raise Hold('游戏连接等待超时，已保留当前进度，不重复发送') from exc
+        self.log.event('connection-clear', phase=phase, reads=reads, message='连接提示消失，重新核对操作结果')
+        return fresh
+
+    def _guarded_page(self, im):
         # A pause can arrive during a capture or a full OCR pass. Check before
         # dispatching handlers, never between recording a choice and sending it.
         self.log.check()
@@ -231,7 +253,7 @@ class PortraitCareer:
             if re.search(r'育成失败|养成失败', protected):
                 raise Hold('检测到本局养成目标未达成，已暂停并保留现场')
         watch = getattr(self, '_stall_watch', None)
-        if watch is not None:
+        if watch is not None and not connecting(p.info.get('tokens')):
             watch.observe(p)
         return p
 

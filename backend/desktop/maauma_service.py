@@ -32,7 +32,7 @@ COMMUNITY_CATALOGS={
     '/v1/public/catalog?channel=stable': COMMUNITY_STABLE_CATALOG,
 }
 GITHUB_FEED='https://raw.githubusercontent.com'
-GITHUB_CATALOGS={f'/v1/public/catalog?channel={channel}':f'{GITHUB_FEED}/Chuanye-0v0/MaaUma-Base/main/release/github-{channel}.json'
+GITHUB_CATALOGS={f'/v1/public/catalog?channel={channel}':f'{GITHUB_FEED}/Chuanye-0v0/MaaUma/main/release/github-{channel}.json'
                  for channel in ('preview','stable')}
 CONFIG='config/private-service.json'
 AUTH='config/private-service-auth.json'

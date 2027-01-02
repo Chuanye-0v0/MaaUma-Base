@@ -57,6 +57,7 @@ def test_terminal_preference_block_preserves_reason_without_buying(api, batch, s
     with pytest.raises(ValueError, match="race_skill_preference_failed:"+reason):
         api.worker._learn_race_skills(planner, device, batch.out, {}, None, 1518, report_sink=sink)
     assert sink["prepare_result"]==result and sink["purchase_executed"] is False
+    assert sink["skill_step"] == "plan"
     assert sink["confirmation_opened"] is False and not device.mock_calls
     planner.select.assert_not_called()
 
@@ -101,6 +102,54 @@ def test_resume_from_skill_list_is_only_for_last_readonly_worker(api,batch,monke
     else:
         dispatch.assert_not_called()
         assert not (root/"s3").exists()
+
+
+@pytest.mark.parametrize('case', ['scan', 'timeout', 'wrong_binding', 'unknown_step', 'planner', 'row'])
+def test_failed_batch_evidence_is_local_to_one_attempt(api, batch, monkeypatch, case):
+    root=batch.root
+    endpoint=batch.args['endpoint']
+    write(root/'progress.json', dict(run_session_id=root.name, scenario_id='uaf', next_turn=61, device=endpoint))
+    monkeypatch.setattr(api.policies, 'scenario_skill_catalog', lambda *args,**kw: batch.args['planner_catalog'].parent)
+    monkeypatch.setattr(api.policies, 'policy_from_run', lambda _: {'enabled':True})
+    monkeypatch.setattr(api.policies, 'list_only_policy', lambda *args,**kw: {'enabled':True})
+
+    def offline_worker(argv, **kwargs):
+        assert kwargs['total_timeout'] == 900.0 and kwargs['startup_timeout'] == 35.0
+        folder=Path(argv[argv.index('--output-dir')+1])
+        reason = 'in_progress' if case=='timeout' else 'RuntimeError:skill_bottom_settlement_unverified'
+        step = 'unknown' if case=='unknown_step' else 'scan'
+        fields = {}
+        if case in ('planner', 'wrong_binding'):
+            reason = 'ValueError:race_skill_prepare_failed:skill_planner_failed'
+            fields['prepare_result'] = dict(status='blocked', reason='skill_planner_failed',
+                error_code='harvest_reverse_overlap_unverified', detail='private error text')
+        if case == 'row':
+            step = 'select'
+            reason = 'ValueError:race_skill_confirmation_not_opened:fresh_page_capture_failed'
+            fields['selection_result'] = dict(stop_reason='fresh_page_capture_failed',
+                failure_diagnostics=dict(error_detail='multi_review_target_missing'))
+        write(folder/'worker_report.json',dict(
+            run_session_id=root.name, endpoint=endpoint if case!='wrong_binding' else 'other',
+            turn_id=argv[argv.index('--turn-id')+1], output_dir=str(folder),
+            stage='learning_pending',ok=False,skill_step=step, reason=reason, **fields))
+        return SimpleNamespace(returncode=2, stdout='', stderr='', timed_out=case=='timeout')
+
+    dispatch=Mock(side_effect=offline_worker)
+    report,code=api.session.run_terminal_skills(
+        run_root=root,output_dir=root/'s',d1_root=batch.args['d1_root'],
+        external_skill_db_path=batch.args['external_skill_db_path'],adb_port=16448,
+        scenario='uaf',process_runner=dispatch,resolve_runtime=lambda:SimpleNamespace(executable='fixture'),
+        ocr_environment=lambda *args,**kw:{})
+    dispatch.assert_called_once()
+    assert code==2 and report['ready_to_finish'] is False
+    assert report.get('failed_step') == {'scan':'scan', 'timeout':'scan', 'planner':'scan', 'row':'select'}.get(case)
+    assert report.get('failed_detail_code') == {'planner':'harvest_reverse_overlap_unverified',
+                                                'row':'multi_review_target_missing'}.get(case)
+    assert report['stop_reason'].endswith({
+        'timeout':'terminal_skill_worker_timeout','planner':'skill_planner_failed',
+        'wrong_binding':'skill_planner_failed','row':'fresh_page_capture_failed',
+    }.get(case, 'skill_bottom_settlement_unverified'))
+    assert json.loads((root/'session/terminal_skills.json').read_bytes())['status']=='pending'
 
 
 def test_resume_route_uses_skill_page_recognizer_not_an_extra_back_tap(api,monkeypatch):

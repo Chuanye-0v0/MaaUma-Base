@@ -106,9 +106,18 @@ def _green_giii_badge(image):
     letters = [(x,y,w,height) for x,y,w,height,area in stats
                if 5 <= x <= 16 and 18 <= w <= 28 and 23 <= height <= 32
                and .36 <= area/(w*height) <= .80]
-    bars = sorted((x,y,w,height) for x,y,w,height,area in stats
-                  if 35 <= x <= 66 and 4 <= w <= 8 and 22 <= height <= 30
-                  and area >= .86*w*height)
+    bars = []
+    for x,y,w,height,area in stats:
+        if not (35 <= x <= 66 and 4 <= w <= 8 and 22 <= height <= 30):
+            continue
+        if area < .86*w*height:
+            # One or two edge pixels can widen a six-pixel stroke by a full
+            # column. Recheck its core without splitting or joining components.
+            edge = min(int(ink[y:y+height, col].sum()) for col in (x, x+w-1))
+            if w <= 4 or edge > 2 or area-edge < .86*(w-1)*height:
+                return False
+        bars.append((x,y,w,height))
+    bars.sort()
     if len(letters) != 1 or len(bars) != 3:
         return False
     gx, gy, gw, gh = letters[0]
@@ -260,12 +269,17 @@ def _race_date_mismatch(p, turn):
     return False
 
 
-def _unique_planned_course(row, turn):
+def _unique_planned_course(row, turn, *, confirming=False):
     from .plan import race_map
     # Oaks and the Derby are both classic May G1s on Tokyo turf over 2400m.
-    fields = ('grade','venue','surface','distance_m')
+    fields = ('venue','surface','distance_m')
+    grades = {row['grade']}
+    # A GII/GIII read alone cannot distinguish two confirmation plaques on
+    # the same course (e.g. 春季锦标赛 and 百花杯). Require the title there.
+    if confirming and row['grade'] in ('G2', 'G3'):
+        grades = {'G2', 'G3'}
     ids = {item['race_id'] for day,item in race_map().values()
-           if day == turn and all(item[k] == row[k] for k in fields)}
+           if day == turn and item['grade'] in grades and all(item[k] == row[k] for k in fields)}
     return ids == {row['race_id']}
 
 
@@ -1272,6 +1286,33 @@ class Races(RaceControls):
                     return (144, min(992, max(705, int(y) + 28)))
         return None
 
+    def _confirm_giii_ribbon(self, p, race, grades, details, row=None):
+        """Resolve a missing I only with the exact title and a verified G3 course."""
+        turn, name = race['turn'], race['name']
+        if (grades != {'G2'} or self.state.get('pending') or race.get('retry_phase') or race.get('goal')
+                or not p.has('^参赛确认$|^出赛确认$', 280, 370)
+                or not p.has('^GII$', 371, 416, 32, 115)
+                or p.has('支付|购买|充值|消耗|使用道具|闹钟|连续参赛|放弃|重试')
+                or _race_date_mismatch(p, turn)
+                or not target_visible(p, name, 450, 625)
+                or _joined_plaque_text(p.labels, 450, 625, 150, 570) != _race_title(name)):
+            return False
+        if row is None:
+            # Quota and Pt races come from a list card, not the saved schedule.
+            from .plan import race_map
+            card = race['fan_card']
+            if (card.get('grade') != 'G3' or card.get('open_grade') or _course_bound(card)
+                    or card.get('suitable') is not True or card['name'] != name
+                    or not _holding_date_matches(details, turn)):
+                return False
+            matches = [r for day,r in race_map().values() if day == turn and r['name_zh_cn'] == name
+                       and r['surface_zh'] == card['surface'] and r['distance_m'] == card['meters']]
+            if len(matches) != 1 or (race.get('pt_extra') and race.get('pt_race_id') != matches[0]['race_id']):
+                return False
+            row = matches[0]
+        return (row['grade'] == 'G3' and _same_open_course(details, row)
+                and _green_giii_badge(p.im))
+
     def confirmed_race_title(self,p,race):
         if race.get('name')=='零胜战' and not _course_bound(race.get('fan_card')):
             return (race.get('phase')=='ready' and race.get('turn')==self.state.get('turn')
@@ -1295,7 +1336,7 @@ class Races(RaceControls):
             badges = {'OP' if s in ('OP', '公开赛') else _badge_grade(s)
                       for s, x, y in p.labels if 340 <= y <= 494 and x < 151} - {None}
             if badges and grade and badges != {grade}:
-                return False
+                return self._confirm_giii_ribbon(p, race, badges, details)
             facts = _fan_course_facts()
             target = _race_title(card['name'])
             key = race['turn'], target, grade, card['surface'], card['meters']
@@ -1343,15 +1384,7 @@ class Races(RaceControls):
         badges = {label for label,x,y in p.labels if 340 <= y <= 494 and x < 151}
         grades = {_badge_grade(label) for label in badges} - {None}
         if grades and grades != {row['grade']}:
-            # OCR sometimes merges two I strokes. Reconcile only that conflict,
-            # never an unknown title, a different course, or a mismatched date.
-            return (grades == {'G2'} and row['grade'] == 'G3' and exact
-                    and not self.state.get('pending') and not race.get('retry_phase')
-                    and p.has('^参赛确认$|^出赛确认$', 280, 370)
-                    and p.has('^GII$', 371, 416, 32, 115)
-                    and not p.has('^OP$|^公开赛$', 340, 494, 0, 151)
-                    and not _race_date_mismatch(p, race['turn'])
-                    and _same_open_course(course, row) and _green_giii_badge(p.im))
+            return self._confirm_giii_ribbon(p, race, grades, course, row)
         if exact or any(target_visible(p, alias) for alias in row.get('ocr_names', ())):
             return True
         if _race_date_mismatch(p,race['turn']):
@@ -1360,7 +1393,7 @@ class Races(RaceControls):
         grade_ok = bool(grades or (row['grade']=='G1' and _blue_grade_badge(p.im)))
         if _calendar_plaque(p,row,230,677,360,corroborated=course_ok and grade_ok):
             return True
-        return course_ok and grade_ok and _unique_planned_course(row,race['turn'])
+        return course_ok and grade_ok and _unique_planned_course(row,race['turn'],confirming=True)
 
     def race_day(self,p):
         date=''.join(s for s,x,y in p.labels if 25 < y < 132)

@@ -135,6 +135,89 @@ def test_generic_terminal_stop_exposes_only_the_current_worker_codes(api, tmp_pa
     assert SECRET not in json.dumps(sent) and 'attachment' not in sent[0]
 
 
+@pytest.mark.parametrize('failure,step,expected,stage', [
+    ('terminal_skill_worker_failed:RuntimeError:skill_bottom_settlement_unverified', 'scan',
+     'skill_bottom_settlement_unverified', 'skill_scroll'),
+    ('terminal_skill_worker_failed:RuntimeError:skill_scroll_unverified_after_adb_255', 'scan',
+     'skill_scroll_unverified_after_adb_255', 'skill_scroll'),
+    ('terminal_skill_worker_failed:RuntimeError:skill_cart_frame_unreadable', 'select',
+     'skill_cart_frame_unreadable', 'skill_capture'),
+    ('terminal_skill_worker_failed:RuntimeError:connection_wait_timeout', 'scan',
+     'connection_wait_timeout', 'skill_capture'),
+    ('terminal_skill_worker_failed:ValueError:race_skill_prepare_failed:skill_points_unknown', 'scan',
+     'skill_points_unknown', 'race_skill_prepare_failed'),
+    ('terminal_skill_worker_failed:ValueError:race_skill_preference_failed:optimizer_state_limit_exceeded',
+     'plan', 'optimizer_state_limit_exceeded', 'race_skill_preference_failed'),
+    ('terminal_skill_worker_failed:CalledProcessError:' + SECRET, 'scan', 'transport_error', 'scan'),
+    ('terminal_skill_worker_failed:TimeoutExpired:' + SECRET, None, 'transport_timeout', 'skill_process'),
+    ('terminal_skill_worker_failed:KeyError:' + SECRET, 'plan', 'worker_error', 'plan'),
+    ('terminal_skill_worker_failed:OSError:' + SECRET, 'validate', 'io_error', 'validate'),
+    ('terminal_skill_worker_failed:in_progress', None, 'worker_incomplete', 'skill_process'),
+    ('terminal_skill_worker_missing_report:rc=1:stalled=True', None, 'worker_startup_stalled', 'skill_process'),
+    ('terminal_skill_worker_missing_report:rc=2:stalled=False', None, 'worker_missing_report', 'skill_process'),
+    ('terminal_skill_worker_timeout', None, 'worker_timeout', 'skill_process'),
+])
+def test_current_terminal_failure_retains_only_known_diagnostics(api, tmp_path, failure, step, expected, stage):
+    _, req = prepare(tmp_path, dict(kind='skill-batch', batch='batch_001'),
+                     dict(kind='skill-block', failed_step=step,
+                          reason='terminal_skill_stopped:ValueError:' + failure),
+                     message='第 1 批学技暂停，请核对当前勾选和剩余 Pt')
+    text = api.dispatch(tmp_path, req)['preview_text']
+    assert f'失败码={expected} · 阶段={stage} · 批次=batch_001' in text
+    assert all(t not in text for t in (SECRET, '未扣点', '已撤销', 'Traceback', 'RuntimeError', 'CalledProcessError'))
+    assert not api.build_opener.called
+
+
+@pytest.mark.parametrize('reason,detail,expected', [
+    ('race_skill_prepare_failed:skill_planner_failed', 'harvest_reverse_overlap_unverified',
+     'harvest_reverse_overlap_unverified'),
+    ('race_skill_confirmation_not_opened:fresh_page_capture_failed', 'multi_review_target_missing',
+     'multi_review_target_missing'),
+    ('race_skill_plan_invalid:inventory_invalid:packet_sha_mismatch', None, 'packet_sha_mismatch'),
+    ('race_skill_prepare_failed:skill_planner_failed', 'multi_review_target_missing', None),
+    ('race_skill_prepare_failed:skill_planner_failed', 'harvest_reverse_overlap_unverified:'+SECRET, None),
+    ('race_skill_prepare_failed:skill_planner_failed', [SECRET], None),
+])
+def test_skill_detail_code_in_bound_text_submission(api,tmp_path,reason,detail,expected):
+    failure='terminal_skill_stopped:ValueError:terminal_skill_worker_failed:ValueError:' + reason
+    folder, req = prepare(tmp_path, dict(kind='skill-batch',batch='batch_001'),
+        dict(kind='skill-block',reason=failure+':'+SECRET,failed_detail_code=detail),
+        message='核对技能点。' * 120)
+    write(folder/'state.json',dict(turn=77,strategy_id=ACE))
+    draft=api.dispatch(tmp_path, req)
+    assert not draft['include_screenshot_default'] and not api.build_opener.called
+    sent=[]
+    def receive(request,timeout):
+        sent.append(json.loads(request.data))
+        return io.BytesIO(json.dumps(dict(ok=True, feedback_id=ACK, status='open')).encode())
+    api.build_opener.side_effect=None
+    api.build_opener.return_value=SimpleNamespace(open=receive)
+    args=dict(action='submit', report_id=draft['report_id'], preview_sha256=draft['preview_sha256'])
+    api.dispatch(tmp_path,args)
+    assert api.dispatch(tmp_path,args)['idempotent'] and len(sent)==1
+    actual=sent[0]['actual']
+    assert actual in draft['preview_text'] and 'attachment' not in sent[0]
+    assert '失败码='+reason.split(':')[1] in actual and '批次=batch_001' in actual
+    assert SECRET not in json.dumps(sent) and 'ValueError' not in actual
+    if expected:
+        assert '底层码='+expected in actual
+    else:
+        assert '底层码=' not in actual
+
+
+def test_stale_incomplete_batch_never_becomes_current_diagnostic(api, tmp_path):
+    _, req = prepare(tmp_path, dict(kind='skill-batch', batch='batch_001'),
+                     dict(kind='skill-block', failed_step='scan',
+                          reason='terminal_skill_stopped:ValueError:terminal_skill_worker_failed:in_progress'),
+                     dict(kind='skill-batch', batch='batch_002'),
+                     dict(kind='skill-block', failed_step=SECRET,
+                          reason='terminal_skill_stopped:ValueError:terminal_skill_worker_failed:RuntimeError:'+SECRET),
+                     message='共用学技暂未完成，已保留现场和购买回执')
+    text = api.dispatch(tmp_path, req)['preview_text']
+    assert '学技诊断' not in text and SECRET not in text
+    assert not api.build_opener.called
+
+
 @pytest.mark.parametrize('tail', [
     dict(kind='run'), dict(kind='pause'), dict(kind='skill-batch', batch='batch_002'),
     dict(kind='input', purpose='event-effects'),

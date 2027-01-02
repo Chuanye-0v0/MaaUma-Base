@@ -156,7 +156,13 @@ def _anonymous_download(url):
 
 
 _RELEASE = re.compile(r'(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}')
-_GITHUB = 'https://github.com/Chuanye-0v0/MaaUma-Base/releases/download'
+_GITHUB = 'https://github.com/Chuanye-0v0/MaaUma/releases/download'
+_PREVIOUS_GITHUB = 'https://github.com/Chuanye-0v0/MaaUma-Base/releases/download'
+
+
+def _release_origin(version):
+    # The destination version owns both its full archive and incoming patches.
+    return _PREVIOUS_GITHUB if tuple(map(int, version.split('.'))) < (0, 9, 0) else _GITHUB
 
 
 def _github_release_url(cfg, entry, public_url=None):
@@ -191,17 +197,18 @@ def _github_release_url(cfg, entry, public_url=None):
     if (type(entry.get('size_bytes')) is not int or not 0 < entry['size_bytes'] <= MAX_ARCHIVE
             or not isinstance(entry.get('sha256'), str) or not re.fullmatch('[0-9a-f]{64}', entry['sha256'])):
         _error('package_integrity_failed')
-    return f'{_GITHUB}/v{version}/{name}'
+    return f'{_release_origin(version)}/v{version}/{name}'
 
 
 def _open_github_download(url, *, method='GET', direct=False):
     # Probe callers receive a URL. Check the exact tag, asset name and both
     # version components here too, before the first outbound request.
     match = re.fullmatch(
-        re.escape(_GITHUB) + r'/v(?P<version>[0-9.]+)/maauma-community-'
+        r'(?P<origin>' + re.escape(_GITHUB) + '|' + re.escape(_PREVIOUS_GITHUB) + r')/v(?P<version>[0-9.]+)/maauma-community-'
         r'(?:(?P=version)-windows-x64|(?P<old>[0-9.]+)-to-(?P=version)(?:-stable)?)\.zip',
         url if isinstance(url, str) else '')
     if (method not in ('GET','HEAD') or not match or not _RELEASE.fullmatch(match['version'])
+            or match['origin'] != _release_origin(match['version'])
             or match['old'] and (not _RELEASE.fullmatch(match['old'])
                                  or not updates.newer(match['version'], match['old']))):
         _error('invalid_public_download_url')

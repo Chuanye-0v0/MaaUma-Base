@@ -242,6 +242,10 @@ def observe(raw, tokens, required_variant=None, *, image=None, evolution_policy=
     if '关闭应用' in labels and '等待' in labels and any(('没有响应' in label for label in labels)):
         result['page'] = 'application_not_responding'
         return result
+    from core.connection_wait import connecting
+    if connecting(tokens):
+        result.update(page='loading', native_busy=True)
+        return result
     from core.passive_tutorial import pager_identity
     pager = pager_identity(image)
     if pager and pager['page_count'] == 1:

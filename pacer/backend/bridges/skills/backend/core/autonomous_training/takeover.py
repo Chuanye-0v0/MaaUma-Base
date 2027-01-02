@@ -6,6 +6,7 @@ import time
 import cv2
 import numpy as np
 from core.autonomous_training.live import AutonomousDevice
+from core.image_io import read_image
 from core.support_library.live import SupportDevice
 U1_ENDPOINT = _public_endpoint()
 
@@ -31,7 +32,9 @@ class SkillTakeoverDevice(SupportDevice):
     def capture(self, *, skill_scroll_only=False):
         observed = AutonomousDevice.capture(self, skill_scroll_only=skill_scroll_only)
         if observed.get('page') == 'skills':
-            image = cv2.imread(observed['screenshot_path'])
+            image = read_image(observed['screenshot_path'])
+            if image is None or image.shape != (1280, 720, 3):
+                raise RuntimeError('skill_cart_frame_unreadable')
             hsv = cv2.cvtColor(image[1050:1115, 230:490], cv2.COLOR_BGR2HSV)
             observed['skill_cart_disabled'] = bool(np.mean((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 85) & (hsv[:, :, 1] >= 130) & (hsv[:, :, 2] >= 90) & (hsv[:, :, 2] < 165)) > 0.7)
         return observed

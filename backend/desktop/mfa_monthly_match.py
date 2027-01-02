@@ -2,7 +2,8 @@
 import json
 from pathlib import Path
 
-from core.monthly_match.options import normalize_options
+from core.monthly_match.options import normalize_options, valid_counts
+from core.monthly_match.supplies import valid_pending
 
 
 STATE_FILE = 'monthly-match-state.json'
@@ -15,8 +16,7 @@ def validate_options(options):
 
 
 def _counts_valid(record, options):
-    free, rp = record.get('free_completed'), record.get('rp_used')
-    return type(free) is int and free >= 0 and type(rp) is int and 0 <= rp <= options['max_rp']
+    return valid_counts(record, options)
 
 
 def _conflict(record):
@@ -40,7 +40,7 @@ def resumable(output, marker, result):
         options = validate_options(marker.get('options'))
         return (isinstance(state, dict) and state.get('endpoint') == marker['endpoint']
                 and validate_options(state.get('options')) == options
-                and _counts_valid(state, options)
+                and _counts_valid(state, options) and valid_pending(state)
                 and 'pending' in state and (state['pending'] is None or isinstance(state['pending'], dict)))
     except (OSError, TypeError, ValueError, KeyError, RuntimeError):
         return False
@@ -77,9 +77,12 @@ def classify(result, endpoint, options):
                 and result.get('reason') == 'monthly_match_home_verified'
                 and not _conflict(result) and outcome.get('execution_status') not in ('unknown', 'uncertain', 'partial')
                 and isinstance(observed, dict) and observed.get('page') == 'home' and observed.get('endpoint') == endpoint
-                and _counts_valid(result, options))
-    done = verified and result.get('status') == 'done' and not result.get('skipped') and not result.get('skip_reason')
+                and _counts_valid(result, options) and not result.get('refill_pending'))
+    done = (verified and result.get('status') == 'done' and not result.get('skipped')
+            and not result.get('skip_reason') and
+            (not options.get('max_races') or result.get('exhausted') is True
+             or result['free_completed'] + result['rp_used'] == options['max_races']))
     skipped = (verified and result.get('status') == 'skipped' and result.get('skip_reason') == 'event_unavailable'
-               and result['free_completed'] == result['rp_used'] == 0)
+               and result['free_completed'] == result['rp_used'] == result.get('jelly_used', 0) == 0)
     return dict(ok=bool(done or skipped), game_task_complete=bool(done),
                 skipped=bool(skipped), skip_verified=bool(skipped))

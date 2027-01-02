@@ -34,11 +34,15 @@ def receipt_text(event, account=''):
             state = {True:'有待确认操作', False:'未完成收尾'}.get(record.get('pending'), '结果待核对')
             action = '可在原账号按原设置单独重启大赛尝试收尾。' if record.get('can_resume') else ''
             if record.get('task') == 'monthly_match' and record.get('can_resume'):
-                action = '可在原账号按原赛道和 RP 上限单独启动月度对抗赛常规赛，继续原任务。'
+                action = '可在原账号按原赛道和场数设置单独启动月度对抗赛，继续原任务。'
             text = f'{title}（{device}）{state}。{action}请到「系统设置 → 更新 / 反馈 → 查看日活占用」处理。'
         elif message.get('kind') == 'monthly_match':
             if message.get('game_task_complete'):
-                text = f"月度对抗赛常规赛已回主页，完成免费赛 {message['free_completed']} 场，使用已有 RP {message['rp_used']} 点"
+                free, rp = message['free_completed'], message['rp_used']
+                text = (f"月度对抗赛已回主页，共完成 {free+rp} 场，含免费赛 {free} 场，"
+                        f"消耗 RP {rp} 点，使用迷你胡萝卜果冻 {message.get('jelly_used',0)} 个")
+                if message.get('exhausted'):
+                    text += '。可用 RP 和果冻已用完，提前收尾。'
             else:
                 text = '月度对抗赛常规赛未完成，原因 ' + str(message.get('reason') or '待核实')
         elif message.get('reason') == 'champions_pending_round_home_verified' and message.get('game_task_complete'):

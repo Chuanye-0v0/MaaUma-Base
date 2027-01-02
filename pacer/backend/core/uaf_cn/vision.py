@@ -14,6 +14,7 @@ from ..career_runtime.timing import measure, timed
 from ..lightweight_gain_reader import LightweightGainReader
 from ..uaf_capture.cn_probe import _CN_TRAINING, analyze_frame, build_ocr
 from ..uaf_perception.color_classifier import classify_color
+from ..uaf_perception.region_text_cache import RegionTextCache
 from ..uaf_perception.ocr_backend import RapidOcrBackend
 from ..uaf_perception.portrait_matcher import CharacterAvatarBank, UafPortraitMatcher
 
@@ -281,6 +282,7 @@ class Vision:
         self.engine = build_ocr()
         self._screen_engine = _screen_recognition_engine(self.engine)
         self.ocr = RapidOcrBackend(max_workers=4)
+        self._region_text = RegionTextCache()
         self.gains = LightweightGainReader()
         self.matcher = None
         if deck:
@@ -289,8 +291,14 @@ class Vision:
     def bind_deck(self,deck,db_path):
         self.matcher = UafPortraitMatcher.from_deck(deck,avatar_bank=CharacterAvatarBank.load(),card_db_path=Path(db_path))
 
-    def read(self, im, boxes, threshold=.60):
-        values = self.ocr.read_batch([im[y:b,x:r] for x,y,r,b in boxes])
+    def read(self, im, boxes, threshold=.60, *, reuse=False):
+        crops = [im[y:b,x:r] for x,y,r,b in boxes]
+        # Only training previews opt in. All confirmations and HUD rereads stay fresh.
+        cache = getattr(self, '_region_text', None) if reuse else None
+        if cache is not None:
+            values = cache.read(crops, self.ocr.read_batch)
+        else:
+            values = self.ocr.read_batch(crops)
         return [norm(text) if score >= threshold else '' for text,score in values]
 
     @timed('ocr.screen')
@@ -358,7 +366,7 @@ class Vision:
                  (x-33,958,x-9,981), (x-31,980,x+31,1009), (x-44,1113,x+45,1154)]
         if badge:
             boxes.append(badge)
-        vals = self.read(im, boxes)
+        vals = self.read(im, boxes, reuse=True)
         title, name, risk1, risk2 = vals[:4]
         course = _CN_TRAINING.get(name)
         if '训练' not in title or (course and course[0] != slot):
@@ -403,7 +411,7 @@ class Vision:
         level = int_token(vals[7], 100, r'LV\.?', low=1)
         with measure('ocr.gains'):
             raw = self.gains.read_gains(im)
-        ceilings = self.read(im,[(77+113*j,882,134+113*j,904) for j in range(5)],.86)
+        ceilings = self.read(im,[(77+113*j,882,134+113*j,904) for j in range(5)],.86,reuse=True)
         caps = [int_token(v,2500,r'/?',low=1200) for v in ceilings]
         hp, cap, cost = vitality(im)
         portraits = _avatars(im, self.matcher, slot) if with_cards and self.matcher is not None else []

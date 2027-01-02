@@ -141,21 +141,21 @@ def _failed_points_frame(runner, report, batch, started):
     return None
 
 
-def _latest_worker_frame(runner, report, started):
+def _latest_worker_frame(runner, report, started, *, batch=None):
     """Best-effort recovery of the newest safe 720x1280 PNG inside the last skill batch."""
     import cv2
     import numpy as np
     try:
         root = (runner.log.root / 'learn').resolve()
-        worker_report = report.get('final_worker_report_path')
-        if not worker_report:
-            batches = report.get('batches')
-            if isinstance(batches, list) and batches:
-                worker_report = batches[-1]
+        # A later failed worker is appended to batches while final_worker_report_path
+        # still points to the previous successful purchase.
+        batches = report.get('batches')
+        worker_report = batches[-1] if isinstance(batches, list) and batches else report.get('final_worker_report_path')
         if not worker_report:
             return None
         folder = Path(worker_report).parent.resolve(strict=True)
-        if not re.fullmatch(r'batch_[0-9]{3,4}', folder.name) or not folder.is_relative_to(root):
+        if (not re.fullmatch(r'batch_[0-9]{3,4}', folder.name) or not folder.is_relative_to(root)
+                or (batch is not None and folder.name != batch)):
             return None
         min_mtime = (started / 1000.0 - 5.0) if type(started) in (int, float) and started > 0 else 0.0
         candidates = []
@@ -232,9 +232,14 @@ class TerminalSkills:
             spend_down=self.plan.get('spend_down') is True,
             resume_from_skills=resume_from_skills,
             retry_unconfirmed=getattr(self,'retry_unconfirmed',False))
+        batch, started = active_batch or (None, 0)
         if code or not report.get('ready_to_finish'):
-            msg=report.get('stop_reason','未收到可确认回执')
-            self.log.event('skill-block',reason=msg)
+            msg=report.get('stop_reason')
+            if not isinstance(msg, str):
+                msg='未收到可确认回执'
+            step=report.get('failed_step')
+            self.log.event('skill-block', reason=msg, failed_step=step,
+                           failed_detail_code=report.get('failed_detail_code'))
             if 'race_skill_preference_failed:' in msg:
                 stage = f'第 {int(active_batch[0][6:])} 批' if active_batch else '本批'
                 detail = '组合计算达到上限' if msg.endswith(':optimizer_state_limit_exceeded') else '购技计划未生成'
@@ -244,13 +249,27 @@ class TerminalSkills:
                 raise Hold('未核实本局上次学技是否仅扫描，请检查已学技能和剩余 Pt，不会重复购买')
             if active_batch and msg == ('terminal_skill_stopped:ValueError:terminal_skill_worker_failed:'
                                         'ValueError:fresh_terminal_not_verified'):
-                batch, started = active_batch
                 self.dev.last_frame = _failed_points_frame(self, report, batch, started)
                 detail = ('多次读取后仍未核实剩余技能点' if self.dev.last_frame is not None
                           else '未核实养成结束页或剩余技能点')
                 raise Hold(f'第 {int(batch[6:])} 批学技前{detail}，已保留购买回执')
-            if self.dev.last_frame is None:
-                self.dev.last_frame = _latest_worker_frame(self, report, active_batch[1] if active_batch else 0)
+            # A malformed pre-input probe must not bypass _failed_points_frame.
+            if self.dev.last_frame is None and 'fresh_terminal_not_verified' not in msg:
+                self.dev.last_frame = _latest_worker_frame(self, report, started, batch=batch)
+            if batch and msg == 'terminal_skill_stopped:ValueError:terminal_skill_worker_timeout':
+                raise Hold(f'第 {int(batch[6:])} 批学技执行超时，请核对勾选、已学技能和剩余 Pt')
+            if batch and msg.startswith('terminal_skill_stopped:ValueError:terminal_skill_worker_failed:RuntimeError:'):
+                detail = {
+                    'skill_bottom_settlement_unverified': '技能列表到底后仍未稳定',
+                    'skill_scroll_unverified_after_adb_255': '未核实技能列表滑动结果',
+                    'skill_cart_frame_unreadable': '未读到技能购物车截图',
+                    'connection_wait_timeout': '游戏仍在连接中',
+                }.get(msg.removeprefix('terminal_skill_stopped:ValueError:terminal_skill_worker_failed:RuntimeError:'))
+                if detail:
+                    raise Hold(f'第 {int(batch[6:])} 批学技暂停，{detail}，请核对当前勾选和剩余 Pt')
+            if batch and (msg == 'terminal_skill_stopped:ValueError:terminal_skill_worker_failed:in_progress'
+                          or msg.startswith('terminal_skill_stopped:ValueError:terminal_skill_worker_missing_report:')):
+                raise Hold(f'第 {int(batch[6:])} 批学技未收到完整回执，请核对勾选、已学技能和剩余 Pt')
             raise Hold('共用学技暂未完成，已保留现场和购买回执')
         if report.get('ready_reason')=='degraded_terminal_skill_selection_skipped':
             diag = report.get('selection_diagnostics')
@@ -262,7 +281,7 @@ class TerminalSkills:
                     if k in diag
                 })
             if self.dev.last_frame is None:
-                self.dev.last_frame = _latest_worker_frame(self, report, active_batch[1] if active_batch else 0)
+                self.dev.last_frame = _latest_worker_frame(self, report, started, batch=batch)
             if report.get('unconfirmed_retry_available') is True:
                 raise Hold('已撤销勾选且 Pt 未扣。点「继续原局」或「继续本轮」可核对余额并重扫一次')
             if report.get('unconfirmed_recoveries'):

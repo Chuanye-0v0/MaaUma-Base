@@ -323,3 +323,31 @@ def test_actual_patch_or_full_readback_with_github_transport(api,package,monkeyp
     assert api.c.apply_prepared(api.root,ticket)['ok']
     assert (api.root/'app.exe').read_bytes()==b'patch-version'
     assert api.c.rollback(api.root,ticket)['ok']
+
+@pytest.mark.parametrize('version,repo', [
+    ('0.8.57', 'MaaUma-Base'), ('0.9.0', 'MaaUma'), ('1.0.0', 'MaaUma')])
+@pytest.mark.parametrize('patch', [True, False])
+@pytest.mark.parametrize('channel', ['preview', 'stable'])
+def test_transition_uses_destination_repository(api, package, version, repo, patch, channel):
+    a = package.archives
+    config = dict(base_url=api.s.COMMUNITY_ORIGIN, channel=channel, download_source='auto')
+    entry = dict(package.patch if patch else package.full, channel=channel, version=version)
+    if patch:
+        previous = '0.8.56' if version == '0.8.57' else '0.8.57'
+        entry.update(from_version=previous, base_version=version)
+        suffix = '-stable' if channel == 'stable' else ''
+        name = f'maauma-community-{previous}-to-{version}{suffix}.zip'
+    else:
+        name = f'maauma-community-{version}-windows-x64.zip'
+    github = f'https://github.com/Chuanye-0v0/{repo}/releases/download/v{version}/{name}'
+    cos = f'{api.s.COMMUNITY_COS}/public/{version}/{name}'
+    assert a._github_release_url(config, entry, cos) == github
+    assert a._github_release_url(config, entry) == github
+    assert '/Chuanye-0v0/MaaUma/main/' in api.s.GITHUB_CATALOGS[f'/v1/public/catalog?channel={channel}']
+    package.reply = lambda *_: Reply(b'offline')
+    a._open_github_download(github)
+    assert package.calls == [github]
+    other = 'MaaUma' if repo == 'MaaUma-Base' else 'MaaUma-Base'
+    with pytest.raises(Exception, match='invalid_public_download_url'):
+        a._open_github_download(github.replace(f'/{repo}/', f'/{other}/'))
+    assert package.calls == [github]

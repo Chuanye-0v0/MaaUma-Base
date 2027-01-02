@@ -191,11 +191,11 @@
     "custom_action": "UmaMonthlyMatchBackendLive",
     "custom_action_param": {
       "track": "highest",
-      "max_rp": 0
+      "max_races": 0
     },
     "next": [],
     "focus": {
-      "Node.Action.Starting": "月度对抗赛常规赛优先使用免费次数，额外参赛按上限使用现有 RP",
+      "Node.Action.Starting": "月度对抗赛 · 免费场计入总场数，先用现有 RP，不足时按剩余场数补果冻",
       "Node.Action.Failed": "月度对抗赛未完成，请查看执行回执"
     }
   },

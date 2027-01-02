@@ -58,7 +58,7 @@ def native(api, tmp_path, monkeypatch):
         if url == api.s.GITHUB_CATALOGS['/v1/public/catalog?channel=preview']:
             events.append('catalog')
             return Response(json.dumps(feed).encode())
-        if url.startswith('https://github.com/Chuanye-0v0/MaaUma-Base/releases/download/'):
+        if url.startswith(f'https://github.com/Chuanye-0v0/MaaUma/releases/download/v{sample.target}/'):
             assert CDK not in url
             events.append('github')
             return Response(full if 'windows-x64' in url else sample.expected)

@@ -763,11 +763,14 @@ class Events:
             corrected_row = None
             tried_recheck = False
             old_names = [_key(s) for s in names]
+            # The first capture and the first frame after closing can both
+            # omit the same row. Wait for all rows seen in the effects panel.
+            expected_count = max(len(points), len(opts))
+            expanded = expected_count > len(points)
             for attempt in range(12):
                 current = self.page(.42 if not attempt else .28)
                 fresh = button_points(current)
-                expanded = len(opts) > len(points) and len(fresh) == len(opts)
-                if current.has('^选项$') or (len(fresh) != len(points) and not expanded):
+                if current.has('^选项$') or len(fresh) != expected_count:
                     if current.has('^选项$') and attempt in (4, 8) and (retry_back := current.point('^关闭$', 680)):
                         self.tap('hide-effects', retry_back, limit=3)
                     previous = None
@@ -781,6 +784,9 @@ class Events:
                 if original_title in _GENERIC_TITLES:
                     original_title = ''
                 fresh_names = list(map(_key,_row_names(current,fresh)))
+                if expanded and not all(fresh_names):
+                    mismatch = '返回事件后选项文字未读全，未点击'
+                    continue
                 same_title = bool(original_title and original_title == current_title)
                 title_conflict = bool(current_title and original_title and current_title != original_title)
                 if title_conflict and (known or inferred) and all(old_names) and old_names == fresh_names:

@@ -1,4 +1,4 @@
-"""One fresh, observed input. No item selection or resource replenishment."""
+"""One fresh observed input. Only the monthly runner may authorize existing RP jelly."""
 import hashlib
 import time
 from pathlib import Path

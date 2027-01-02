@@ -12,7 +12,7 @@ from desktop.receipts import TASK_NAMES
 from desktop.umaa_public_context import TASKS, lock_root, normalize_endpoint
 
 RESUME_HINT = '请确认游戏仍是原账号和原场次，单独启动相同设置的大赛可尝试收尾。'
-MONTHLY_RESUME_HINT = '请确认仍是原账号，按原赛道和 RP 上限单独启动月度对抗赛常规赛，可继续原任务。'
+MONTHLY_RESUME_HINT = '请确认仍是原账号，按原赛道和场数设置单独启动月度对抗赛，可继续原任务。'
 MANUAL_HINT = '如已手动完成或确认放弃，请先核对游戏结果和消耗，再解除占用。'
 
 

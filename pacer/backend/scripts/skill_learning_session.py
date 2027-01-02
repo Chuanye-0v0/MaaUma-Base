@@ -16,6 +16,10 @@ from scripts.larc_d1_skill_worker import (
     _merge_prior_finish_identity, confirmed_return_state, readonly_prepare_failure_state,
 )
 
+# Scanning a long list and selecting 25+ rows can exceed six minutes on Android 9.
+# Keep the startup watchdog and the separate final-receipt grace period.
+TERMINAL_BATCH_TIMEOUT = 900.0
+
 
 def freeze_terminal_stage(root, *, scenario, endpoint, turn, skill_list, target=None, rules=None, spend_down=False):
     """Create one skill-only run directory. Never overwrite a pending run or its policy."""
@@ -249,6 +253,35 @@ def _checkpoint_single_pending(worker_path: Path, worker: dict[str, Any] | None 
         return status, None
     except (OSError, ValueError, TypeError):
         return None, None
+
+
+def _worker_detail_code(worker):
+    """Preserve a bounded diagnostic identifier, never the exception text.
+
+    The desktop feedback boundary also checks it against the exact parent
+    failure's vocabulary before showing it or including it in a submission.
+    """
+    step = worker.get("skill_step")
+    reason = worker.get("reason")
+    code = None
+    if step in ("scan", "plan"):
+        prepared = worker.get("prepare_result")
+        origin = "race_skill_prepare_failed" if step == "scan" else "race_skill_preference_failed"
+        if (isinstance(prepared, dict) and prepared.get("status") == "blocked"
+                and prepared.get("reason") == "skill_planner_failed"
+                and reason == f"ValueError:{origin}:skill_planner_failed"):
+            code = prepared.get("error_code")
+    elif step == "select":
+        selection = worker.get("selection_result")
+        if isinstance(selection, dict):
+            data = selection.get("failure_diagnostics")
+            stop = selection.get("stop_reason")
+            if (isinstance(data, dict) and isinstance(stop, str)
+                    and reason == "ValueError:race_skill_confirmation_not_opened:" + stop):
+                code = data.get("error_detail")
+    if isinstance(code, str) and re.fullmatch(r"[a-z][a-z_]{1,63}", code):
+        return code
+    return None
 
 
 def build_safe_selection_diagnostics(
@@ -546,6 +579,9 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
         excluded_skill_ids = _selection_retry_exclusions(report)
         while True:
             batch = pending_return or output / f"batch_{len(report['batches']) + 1:03d}"
+            report.pop("failed_step", None)
+            report.pop("failed_detail_code", None)
+            proc_payload = {}
             if on_batch:
                 on_batch(batch.name, previous_points)
             turn_id = f"{root.name}_turn{report['turn_index']}_terminal_{batch.name}"
@@ -593,7 +629,7 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                     env=child_env,
                     startup_timeout=35.0,
                     startup_probe=lambda: worker_path.is_file() or (batch.is_dir() and any(batch.iterdir())),
-                    total_timeout=360.0,
+                    total_timeout=TERMINAL_BATCH_TIMEOUT,
                     diagnostics_dir=output,
                 )
                 if pending_return is None and not batch.exists() and process_runner is run_controlled_process:
@@ -770,6 +806,16 @@ def run_terminal_skills(*, run_root, output_dir, d1_root, external_skill_db_path
                             excluded_skill_ids=excluded_skill_ids,
                             summarize_run_skill_pt=summarize_run_skill_pt,
                         )
+                if (worker.get("endpoint") == report["device"] and worker.get("turn_id") == turn_id
+                        and worker.get("run_session_id") == root.name and worker.get("output_dir") == str(batch)
+                        and worker.get("ok") is False and worker.get("skill_step") in (
+                            "scan", "plan", "validate", "select", "reset", "confirm", "return")):
+                    report["failed_step"] = worker["skill_step"]
+                    detail_code = _worker_detail_code(worker)
+                    if detail_code:
+                        report["failed_detail_code"] = detail_code
+                if proc_payload.get("timed_out") and worker.get("reason") == "in_progress":
+                    raise ValueError("terminal_skill_worker_timeout")
                 raise ValueError("terminal_skill_worker_failed:" + str(worker.get("reason")))
             readonly_recovery=None
             proof = Path(worker.get("return_proof_path", "")).resolve()

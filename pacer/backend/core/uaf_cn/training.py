@@ -491,6 +491,18 @@ class Training:
         for n in range(14):
             im = self.dev.capture(.62 if n==0 else .34)
             current = selected_slot(self.eyes,im)
+            page = None
+            if current is None and (n == 5 or (not dismissed and 1 <= n <= 4)):
+                # Reuse the result/toast OCR. A still visible confirmation
+                # under the connection badge must never be submitted again.
+                from ..career_runtime.portrait import _guard_connection
+                page = Page(im, self.eyes.scan(im))
+                _guard_connection(page, False)
+                page = self._await_connection(page, 'consult-result')
+                if page.im is not im:
+                    _guard_connection(page, False)
+                    im = page.im
+                    current = selected_slot(self.eyes, im)
             if current is not None:
                 try:
                     im,tab = self.wait_preview(current,wait=.28,proof=after)
@@ -516,13 +528,11 @@ class Training:
                 self.log.shot(im,f'changed-{turn:02d}')
                 self.save(conversion=None,converted_turn=turn)
                 return tab
-            if not dismissed and n in (1, 2, 3, 4):
-                p=Page(im,self.eyes.scan(im))
-                if p.has('已更换竞技训练项目|获得了建议'):
-                    self.tap('consult-result',(357,1010))
-                    dismissed = True
+            if page is not None and not dismissed and page.has('已更换竞技训练项目|获得了建议'):
+                self.tap('consult-result',(357,1010))
+                dismissed = True
+                continue
             if n == 5:
-                page = Page(im, self.eyes.scan(im))
                 preview = (page.has('返回', 1165, 1279, 0, 179)
                            and page.has('失败率|决定|连携', 880, 1190))
                 has_risk = not page.has('购买|支付|充值|消耗|取消|确认')

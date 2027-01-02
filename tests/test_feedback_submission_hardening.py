@@ -93,7 +93,7 @@ class TestFeedbackSubmissionHardening(unittest.TestCase):
 
     @_with_backend(PACER_BACKEND)
     def test_messages_and_transient_gateway_failover(self) -> None:
-        from desktop import cut_support_client as csc
+        from desktop import pacer_support_client as csc
         from desktop import service_transport as transport
 
         expected_codes = (
@@ -124,7 +124,7 @@ class TestFeedbackSubmissionHardening(unittest.TestCase):
 
     @_with_backend(PACER_BACKEND)
     def test_prepare_feedback_maps_local_errors_to_specific_codes(self) -> None:
-        from desktop import cut_support_client as csc
+        from desktop import pacer_support_client as csc
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -151,7 +151,7 @@ class TestFeedbackSubmissionHardening(unittest.TestCase):
 
     @_with_backend(PACER_BACKEND)
     def test_submit_feedback_prefers_multipart_above_350kb_or_3mb_raw_and_keeps_legacy_fallback(self) -> None:
-        from desktop import cut_support_client as csc
+        from desktop import pacer_support_client as csc
         from desktop import feedback_multipart
 
         fid = "MF-12345678-1234-1234-1234-1234567890ab"

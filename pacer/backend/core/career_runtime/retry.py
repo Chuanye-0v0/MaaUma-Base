@@ -74,12 +74,21 @@ _COST_WORD = re.compile('购买|充值|支付|商店|补充|兑换|消耗|使用
 
 
 def _standings_text(labels):
-    """Exclude only names in the runner column paired with a popularity row.
+    """Disambiguate the race title and runner names on a paired result page.
 
     Result OCR can drop characters inside a name. Keep amounts, standalone
     currencies and purchase language even where a dialog could overlap a row.
     """
     popularity = [y for s, x, y in labels if x >= 520 and re.search('人气第', s)]
+    # 钻石 is also currency. Only drop the complete Diamond Stakes title in
+    # the title strip with its course and standings, never on a retry prompt.
+    left, top, right, bottom = clock.RESULT_TITLE_ROIS[0]
+    title = next(((s, x, y) for s, x, y in labels
+                  if s == '钻石锦标赛' and left <= x < right and top <= y < bottom), None)
+    if (title and any(625 <= y <= 1100 for y in popularity)
+            and any(550 <= y < 610 and s.startswith('东京草地3400米') for s, _, y in labels)
+            and not any(_COST_WORD.search(s) for s, _, _ in labels)):
+        labels = [row for row in labels if row != title]
     return '\n'.join(s for s, x, y in labels if not (
         265 <= x <= 505 and 610 <= y <= 1125
         and len(s) > 2 and s.isalpha() and _RESOURCE.search(s) and not _COST_WORD.search(s)

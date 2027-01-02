@@ -157,6 +157,10 @@ def observe(raw, tokens):
     from core.race_resume import resume_prompt
     tokens = deduplicate_tokens(tokens)
     result = observe_selection(raw, tokens)
+    from core.connection_wait import connecting
+    if result['page'] not in {'blocked', 'connection_interrupted', 'connection_conflict'} and connecting(tokens):
+        result.update(page='loading', actions={}, navigation_actions={}, native_busy=True)
+        return result
     if result['page'] in {'loading', 'blocked', 'connection_interrupted', 'connection_conflict'}:
         return result
     image = decode_screenshot(raw)

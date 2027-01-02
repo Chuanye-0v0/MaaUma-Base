@@ -107,12 +107,12 @@ def _path(root,report_id):
     return contained(Path(root).resolve(strict=True),REPORT_FOLDER+'/'+_report_id(report_id)+'.json')
 
 
-def _payload(value,report_id):
+def _payload(value,report_id,*,message_limit=800):
     actions=value.get('recent_actions',[])
     if not isinstance(actions,list) or not all(isinstance(item,str) for item in actions):
         raise FeedbackError('error_feedback_invalid')
     kind=redact(value.get('exception_type','Exception'),140) or 'Exception'
-    message=redact(value.get('message',''),800)
+    message=redact(value.get('message',''),message_limit)
     stack=redact(value.get('stack_trace',''),4000)
     actual=_excerpt('\n'.join(part for part in (kind,message,stack) if part),4000)
     training=value.get('report_context')=='training'
@@ -585,6 +585,7 @@ def prepare_uaf_failure(root,value):
         clean = _clean_selection_diag(sdiag) or {}
         parts = []
         for label, key in (('失败码', 'code'), ('阶段', 'stage'), ('批次', 'batch'),
+                           ('底层码', 'detail_code'),
                            ('目标技能', 'skill_name'), ('行核对', 'error_detail'), ('撤销状态', 'undo_status')):
             val = clean.get(key)
             if isinstance(val, str) and val:
@@ -604,7 +605,7 @@ def prepare_uaf_failure(root,value):
         version='unknown'
     payload=_payload({'app_version':version,'exception_type':'UAF 育成暂停',
         'report_context':'training','recent_actions':actions,
-        'message':'\n'.join(details)},report_id)
+        'message':'\n'.join(details)},report_id,message_limit=3500)
     payload['area']='Pacer 停机报告'
     report=_save_stop(root,{'schema_version':SCHEMA,'report_id':report_id,
         'created_at':datetime.now(timezone.utc).isoformat(),'payload':payload,'uaf_failure':info})

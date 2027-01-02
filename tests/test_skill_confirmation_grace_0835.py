@@ -64,14 +64,14 @@ def test_only_this_open_cart(api, tmp_path, selection):
         write(file, before)
 
 
-def simulate(monkeypatch, cp, ticks, *, finishes=False, stop=None):
+def simulate(monkeypatch, cp, ticks, *, finishes=False, stop=None, finish_after=360):
     clock = SimpleNamespace(now=0.)
     ticks = iter(ticks)
     def communicate(timeout):
         if timeout == 5:
             return "", ""
         clock.now = next(ticks)
-        if finishes and clock.now > 360:
+        if finishes and clock.now > finish_after:
             proc.returncode = 0
             return "done", ""
         raise cp.subprocess.TimeoutExpired(["offline"], timeout)
@@ -86,6 +86,19 @@ def simulate(monkeypatch, cp, ticks, *, finishes=False, stop=None):
     monkeypatch.setattr(cp, "current", lambda:stop)
     monkeypatch.setattr(cp, "ChildControlServer", Mock(return_value=Mock(environment=lambda env:env)))
     return clock, popen, kill
+
+
+def test_large_terminal_cart_can_finish_after_old_cutoff(api, monkeypatch):
+    from scripts.skill_learning_session import TERMINAL_BATCH_TIMEOUT
+    clock, popen, kill = simulate(monkeypatch, api.control, [359., 360.391, 399., 420.],
+                                  finishes=True, finish_after=419)
+    probe = Mock(return_value=False)
+    result=api.control.run_controlled_process(["offline"], total_timeout=TERMINAL_BATCH_TIMEOUT,
+                                              confirmation_probe=probe)
+    assert clock.now == 420. and result.returncode == 0 and not result.timed_out
+    popen.assert_called_once()
+    probe.assert_not_called()
+    kill.assert_not_called()
 
 
 @pytest.mark.parametrize("outcome", ["absent", "not_open", "malformed", "complete", "stalled", "late"])

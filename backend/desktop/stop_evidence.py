@@ -236,11 +236,37 @@ _SAFE_SEL_DETAILS = {
 _WORKER_FAILURES = {
     'race_skill_confirmation_not_opened': _SAFE_SEL_CODES - {'unknown'},
     'race_skill_prepare_failed': {
+        'skill_list_top_unknown', 'skill_rewind_unknown_budget_exhausted',
+        'skill_rewind_limit_reached', 'skill_rewind_action_missing',
+        'skill_capture_observation_invalid', 'skill_screenshot_path_missing',
+        'skill_frame_sha256_invalid', 'skill_frame_sha256_mismatch', 'skill_evidence_copy_unverified',
+        'skill_planner_execution_scope_invalid', 'optimizer_state_limit_exceeded',
         'skill_planner_failed', 'skill_capture_repeated_frame', 'skill_list_bottom_unknown',
         'skill_scroll_overlap_not_verified', 'skill_scroll_boundary_unverified',
         'skill_points_changed_during_rewind', 'skill_scroll_fresh_observation_missing',
         'skill_capture_limit_reached', 'skill_forward_unknown_budget_exhausted',
+        'skill_scroll_action_missing', 'skills_page_required', 'skill_capture_timing_missing',
+        'skill_screenshot_missing', 'skill_catalog_files_missing', 'skill_planner_ocr_runtime_unavailable',
+        'skill_points_unknown', 'skill_catalog_unknown', 'skill_planner_blocked',
+        'selected_skill_identity_unconfirmed', 'skill_planner_artifacts_missing',
     },
+    'race_skill_preference_failed': {
+        'optimizer_state_limit_exceeded', 'missing_report', 'missing_plan_paths',
+        'skill_planner_blocked', 'selected_skill_identity_unconfirmed', 'skill_planner_failed',
+    },
+    'race_skill_plan_invalid': {
+        'inventory_invalid', 'schema_version_mismatch', 'inventory_sha_mismatch',
+        'decision_source_invalid', 'currency_scope_mismatch', 'plan_capture_timing_mismatch',
+        'dry_run_execution_flag_invalid', 'plan_sha_invalid', 'plan_sha_mismatch', 'plan_not_canonical',
+        'plan_actions_invalid', 'action_id_not_allowed', 'plan_item_invalid', 'plan_item_cost_invalid',
+        'plan_economics_inconsistent', 'page_groups_incomplete', 'reverse_scroll_shifts_invalid',
+        'reverse_page_groups_invalid', 'resource_checks_invalid',
+    },
+    'skill_scroll': {'skill_bottom_settlement_unverified', 'skill_scroll_unverified_after_adb_255',
+                     'skill_scroll_profile_mismatch', 'skill_rewind_profile_mismatch'},
+    'skill_capture': {'skill_cart_frame_unreadable', 'screenshot_invalid', 'connection_wait_timeout'},
+    'skill_process': {'worker_timeout', 'worker_incomplete', 'worker_missing_report',
+                      'worker_startup_stalled', 'transport_error', 'transport_timeout'},
     'unconfirmed_cart_reset_failed': {'reset_control_missing', 'reset_unverified'},
     'race_skill_learning_failed': {
         'selection_outside_skill_batch', 'selection_artifacts_invalid', 'selection_ledger_artifacts_missing',
@@ -252,31 +278,86 @@ _WORKER_FAILURES = {
         'terminal_identity_unverified', 'skill_entry_not_verified', 'race_skill_plan_points_or_count_invalid',
         'terminal_return_page_not_settled', 'empty_plan_return_points_changed', 'learning_return_points_missing',
         'return_proof_missing_or_outside_batch', 'unconfirmed_retry_terminal_changed',
+        'arc_target_plan_outside_user_list', 'arc_target_plan_outside_qualified_inventory',
+        'arc_target_plan_spends_reserved_points', 'arc_target_groundwork_sources_missing',
     },
+}
+_WORKER_STEPS = frozenset({'scan', 'plan', 'validate', 'select', 'reset', 'confirm', 'return'})
+_WORKER_GENERIC_CODES = frozenset({'worker_error', 'transport_error', 'transport_timeout', 'io_error'})
+_PLANNER_DETAILS = frozenset({
+    'planner_observation_available_skills_invalid', 'harvest_planner_allowed_skill_ids_invalid',
+    'harvest_style_candidates_invalid', 'harvest_style_comparison_incomplete',
+    'prior_owned_skill_ids_invalid', 'source_report_output_conflict', 'source_report_schema_invalid',
+    'source_report_observation_invalid', 'source_report_capture_binding_invalid',
+    'build_context_invalid', 'harvest_reverse_overlap_unverified', 'planner_value_error_unclassified',
+})
+_WORKER_DETAILS = {
+    ('race_skill_prepare_failed', 'skill_planner_failed'): _PLANNER_DETAILS,
+    ('race_skill_preference_failed', 'skill_planner_failed'): _PLANNER_DETAILS,
+    ('race_skill_plan_invalid', 'inventory_invalid'): frozenset({
+        'schema_version_mismatch', 'currency_scope_mismatch', 'capture_timing_binding_mismatch',
+        'packet_sha_invalid', 'packet_sha_mismatch', 'packet_not_canonical',
+        'current_skill_points_invalid', 'candidate_set_invalid', 'allowed_action_ids_mismatch',
+        'resource_checks_invalid',
+    }),
+    **{('race_skill_confirmation_not_opened', code): values
+       for code, values in _SAFE_SEL_DETAILS.items()},
 }
 
 
-def _skill_block_diag(reason, batch):
-    prefix = 'terminal_skill_stopped:ValueError:terminal_skill_worker_failed:ValueError:'
-    if not isinstance(reason, str) or not reason.startswith(prefix):
+def _skill_block_diag(reason, batch, step=None, detail_code=None):
+    parent = 'terminal_skill_stopped:ValueError:'
+    prefix = parent + 'terminal_skill_worker_failed:'
+    if not isinstance(reason, str) or not reason.startswith(parent):
         return None
-    stage, _, detail = reason[len(prefix):].partition(':')
+    def safe(stage, code):
+        if not isinstance(stage, str) or stage not in _WORKER_FAILURES and stage not in _WORKER_STEPS:
+            return None
+        return _clean_selection_diag(dict(stage=stage, code=code, batch=batch, detail_code=detail_code))
+    if reason == parent + 'terminal_skill_worker_timeout':
+        return safe('skill_process', 'worker_timeout')
+    if re.fullmatch(r'terminal_skill_worker_missing_report:rc=-?\d+:stalled=(True|False)', reason[len(parent):]):
+        return safe('skill_process', 'worker_startup_stalled' if reason.endswith('True') else 'worker_missing_report')
+    if not reason.startswith(prefix):
+        return None
+    error = reason[len(prefix):]
+    if error == 'in_progress':
+        return safe('skill_process', 'worker_incomplete')
+    kind, _, detail = error.partition(':')
+    if kind == 'RuntimeError':
+        for stage in ('skill_scroll', 'skill_capture'):
+            if detail in _WORKER_FAILURES[stage]:
+                return safe(stage, detail)
+    if kind in ('CalledProcessError', 'TimeoutExpired'):
+        return safe(step if isinstance(step, str) and step in _WORKER_STEPS else 'skill_process',
+                    'transport_timeout' if kind == 'TimeoutExpired' else 'transport_error')
+    if kind != 'ValueError':
+        return safe(step, 'io_error' if kind in ('OSError', 'PermissionError', 'FileNotFoundError')
+                    else 'worker_error')
+    stage, _, detail = detail.partition(':')
     if stage in _WORKER_FAILURES['terminal_skill_worker_failed']:
         stage, code = 'terminal_skill_worker_failed', stage
     else:
-        code = detail.partition(':')[0]
-    if stage not in _WORKER_FAILURES:
-        return None
-    return _clean_selection_diag(dict(stage=stage, code=code, batch=batch))
+        code, _, suffix = detail.partition(':')
+        if stage == 'race_skill_plan_invalid' and code == 'inventory_invalid':
+            detail_code = suffix.partition(':')[0]
+    if stage in _WORKER_FAILURES and code in _WORKER_FAILURES[stage]:
+        return safe(stage, code)
+    return safe(step, 'worker_error')
 
 
 def _clean_selection_diag(ev):
     out = {}
     stage, code, batch = ev.get('stage'), ev.get('code'), ev.get('batch')
-    if isinstance(stage, str) and stage in _WORKER_FAILURES:
-        if (isinstance(code, str) and code in _WORKER_FAILURES[stage]
+    if isinstance(stage, str) and (stage in _WORKER_FAILURES or stage in _WORKER_STEPS):
+        allowed = _WORKER_FAILURES.get(stage, _WORKER_GENERIC_CODES)
+        if (isinstance(code, str) and code in allowed
                 and isinstance(batch, str) and re.fullmatch(r'batch_[0-9]{3,4}', batch) and int(batch[6:])):
-            return dict(stage=stage, code=code, batch=batch)
+            out = dict(stage=stage, code=code, batch=batch)
+            detail = ev.get('detail_code')
+            if isinstance(detail, str) and detail in _WORKER_DETAILS.get((stage, code), ()):
+                out['detail_code'] = detail
+            return out
         return None
     if ev.get('code') in _SAFE_SEL_CODES:
         out['code'] = ev['code']
@@ -314,7 +395,7 @@ def uaf_failure(root, run, number, expected_at):
     if stamp != expected_at:
         raise ValueError("stop_changed")
     actions = []
-    last_turn = failure = selection_diag = batch = worker_reason = None
+    last_turn = failure = selection_diag = batch = worker_block = None
     for line in lines:
         try:
             ev = json.loads(line)
@@ -325,13 +406,13 @@ def uaf_failure(root, run, number, expected_at):
         kind = ev['kind']
         if kind in ('pause', 'return', 'career-start', 'career-complete', 'run'):
             actions.clear()
-            last_turn = failure = selection_diag = batch = worker_reason = None
+            last_turn = failure = selection_diag = batch = worker_block = None
             continue
         if kind in ('skill-session', 'skill-batch', 'skill-done', 'skill-retry'):
-            selection_diag = None
+            selection_diag = worker_block = None
             batch = ev.get('batch') if kind == 'skill-batch' else None
         if kind == 'skill-block':
-            worker_reason = ev.get('reason')
+            worker_block = ev
         if kind == 'skill-selection-diag':
             selection_diag = _clean_selection_diag(ev)
             continue
@@ -347,8 +428,11 @@ def uaf_failure(root, run, number, expected_at):
             actions.append(label)
     info = dict(run=run, round=number, trace_sha256=digest, at=stamp)
     info.update(_context(root, run, number, last_turn, failure))
-    if stop.get('message') == '共用学技暂未完成，已保留现场和购买回执':
-        selection_diag = _skill_block_diag(worker_reason, batch) if failure == '终局学技' else None
+    if failure == '终局学技' and worker_block:
+        current = _skill_block_diag(worker_block.get('reason'), batch, worker_block.get('failed_step'),
+                                   worker_block.get('failed_detail_code'))
+        if current or stop.get('message') == '共用学技暂未完成，已保留现场和购买回执':
+            selection_diag = current
     if isinstance(selection_diag, dict) and selection_diag:
         info['selection_diag'] = selection_diag
     # Only the current pause can identify these read failures. An earlier

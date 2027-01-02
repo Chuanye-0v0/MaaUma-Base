@@ -65,13 +65,30 @@ def _table_or_reward(page, title):
     return None
 
 
+def _weekend_bonus(page):
+    # A regular race can fill the weekend gauge and then reveal a gift.
+    # Neither overlay completes the race. Wait for the single green Continue.
+    if (not page.find('周末挑战', (185, 12, 555, 110))
+            or not page.find('奖励', (245, 90, 505, 190))
+            or any(page.has(s) for s in ('参赛', '消耗', '购买', '支付', '取消', '赛事详情'))
+            or not page.find('继续', (285, 1145, 445, 1230))
+            or _green(page, (240, 1155, 477, 1215)) <= .65):
+        return None
+    if (page.has('周末槽提升', (155, 485, 600, 610))
+            or _coverage(page, (250, 910, 438, 980), (0, 140, 135), (8, 255, 255)) > .75):
+        return _result('points', 'next_points', 360, 1185)
+    return None
+
+
 def observe_result(image, tokens):
     """Return at most one navigation target in the caller's 720x1280 frame."""
     if not isinstance(image, np.ndarray) or image.shape != (1280, 720, 3) or image.dtype != np.uint8:
         return None
     page = Page(image, tokens)
-    if any(page.has(s) for s in ('连接中', '加载中', '周末挑战', '最终战', '选择道具', '回复竞技值')):
+    if any(page.has(s) for s in ('连接中', '加载中', '最终战', '选择道具', '回复竞技值')):
         return None
+    if page.has('周末挑战'):
+        return _weekend_bonus(page)
 
     # Award animation covers the points overlay. Wait for the pink rewards
     # label and diagonal ribbon, even if the title was recognized earlier.

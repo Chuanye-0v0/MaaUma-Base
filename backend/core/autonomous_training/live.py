@@ -384,6 +384,47 @@ def _settle_borrowed_support(observed, context, capture, stop):
     return observed
 
 
+def _bottom_rows_still(previous, current, points, endpoint):
+    """Settle a read-only scroll, never confirm an item or purchase from this check."""
+    if previous.get('skill_list_at_bottom') is not True:
+        return False
+    a = read_image(str(previous.get('screenshot_path', '')))
+    b = read_image(str(current.get('screenshot_path', '')))
+    if skill_list_frames_match(a, b):
+        return True
+    # At the lower stop the font edges can alternate between two rasterizations.
+    # Only an empty cart on two verified bottom frames can use this slow path.
+    if type(points) is not int or points < 0:
+        return False
+    for obs in (previous, current):
+        if (obs.get('page') != 'skills' or obs.get('endpoint') != endpoint
+                or obs.get('skill_list_at_bottom') is not True
+                or obs.get('skill_list_navigation_verified') is not True
+                or obs.get('skill_cart_disabled') is not True
+                or 'open_skill_confirmation' in obs.get('actions', {})
+                or type(obs.get('current_skill_points')) is not int
+                or obs['current_skill_points'] != points):
+            return False
+    from core.skill_scroll import reviewed_list_displacement, SKILL_LIST_VISIBLE_BOTTOM
+    if reviewed_list_displacement(a, b) != 0:
+        return False
+    # Match text and the price/plus strip independently. Require the same ink
+    # in both directions; a bright sweep must not conceal changed text.
+    kernel = np.ones((3, 3), np.uint8)
+    for left, right in ((145, 464), (520, 676)):
+        old, new = (cv2.cvtColor(im[475:SKILL_LIST_VISIBLE_BOTTOM, left:right], cv2.COLOR_BGR2GRAY)
+                    for im in (a, b))
+        if (cv2.absdiff(old, new).mean() > 6
+                or cv2.matchTemplate(old, new, cv2.TM_CCOEFF_NORMED).item() < .95):
+            return False
+        for src, dst in ((old, new), (new, old)):
+            ink = src < 120
+            near = cv2.dilate((dst < 130).astype(np.uint8), kernel)
+            if np.count_nonzero(ink) < 100 or np.count_nonzero(ink & (near == 0)) > 2:
+                return False
+    return True
+
+
 def _reconcile_skill_scroll(before, capture, stop, endpoint):
     """Read back one unacknowledged forward scan. Never send a second gesture."""
     from core.autonomous_training.harvest_skills import _observed_fresh_frame
@@ -737,7 +778,7 @@ class AutonomousDevice(SupportDevice):
                 if settled.get('skill_list_at_bottom') is not True:
                     after = settled
                     continue
-                stable = after.get('skill_list_at_bottom') is True and skill_list_frames_match(read_image(str(after.get('screenshot_path', ''))), read_image(str(settled.get('screenshot_path', ''))))
+                stable = _bottom_rows_still(after, settled, before.get('current_skill_points'), self.endpoint)
                 after = settled
                 if stable:
                     break

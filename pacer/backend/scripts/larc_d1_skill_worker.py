@@ -181,6 +181,12 @@ def _safe_return_after_unconfirmed_selection(device, report_sink, expected_endpo
 def _learn_race_skills(api, device, output, context, preference, initial_points,
                        *, expected_endpoint=ENDPOINT, report_sink=None, allow_cart_retry=True):
     """Use the race planner while retaining D1's existing purchase/return chain."""
+    def phase(name):
+        # Diagnostic only. Keep the transaction's stage and recovery gates intact.
+        if isinstance(report_sink, dict):
+            report_sink["skill_step"] = name
+
+    phase("scan")
     if not hasattr(api, "prepare"):
         _load_race_api(api)
     if hasattr(api, "bind_transport"):
@@ -194,6 +200,7 @@ def _learn_race_skills(api, device, output, context, preference, initial_points,
         if prepared.get("purchase_executed") is False and prepared.get("tap_count", 0) == 0:
             _safe_return_after_unconfirmed_selection(device, report_sink, expected_endpoint)
         raise ValueError("race_skill_prepare_failed:" + str(prepared.get("reason")))
+    phase("plan")
     prepared = api.apply_race_preference(api, prepared, output / "race_preference", context, preference)
     # A ready initial inventory does not imply a ready preference plan. A
     # blocked publish has diagnostics but no inventory/plan paths. Never buy
@@ -208,6 +215,7 @@ def _learn_race_skills(api, device, output, context, preference, initial_points,
                 report_sink.update(purchase_executed=False, confirmation_opened=False)
         reason = prepared.get("reason") if prepared.get("status") != "ready" else "missing_plan_paths"
         raise ValueError("race_skill_preference_failed:" + str(reason or "not_ready"))
+    phase("validate")
     inventory = json.loads(Path(prepared["inventory_path"]).read_text(encoding="utf-8"))
     plan = json.loads(Path(prepared["batch_plan_path"]).read_text(encoding="utf-8"))
     valid, reason = api.validate(plan, inventory)
@@ -224,6 +232,7 @@ def _learn_race_skills(api, device, output, context, preference, initial_points,
         _prerace_helper()._target_policy().validate_target_plan(
             actions, prepared["target_diagnostic"], remaining_skill_points=remaining)
     if not actions:
+        phase("return")
         # No cart was selected. This is free navigation, not the harvest-only
         # empty-plan transaction whose pending evidence a race planner lacks.
         proof = output / "race_no_purchase_return.json"
@@ -237,6 +246,7 @@ def _learn_race_skills(api, device, output, context, preference, initial_points,
         return {"ok": True, "reason": "no_purchase_return_verified", "remaining_skill_points": remaining,
                 "return_after_learning_report_path": str(proof),
                 "executed_inventory_path": prepared["inventory_path"]}
+    phase("select")
     selection_root = output / "selection"
     nonce = f"{context['turn_id']}-{time.time_ns()}"
     selected = api.select(device=device, inventory_path=prepared["inventory_path"],
@@ -260,6 +270,7 @@ def _learn_race_skills(api, device, output, context, preference, initial_points,
              and type(selected.get("tap_count")) is int and selected["tap_count"] > 0
              and helper._is_unconfirmed_row_identity_mismatch(selected))
     if reset:
+        phase("reset")
         ok, reason, observed = helper._reset_unconfirmed_skill_cart(device, expected_endpoint, initial_points)
         verified = ok and helper._cart_is_empty(observed, expected_endpoint, initial_points)
         if isinstance(report_sink, dict):
@@ -271,6 +282,7 @@ def _learn_race_skills(api, device, output, context, preference, initial_points,
     if reset or (reverse and uncommitted(selected, selection_root) and helper._is_zero_input_selection_rejection(selected)):
         # The forward plan preserves the selected set and receipt chain. Only
         # the order of traversal changes. No new inventory scan is necessary.
+        phase("select")
         mode = "cart_reset_forward_scroll" if reset else "forward_scroll"
         if isinstance(report_sink, dict):
             report_sink.update(selection_reverse_failed=dict(selected), selection_fallback_mode=mode)
@@ -298,6 +310,7 @@ def _learn_race_skills(api, device, output, context, preference, initial_points,
         if uncommitted(selected, selection_root):
             _safe_return_after_unconfirmed_selection(device, report_sink, expected_endpoint)
         raise ValueError(f"race_skill_confirmation_not_opened:{selected.get('stop_reason')}")
+    phase("confirm")
     learned = api.complete(device, output, selection_root, selected,
         {"ok": False, "device_action_count": 0, "device_action_count_complete": True,
          "device_action_count_scope": "confirmation_close_return"}, remaining, len(actions), None, expected_endpoint)
@@ -849,6 +862,7 @@ def run_skill_batch(*, d1_root: Path, run_root: Path, output_dir: Path, turn_id:
         returned = _learn_race_skills(api, device, output / "transaction", context, None,
                                       before["current_skill_points"], expected_endpoint=endpoint,
                                       report_sink=report, allow_cart_retry=not no_cart_retry)
+        report["skill_step"] = "return"
         report["learning_result"] = returned
         if returned.get("ok") is not True or returned.get("reason") not in {
                 "no_purchase_return_verified", "race_skill_learning_verified"}:

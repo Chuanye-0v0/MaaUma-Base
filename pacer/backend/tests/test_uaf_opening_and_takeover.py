@@ -1743,6 +1743,58 @@ def test_consult_unidentified_page_does_not_extend_or_resubmit(tmp_path, monkeyp
         pilot._wait_consult_result(10, ['yellow'] * 5, 1)
     assert len(seen) == 6 and not pilot.taps
 
+@pytest.mark.parametrize('outcome', ['fast', 'slow', 'stuck', 'stop', 'disconnect'])
+def test_consult_network_wait_preserves_submitted_conversion(tmp_path, monkeypatch, outcome):
+    from core.uaf_cn import training
+    from core.career_runtime.screen import Halt
+    pilot = _make_pilot(tmp_path)
+    after = ['red'] * 5
+    record = dict(turn=28, after=after, count=3, cost=1)
+    pilot.state.update(entered=True, turn=28, conversion=record)
+    overlay = _opening_screen(('连接中',597,81), ('商量内容确认',360,330), ('进行商量',518,919))
+    result = _opening_screen(('已更换竞技训练项目',300,485))
+    failure = _opening_screen(('网络连接错误',360,385))
+    clear = _opening_screen(('训练',43,22))
+    seen, scans = [], []
+
+    def capture(wait):
+        seen.append(wait)
+        if outcome == 'fast':
+            return clear.im
+        if outcome == 'disconnect' and len(seen) > 3:
+            return failure.im
+        if outcome == 'stuck' or len(seen) < 12:
+            return overlay.im
+        return result.im if len(seen) == 12 else clear.im
+
+    def scan(im):
+        scans.append(id(im))
+        return next(p.info for p in [overlay, result, failure, clear] if im is p.im)
+
+    if outcome == 'stop':
+        def stop(seconds):
+            raise Halt('operator_stop')
+        pilot.log.wait = stop
+    pilot.dev.capture = capture
+    pilot.eyes.scan = scan
+    monkeypatch.setattr(training, 'selected_slot', lambda eyes, im: 4 if im is clear.im else None)
+    tab = dict(colors=after, consults=2)
+    pilot.wait_preview = lambda slot, **kw: (clear.im,tab)
+    if outcome in ('fast', 'slow'):
+        assert pilot._wait_consult_result(28, after, 3) == tab
+        assert pilot.state['conversion'] is None and pilot.state['converted_turn']==28
+        if outcome == 'fast':
+            assert not scans and len(seen)==1 and not pilot.taps
+        else:
+            assert len(seen)==13
+            assert [a for a,_ in pilot.taps] == ['consult-result']
+    else:
+        expected = {'stuck':'连接等待超时','stop':'operator_stop','disconnect':'网络连接'}[outcome]
+        with pytest.raises(Hold, match=expected):
+            pilot._wait_consult_result(28, after, 3)
+        assert not pilot.taps and pilot.state['conversion'] == record
+        assert len(seen)<=34
+
 
 def test_peer_fallback_color_recovers_clipped_yellow_and_abstains_on_conflict():
     import numpy as np

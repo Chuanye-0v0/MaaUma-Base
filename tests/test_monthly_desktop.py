@@ -67,7 +67,7 @@ def test_public_dropdown_values_roundtrip_as_integer_budgets(ctx):
     assert task['default_check'] is False
     pipeline = json.loads((repo/'resource/pipeline/public-tasks.json').read_bytes())[node]
     assert pipeline['custom_action'] == node + 'BackendLive'
-    assert pipeline['custom_action_param'] == DEFAULT
+    assert pipeline['custom_action_param'] == dict(track='highest',max_races=0)
     tracks, budgets = (interface['option'][key] for key in task['option'])
 
     def params(group, key):
@@ -76,19 +76,30 @@ def test_public_dropdown_values_roundtrip_as_integer_budgets(ctx):
         assert values[group['default_case']] == DEFAULT[key]
         return list(values.values())
 
-    tracks, budgets = params(tracks, 'track'), params(budgets, 'max_rp')
+    tracks = params(tracks, 'track')
     assert set(tracks) == {'highest', 'sprint', 'mile', 'medium', 'long', 'dirt'}
-    assert sorted(budgets) == list(range(6)) and all(type(value) is int for value in budgets)
+    import re
+    assert budgets['type'] == 'input'
+    field, = budgets['inputs']
+    assert field['name']=='max_races' and field['default']=='0' and field['pipeline_type']=='int'
+    assert budgets['pipeline_override'][node]['custom_action_param']=={'max_races':'{max_races}'}
+    assert all(re.fullmatch(field['verify'],str(n)) for n in range(101))
+    assert not any(re.fullmatch(field['verify'],v) for v in ('101','-1','1.0','abc'))
     for track in tracks:
-        for budget in budgets:
+        for budget in range(6):
             payload = json.loads(json.dumps(dict(track=track, max_rp=budget)))
             assert ctx.run(payload, False)['options'] == payload
+        for n in (0,1,5,6,17,100):
+            payload = dict(track=track, max_races=n)
+            assert ctx.run(payload, False)['options'] == (payload if n else dict(track=track,max_rp=0))
     ctx.runner.assert_not_called()
 
 
 @pytest.mark.parametrize('options', [
     None, [], {'track': 'all'}, {'track': False}, {'max_rp': -1}, {'max_rp': 6}, {'max_rp': True},
     {'max_rp': 1.0}, {'max_rp': '1'}, {'allow_existing_jelly': True}, {'refill': True},
+    {'max_races':101}, {'max_races':-1}, {'max_races':True}, {'max_races':1.5}, {'max_races':'5'},
+    {'max_races':10,'max_rp':3},
 ])
 def test_bad_options_fail_before_device_check(ctx, options):
     result = ctx.run(options)
@@ -100,7 +111,8 @@ def test_bad_options_fail_before_device_check(ctx, options):
 
 @pytest.mark.parametrize('options,report,summary', [
     ({}, finished(), '免费赛 0 场'),
-    (CUSTOM, finished(free_completed=3, rp_used=2), '已有 RP 2 点'),
+    (CUSTOM, finished(free_completed=3, rp_used=2), '消耗 RP 2 点'),
+    (dict(track='dirt',max_races=100), finished(free_completed=5,rp_used=95,jelly_used=90), '果冻 90 个'),
     ({}, finished(status='skipped', skip_reason='event_unavailable'), '活动未开放'),
 ])
 def test_terminal_receipt_is_bound_to_task_and_endpoint(ctx, options, report, summary):

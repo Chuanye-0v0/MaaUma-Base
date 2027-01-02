@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+from .connection_wait import busy_observation, wait_for_clear, ConnectionWaitExpired
 
 class ReobserveRequired(RuntimeError):
 
@@ -196,7 +197,21 @@ No command arguments, OCR text, account names or credentials are persisted.
 
         def capture(*values, **options):
             nonlocal latest
-            latest = original_capture(*values, **options)
+            def read():
+                nonlocal latest
+                latest = original_capture(*values, **options)
+                return latest
+            read()
+            if busy_observation(latest):
+                stop = next((v for v in (*args, *kwargs.values())
+                             if callable(getattr(v, 'is_set', None))), None)
+                state['connection_wait'] = 'pending'
+                try:
+                    latest, reads = wait_for_clear(read, busy_observation, stop=stop)
+                except ConnectionWaitExpired:
+                    state['connection_wait'] = 'timeout'
+                    raise
+                state.update(connection_wait='cleared', connection_reads=reads)
             return latest
 
         def command(*values, **options):
